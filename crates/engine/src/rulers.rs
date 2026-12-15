@@ -73,22 +73,36 @@ impl Default for PointFlags {
     }
 }
 
-/// A perspective ruler's switches: each of its (up to three) points', whether strokes may run
-/// along the eye level (one point) and square to it (one or two points), and whether its eye
-/// level is fixed (off for a new ruler).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A perspective ruler's switches: each of its points' (a point without its own as a new one's),
+/// whether strokes may run along the eye level (one point) and square to it (one or two points),
+/// whether its eye level is fixed (off for a new ruler), and its type: how many of its first points
+/// make it a one-, two- or three-point ruler (0: all its points, up to three); points past the type
+/// are extra points (Add vanishing point), which don't change it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PerspectiveFlags {
-    pub points: [PointFlags; 3],
+    pub points: Vec<PointFlags>,
     pub level: bool,
     pub upright: bool,
     pub level_fixed: bool,
+    pub kind: u8,
 }
 
 impl Default for PerspectiveFlags {
     fn default() -> PerspectiveFlags {
-        PerspectiveFlags { points: [PointFlags::default(); 3], level: true, upright: true, level_fixed: false }
+        PerspectiveFlags { points: Vec::new(), level: true, upright: true, level_fixed: false, kind: 0 }
     }
 }
+
+impl PerspectiveFlags {
+    /// A new ruler's switches for `n` points, all of them its type's.
+    fn of(n: usize) -> PerspectiveFlags {
+        PerspectiveFlags { points: vec![PointFlags::default(); n], kind: n.min(3) as u8, ..PerspectiveFlags::default() }
+    }
+}
+
+/// The turn either way from the line toward the ruler's move handle that an extra vanishing
+/// point's two guides take (degrees).
+const EXTRA_GUIDE_TURN: f32 = 10.0;
 
 /// How near level (degrees) an eye level counts as level for Horizontalize eye level (ours: the
 /// places are single floats, a turned level line comes back a few millionths of a degree off).
@@ -500,12 +514,47 @@ impl Ruler {
                 ],
             ),
         };
-        Ruler::Perspective { points, guides, flags: PerspectiveFlags::default() }
+        let flags = PerspectiveFlags::of(points.len());
+        Ruler::Perspective { points, guides, flags }
     }
 
-    /// A perspective ruler of `points` and `guides` with every switch as a new one has it.
+    /// A perspective ruler of `points` and `guides` with every switch as a new one has it (its
+    /// type as many of the points as it can take, up to three).
     pub fn new_perspective(points: Vec<Vec2>, guides: Vec<(u8, Vec2)>) -> Ruler {
-        Ruler::Perspective { points, guides, flags: PerspectiveFlags::default() }
+        let flags = PerspectiveFlags::of(points.len());
+        Ruler::Perspective { points, guides, flags }
+    }
+
+    /// A perspective ruler's type: one, two or three (its first points); its points past that are
+    /// extra points. None for other rulers.
+    pub fn perspective_type(&self) -> usize {
+        match self {
+            Ruler::Perspective { points, flags, .. } => {
+                let n = points.len().min(3);
+                if flags.kind == 0 { n } else { usize::from(flags.kind).min(n) }
+            }
+            _ => 0,
+        }
+    }
+
+    /// The same perspective ruler with an extra vanishing point at `at` (Add vanishing point: its
+    /// type unchanged), appended after its points, snapping as a new point does, with two guides
+    /// from it toward `toward` (the ruler's move handle) turned 10° one way and then the other.
+    pub fn with_extra_point(&self, at: Vec2, toward: Vec2) -> Ruler {
+        let mut out = self.clone();
+        let kind = self.perspective_type() as u8;
+        let Ruler::Perspective { points, guides, flags } = &mut out else { return out };
+        let Ok(k) = u8::try_from(points.len()) else { return self.clone() };
+        flags.kind = kind;
+        flags.points.resize(points.len(), PointFlags::default());
+        points.push(at);
+        flags.points.push(PointFlags::default());
+        let d = toward - at;
+        for turn in [EXTRA_GUIDE_TURN, -EXTRA_GUIDE_TURN] {
+            let (s, c) = turn.to_radians().sin_cos();
+            guides.push((k, at + Vec2::new(d.x * c - d.y * s, d.x * s + d.y * c)));
+        }
+        out
     }
 
     /// The vanishing point where the lines through `a0`–`a1` and `b0`–`b1` meet (none for lines
@@ -531,14 +580,16 @@ impl Ruler {
     /// whose snap is on (a point at infinity: along its fixed way), then square to the eye level
     /// with one or two points, then along it with one, each only while its switch is on; the
     /// stroke tool's `toggles` let each through too (one point: the point, the eye level, the
-    /// upright; two: each point, the upright; three: each point). Unit vectors.
+    /// upright; two: each point, the upright; three: each point); extra points past the ruler's
+    /// type count whatever the toggles say. Unit vectors.
     pub fn perspective_ways_with(&self, p: Vec2, toggles: [bool; 3]) -> Vec<Vec2> {
+        let kind = self.perspective_type();
         let Ruler::Perspective { points, flags, .. } = self else { return Vec::new() };
         let toggle = |i: usize| toggles.get(i).copied().unwrap_or(true);
         let mut out: Vec<Vec2> = Vec::new();
         for (i, vp) in points.iter().enumerate() {
             let f = flags.points.get(i).copied().unwrap_or_default();
-            if !f.snap || !toggle(i) {
+            if !f.snap || (i < kind && !toggle(i)) {
                 continue;
             }
             match f.infinite {
@@ -548,10 +599,10 @@ impl Ruler {
         }
         let level = self.eye_level().map_or(Vec2::new(1.0, 0.0), |(_, u)| u);
         let up = Vec2::new(-level.y, level.x);
-        if matches!(points.len(), 1 | 2) && flags.upright && toggle(2) {
+        if matches!(kind, 1 | 2) && flags.upright && toggle(2) {
             out.push(up);
         }
-        if points.len() == 1 && flags.level && toggle(1) {
+        if kind == 1 && flags.level && toggle(1) {
             out.push(level);
         }
         out
@@ -576,26 +627,27 @@ impl Ruler {
     }
 
     /// A perspective ruler's eye level: a point on it and its way (across through the first
-    /// point with one, through the first two with more).
+    /// point of a one-point ruler, extra points or not; through the first two with more).
     pub fn eye_level(&self) -> Option<(Vec2, Vec2)> {
         let Ruler::Perspective { points, .. } = self else { return None };
         let a = *points.first()?;
         let way = match points.get(1) {
-            Some(b) if b.distance(a) > 1e-3 => (*b - a) * (1.0 / b.distance(a)),
+            Some(b) if self.perspective_type() > 1 && b.distance(a) > 1e-3 => (*b - a) * (1.0 / b.distance(a)),
             _ => Vec2::new(1.0, 0.0),
         };
         Some((a, way))
     }
 
     /// A perspective ruler's upright line, square to the eye level (measured: 100 px right of a
-    /// single point; halfway between two; none with three): a point on it and its way.
+    /// single point; halfway between two; none with three), by its type: a point on it and its
+    /// way.
     pub fn upright(&self) -> Option<(Vec2, Vec2)> {
         let Ruler::Perspective { points, .. } = self else { return None };
         let (_, level) = self.eye_level()?;
         let up = Vec2::new(-level.y, level.x);
-        match points.as_slice() {
-            [a] => Some((*a + level * ONE_POINT_UPRIGHT, up)),
-            [a, b] => Some(((*a + *b) * 0.5, up)),
+        match (self.perspective_type(), points.as_slice()) {
+            (1, [a, ..]) => Some((*a + level * ONE_POINT_UPRIGHT, up)),
+            (2, [a, b, ..]) => Some(((*a + *b) * 0.5, up)),
             _ => None,
         }
     }
@@ -612,9 +664,13 @@ impl Ruler {
         let mut out = self.clone();
         if let Ruler::Perspective { points, flags, .. } = &mut out
             && k < points.len()
-            && let Some(slot) = flags.points.get_mut(k)
         {
-            f(slot);
+            if flags.points.len() < points.len() {
+                flags.points.resize(points.len(), PointFlags::default());
+            }
+            if let Some(slot) = flags.points.get_mut(k) {
+                f(slot);
+            }
         }
         out
     }
@@ -649,10 +705,11 @@ impl Ruler {
     }
 
     /// How many of a perspective ruler's vanishing points lie on its eye level: the first, and the
-    /// second when it has two or three.
+    /// second when it is a two- or three-point ruler (an extra point never).
     pub fn level_points(&self) -> usize {
         match self {
-            Ruler::Perspective { points, .. } => points.len().min(2),
+            Ruler::Perspective { points, .. } if self.perspective_type() > 1 => points.len().min(2),
+            Ruler::Perspective { points, .. } => points.len().min(1),
             _ => 0,
         }
     }
@@ -728,21 +785,28 @@ impl Ruler {
     }
 
     /// The same perspective ruler with another vanishing point where two guides meet (up to
-    /// three), the guides kept; none when they don't meet or it has three.
+    /// three), the guides kept: it joins the ruler's type, before any extra points; none when they
+    /// don't meet or it is a three-point ruler.
     pub fn with_vanishing_point(&self, a: (Vec2, Vec2), b: (Vec2, Vec2)) -> Option<Ruler> {
         let vp = Ruler::meeting(a.0, a.1, b.0, b.1)?;
         let mut out = match self {
             Ruler::Perspective { .. } => self.clone(),
             _ => Ruler::new_perspective(Vec::new(), Vec::new()),
         };
+        let k = out.perspective_type();
         let Ruler::Perspective { points, guides, flags } = &mut out else { return None };
-        if points.len() >= 3 {
+        if k >= 3 {
             return None;
         }
-        let k = points.len();
-        points.push(vp);
-        if let Some(f) = flags.points.get_mut(k) {
-            *f = PointFlags::default();
+        flags.points.resize(points.len(), PointFlags::default());
+        points.insert(k, vp);
+        flags.points.insert(k, PointFlags::default());
+        flags.kind = (k + 1) as u8;
+        // the extra points after it move up one
+        for (i, _) in guides.iter_mut() {
+            if usize::from(*i) >= k {
+                *i = i.saturating_add(1);
+            }
         }
         // each guide through the end of its drag farther from the point
         for (p, q) in [a, b] {
@@ -782,6 +846,30 @@ impl Ruler {
         out
     }
 
+    /// Guide `g`'s white handle dragged to `to`: the guide turned about its vanishing point
+    /// ([`Ruler::with_guide_through`]), except that with the eye level fixed a point on it (not a
+    /// fixed point) slides along it instead, to where the line from the guide's own point through
+    /// `to` meets the eye level (its other guides keeping their own points); that line running
+    /// along the eye level sends the point to infinity its way.
+    pub fn with_guide_turned(&self, g: usize, to: Vec2) -> Ruler {
+        let Ruler::Perspective { guides, .. } = self else { return self.clone() };
+        let Some((k, through)) = guides.get(g).copied() else { return self.clone() };
+        let k = usize::from(k);
+        let slides = self.level_fixed() && k < self.level_points() && !self.point_flags(k).is_some_and(|f| f.fixed);
+        let Some((o, way)) = self.eye_level().filter(|_| slides) else { return self.with_guide_through(g, to) };
+        if to.distance(through) < 1e-3 {
+            return self.clone();
+        }
+        let meets = Ruler::meeting(through, to, o, o + way);
+        let mut out = self.with_point_flags(k, |f| f.infinite = meets.map_or(Some(way.y.atan2(way.x)), |_| None));
+        if let (Some(vp), Ruler::Perspective { points, .. }) = (meets, &mut out)
+            && let Some(p) = points.get_mut(k)
+        {
+            *p = vp;
+        }
+        out
+    }
+
     /// The same perspective ruler with guide `g`'s vanishing point slid along the guide to where
     /// `p` falls on it (its blue handles), the point's other guides keeping their ways.
     pub fn with_point_along_guide(&self, g: usize, p: Vec2) -> Ruler {
@@ -800,21 +888,24 @@ impl Ruler {
     }
 
     /// The same perspective ruler without vanishing point `k` and its guides (none left: no
-    /// ruler; measured by the manual: three points become two, two one, one none).
+    /// ruler; measured by the manual: three points become two, two one, one none); an extra
+    /// point's going leaves the type as it is, and a one-point ruler losing its point goes, extra
+    /// points and all.
     pub fn without_point(&self, k: usize) -> Option<Ruler> {
+        let kind = self.perspective_type();
         let mut out = self.clone();
         let Ruler::Perspective { points, guides, flags } = &mut out else { return Some(out) };
         if k >= points.len() {
             return Some(self.clone());
         }
         points.remove(k);
-        if points.is_empty() {
+        if points.is_empty() || (kind == 1 && k == 0) {
             return None;
         }
+        flags.kind = kind.saturating_sub(usize::from(k < kind)) as u8;
         // the later points' switches move down with them
-        let after: Vec<PointFlags> = flags.points.iter().skip(k + 1).copied().collect();
-        for (i, slot) in flags.points.iter_mut().enumerate().skip(k) {
-            *slot = after.get(i - k).copied().unwrap_or_default();
+        if k < flags.points.len() {
+            flags.points.remove(k);
         }
         *guides = guides
             .iter()
@@ -977,7 +1068,7 @@ impl Ruler {
             }
             Ruler::Perspective { points, guides, flags } => {
                 // a point at infinity keeps its way as the map turns or mirrors it
-                let mut flags = *flags;
+                let mut flags = flags.clone();
                 for (i, pf) in flags.points.iter_mut().enumerate() {
                     if let (Some(a), Some(vp)) = (pf.infinite, points.get(i)) {
                         let w = f(*vp + Vec2::new(a.cos(), a.sin())) - f(*vp);
@@ -1596,5 +1687,103 @@ mod tests {
         assert!(turn.abs() > 0.05 && turn.abs() < 0.11, "{turn}");
         assert!(guides[0].1.distance(Vec2::new(500.0, 300.0)) > 1.0);
         assert_eq!(guides[1].1, Vec2::new(500.0, 900.0));
+    }
+
+    #[test]
+    fn tools10_an_extra_point_keeps_the_type_and_aims_its_guides_at_the_handle() {
+        let r = Ruler::perspective(2, 1600, 1200);
+        let (at, toward) = (Vec2::new(300.0, 900.0), Vec2::new(733.0, 533.0));
+        let x = r.with_extra_point(at, toward);
+        assert_eq!((r.perspective_type(), x.perspective_type()), (2, 2));
+        let Ruler::Perspective { points, guides, .. } = &x else { panic!() };
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[2], at);
+        assert_eq!(x.point_flags(2), Some(PointFlags::default()), "it snaps as a new point does");
+        let [.., (k1, g1), (k2, g2)] = guides.as_slice() else { panic!() };
+        assert_eq!((*k1, *k2), (2, 2));
+        let way = |g: Vec2| (g - at).y.atan2((g - at).x).to_degrees();
+        let aim = way(toward);
+        assert!((way(*g1) - aim - 10.0).abs() < 1e-3 && (way(*g2) - aim + 10.0).abs() < 1e-3, "{g1:?} {g2:?}");
+        assert!((g1.distance(at) - toward.distance(at)).abs() < 1e-2);
+        // the eye level, the upright and the points on the eye level as they were
+        assert_eq!((x.eye_level(), x.upright(), x.level_points()), (r.eye_level(), r.upright(), 2));
+        // a three-point ruler takes one too
+        let three = Ruler::perspective(3, 1600, 1200).with_extra_point(at, toward);
+        assert_eq!(three.perspective_type(), 3);
+        assert!(matches!(&three, Ruler::Perspective { points, .. } if points.len() == 4));
+    }
+
+    #[test]
+    fn tools10_extra_points_snap_whatever_the_toggles_and_leave_a_one_point_ruler_as_it_was() {
+        let one = Ruler::perspective(1, 1600, 1200);
+        let x = one.with_extra_point(Vec2::new(100.0, 100.0), Vec2::new(500.0, 500.0));
+        assert_eq!(x.perspective_type(), 1);
+        let p = Vec2::new(100.0, 400.0);
+        // the toggles off: only the extra point's way
+        assert_eq!(x.perspective_ways_with(p, [false; 3]), vec![Vec2::new(0.0, -1.0)]);
+        // on: the point, the extra point, the upright and the eye level (one point's ways)
+        assert_eq!(x.perspective_ways(p).len(), 4);
+        // its snap off: not a way
+        let off = x.with_point_flags(1, |f| f.snap = false);
+        assert!(off.perspective_ways_with(p, [false; 3]).is_empty());
+        // a one-point ruler's eye level stays across through its point
+        assert_eq!(x.eye_level(), one.eye_level());
+        assert_eq!(x.level_points(), 1);
+        assert_eq!(x.horizontalized(), x);
+        assert_eq!(x.upright(), one.upright());
+    }
+
+    #[test]
+    fn tools10_points_made_or_deleted_with_extra_points_there() {
+        let at = Vec2::new(300.0, 900.0);
+        let x = Ruler::perspective(1, 1600, 1200).with_extra_point(at, Vec2::new(500.0, 500.0));
+        // a point the ruler tool makes joins the type before the extra point
+        let a = (Vec2::new(1200.0, 300.0), Vec2::new(1400.0, 500.0));
+        let b = (Vec2::new(1200.0, 900.0), Vec2::new(1400.0, 700.0));
+        let two = x.with_vanishing_point(a, b).expect("a point");
+        assert_eq!(two.perspective_type(), 2);
+        let Ruler::Perspective { points, guides, .. } = &two else { panic!() };
+        assert_eq!(points[2], at);
+        assert_eq!(guides.iter().filter(|(k, _)| *k == 2).count(), 2, "the extra point's guides follow it");
+        assert_eq!(guides.iter().filter(|(k, _)| *k == 1).count(), 2);
+        // an extra point goes: the type stays; a type point goes: one fewer
+        let gone = two.without_point(2).expect("a ruler");
+        assert_eq!((gone.perspective_type(), gone.point_flags(2)), (2, None));
+        let less = two.without_point(0).expect("a ruler");
+        assert_eq!(less.perspective_type(), 1);
+        assert!(matches!(&less, Ruler::Perspective { points, .. } if points[1] == at));
+        // a one-point ruler losing its point goes, extra points and all
+        assert_eq!(x.without_point(0), None);
+        assert_eq!(x.without_point(1).map(|r| r.perspective_type()), Some(1));
+    }
+
+    #[test]
+    fn tools10_a_guide_turned_on_a_fixed_eye_level_slides_its_point_along_it() {
+        let r = Ruler::perspective(2, 1600, 1200);
+        let Ruler::Perspective { guides, .. } = &r else { panic!() };
+        let (k, through) = guides[0];
+        assert_eq!((k, through), (0, Vec2::new(800.0, 200.0)));
+        let to = Vec2::new(600.0, 300.0);
+        // free: the guide turns about its point
+        assert_eq!(r.with_guide_turned(0, to), r.with_guide_through(0, to));
+        let fixed = r.with_level_fixed(true);
+        let t = fixed.with_guide_turned(0, to);
+        let Ruler::Perspective { points, guides: g, .. } = &t else { panic!() };
+        // where the line from (800, 200) through (600, 300) meets y = 600
+        assert!(points[0].distance(Vec2::new(0.0, 600.0)) < 1e-3, "{points:?}");
+        assert_eq!(points[1], Vec2::new(1600.0, 600.0));
+        assert_eq!(g, guides, "the guides keep their own points");
+        let to = Vec2::new(500.0, 400.0);
+        let Ruler::Perspective { points, .. } = fixed.with_guide_turned(0, to) else { panic!() };
+        assert!(points[0].distance(Vec2::new(200.0, 600.0)) < 1e-2, "{points:?}");
+        // along the eye level: the point goes to infinity its way
+        let inf = fixed.with_guide_turned(0, Vec2::new(500.0, 200.0));
+        assert!(inf.point_flags(0).and_then(|f| f.infinite).is_some_and(|a| a.abs() < 1e-6));
+        // a fixed point stays and its guide turns about it
+        let pinned = fixed.with_point_flags(0, |f| f.fixed = true);
+        assert_eq!(pinned.with_guide_turned(0, to), pinned.with_guide_through(0, to));
+        // a guide of the third point: turned as before
+        let three = Ruler::perspective(3, 1600, 1200).with_level_fixed(true);
+        assert_eq!(three.with_guide_turned(4, to), three.with_guide_through(4, to));
     }
 }

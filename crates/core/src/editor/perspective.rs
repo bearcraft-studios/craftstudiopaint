@@ -1,7 +1,8 @@
 //! The object tool's picks on a perspective ruler, and the canvas menu's lines that act on the
 //! ruler as a whole or on what is picked: Add guide (a guide through the menu's press to each
-//! picked vanishing point), Enable snapping to vanishing point (the picked points' snapping
-//! switched), Fix eye level (a switch) and Horizontalize eye level.
+//! picked vanishing point), Add vanishing point (an extra point at the press), Enable snapping to
+//! vanishing point (the picked points' snapping switched), Fix eye level (a switch) and
+//! Horizontalize eye level.
 
 use craftstudiopaint_engine::document::LayerId;
 use craftstudiopaint_engine::geom::Vec2;
@@ -151,6 +152,28 @@ impl Editor {
     pub fn perspective_horizontalize(&mut self) -> bool {
         let Some(r) = self.chosen_perspective().cloned() else { return false };
         self.perspective_replace(r.horizontalized(), STEP)
+    }
+
+    /// Add vanishing point from the canvas menu opened at screen point `at`: an extra point there
+    /// (the ruler's type unchanged) with two guides toward the cross that moves the whole ruler,
+    /// turned 10° either way (see [`Ruler::with_extra_point`]); one step.
+    pub fn perspective_add_point(&mut self, at: Vec2) -> bool {
+        let (Some(p), Some(r)) = (self.screen_to_canvas(at), self.chosen_perspective().cloned()) else { return false };
+        // the cross's place on the canvas (ours sits a set way off the eye level's handle)
+        let toward = self
+            .perspective_handles()
+            .mover
+            .and_then(|m| self.screen_to_canvas(m))
+            .or_else(|| r.level_handle())
+            .unwrap_or(p);
+        self.perspective_replace(r.with_extra_point(p, toward), STEP)
+    }
+
+    /// Whether a vanishing point or a guide of the chosen layer's perspective ruler is picked
+    /// (Edit › Delete then takes nothing).
+    pub fn perspective_has_picks(&self) -> bool {
+        let (points, guides) = self.perspective_picked();
+        !points.is_empty() || !guides.is_empty()
     }
 }
 

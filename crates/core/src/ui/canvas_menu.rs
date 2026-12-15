@@ -190,8 +190,7 @@ pub fn items(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> Vec<Item> {
             v.extend([sep(), line("Selection from Ruler", 's', false, Action::Nothing, false)]);
             v
         }
-        // Add vanishing point (an extra point at the press, not built) greyed; Enable snapping and
-        // Fix eye level ticked as they stand
+        // Enable snapping and Fix eye level ticked as they stand
         CanvasMenu::Perspective => {
             let can = |k: u8| at.is_some_and(|a| e.menu_perspective_can(a, k));
             let tick = |mut i: Item, on: bool| {
@@ -200,7 +199,7 @@ pub fn items(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> Vec<Item> {
             };
             head(
                 vec![
-                    line("Add vanishing point", 'a', false, Action::Nothing, false),
+                    line("Add vanishing point", 'a', false, Action::CanvasPerspective(9), can(9)),
                     line("Delete vanishing point", 'v', false, Action::CanvasPerspective(1), can(1)),
                     line("Add guide", 'g', false, Action::CanvasPerspective(2), can(2)),
                     line("Delete guide", 'm', false, Action::CanvasPerspective(3), can(3)),

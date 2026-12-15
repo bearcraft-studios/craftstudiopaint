@@ -73,7 +73,7 @@ fn tools9_the_menu_switches_a_picked_points_snapping_and_adds_guides_to_it() {
     assert_eq!(line(&v, "Add guide"), (false, false));
     assert_eq!(line(&v, "Fix eye level"), (true, false));
     assert!(line(&v, "Horizontalize eye level").0);
-    assert!(!line(&v, "Add vanishing point").0);
+    assert!(line(&v, "Add vanishing point").0, "lit on the ruler");
     r.ui.menu = None;
     // a press on the second point picks it: the menu (even away from the ruler) acts on it
     let at = m.apply(points[1]);

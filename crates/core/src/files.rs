@@ -529,6 +529,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
             }),
             Ruler::Perspective { points, guides, flags } => json!({
                 "kind": "perspective",
+                "type": r.perspective_type(),
                 "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
                 "guides": guides.iter().map(|(k, g)| json!([k, g.x, g.y])).collect::<Vec<_>>(),
                 "pointFlags": flags.points.iter().take(points.len())
@@ -1011,16 +1012,17 @@ fn layer_from(
                 continue;
             }
             Some("perspective") => {
-                let points: Vec<_> = list().filter_map(pair).take(3).collect();
+                // its type's points and up to 61 extra points, two guides each
+                let points: Vec<_> = list().filter_map(pair).take(64).collect();
                 let guides: Vec<_> = r
                     .get("guides")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .take(64)
+                    .take(256)
                     .filter_map(|g| {
                         let g = g.as_array()?;
-                        let k = g.first()?.as_u64()?.min(2) as u8;
+                        let k = u8::try_from(g.first()?.as_u64()?).ok()?;
                         let p = pair(&Value::Array(g.get(1..3)?.to_vec()))?;
                         Some((k, p))
                     })
@@ -1030,7 +1032,9 @@ fn layer_from(
                     level: b(r, "eyeLevelSnap", true),
                     upright: b(r, "uprightSnap", true),
                     level_fixed: b(r, "eyeLevelFixed", false),
-                    ..Default::default()
+                    // kept before extra points: all its points, up to three
+                    kind: r.get("type").and_then(Value::as_u64).map_or(0, |t| t.clamp(1, 3) as u8),
+                    points: vec![Default::default(); points.len()],
                 };
                 let saved = r.get("pointFlags").and_then(Value::as_array).into_iter().flatten();
                 for (slot, f) in flags.points.iter_mut().zip(saved) {
@@ -2619,6 +2623,23 @@ mod tests {
             let (doc, _) = read_project(&project_bytes(&doc, id)).expect("read");
             assert_eq!(doc.layer(id).unwrap().rulers, vec![r]);
         }
+    }
+
+    #[test]
+    fn tools10_extra_vanishing_points_read_back_with_the_rulers_type() {
+        let e = painted();
+        let id = e.layer();
+        let r = Ruler::perspective(1, 400, 300)
+            .with_extra_point(Vec2::new(30.0, 40.0), Vec2::new(150.0, 100.0))
+            .with_extra_point(Vec2::new(380.0, 20.0), Vec2::new(150.0, 100.0))
+            .with_point_flags(2, |f| f.snap = false);
+        assert_eq!(r.perspective_type(), 1);
+        let mut doc = e.document().clone();
+        doc.layer_mut(id).unwrap().rulers = vec![r.clone()];
+        let (doc, _) = read_project(&project_bytes(&doc, id)).expect("read");
+        let back = doc.layer(id).unwrap().rulers.clone();
+        assert_eq!(back, vec![r]);
+        assert_eq!(back[0].perspective_type(), 1, "the extra points stay extra");
     }
 
     #[test]

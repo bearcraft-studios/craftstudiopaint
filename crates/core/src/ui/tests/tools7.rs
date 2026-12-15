@@ -239,7 +239,7 @@ fn tools7_the_object_tools_menu_on_a_perspective_ruler_deletes_and_fixes_where_p
     want.extend(EDIT_TAIL);
     assert_eq!(words_of(&v), want);
     assert!(lit(&v, "Delete vanishing point") && lit(&v, "Fix vanishing point(K)"));
-    assert!(!lit(&v, "Delete guide(M)") && !lit(&v, "Add vanishing point"));
+    assert!(!lit(&v, "Delete guide(M)") && lit(&v, "Add vanishing point"));
     // fixed there (one step)
     choose(&mut r, "Fix vanishing point(K)");
     let Ruler::Perspective { flags, .. } = ruler(&r) else { panic!("not a perspective ruler") };

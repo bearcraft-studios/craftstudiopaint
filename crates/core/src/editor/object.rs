@@ -562,7 +562,8 @@ impl Editor {
                     let d = p - *from;
                     was.with_eye_level_moved(-way.y * d.x + way.x * d.y)
                 }
-                PerspectiveGrab::GuideTurn(g) => was.with_guide_through(g, p),
+                // with the eye level fixed its point slides along it
+                PerspectiveGrab::GuideTurn(g) => was.with_guide_turned(g, p),
                 PerspectiveGrab::GuideSlide(g) => match was {
                     Ruler::Perspective { points, guides, .. } => {
                         let vp = guides.get(g).and_then(|(k, _)| points.get(usize::from(*k))).copied().unwrap_or(p);

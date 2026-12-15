@@ -301,8 +301,8 @@ impl Editor {
     /// Whether perspective ruler process `process` (1 delete vanishing point, 2 add guide, 3
     /// delete guide, 4 fix vanishing point, 5 infinitize: the ruler tool's numbers; then the
     /// menu's own: 6 enable snapping to vanishing point, 7 fix eye level, 8 horizontalize eye
-    /// level) has something to act on: under screen point `at`, the picked points (2, 6) or the
-    /// ruler (7, 8).
+    /// level, 9 add vanishing point) has something to act on: under screen point `at`, the picked
+    /// points (2, 6) or the ruler (7 to 9).
     pub fn menu_perspective_can(&self, at: Vec2, process: u8) -> bool {
         let (point, guide) = self.menu_perspective_at(at);
         match process {
@@ -310,7 +310,7 @@ impl Editor {
             3 => guide.is_some(),
             2 => !self.perspective_picked_points().is_empty(),
             6 => self.perspective_snap_state().is_some(),
-            7 | 8 => self.perspective_level_fixed().is_some(),
+            7..=9 => self.perspective_level_fixed().is_some(),
             _ => false,
         }
     }
@@ -327,6 +327,7 @@ impl Editor {
             6 => self.perspective_snap_switch(),
             7 => self.perspective_fix_level(),
             8 => self.perspective_horizontalize(),
+            9 => self.perspective_add_point(at),
             _ => self.perspective_point_switch(at, process == 4),
         }
     }

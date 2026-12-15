@@ -3024,7 +3024,12 @@ impl Ui {
             Action::ShareLog => self.requests.push(UiRequest::ShareLog),
             Action::Quit => self.quit(e),
             Action::Clear => {
-                e.clear_layer();
+                // the object tool with a perspective ruler's point or guide picked and nothing
+                // selected: Delete takes nothing
+                let ruler = self.sub_mode(self.mode_sub) == ToolMode::Operation(0) && e.perspective_has_picks();
+                if !ruler || e.selection().is_some() {
+                    e.clear_layer();
+                }
             }
             Action::ToDrawingColour => {
                 e.to_drawing_colour();
