@@ -611,8 +611,39 @@ fn text_json(t: &TextBox) -> Value {
         o.insert("charColours".into(), Value::Array(t.styles.iter().map(|c| rgba(c.colour)).collect()));
         o.insert("charFonts".into(), json!(t.styles.iter().map(|c| c.font).collect::<Vec<_>>()));
         o.insert("faces".into(), json!(t.faces));
+        o.insert("readings".into(), Value::Array(t.readings.iter().map(reading_json).collect()));
     }
     v
+}
+
+/// A text's reading as kept: its run, its text and its look.
+fn reading_json(r: &craftstudiopaint_engine::text::Reading) -> Value {
+    json!({
+        "start": r.start, "len": r.len, "text": r.text, "size": r.size, "align": r.align,
+        "spacing": r.spacing, "space": r.space, "adjust": r.adjust, "distance": r.distance,
+    })
+}
+
+/// A text's readings as kept (see [`reading_json`]): those over its `n` characters, in order,
+/// none overlapping the one before.
+fn readings_from(v: Option<&Value>, n: usize) -> Vec<craftstudiopaint_engine::text::Reading> {
+    let mut out: Vec<craftstudiopaint_engine::text::Reading> = Vec::new();
+    for r in v.and_then(Value::as_array).map_or(&[][..], Vec::as_slice).iter().take(100_000) {
+        let int = |key: &str| r.get(key).and_then(Value::as_u64).unwrap_or(0).min(n as u64) as usize;
+        let (start, len) = (int("start"), int("len"));
+        let text: String = r.get("text").and_then(Value::as_str).unwrap_or("").chars().take(1000).collect();
+        if len == 0 || start + len > n || text.is_empty() || out.last().is_some_and(|l| l.end() > start) {
+            continue;
+        }
+        let mut reading = craftstudiopaint_engine::text::Reading::new(start, len, &text);
+        reading.size = f(r, "size", reading.size);
+        reading.align = r.get("align").and_then(Value::as_u64).unwrap_or(0).min(2) as u8;
+        reading.spacing = r.get("spacing").and_then(Value::as_u64).unwrap_or(0).min(3) as u8;
+        (reading.space, reading.adjust, reading.distance) =
+            (f(r, "space", 0.0), f(r, "adjust", 0.0), f(r, "distance", 0.0));
+        out.push(reading);
+    }
+    out
 }
 
 /// The project file of `doc` with layer `chosen` chosen.
@@ -2483,7 +2514,9 @@ fn text_from(t: &Value) -> TextBox {
         justify: t.get("justify").and_then(Value::as_u64).map(|j| j.min(3) as u8),
         circle: t.get("circle").filter(|c| c.is_object()).map(circle_from),
         circle_kept: t.get("circleKept").filter(|c| c.is_object()).map(circle_from),
+        readings: Vec::new(),
     };
+    tb.readings = readings_from(t.get("readings"), tb.text.chars().count());
     // each character's look: its styles' bits, its size, colour and face (the text's own
     // where a file has none)
     {
@@ -2814,6 +2847,35 @@ mod tests {
             o.remove("circle");
         }
         assert_eq!(text_from(&old).circle, None);
+    }
+
+    #[test]
+    fn a_texts_readings_read_back_as_saved_and_a_files_odd_ones_are_left_out() {
+        use craftstudiopaint_engine::text::Reading;
+        let mut t = TextBox::new("Hello world", 5.0, 6.0, 30.0, Rgba::BLACK);
+        let like = Reading {
+            size: 70.0,
+            align: 2,
+            spacing: 3,
+            space: 1.5,
+            adjust: -2.25,
+            distance: 4.0,
+            ..Reading::new(0, 0, "")
+        };
+        assert!(t.set_reading(6, 11, "wd", &like));
+        assert!(t.set_reading(0, 5, "hi", &Reading::new(0, 0, "")));
+        assert_eq!(text_from(&text_json(&t)), t);
+        // one overlapping the one before it, or past the text's end: left out
+        let mut v = text_json(&t);
+        v["readings"][1]["start"] = json!(3);
+        assert_eq!(text_from(&v).readings.len(), 1);
+        v["readings"][1]["start"] = json!(9);
+        assert_eq!(text_from(&v).readings.len(), 1);
+        // an older file's text has none
+        if let Some(o) = v.as_object_mut() {
+            o.remove("readings");
+        }
+        assert!(text_from(&v).readings.is_empty());
     }
 
     #[test]

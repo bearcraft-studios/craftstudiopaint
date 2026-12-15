@@ -2396,6 +2396,44 @@ fn the_text_list_types_a_character_at_the_caret_and_backspace_takes_one() {
 }
 
 #[test]
+fn reading_setting_reads_the_selected_characters_and_ok_or_delete_sets_their_reading() {
+    use craftstudiopaint_engine::optools::item;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Text");
+    let c = r.ui.canvas_rect();
+    r.click_at(c.x + 200.0, c.y + 200.0);
+    assert!(r.frame().field.is_some());
+    r.ui.set_field_text(&mut r.e, "Hello world".into());
+    let press = |r: &mut Rig| {
+        r.frame();
+        r.ui.activate(&mut r.e, &mut r.t, Hit::Choice(ChoiceId::Prop(item::READING)));
+    };
+    // nothing selected: nothing opens
+    press(&mut r);
+    assert!(r.ui.dialog.is_none());
+    r.ui.set_field_selection(&mut r.e, 6, 11);
+    press(&mut r);
+    assert_eq!(r.ui.dialog, Some(Dialog::Reading { target: "world".into(), text: String::new() }));
+    assert_eq!(r.ui.dialog.as_ref().map(Dialog::title), Some("Reading setting"));
+    assert!(r.find(Hit::Act(Action::ReadingDelete)).is_some() && r.find(Hit::Act(Action::DialogOk)).is_some());
+    // the reading typed, OK: set over the characters, the text still typed
+    r.ui.set_field_text(&mut r.e, "wd".into());
+    r.ui.field_done(&mut r.e, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(r.ui.dialog.is_none());
+    let readings =
+        |r: &Rig| r.e.editing_text_box().map(|t| t.readings.iter().map(|x| x.text.clone()).collect::<Vec<_>>());
+    assert_eq!(readings(&r), Some(vec!["wd".to_owned()]));
+    assert_eq!(r.frame().field.map(|f| f.text), Some("Hello world".to_owned()));
+    // opened again it holds the reading; Delete takes it off
+    press(&mut r);
+    assert_eq!(r.ui.dialog, Some(Dialog::Reading { target: "world".into(), text: "wd".into() }));
+    r.ui.act(&mut r.e, &mut r.t, Action::ReadingDelete);
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(readings(&r), Some(Vec::new()));
+}
+
+#[test]
 fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.show_palette(&mut r.e, Palette::SubView);

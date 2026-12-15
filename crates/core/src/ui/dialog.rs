@@ -325,6 +325,11 @@ pub enum Dialog {
     LayerName(String),
     /// The colour set's Change color name: the chosen tile's name typed.
     ColourName(String),
+    /// The text tool's Reading setting: the selected characters and the reading typed for them.
+    Reading {
+        target: String,
+        text: String,
+    },
     /// File › Export multiple pages: where, which format, the files' names.
     BatchExport(Box<super::batch::BatchExport>),
     /// A PDF's document information, page layout and compression, after its settings.
@@ -1222,6 +1227,7 @@ impl Dialog {
             }
             (Dialog::ConvertLayer(c), FieldId::DialogName) => c.name.clone(),
             (Dialog::LayerName(n) | Dialog::ColourName(n) | Dialog::GroupName(n), FieldId::DialogName) => n.clone(),
+            (Dialog::Reading { text, .. }, FieldId::DialogName) => text.clone(),
             (Dialog::RegisterMaterial(m), FieldId::DialogName) => m.name.clone(),
             (Dialog::ConvertLayer(c), FieldId::Adjust(i)) => c.vector_open.map_or(String::new(), |v| {
                 let n = [v.max_width, v.correction, v.threshold].get(usize::from(i)).copied().unwrap_or(0.0);
@@ -1316,7 +1322,9 @@ impl Dialog {
             c.name = text.chars().filter(|c| !c.is_control()).take(256).collect();
             return;
         }
-        if let (Dialog::LayerName(n) | Dialog::ColourName(n), FieldId::DialogName) = (&mut *self, id) {
+        if let (Dialog::LayerName(n) | Dialog::ColourName(n) | Dialog::Reading { text: n, .. }, FieldId::DialogName) =
+            (&mut *self, id)
+        {
             *n = text.chars().filter(|c| !c.is_control()).take(256).collect();
             return;
         }
@@ -1924,6 +1932,7 @@ impl Dialog {
             Dialog::ConvertLayer(_) => "Convert Layer",
             Dialog::LayerName(_) => "Change Layer Name",
             Dialog::ColourName(_) => "Change color name",
+            Dialog::Reading { .. } => "Reading setting",
             Dialog::BatchExport(_) => "Batch export",
             Dialog::PdfInfo(_) => "Export PDF format",
             Dialog::ExportPreview(_) => "Export preview",
@@ -2072,6 +2081,8 @@ impl Dialog {
             Dialog::LayerName(_) => (564.0 / 1.5, 153.0 / 1.5),
             // measured: 561 x 137 px at 150 % (its frame and title bar included)
             Dialog::ColourName(_) => (561.0 / 1.5, 137.0 / 1.5),
+            // GUESS (not measured): Change Layer Name's, a row taller for the characters it reads
+            Dialog::Reading { .. } => (564.0 / 1.5, 153.0 / 1.5 + 30.0),
             // GUESS (not measured): the layer name's box (the reference's renaming dialogs share one
             // layout, a name field with OK over Cancel)
             Dialog::GroupName(_) => (564.0 / 1.5, 153.0 / 1.5),
@@ -2561,6 +2572,18 @@ impl Dialog {
                 value_box(out, field_box, name.clone(), FieldId::DialogName);
                 button(out, at(423.0, 51.0, 120.0, 38.0), "OK", Action::DialogOk, true);
                 button(out, at(423.0, 96.0, 120.0, 38.0), "Cancel", Action::DialogCancel, false);
+            }
+            Dialog::Reading { target, text } => {
+                // GUESS (not measured): laid out as Change Layer Name, the characters it reads over
+                // the field, Delete under Cancel
+                let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
+                out.text(at(2.0, 51.0, 150.0, 38.0), "Target string:", TEXT, th.text, Align::Right);
+                out.text(at(160.0, 51.0, 240.0, 38.0), target.clone(), TEXT, th.text, Align::Left);
+                out.text(at(2.0, 96.0, 150.0, 38.0), "Reading string:", TEXT, th.text, Align::Right);
+                value_box(out, at(160.0, 96.0, 240.0, 38.0), text.clone(), FieldId::DialogName);
+                button(out, at(423.0, 51.0, 120.0, 38.0), "OK", Action::DialogOk, true);
+                button(out, at(423.0, 96.0, 120.0, 38.0), "Cancel", Action::DialogCancel, false);
+                button(out, at(423.0, 141.0, 120.0, 38.0), "Delete", Action::ReadingDelete, false);
             }
             Dialog::ColourName(name) => {
                 // measured (px at 150 % from the window's top left): "Name:" around (67, 70), the field

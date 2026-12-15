@@ -160,6 +160,8 @@ pub enum Action {
     DialogSwap,
     /// The save prompt's Do Not Save: what was asked for goes on without saving.
     DialogDiscard,
+    /// Reading setting's Delete: the selected characters' readings go.
+    ReadingDelete,
     /// The text layer's text edited in its field.
     EditText,
     /// The sub tool in hand back to its defaults.

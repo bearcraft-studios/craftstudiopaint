@@ -64,6 +64,16 @@ pub mod item {
     pub const CIRCLE_RADIUS: u32 = 7064;
     pub const CIRCLE_DIRECTION: u32 = 7065;
     pub const CIRCLE_EVEN: u32 = 7066;
+    /// The Reading rows while a text is typed (our own numbers: never stored): Reading setting
+    /// (the selected characters' reading), Reading size, Reading position with Adjust reading and
+    /// the space from the text, Reading space with its Free spacing.
+    pub const READING: u32 = 7067;
+    pub const READING_SIZE: u32 = 7068;
+    pub const READING_POSITION: u32 = 7069;
+    pub const READING_ADJUST: u32 = 7070;
+    pub const READING_DISTANCE: u32 = 7071;
+    pub const READING_SPACE: u32 = 7072;
+    pub const READING_SPACE_VALUE: u32 = 7073;
     pub const TARGET_COLOUR: u32 = 5300;
     /// The freeform gradient's Black, Transparent color and output curve.
     pub const BLACK: u32 = 5600;
@@ -628,6 +638,10 @@ pub struct TextTool {
     pub radius: f32,
     pub clockwise: bool,
     pub even: bool,
+    /// The look new readings take (stored `TextRubySize` 50, `TextRubyAlignment` 0,
+    /// `TextRubyPosition` 0, `TextRubyDistance` 0, `TextRubyWordSpaceJustify` 4 (Free),
+    /// `TextRubyWordSpace` 0): their run and text unset.
+    pub reading: crate::text::Reading,
 }
 
 impl TextTool {
@@ -648,6 +662,13 @@ impl TextTool {
             DIRECTION,
             TEXT_ANTI_ALIASING,
             TEXT_LIST,
+            READING,
+            READING_SIZE,
+            READING_POSITION,
+            READING_ADJUST,
+            READING_DISTANCE,
+            READING_SPACE,
+            READING_SPACE_VALUE,
             CIRCULAR,
             CIRCLE_RADIUS,
             CIRCLE_DIRECTION,
@@ -1039,6 +1060,7 @@ pub fn text_defaults() -> TextTool {
         radius: crate::text::CIRCLE_RADIUS,
         clockwise: true,
         even: false,
+        reading: crate::text::Reading::new(0, 0, ""),
     }
 }
 

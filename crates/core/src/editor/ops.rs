@@ -2155,6 +2155,30 @@ impl Editor {
         self.style_editing_text(|t| t.set_style(a, b, which, on))
     }
 
+    /// The selected characters of the text being typed and the reading over exactly them (empty
+    /// without one), as Reading setting shows them; none with nothing selected or round a circle.
+    pub fn editing_reading(&self) -> Option<(String, String)> {
+        let (a, b) = self.text_selection().filter(|(a, b)| a != b)?;
+        let t = self.editing_text_box().filter(|t| t.circle.is_none())?;
+        let target: String = t.text.chars().skip(a).take(b - a).collect();
+        Some((target, t.reading_over(a, b).map_or_else(String::new, |r| r.text.clone())))
+    }
+
+    /// The selected characters of the text being typed read `text` (empty: their readings go),
+    /// a new reading set as the text tool sets new ones.
+    pub fn set_editing_reading(&mut self, text: &str) -> bool {
+        let Some((a, b)) = self.text_selection().filter(|(a, b)| a != b) else { return false };
+        let like = match self.tools().op() {
+            Some(OpSettings::Text(t)) => t.reading.clone(),
+            _ => craftstudiopaint_engine::text::Reading::new(0, 0, ""),
+        };
+        let kept = self.editing_text_box().and_then(|t| t.reading_over(a, b)).cloned();
+        self.style_editing_text(|t| {
+            // a reading typed again keeps its own look
+            t.set_reading(a, b, text, kept.as_ref().unwrap_or(&like));
+        })
+    }
+
     /// The text is done: it stays as one undo step (an empty one goes).
     pub fn text_commit(&mut self) -> bool {
         self.step_name = None;
@@ -3325,6 +3349,61 @@ mod tests {
         e.stroke_begin(m.apply(Vec2::new(30.0, 20.0)), PenState::new(1.0, 1.0));
         e.stroke_end();
         assert!(e.editing_text_box().unwrap().circle.is_none());
+    }
+
+    #[test]
+    fn a_reading_typed_for_the_selected_characters_takes_the_tools_look_and_its_rows_change_it() {
+        use crate::panels::Control;
+        use craftstudiopaint_engine::optools::item as op;
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        let m = e.to_screen();
+        e.stroke_begin(m.apply(Vec2::new(40.0, 50.0)), PenState::new(1.0, 0.0));
+        e.stroke_end();
+        assert!(e.set_editing_text("Hello world"));
+        let row = |e: &Editor, id| crate::panels::find_row(e, id).unwrap();
+        // nothing selected: nothing to read, Reading setting greyed; the tool's stored look shown
+        assert!(!row(&e, op::READING).enabled && e.editing_reading().is_none());
+        assert!(matches!(row(&e, op::READING_SPACE).control, Control::Choice { selected: 3, .. }));
+        assert!(matches!(row(&e, op::READING_SIZE).control, Control::Slider { value: 50.0, .. }));
+        assert!(row(&e, op::READING_SPACE_VALUE).enabled);
+        // characters selected: their reading typed takes the tool's look
+        e.set_text_selection(6, 11);
+        assert!(row(&e, op::READING).enabled);
+        assert_eq!(e.editing_reading(), Some(("world".to_owned(), String::new())));
+        assert!(e.set_editing_reading("wd"));
+        assert_eq!(e.editing_reading(), Some(("world".to_owned(), "wd".to_owned())));
+        let r = e.editing_text_box().unwrap().readings[0].clone();
+        assert_eq!((r.start, r.len, r.size, r.align, r.spacing), (6, 5, 50.0, 0, 0));
+        // its rows change it alone (the tool's look stays)
+        assert!(crate::panels::set_property(&mut e, op::READING_SIZE, 70.0));
+        assert!(crate::panels::set_property(&mut e, op::READING_POSITION, 1.0));
+        assert!(crate::panels::set_property(&mut e, op::READING_SPACE, 0.0));
+        assert!(!row(&e, op::READING_SPACE_VALUE).enabled);
+        let r = e.editing_text_box().unwrap().readings[0].clone();
+        assert_eq!((r.size, r.align, r.spacing), (70.0, 1, 1));
+        let tool = |e: &Editor| match e.tools().op() {
+            Some(OpSettings::Text(t)) => t.reading.clone(),
+            _ => panic!("the text tool"),
+        };
+        assert_eq!((tool(&e).size, tool(&e).align, tool(&e).spacing), (50.0, 0, 0));
+        // typed again it keeps its look; the caret elsewhere: the rows set the look new ones take
+        assert!(e.set_editing_reading("w"));
+        assert_eq!(e.editing_text_box().unwrap().readings[0].size, 70.0);
+        e.set_text_selection(2, 2);
+        assert!(crate::panels::set_property(&mut e, op::READING_DISTANCE, 2.5));
+        assert_eq!((tool(&e).distance, e.editing_text_box().unwrap().readings[0].distance), (2.5, 0.0));
+        // kept with the text, one step
+        assert!(e.text_commit());
+        let id = e.layer();
+        assert_eq!(e.document().layer(id).and_then(|l| l.text.as_ref()).map(|t| t.readings.len()), Some(1));
+        // round a circle: no reading to set
+        take(&mut e, "Text", 1);
+        e.stroke_begin(m.apply(Vec2::new(20.0, 92.0)), PenState::new(1.0, 0.0));
+        e.stroke_end();
+        assert!(e.set_editing_text("round"));
+        e.set_text_selection(0, 2);
+        assert!(e.editing_reading().is_none() && !row(&e, op::READING).enabled);
     }
 
     #[test]

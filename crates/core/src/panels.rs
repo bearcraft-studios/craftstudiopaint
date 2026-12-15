@@ -784,6 +784,9 @@ pub(crate) fn op_rows_of(op: &OpSettings, e: &Editor, shown: Vec<u32>) -> Vec<Pr
                 (OpSettings::Text(_), op::TEXT_LIST) => {
                     PropertyRow::new(id, "", Control::Choice { options: vec!["Text list".into()], selected: 0 })
                 }
+                // the Reading rows: the selected characters' reading (while a text is typed), else
+                // the look new readings take
+                (OpSettings::Text(t), op::READING..=op::READING_SPACE_VALUE) => reading_row(e, t, id)?,
                 (OpSettings::Text(t), op::CIRCULAR) => {
                     PropertyRow::new(id, "Circular text", Control::Toggle { on: text_circular(e, t) })
                 }
@@ -921,6 +924,7 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         }
         (OpSettings::Text(t), op::CIRCLE_DIRECTION) => t.clockwise = index == 0,
         (OpSettings::Text(t), op::CIRCLE_EVEN) => t.even = on,
+        (OpSettings::Text(t), op::READING_SIZE..=op::READING_SPACE_VALUE) => set_reading_row(&mut t.reading, id, value),
         (OpSettings::Text(t), op::TEXT_COLOUR) => {
             t.colour = match index {
                 0 => TextColour::Main,
@@ -1052,6 +1056,90 @@ const CIRCLE_DIRECTION_NAMES: [&str; 2] = ["Clockwise", "Counter-clockwise"];
 /// texts round one).
 fn text_circular(e: &Editor, t: &craftstudiopaint_engine::optools::TextTool) -> bool {
     e.editing_text_box().map_or(t.circular, |b| b.circle.is_some())
+}
+
+/// The Reading position's and Reading space's choices, in their stored order.
+pub const READING_POSITION_NAMES: [&str; 3] = ["Align to start", "Align to center", "Align to end"];
+pub const READING_SPACE_NAMES: [&str; 4] = ["Even 1", "Even 2", "Even 3", "Free"];
+
+/// The reading the Reading rows show: while a text is typed the one over its selected characters
+/// (or at the caret), else the look new readings take.
+fn shown_reading(e: &Editor, t: &craftstudiopaint_engine::optools::TextTool) -> craftstudiopaint_engine::text::Reading {
+    let (from, to) = e.text_selection().unwrap_or((0, 0));
+    e.editing_text_box().and_then(|b| b.reading_at(from, to)).cloned().unwrap_or_else(|| t.reading.clone())
+}
+
+/// Reading row `id` of the text tool.
+fn reading_row(e: &Editor, t: &craftstudiopaint_engine::optools::TextTool, id: u32) -> Option<PropertyRow> {
+    use craftstudiopaint_engine::text::{
+        READING_ADJUST, READING_GAP_MAX, READING_GAP_MIN, READING_SIZE_MAX, READING_SIZE_MIN,
+    };
+    let r = shown_reading(e, t);
+    let points =
+        |min: f32, max: f32, value: f32| Control::Slider { min, max, step: 0.01, value, unit: "pt".into(), log: false };
+    let names = |all: &[&str], selected: usize| Control::Choice {
+        options: all.iter().map(|n| (*n).to_owned()).collect(),
+        selected: selected.min(all.len().saturating_sub(1)) as u32,
+    };
+    Some(match id {
+        // a button opening the selected characters' reading (live with characters selected)
+        op::READING => {
+            let row =
+                PropertyRow::new(id, "", Control::Choice { options: vec!["Reading setting".into()], selected: 0 });
+            if e.editing_reading().is_some() { row } else { row.greyed() }
+        }
+        op::READING_SIZE => PropertyRow::new(
+            id,
+            "Reading size (%)",
+            Control::Slider {
+                min: READING_SIZE_MIN,
+                max: READING_SIZE_MAX,
+                step: 1.0,
+                value: r.size,
+                unit: String::new(),
+                log: false,
+            },
+        ),
+        op::READING_POSITION => {
+            PropertyRow::new(id, "Reading position", names(&READING_POSITION_NAMES, usize::from(r.align)))
+        }
+        op::READING_ADJUST => PropertyRow::new(id, "Adjust reading", points(-READING_ADJUST, READING_ADJUST, r.adjust)),
+        op::READING_DISTANCE => PropertyRow::new(
+            id,
+            "Space between reading and main text",
+            points(READING_GAP_MIN, READING_GAP_MAX, r.distance),
+        ),
+        op::READING_SPACE => {
+            let k = usize::from(craftstudiopaint_engine::text::Reading::spacing_to_tool(r.spacing)) - 1;
+            PropertyRow::new(id, "Reading space", names(&READING_SPACE_NAMES, k))
+        }
+        op::READING_SPACE_VALUE => {
+            // live with Free spacing alone
+            let row = PropertyRow::new(id, "", points(READING_GAP_MIN, READING_GAP_MAX, r.space));
+            if r.spacing & 3 == 0 { row } else { row.greyed() }
+        }
+        _ => return None,
+    })
+}
+
+/// Sets Reading row `id` of reading `r` to `value` (a slider's number, a choice's index).
+fn set_reading_row(r: &mut craftstudiopaint_engine::text::Reading, id: u32, value: f32) {
+    use craftstudiopaint_engine::text::{
+        READING_ADJUST, READING_GAP_MAX, READING_GAP_MIN, READING_SIZE_MAX, READING_SIZE_MIN,
+    };
+    let index = value.round().max(0.0) as usize;
+    let hundredths = |v: f32| (v * 100.0).round() / 100.0;
+    match id {
+        op::READING_SIZE => r.size = value.clamp(READING_SIZE_MIN, READING_SIZE_MAX).round(),
+        op::READING_POSITION => r.align = index.min(2) as u8,
+        op::READING_ADJUST => r.adjust = hundredths(value.clamp(-READING_ADJUST, READING_ADJUST)),
+        op::READING_DISTANCE => r.distance = hundredths(value.clamp(READING_GAP_MIN, READING_GAP_MAX)),
+        op::READING_SPACE => {
+            r.spacing = craftstudiopaint_engine::text::Reading::spacing_from_tool(index.min(3) as u8 + 1)
+        }
+        op::READING_SPACE_VALUE => r.space = hundredths(value.clamp(READING_GAP_MIN, READING_GAP_MAX)),
+        _ => {}
+    }
 }
 
 pub(crate) fn texture_mode(m: TextureMode) -> Control {
@@ -2828,6 +2916,18 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     // while a text is typed, its circle is its own (as its direction is)
     if e.editing_text_box().is_some() && id == op::CIRCULAR {
         return e.set_editing_text_circular(value >= 0.5);
+    }
+    // while a text is typed, the Reading rows change the readings over the selected characters
+    // (nothing selected: the one at the caret); with none there, the look new readings take
+    if (op::READING_SIZE..=op::READING_SPACE_VALUE).contains(&id) {
+        let (from, to) = e.text_selection().unwrap_or((0, 0));
+        let run = e.editing_text_box().and_then(|t| t.reading_at(from, to)).map(|r| (r.start, r.end()));
+        if let Some((a, b)) = run {
+            let (a, b) = if from == to { (a, b) } else { (from, to) };
+            return e.style_editing_text(|t| {
+                t.change_readings(a, b, |r| set_reading_row(r, id, value));
+            });
+        }
     }
     if e.editing_text_box().is_some() && matches!(id, op::CIRCLE_RADIUS | op::CIRCLE_DIRECTION | op::CIRCLE_EVEN) {
         let (min, max) = (craftstudiopaint_engine::text::CIRCLE_MIN, craftstudiopaint_engine::text::CIRCLE_MAX);

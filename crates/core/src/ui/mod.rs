@@ -2516,6 +2516,14 @@ impl Ui {
                 self.text_blocks = false;
                 self.scroll.insert(ScrollId::TextList, 0.0);
             }
+            // Reading setting: the selected characters' reading, typed in a dialog
+            Hit::Choice(ChoiceId::Prop(craftstudiopaint_engine::optools::item::READING)) => {
+                if let Some((target, text)) = e.editing_reading() {
+                    self.dialog = Some(Dialog::Reading { target, text });
+                    self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                    self.field_selected.clone_from(&self.field);
+                }
+            }
             Hit::TextListBlock(b) => {
                 if let Some((anchor, _)) = self.text_list {
                     self.text_list = Some((anchor, b));
@@ -3478,6 +3486,13 @@ impl Ui {
                 self.field = None;
             }
             Action::DialogOk => self.dialog_ok(e),
+            Action::ReadingDelete => {
+                if matches!(self.dialog, Some(Dialog::Reading { .. })) {
+                    self.dialog = None;
+                    self.field = None;
+                    e.set_editing_reading("");
+                }
+            }
             Action::DialogCancel => self.close_dialog(e),
             Action::Adjust(kind) => self.adjust(e, kind),
             Action::AdjustReset => {
@@ -4141,6 +4156,9 @@ impl Ui {
             }
             Dialog::LayerName(name) => {
                 e.rename_layer(&name);
+            }
+            Dialog::Reading { text, .. } => {
+                e.set_editing_reading(&text);
             }
             Dialog::ColourName(name) => {
                 e.edit_colours(|c, _| c.name_tile(&name));

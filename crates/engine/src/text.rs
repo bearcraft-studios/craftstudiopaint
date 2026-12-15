@@ -65,9 +65,10 @@ pub struct TextCircle {
 
 /// The circle a circular text starts on: the sub tool's radius (stored 100).
 pub const CIRCLE_RADIUS: f32 = 100.0;
-/// A circle's radius limits, canvas pixels.
-pub const CIRCLE_MIN: f32 = 1.0;
-pub const CIRCLE_MAX: f32 = 5000.0;
+/// A circle's radius limits, canvas pixels (the Radius row's range: no unit of length, so not
+/// converted to the document's).
+pub const CIRCLE_MIN: f32 = 5.0;
+pub const CIRCLE_MAX: f32 = 50000.0;
 
 /// How far round a new circle's stretch goes, degrees (the rest of the circle left open).
 pub const NEW_STRETCH: f32 = 330.0;
@@ -164,6 +165,97 @@ fn whole_turns_off(mut a: f32) -> f32 {
     a
 }
 
+/// A reading: small characters set over a run of the text (across above its line, down the page
+/// right of its column; never on a circle), with its own look: its size, where it lines up along
+/// the run, how its characters spread over a longer run, and how far it is moved along the run
+/// and away from it. Readings take no room of their own while the lines' spacing is a percentage
+/// (they stand in the gap above).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    /// The run it reads: its first character's place in the text and how many characters.
+    pub start: usize,
+    pub len: usize,
+    pub text: String,
+    /// Its size, percent of the run's first character's.
+    pub size: f32,
+    /// Where it lines up along the run: 0 at its start, 1 its middle, 2 its end (a longer
+    /// reading overhangs the other way).
+    pub align: u8,
+    /// How its characters spread over a longer run: 0 `space` apart (Free); 1 the room left
+    /// shared between them; 2 shared in one part more than there are characters; 3 in as many
+    /// parts as characters (a part between each two, the rest where it lines up).
+    pub spacing: u8,
+    /// The Free spacing between its characters, points.
+    pub space: f32,
+    /// Moved along the run, points.
+    pub adjust: f32,
+    /// Away from the run (across up, down the page right), points.
+    pub distance: f32,
+}
+
+/// A new reading's size, percent of its run's (the tool's stored setting) and its limits.
+pub const READING_SIZE: f32 = 50.0;
+pub const READING_SIZE_MIN: f32 = 10.0;
+pub const READING_SIZE_MAX: f32 = 100.0;
+/// How far a reading may be moved along its run, points either way.
+pub const READING_ADJUST: f32 = 99.99;
+/// The limits of a reading's distance from its run and of its Free spacing, points.
+pub const READING_GAP_MIN: f32 = -10.0;
+pub const READING_GAP_MAX: f32 = 99.99;
+
+impl Reading {
+    /// A reading of `text` over the `len` characters from `start`, set as the tool's stored
+    /// settings (half the size, at the run's start, Free spacing of 0, not moved).
+    pub fn new(start: usize, len: usize, text: &str) -> Reading {
+        Reading {
+            start,
+            len,
+            text: text.to_owned(),
+            size: READING_SIZE,
+            align: 0,
+            spacing: 0,
+            space: 0.0,
+            adjust: 0.0,
+            distance: 0.0,
+        }
+    }
+
+    /// Where its run ends (the character after it).
+    pub fn end(&self) -> usize {
+        self.start.saturating_add(self.len)
+    }
+
+    /// The spacing kept with a reading for the tool's choice (1, 2, 3 the three even ways, 4
+    /// Free: stored 4).
+    pub fn spacing_from_tool(code: u8) -> u8 {
+        code & 3
+    }
+
+    /// The tool's choice for a reading's spacing (see [`Reading::spacing_from_tool`]).
+    pub fn spacing_to_tool(spacing: u8) -> u8 {
+        match spacing & 3 {
+            0 => 4,
+            s => s,
+        }
+    }
+
+    /// The same look as `like` (its text and run kept).
+    pub fn styled_as(&self, like: &Reading) -> Reading {
+        Reading { start: self.start, len: self.len, text: self.text.clone(), ..like.clone() }
+    }
+
+    /// Its numbers within their limits (unusable ones as a new reading's).
+    fn kept(&self) -> (f32, f32, f32, f32) {
+        let within = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        (
+            within(self.size, READING_SIZE_MIN, READING_SIZE_MAX, READING_SIZE),
+            within(self.space, READING_GAP_MIN, READING_GAP_MAX, 0.0),
+            within(self.adjust, -READING_ADJUST, READING_ADJUST, 0.0),
+            within(self.distance, READING_GAP_MIN, READING_GAP_MAX, 0.0),
+        )
+    }
+}
+
 /// A character's look: bold, italic, underlined, struck through, its size (points), its colour
 /// and its face (0 the text's own, n the text's `faces[n - 1]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,6 +337,8 @@ pub struct TextBox {
     /// The circle it was last set round, kept while it runs across: turned round one again, it
     /// comes back as it was.
     pub circle_kept: Option<TextCircle>,
+    /// Its readings, in the order of their runs (which never overlap).
+    pub readings: Vec<Reading>,
 }
 
 /// Where a line (or column) starts: its first character's place in the text and the caret's
@@ -373,6 +467,8 @@ struct Placed {
     spin: f32,
     /// Lying on its side in a column round a circle (its spin takes the quarter turn).
     side: bool,
+    /// A reading's character (`index` its run's first: it takes that character's colour).
+    ruby: bool,
 }
 
 impl Placed {
@@ -435,6 +531,7 @@ impl TextBox {
             justify: None,
             circle: None,
             circle_kept: None,
+            readings: Vec::new(),
         }
     }
 
@@ -683,7 +780,7 @@ impl TextBox {
     /// The text now reads `text`: the characters kept keep their styles, those typed take the
     /// style of the character before them (the first one's after them; measured).
     pub fn replace_text(&mut self, text: &str) {
-        if self.styles.is_empty() {
+        if self.styles.is_empty() && self.readings.is_empty() {
             text.clone_into(&mut self.text);
             return;
         }
@@ -693,6 +790,11 @@ impl TextBox {
         let room = old.len().min(new.len()) - prefix;
         let suffix = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
         let typed = new.len() - prefix - suffix;
+        self.follow_edit(prefix, old.len() - suffix, typed);
+        if self.styles.is_empty() {
+            text.clone_into(&mut self.text);
+            return;
+        }
         let like = if prefix > 0 { self.style_at(prefix - 1) } else { self.style_at(old.len() - suffix) };
         let mut styles = Vec::with_capacity(new.len());
         styles.extend(self.styles.iter().take(prefix).copied());
@@ -701,6 +803,184 @@ impl TextBox {
         text.clone_into(&mut self.text);
         self.styles = styles;
         self.tidy_styles();
+    }
+
+    /// The characters from `from` to `to` replaced by `typed` new ones: the readings after them
+    /// move with them, one whose run holds the change grows or shrinks with it (and goes when its
+    /// run is left empty), and one the change cuts into goes.
+    fn follow_edit(&mut self, from: usize, to: usize, typed: usize) {
+        let gone = to - from;
+        self.readings.retain_mut(|r| {
+            let end = r.end();
+            if end <= from {
+                return true;
+            }
+            if r.start >= to && !(gone == 0 && r.start == from && typed == 0) {
+                r.start = r.start + typed - gone;
+                return true;
+            }
+            if r.start <= from && end >= to && (gone > 0 || r.start < from) {
+                r.len = (r.len + typed).saturating_sub(gone);
+                return r.len > 0;
+            }
+            false
+        });
+    }
+
+    /// The reading over exactly the characters from `start` to `end`, if any.
+    pub fn reading_over(&self, start: usize, end: usize) -> Option<&Reading> {
+        let (a, b) = (start.min(end), start.max(end));
+        self.readings.iter().find(|r| r.start == a && r.end() == b)
+    }
+
+    /// The first reading over any of the characters from `start` to `end` (nothing selected: the
+    /// one over the character there or before it).
+    pub fn reading_at(&self, start: usize, end: usize) -> Option<&Reading> {
+        let (a, b) = (start.min(end), start.max(end));
+        if a == b {
+            return self.readings.iter().find(|r| (r.start <= a && a < r.end()) || (a > 0 && r.end() == a));
+        }
+        self.readings.iter().find(|r| r.start < b && r.end() > a)
+    }
+
+    /// The characters from `start` to `end` read `text` (none: no reading), set as `like`; the
+    /// readings over any of them go first. False when nothing changed.
+    pub fn set_reading(&mut self, start: usize, end: usize, text: &str, like: &Reading) -> bool {
+        let n = self.text.chars().count();
+        let (a, b) = (start.min(end).min(n), start.max(end).min(n));
+        let text: String = text.chars().filter(|c| !c.is_control()).take(1000).collect();
+        if a == b {
+            return false;
+        }
+        let before = self.readings.clone();
+        self.readings.retain(|r| r.end() <= a || r.start >= b);
+        if !text.is_empty() {
+            let r = Reading { start: a, len: b - a, text, ..like.clone() };
+            let at = self.readings.iter().position(|x| x.start > a).unwrap_or(self.readings.len());
+            self.readings.insert(at, r);
+        }
+        self.readings != before
+    }
+
+    /// Changes the readings over any of the characters from `start` to `end` by `f` (nothing
+    /// selected: every reading). False when nothing changed.
+    pub fn change_readings(&mut self, start: usize, end: usize, f: impl Fn(&mut Reading)) -> bool {
+        let (a, b) = (start.min(end), start.max(end));
+        let before = self.readings.clone();
+        for r in &mut self.readings {
+            if a == b || (r.start < b && r.end() > a) {
+                f(r);
+            }
+        }
+        self.readings != before
+    }
+
+    /// The readings' characters placed over (across) or beside (down the page) their runs as
+    /// `out`'s characters and `marks`' lines are set: each in its run's face at its own size,
+    /// its characters spread by its spacing, lined up along the run's first line or column,
+    /// moved along by its adjustment and away by its distance.
+    fn place_readings(&self, faces: &Faces, dpi: u32, out: &mut Vec<Placed>, marks: &[LineMark]) {
+        let main_ascent = faces.font(faces.main).map_or(0.0, |f| f.as_scaled(em_scale(f, self.size_px(dpi))).ascent());
+        let px = self.size_px(dpi);
+        let mut placed = Vec::new();
+        for r in &self.readings {
+            let chars: Vec<char> = r.text.chars().filter(|c| !c.is_control()).collect();
+            let Some(first) = out.iter().find(|p| !p.ruby && p.index >= r.start && p.index < r.end()) else {
+                continue;
+            };
+            // the run's characters on the line (or column) its first one is on
+            let Some(line) = marks.iter().rposition(|m| m.first <= first.index) else { continue };
+            let next = marks.get(line + 1).map_or(usize::MAX, |m| m.first);
+            let run: Vec<&Placed> = out
+                .iter()
+                .filter(|p| !p.ruby && p.index >= r.start && p.index < r.end().min(next) && p.index >= first.index)
+                .collect();
+            let (Some(font), Some(mark)) = (faces.font(first.face), marks.get(line)) else { continue };
+            let (size, space, adjust, distance) = r.kept();
+            let rpx = first.px * size / 100.0;
+            let scaled = font.as_scaled(em_scale(font, rpx));
+            let (ascent, descent) = (scaled.ascent(), -scaled.descent());
+            let advance =
+                |p: &Placed| faces.font(p.face).map_or(0.0, |f| f.as_scaled(em_scale(f, p.px)).h_advance(p.id));
+            // the run's extent along its line (or column), and each reading character's length
+            let (lo, hi) = run.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                let (a, b) = if p.turned {
+                    (p.y, p.y + advance(p))
+                } else if self.vertical {
+                    (p.y - main_ascent, p.y - main_ascent + px)
+                } else {
+                    (p.x, p.x + advance(p))
+                };
+                (lo.min(a), hi.max(b))
+            });
+            if !(lo.is_finite() && hi.is_finite()) {
+                continue;
+            }
+            let ids: Vec<GlyphId> = chars.iter().map(|c| scaled.glyph_id(*c)).collect();
+            let lens: Vec<f32> = ids
+                .iter()
+                .enumerate()
+                .map(|(k, id)| {
+                    if self.vertical {
+                        // down the page each stands upright in a cell its size long
+                        rpx
+                    } else {
+                        // its advance, kerned with the next
+                        scaled.h_advance(*id) + ids.get(k + 1).map_or(0.0, |next| scaled.kern(*id, *next))
+                    }
+                })
+                .collect();
+            let n = lens.len();
+            let room = hi - lo;
+            let plain: f32 = lens.iter().sum();
+            // the gap after each character but the last: Free its own, else the room left over a
+            // longer run shared out (nothing squeezed)
+            let per_point = dpi.max(1) as f32 / 72.0;
+            let gap = match r.spacing & 3 {
+                0 => space * per_point,
+                s if n >= 2 && room > plain => {
+                    let parts = match s {
+                        1 => n - 1,
+                        2 => n + 1,
+                        _ => n,
+                    };
+                    (room - plain) / parts as f32
+                }
+                _ => 0.0,
+            };
+            let wide = plain + gap * n.saturating_sub(1) as f32;
+            let lead = match r.align {
+                1 => (room - wide) / 2.0,
+                2 => room - wide,
+                _ => 0.0,
+            } + adjust * per_point;
+            let away = distance * per_point;
+            let mut along = lo + lead;
+            for (id, len) in ids.into_iter().zip(lens) {
+                let (x, y) = if self.vertical {
+                    // a column of its own right of the run's, its characters upright down it
+                    let axis = mark.to.0 + away + rpx / 2.0;
+                    (axis - scaled.h_advance(id) / 2.0, along + ascent)
+                } else {
+                    // over the line's top, its characters' feet on it
+                    (along, mark.from.1 - away - descent)
+                };
+                placed.push(Placed {
+                    id,
+                    x,
+                    y,
+                    turned: false,
+                    face: first.face,
+                    index: r.start,
+                    px: rpx,
+                    spin: 0.0,
+                    side: false,
+                    ruby: true,
+                });
+                along += len + gap;
+            }
+        }
+        out.extend(placed);
     }
 
     /// The faces the text is set in: each family's, for each mix of bold and italic it uses.
@@ -757,7 +1037,6 @@ impl TextBox {
         };
         let scaled_main = main.as_scaled(em_scale(main, px));
         let (ascent, descent) = (scaled_main.ascent(), -scaled_main.descent());
-        let pitch = self.pitch(dpi);
         let space = self.pitch(dpi) / px.max(1e-3);
         let slots = self.slots(dpi);
         // the lines, each with its first character's place in the text
@@ -805,10 +1084,21 @@ impl TextBox {
                 }
                 prev = Some((face, id));
                 if turned {
-                    out.push(Placed { id, x, y: along, turned, face, index, px: cpx, spin: 0.0, side: false });
+                    out.push(Placed {
+                        id,
+                        x,
+                        y: along,
+                        turned,
+                        face,
+                        index,
+                        px: cpx,
+                        spin: 0.0,
+                        side: false,
+                        ruby: false,
+                    });
                 } else {
                     x = along;
-                    out.push(Placed { id, x, y, turned, face, index, px: cpx, spin: 0.0, side: false });
+                    out.push(Placed { id, x, y, turned, face, index, px: cpx, spin: 0.0, side: false, ruby: false });
                 }
                 along += scaled.h_advance(id);
             }
@@ -1049,17 +1339,13 @@ impl TextBox {
             let bottom = if lines.is_empty() { self.y + ascent + descent } else { baseline + last_descent };
             // a box keeps its own size whatever it holds (measured)
             let bottom = self.frame_size().map_or(bottom, |f| self.y + f.1);
+            self.place_readings(faces, dpi, &mut out, &marks);
             return (out, [self.x, self.y, self.x + wide, bottom], marks);
         }
         // down: columns right to left, each from the top (a box's from its right side, wrapping at
         // its foot: after the last space a run on its side fits, else before the character that
         // doesn't), lined up top, middle or bottom in the box (as tall as the longest)
         let frame = self.frame_size();
-        let first_axis = match frame {
-            // the first column's middle half its width (an em) in from the box's right side
-            Some((w, _)) => self.x + w - px / 2.0,
-            None => self.x - DOWN_PRESS_RIGHT * px,
-        };
         let limit = frame.map(|f| f.1);
         // a column's pieces: its line, the characters from and to, standing upright (an em-tall
         // cell) or on their side, and their length down the column
@@ -1130,15 +1416,39 @@ impl TextBox {
         }
         let longest = columns.iter().map(|c| c.2).fold(0.0f32, f32::max);
         let tall = limit.unwrap_or(longest.max(px));
+        // each column as wide as its biggest character's size (whole pixels), the next one that
+        // width times the spacing on from its right side; the first's right side the box's, or
+        // half its width right of its middle (a quarter em left of the press)
+        let widths: Vec<f32> = columns
+            .iter()
+            .map(|(_, pieces, _)| {
+                let big = pieces
+                    .iter()
+                    .filter_map(|p| lines.get(p.line).map(|(first, _)| (first + p.from)..(first + p.to)))
+                    .flatten()
+                    .map(|i| slot_of(i).1)
+                    .fold(0.0f32, f32::max);
+                (if big > 0.0 { big } else { px }).round().max(1.0)
+            })
+            .collect();
+        let first_width = widths.first().copied().unwrap_or_else(|| px.round().max(1.0));
+        let right = match frame {
+            Some((w, _)) => self.x + w,
+            None => self.x - DOWN_PRESS_RIGHT * px + first_width / 2.0,
+        };
+        let (mut edge, mut left) = (right, right - first_width);
         for (i, (col_first, pieces, len)) in columns.iter().enumerate() {
-            let axis = first_axis - i as f32 * pitch;
+            let width = widths.get(i).copied().unwrap_or(first_width);
+            let axis = edge - width / 2.0;
+            left = edge - width;
+            edge -= width * space;
             let mut y = self.y
                 + match self.align {
                     TextAlign::Left => 0.0,
                     TextAlign::Centre => (tall - len) / 2.0,
                     TextAlign::Right => tall - len,
                 };
-            marks.push(LineMark { first: *col_first, from: (axis - px / 2.0, y), to: (axis + px / 2.0, y) });
+            marks.push(LineMark { first: *col_first, from: (axis - width / 2.0, y), to: (axis + width / 2.0, y) });
             for p in pieces {
                 let Some((first, chars)) = lines.get(p.line) else { continue };
                 let run = chars.get(p.from..p.to).unwrap_or_default();
@@ -1153,22 +1463,45 @@ impl TextBox {
                 y += p.len;
             }
         }
-        let n = columns.len().max(1) as f32;
         let bounds = match frame {
             // a box keeps its own size whatever it holds
             Some((w, h)) => [self.x, self.y, self.x + w, self.y + h],
-            None => {
-                // from the last column's left side to the first's right (half an em from their middles)
-                let right = first_axis + px / 2.0;
-                [first_axis - (n - 1.0) * pitch - px / 2.0, self.y, right, self.y + longest.max(px)]
-            }
+            // from the last column's left side to the first's right
+            None => [left, self.y, right, self.y + longest.max(px)],
         };
+        self.place_readings(faces, dpi, &mut out, &marks);
         (out, bounds, marks)
     }
 
     /// The box the text fills, canvas pixels at `dpi`: (x0, y0, x1, y1).
     pub fn bounds(&self, dpi: u32) -> [f32; 4] {
         self.set_out(&self.faces(), dpi).1
+    }
+
+    /// How far its readings may stand out of its box, canvas pixels at `dpi` (none without).
+    fn readings_reach(&self, dpi: u32) -> f32 {
+        self.readings
+            .iter()
+            .map(|r| {
+                let (size, _, adjust, distance) = r.kept();
+                (self.size_px(dpi) * size / 100.0 + points_px(distance.max(0.0).max(adjust.abs()), dpi)) * 1.5
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// Where the characters of the readings are placed: each one's box (x0, y0, x1, y1), canvas
+    /// pixels at `dpi`, as set upright.
+    pub fn reading_boxes(&self, dpi: u32) -> Vec<[f32; 4]> {
+        let faces = self.faces();
+        let (placed, ..) = self.set_out(&faces, dpi);
+        placed
+            .iter()
+            .filter(|p| p.ruby)
+            .filter_map(|p| {
+                let m = faces.font(p.face)?.as_scaled(em_scale(faces.font(p.face)?, p.px));
+                Some([p.x, p.y - m.ascent(), p.x + m.h_advance(p.id), p.y - m.descent()])
+            })
+            .collect()
     }
 
     /// The box of each character from `start` to `end` (a selection, in characters; line breaks
@@ -1179,7 +1512,7 @@ impl TextBox {
         let (placed, ..) = self.set_out(&faces, dpi);
         placed
             .iter()
-            .filter(|p| p.index >= a && p.index < b)
+            .filter(|p| !p.ruby && p.index >= a && p.index < b)
             .filter_map(|p| {
                 let font = faces.font(p.face)?;
                 let m = font.as_scaled(em_scale(font, p.px));
@@ -1226,10 +1559,13 @@ impl TextBox {
         };
         let seg = placed
             .iter()
-            .find(|p| p.index == index)
+            .find(|p| !p.ruby && p.index == index)
             .and_then(|p| edge(p, false))
             .or_else(|| {
-                index.checked_sub(1).and_then(|i| placed.iter().find(|p| p.index == i)).and_then(|p| edge(p, true))
+                index
+                    .checked_sub(1)
+                    .and_then(|i| placed.iter().find(|p| !p.ruby && p.index == i))
+                    .and_then(|p| edge(p, true))
             })
             .or_else(|| marks.iter().rev().find(|m| m.first <= index).map(|m| (m.from, m.to)))
             .unwrap_or(((self.x, self.y), (self.x, self.y + px)));
@@ -1246,7 +1582,7 @@ impl TextBox {
         let faces = self.faces();
         let (placed, ..) = self.set_out(&faces, dpi);
         let mut best: Option<(f32, usize)> = None;
-        for p in &placed {
+        for p in placed.iter().filter(|p| !p.ruby) {
             let Some(font) = faces.font(p.face) else { continue };
             let m = font.as_scaled(em_scale(font, p.px));
             let (ascent, descent, adv) = (m.ascent(), -m.descent(), m.h_advance(p.id));
@@ -1293,7 +1629,7 @@ impl TextBox {
         // set upright on a raster round its box, then each pixel of where it turns to looks back
         // into that (bilinear, the colours premultiplied)
         let [x0, y0, x1, y1] = self.bounds(dpi);
-        let margin = (self.size_px(dpi) * 0.5).ceil().max(4.0);
+        let margin = (self.size_px(dpi) * 0.5 + self.readings_reach(dpi)).ceil().max(4.0);
         let (ox, oy) = ((x0 - margin).floor() as i64, (y0 - margin).floor() as i64);
         let (uw, uh) = ((x1 + margin).ceil() as i64 - ox, (y1 + margin).ceil() as i64 - oy);
         let mut out = Raster::new(width, height);
@@ -1360,8 +1696,8 @@ impl TextBox {
             (x0, y0, (self.x + w).ceil() as i64, (self.y + h).ceil() as i64)
         });
         let down = self.vertical;
-        let mut plot = |c: Rgba, cx: i64, cy: i64, cover: f32| {
-            if let Some((x0, y0, x1, y1)) = clip {
+        let mut plot = |c: Rgba, cx: i64, cy: i64, cover: f32, free: bool| {
+            if let Some((x0, y0, x1, y1)) = clip.filter(|_| !free) {
                 let out = if down {
                     cx < x0 || cy < y0 - 2 || cx >= x1 + 2 || cy >= y1 + 2
                 } else {
@@ -1404,7 +1740,7 @@ impl TextBox {
                 let b = o.px_bounds();
                 o.draw(|gx, gy, cover| {
                     let (u, v) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
-                    plot(c, ox - v - 1, oy + u, cover);
+                    plot(c, ox - v - 1, oy + u, cover, p.ruby);
                 });
             } else if p.spin != 0.0 {
                 // turned on a circle: drawn upright from the origin, then each pixel it turns onto
@@ -1451,7 +1787,7 @@ impl TextBox {
                             + at(ix, iy + 1) * (1.0 - tx) * ty
                             + at(ix + 1, iy + 1) * tx * ty;
                         if cover > 0.0 {
-                            plot(c, qx, py, cover);
+                            plot(c, qx, py, cover, p.ruby);
                         }
                     }
                 }
@@ -1470,10 +1806,10 @@ impl TextBox {
                             // slanted about the baseline, split between the two pixels it falls on
                             let dx = SLANT * (p.y - (y as f32 + 0.5));
                             let (whole, part) = (dx.floor(), dx - dx.floor());
-                            plot(c, x + whole as i64, y, cover * (1.0 - part));
-                            plot(c, x + whole as i64 + 1, y, cover * part);
+                            plot(c, x + whole as i64, y, cover * (1.0 - part), p.ruby);
+                            plot(c, x + whole as i64 + 1, y, cover * part, p.ruby);
                         } else {
-                            plot(c, x, y, cover);
+                            plot(c, x, y, cover, p.ruby);
                         }
                     });
                 }
@@ -1482,7 +1818,7 @@ impl TextBox {
         // underline and strike: a line under (or through) each character that has it (across
         // only), the characters' pieces joining up
         if !self.vertical && self.circle.is_none() {
-            for p in placed.iter().filter(|p| !p.turned) {
+            for p in placed.iter().filter(|p| !p.turned && !p.ruby) {
                 let st = self.style_at(p.index);
                 if !(st.underline || st.strike) {
                     continue;
@@ -1502,7 +1838,7 @@ impl TextBox {
                 for top in tops {
                     for y in top as i64..(top + thick) as i64 {
                         for x in p.x.round() as i64..end.round() as i64 {
-                            plot(c, x, y, 1.0);
+                            plot(c, x, y, 1.0, false);
                         }
                     }
                 }
@@ -1900,6 +2236,168 @@ cd",
         assert!(right_end(&one, 0) > short + 50.0);
     }
 
+    /// A run's first and last characters' sides and its line's top, canvas pixels at 72 dpi.
+    fn run_span(t: &TextBox, from: usize, to: usize) -> (f32, f32, f32) {
+        let run = t.char_boxes(from, to, 72);
+        let (first, last) = (run.first().copied().unwrap_or_default(), run.last().copied().unwrap_or_default());
+        (first[0], last[2], run.iter().map(|b| b[1]).fold(f32::INFINITY, f32::min))
+    }
+
+    #[test]
+    fn a_reading_stands_over_its_run_at_its_size_lined_up_along_it() {
+        let mut t = TextBox::new("Hello world", 10.0, 40.0, 30.0, Rgba::BLACK);
+        let plain = t.bounds(72);
+        // the tool's stored look: half the size, at the run's start, Free spacing of 0
+        assert!(t.set_reading(6, 11, "wd", &Reading::new(0, 0, "")));
+        assert_eq!((t.readings.len(), t.readings[0].start, t.readings[0].len), (1, 6, 5));
+        // it takes no room while the spacing is a percentage: the box as without it
+        assert_eq!(t.bounds(72), plain);
+        let (x0, x1, top) = run_span(&t, 6, 11);
+        let rb = t.reading_boxes(72);
+        assert_eq!(rb.len(), 2);
+        // over the line, its feet on the line's top; half the run's height
+        assert!(rb.iter().all(|b| (b[3] - top).abs() < 0.01), "{rb:?} {top}");
+        let run_h = t.char_boxes(6, 7, 72)[0];
+        assert!(((rb[0][3] - rb[0][1]) / (run_h[3] - run_h[1]) - 0.5).abs() < 0.01);
+        // lined up at the run's start, its middle or its end
+        assert!((rb[0][0] - x0).abs() < 0.01, "{rb:?} {x0}");
+        assert!(t.change_readings(0, 0, |r| r.align = 1));
+        let rb = t.reading_boxes(72);
+        assert!(((rb[0][0] - x0) - (x1 - rb[1][2])).abs() < 0.01, "{rb:?} {x0} {x1}");
+        t.change_readings(0, 0, |r| r.align = 2);
+        assert!((t.reading_boxes(72)[1][2] - x1).abs() < 0.01);
+        // moved along by its adjustment and away by its distance (points: pixels at 72 dpi)
+        t.change_readings(0, 0, |r| {
+            r.align = 0;
+            r.adjust = 3.0;
+            r.distance = 2.0;
+        });
+        let rb = t.reading_boxes(72);
+        assert!((rb[0][0] - x0 - 3.0).abs() < 0.01 && (rb[0][3] - (top - 2.0)).abs() < 0.01, "{rb:?}");
+        // drawn above the line, in a box too (not cut at its top)
+        assert!(ink(&t.render(300, 120, 72)).y0 < top as i32 - 4);
+        t.frame = Some((280.0, 60.0));
+        let (_, _, top) = run_span(&t, 6, 11);
+        assert!(ink(&t.render(300, 120, 72)).y0 < top as i32 - 4);
+        // the caret and the hits know nothing of it: the text's own places
+        assert_eq!(t.char_boxes(0, 11, 72).len(), 11);
+        // never round a circle
+        t.circle = Some(TextCircle::new(80.0, true, false, TextAlign::Left, false));
+        assert!(t.reading_boxes(72).is_empty());
+    }
+
+    #[test]
+    fn a_readings_characters_spread_over_a_longer_run_as_its_spacing_says() {
+        let mut t = TextBox::new("Hello world", 10.0, 40.0, 30.0, Rgba::BLACK);
+        let spread = |t: &mut TextBox, spacing: u8, align: u8| -> (f32, f32, f32, f32) {
+            t.change_readings(0, 0, |r| {
+                r.spacing = spacing;
+                r.align = align;
+            });
+            let rb = t.reading_boxes(72);
+            let (x0, x1, _) = run_span(t, 0, 11);
+            (rb[0][0] - x0, rb[1][0] - rb[0][2], rb[2][0] - rb[1][2], x1 - rb[2][2])
+        };
+        assert!(t.set_reading(0, 11, "iii", &Reading::new(0, 0, "")));
+        // Even 1: from the run's start to its end, the room shared between them
+        let (lead, g1, g2, tail) = spread(&mut t, 1, 0);
+        assert!(
+            lead.abs() < 0.01 && tail.abs() < 0.01 && (g1 - g2).abs() < 0.01 && g1 > 20.0,
+            "{lead} {g1} {g2} {tail}"
+        );
+        // Even 2 centred: a part at each end as between them
+        let (lead, g1, g2, tail) = spread(&mut t, 2, 1);
+        assert!((lead - g1).abs() < 0.01 && (tail - g2).abs() < 0.01 && (g1 - g2).abs() < 0.01, "{lead} {g1} {tail}");
+        // Even 3 centred: half a part at each end
+        let (lead, g1, _, tail) = spread(&mut t, 3, 1);
+        assert!((lead - g1 / 2.0).abs() < 0.01 && (tail - g1 / 2.0).abs() < 0.01, "{lead} {g1} {tail}");
+        // Free: its own spacing (points), lined up as it says
+        t.change_readings(0, 0, |r| r.space = 4.0);
+        let (lead, g1, g2, _) = spread(&mut t, 0, 0);
+        assert!(lead.abs() < 0.01 && (g1 - 4.0).abs() < 0.01 && (g2 - 4.0).abs() < 0.01, "{g1} {g2}");
+        // a shorter run squeezes nothing: centred, it overhangs both ends alike
+        assert!(t.set_reading(0, 1, "wide reading", &Reading { spacing: 1, align: 1, ..Reading::new(0, 0, "") }));
+        let rb = t.reading_boxes(72);
+        let (x0, x1, _) = run_span(&t, 0, 1);
+        let (a, b) = (rb[0][0], rb.last().map_or(0.0, |r| r[2]));
+        assert!(a < x0 && b > x1 && ((x0 - a) - (b - x1)).abs() < 0.01, "{a} {b} {x0} {x1}");
+        // the tool's spacing codes: 1, 2, 3 the even ways, 4 Free (stored 4)
+        assert_eq!((Reading::spacing_from_tool(4), Reading::spacing_from_tool(2)), (0, 2));
+        assert_eq!((Reading::spacing_to_tool(0), Reading::spacing_to_tool(3)), (4, 3));
+    }
+
+    #[test]
+    fn readings_follow_the_text_typed_round_them_and_go_when_cut_into() {
+        let mut t = TextBox::new("ab cd ef", 0.0, 0.0, 30.0, Rgba::BLACK);
+        assert!(t.set_reading(3, 5, "x", &Reading::new(0, 0, "")));
+        let run = |t: &TextBox| t.readings.first().map(|r| (r.start, r.len));
+        // typed before it: it moves on; inside it: it grows; after it: as it was
+        t.replace_text("Xab cd ef");
+        assert_eq!(run(&t), Some((4, 2)));
+        t.replace_text("Xab cYd ef");
+        assert_eq!(run(&t), Some((4, 3)));
+        t.replace_text("Xab cYd e");
+        assert_eq!(run(&t), Some((4, 3)));
+        // typed at its start: before it
+        t.replace_text("Xab ZcYd e");
+        assert_eq!(run(&t), Some((5, 3)));
+        // its own characters deleted: it shrinks, and goes once none is left
+        t.replace_text("Xab Zd e");
+        assert_eq!(run(&t), Some((5, 1)));
+        // a deletion cutting into it from outside: it goes
+        let mut u = TextBox::new("ab cd ef", 0.0, 0.0, 30.0, Rgba::BLACK);
+        u.set_reading(3, 5, "x", &Reading::new(0, 0, ""));
+        u.replace_text("ab ef");
+        assert!(u.readings.is_empty());
+        u.set_reading(0, 2, "y", &Reading::new(0, 0, ""));
+        u.replace_text("a ef");
+        assert_eq!(u.readings.first().map(|r| (r.start, r.len)), Some((0, 1)));
+        u.replace_text(" ef");
+        assert!(u.readings.is_empty());
+        // set again over the same characters: replaced; none: taken off
+        t.set_reading(5, 8, "z", &Reading::new(0, 0, ""));
+        assert_eq!((t.readings.len(), t.reading_over(5, 8).map(|r| r.text.as_str())), (1, Some("z")));
+        assert!(t.set_reading(5, 8, "", &Reading::new(0, 0, "")) && t.readings.is_empty());
+    }
+
+    #[test]
+    fn a_reading_down_the_page_stands_right_of_its_column() {
+        let mut t = TextBox::new("\u{6f22}\u{5b57}", 100.0, 20.0, 30.0, Rgba::BLACK);
+        t.vertical = true;
+        assert!(t.set_reading(0, 2, "\u{304b}\u{3093}", &Reading::new(0, 0, "")));
+        let rb = t.reading_boxes(72);
+        let col = t.char_boxes(0, 2, 72);
+        let right = col.iter().map(|b| b[2]).fold(f32::NEG_INFINITY, f32::max);
+        // the column's middle a quarter em left of the press, its right side half an em right of that
+        let col_right = 100.0 - 0.25 * 30.0 + 15.0;
+        assert!(rb.len() == 2 && rb.iter().all(|b| b[0] >= col_right - 0.01 && b[0] >= right - 15.0), "{rb:?}");
+        // its characters upright down it from the run's top, each a cell its size long
+        assert!((rb[0][1] - 20.0).abs() < 0.01 && (rb[1][1] - rb[0][1] - 15.0).abs() < 0.01, "{rb:?}");
+    }
+
+    #[test]
+    fn a_column_is_as_wide_as_its_biggest_character_and_the_next_steps_on_by_that() {
+        // two columns, the second holding a character twice the size
+        let mut t = TextBox::new("\u{6f22}\n\u{5b57}\u{5b57}", 100.0, 20.0, 30.0, Rgba::BLACK);
+        t.vertical = true;
+        t.set_size(3, 4, 60.0);
+        let middle = |t: &TextBox, i: usize| mid(t.char_boxes(i, i + 1, 72)[0]).0;
+        // the first column's middle a quarter em left of the press (measured), its right side half
+        // its width on; the second's right side 1.2 x the first's width further left, its middle
+        // half its own width in from that
+        assert!((middle(&t, 0) - 92.5).abs() < 0.01, "{}", middle(&t, 0));
+        assert!((middle(&t, 2) - (107.5 - 36.0 - 30.0)).abs() < 0.01, "{}", middle(&t, 2));
+        let b = t.bounds(72);
+        assert!((b[0] - (107.5 - 36.0 - 60.0)).abs() < 0.01 && (b[2] - 107.5).abs() < 0.01, "{b:?}");
+        // in a box: the first column's right side the box's
+        t.frame = Some((200.0, 300.0));
+        assert!((middle(&t, 0) - 285.0).abs() < 0.01 && (middle(&t, 2) - (300.0 - 36.0 - 30.0)).abs() < 0.01);
+        // the same size throughout: columns the size apart times the spacing, as before
+        let mut u = TextBox::new("\u{6f22}\n\u{5b57}", 100.0, 20.0, 30.0, Rgba::BLACK);
+        u.vertical = true;
+        assert!((middle(&u, 0) - middle(&u, 2) - 36.0).abs() < 0.01);
+    }
+
     /// The middle of a character's box.
     fn mid(b: [f32; 4]) -> (f32, f32) {
         ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
@@ -1991,6 +2489,9 @@ cd",
         assert_eq!((c(350.0, 10.0, true).span(), c(-90.0, 450.0, true).span()), (20.0, 180.0));
         // its length rounded up to a whole pixel
         assert_eq!(c(0.0, 90.0, true).room(), (100.0 * std::f32::consts::FRAC_PI_2).ceil());
+        // the radius as used: 5 to 50,000 pixels (the Radius row's range)
+        let r = |radius: f32| TextCircle { radius, ..c(0.0, 0.0, true) }.r();
+        assert_eq!((r(2.0), r(5.0), r(20_000.0), r(60_000.0), r(f32::NAN)), (5.0, 5.0, 20_000.0, 50_000.0, 100.0));
         // a place along it: clockwise from the start, or back the other way
         assert!((c(90.0, 0.0, true).angle_at(100.0) - (90f32.to_radians() + 1.0)).abs() < 1e-5);
         assert!((c(90.0, 0.0, false).angle_at(100.0) - (90f32.to_radians() - 1.0)).abs() < 1e-5);
