@@ -657,9 +657,12 @@ impl TextTool {
         ]
     }
 
-    /// The circle a new text is set round, when the tool sets new texts round one.
+    /// The circle a new text is set round, when the tool sets new texts round one (its stretch as
+    /// the tool's alignment, direction and spacing set it).
     pub fn circle(&self) -> Option<crate::text::TextCircle> {
-        self.circular.then(|| crate::text::TextCircle::new(self.radius, self.clockwise, self.even))
+        let align = crate::text::TextAlign::from_code(self.alignment);
+        self.circular
+            .then(|| crate::text::TextCircle::new(self.radius, self.clockwise, self.even, align, self.vertical))
     }
 }
 
@@ -1040,8 +1043,7 @@ pub fn text_defaults() -> TextTool {
 }
 
 /// The circular text sub tool's settings (stored: the text's with circular text on, radius 100,
-/// clockwise, not spaced evenly, a drag selecting text, the alignment's third code: read as
-/// centred).
+/// clockwise, not spaced evenly, a drag selecting text, the stored alignment 2: centred).
 pub fn circular_text_defaults() -> TextTool {
     TextTool { circular: true, alignment: 1, drag: 1, ..text_defaults() }
 }

@@ -895,8 +895,17 @@ impl Editor {
                 // the drag on the screen: a short one is a press
                 let m = self.to_screen();
                 let dragged = m.apply(from).distance(m.apply(to)) >= TEXT_BOX_DRAG * self.viewport().density;
-                let (x0, y0) = (from.x.min(to.x), from.y.min(to.y));
-                let (w, h) = ((to.x - from.x).abs(), (to.y - from.y).abs());
+                let (mut x0, mut y0) = (from.x.min(to.x), from.y.min(to.y));
+                let (mut w, mut h) = ((to.x - from.x).abs(), (to.y - from.y).abs());
+                // on a turned view the box is the one dragged on the screen (the text is turned
+                // back to it): its sides measured along the screen, about the same middle
+                let (sa, sb) = (m.apply(from), m.apply(to));
+                let per = from.distance(to) / sa.distance(sb).max(1e-6);
+                if self.rotation_degrees().abs() > 1e-6 && per.is_finite() {
+                    let mid = (from + to) * 0.5;
+                    (w, h) = ((sb.x - sa.x).abs() * per, (sb.y - sa.y).abs() * per);
+                    (x0, y0) = (mid.x - w / 2.0, mid.y - h / 2.0);
+                }
                 // a box only when the tool's drag makes one (measured list: a box, select text,
                 // none; the last two leave a press's text)
                 // a press inside a balloon types into it (measured: centred on its middle)
@@ -1731,8 +1740,27 @@ impl Editor {
         text.align = craftstudiopaint_engine::text::TextAlign::from_code(t.alignment);
         text.vertical = t.vertical;
         (text.bold, text.italic, text.underline, text.strike) = (t.bold, t.italic, t.underline, t.strike);
-        // round a circle about the press when the tool sets texts round one (a box has none)
+        // round a circle about the press when the tool sets texts round one; a box dragged out
+        // gives it its radius, half the box's shorter side, about the box's middle
         text.circle = t.circle();
+        if let (Some(c), Some((w, h))) = (text.circle.as_mut(), frame) {
+            use craftstudiopaint_engine::text::{CIRCLE_MAX, CIRCLE_MIN};
+            c.radius = (w.min(h) / 2.0).clamp(CIRCLE_MIN, CIRCLE_MAX);
+            (text.x, text.y, text.frame) = (p.x + w / 2.0, p.y + h / 2.0, None);
+        }
+        // made on a turned view, it is turned back to stand upright on the screen, its point kept
+        // where it was pressed (its box's middle for a box)
+        let view = self.rotation_degrees().to_radians();
+        if view.abs() > 1e-8 {
+            let dpi = self.document.dpi;
+            let (px, py) = (text.x, text.y);
+            text.angle = -view;
+            if text.frame.is_none() {
+                let (sx, sy) = text.turned_point(px, py, dpi);
+                text.x += px - sx;
+                text.y += py - sy;
+            }
+        }
         let id = self.document.add_text(Some(self.layer), text);
         self.layer = id;
         self.on_mask = false;
@@ -1900,9 +1928,9 @@ impl Editor {
         })
     }
 
-    /// Circular text for the text being typed: on, it is set round a circle about its own point
-    /// with the tool's radius, direction and spacing (its box's wrapping left aside); off, across
-    /// again.
+    /// Circular text for the text being typed: on, it is set round a circle about its own point:
+    /// the first time with the tool's radius, direction and spacing and a stretch as its
+    /// alignment sets it, after that as it was (its box's wrapping left aside); off, across again.
     pub fn set_editing_text_circular(&mut self, on: bool) -> bool {
         let tool = match self.tools.op() {
             Some(OpSettings::Text(t)) => t.clone(),
@@ -1910,9 +1938,18 @@ impl Editor {
         };
         self.style_editing_text(|t| match (on, t.circle) {
             (true, None) => {
-                t.circle = Some(craftstudiopaint_engine::text::TextCircle::new(tool.radius, tool.clockwise, tool.even));
+                let (align, vertical) = (t.align, t.vertical);
+                t.circle = t.circle_kept.take().or_else(|| {
+                    Some(craftstudiopaint_engine::text::TextCircle::new(
+                        tool.radius,
+                        tool.clockwise,
+                        tool.even,
+                        align,
+                        vertical,
+                    ))
+                });
             }
-            (false, Some(_)) => t.circle = None,
+            (false, Some(_)) => t.circle_kept = t.circle.take(),
             _ => {}
         })
     }
@@ -3204,6 +3241,94 @@ mod tests {
         e.stroke_begin(m.apply(Vec2::new(30.0, 20.0)), PenState::new(1.0, 1.0));
         e.stroke_end();
         assert!(e.editing_text_box().unwrap().circle.is_none());
+    }
+
+    #[test]
+    fn circular_text_turned_on_takes_a_stretch_its_alignment_sets_and_keeps_it_after() {
+        use craftstudiopaint_engine::optools::item as op;
+        use craftstudiopaint_engine::text::TextAlign;
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        let m = e.to_screen();
+        e.stroke_begin(m.apply(Vec2::new(100.0, 50.0)), PenState::new(1.0, 0.0));
+        e.stroke_end();
+        assert!(e.set_editing_text("round"));
+        assert!(e.style_editing_text(|t| t.align = TextAlign::Right));
+        // on: right-aligned, clockwise, its end at the circle's right
+        assert!(e.set_editing_text_circular(true));
+        let ends = |e: &Editor| e.editing_text_box().and_then(|t| t.circle).map(|c| (c.start, c.end, c.clockwise));
+        assert_eq!(ends(&e), Some((120.0, 90.0, true)));
+        // its start dragged to the top; off and on again: as it was, the alignment's change aside
+        assert!(e.drag_editing_text_arc(0, Vec2::new(100.0, 0.0)));
+        assert!(e.set_editing_text_circular(false));
+        assert!(e.style_editing_text(|t| t.align = TextAlign::Centre));
+        assert!(e.set_editing_text_circular(true));
+        assert_eq!(ends(&e), Some((0.0, 90.0, true)));
+        // the other direction: the start and the end change places
+        assert!(crate::panels::set_property(&mut e, op::CIRCLE_DIRECTION, 1.0));
+        assert_eq!(ends(&e), Some((90.0, 0.0, false)));
+        // kept with the text
+        assert!(e.set_editing_text_circular(false));
+        assert!(e.editing_text_box().is_some_and(|t| t.circle.is_none() && t.circle_kept.is_some()));
+        // a new circular text: its stretch centred on the top
+        assert!(e.text_commit());
+        take(&mut e, "Text", 1);
+        e.stroke_begin(m.apply(Vec2::new(20.0, 80.0)), PenState::new(1.0, 0.0));
+        e.stroke_end();
+        assert_eq!(ends(&e), Some((195.0, 165.0, true)));
+    }
+
+    #[test]
+    fn a_box_dragged_for_circular_text_gives_its_circle_half_the_shorter_side() {
+        let mut e = editor();
+        take(&mut e, "Text", 1);
+        if let Some(OpSettings::Text(t)) = e.tools_mut().op_mut() {
+            t.drag = 0;
+        }
+        let m = e.to_screen();
+        e.stroke_begin(m.apply(Vec2::new(20.0, 10.0)), PenState::new(1.0, 0.0));
+        e.stroke_to(m.apply(Vec2::new(180.0, 90.0)), PenState::new(1.0, 0.1));
+        e.stroke_end();
+        let t = e.editing_text_box().unwrap().clone();
+        let c = t.circle.expect("round a circle");
+        assert_eq!((t.x, t.y, c.radius, t.frame), (100.0, 50.0, 40.0, None));
+    }
+
+    #[test]
+    fn a_text_made_on_a_turned_view_is_turned_back_to_stand_upright_on_the_screen() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        e.rotate_by(30.0);
+        let m = e.to_screen();
+        let p = Vec2::new(120.0, 80.0);
+        e.stroke_begin(m.apply(p), PenState::new(1.0, 0.0));
+        e.stroke_end();
+        let t = e.editing_text_box().unwrap().clone();
+        assert!((t.turn() + 30f32.to_radians()).abs() < 1e-4, "{}", t.turn());
+        // its point where it was pressed
+        let (x, y) = t.turned_point(t.x, t.y, e.document().dpi);
+        assert!(Vec2::new(x, y).distance(p) < 1e-3, "{x} {y}");
+        // across on the screen: its baseline level there
+        let (a, b) = (m.apply(Vec2::new(x, y)), {
+            let (x1, y1) = t.turned_point(t.x + 50.0, t.y, e.document().dpi);
+            m.apply(Vec2::new(x1, y1))
+        });
+        assert!((a.y - b.y).abs() < 1e-2 && b.x > a.x, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_box_dragged_on_a_turned_view_shows_as_dragged_on_the_screen() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        e.rotate_by(30.0);
+        let m = e.to_screen();
+        let (s0, s1) = (Vec2::new(80.0, 40.0), Vec2::new(140.0, 70.0));
+        e.stroke_begin(s0, PenState::new(1.0, 0.0));
+        e.stroke_to(s1, PenState::new(1.0, 0.1));
+        e.stroke_end();
+        let (corners, _) = e.editing_text_corners(0.0).unwrap();
+        let (tl, br) = (m.apply(corners[0]), m.apply(corners[2]));
+        assert!(tl.distance(s0) < 0.5 && br.distance(s1) < 0.5, "{tl:?} {br:?}");
     }
 
     #[test]

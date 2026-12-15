@@ -601,9 +601,8 @@ fn text_json(t: &TextBox) -> Value {
         "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
         "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
         "frame": t.frame.map(|(w, h)| [w, h]), "angle": t.turn(), "justify": t.justify,
-        "circle": t.circle.map(|c| json!({
-            "radius": c.radius, "clockwise": c.clockwise, "start": c.start, "end": c.end, "even": c.even,
-        })),
+        "circle": t.circle.map(circle_json),
+        "circleKept": t.circle_kept.map(circle_json),
     });
     if let Some(o) = v.as_object_mut() {
         o.insert("styles".into(), json!(t.styles.iter().map(|c| c.bits()).collect::<Vec<_>>()));
@@ -2431,6 +2430,22 @@ fn photoshop_bytes(doc: &Document, big: bool) -> Vec<u8> {
     out
 }
 
+/// A text's circle as kept.
+fn circle_json(c: craftstudiopaint_engine::text::TextCircle) -> Value {
+    json!({ "radius": c.radius, "clockwise": c.clockwise, "start": c.start, "end": c.end, "even": c.even })
+}
+
+/// A text's circle as kept (see [`circle_json`]).
+fn circle_from(c: &Value) -> craftstudiopaint_engine::text::TextCircle {
+    craftstudiopaint_engine::text::TextCircle {
+        radius: f(c, "radius", craftstudiopaint_engine::text::CIRCLE_RADIUS),
+        clockwise: b(c, "clockwise", true),
+        start: f(c, "start", 0.0),
+        end: f(c, "end", 0.0),
+        even: b(c, "even", false),
+    }
+}
+
 /// A text as kept (see [`text_json`]).
 fn text_from(t: &Value) -> TextBox {
     let mut tb = TextBox {
@@ -2462,13 +2477,8 @@ fn text_from(t: &Value) -> TextBox {
         }),
         angle: f(t, "angle", 0.0),
         justify: t.get("justify").and_then(Value::as_u64).map(|j| j.min(3) as u8),
-        circle: t.get("circle").filter(|c| c.is_object()).map(|c| craftstudiopaint_engine::text::TextCircle {
-            radius: f(c, "radius", craftstudiopaint_engine::text::CIRCLE_RADIUS),
-            clockwise: b(c, "clockwise", true),
-            start: f(c, "start", 0.0),
-            end: f(c, "end", 0.0),
-            even: b(c, "even", false),
-        }),
+        circle: t.get("circle").filter(|c| c.is_object()).map(circle_from),
+        circle_kept: t.get("circleKept").filter(|c| c.is_object()).map(circle_from),
     };
     // each character's look: its styles' bits, its size, colour and face (the text's own
     // where a file has none)
@@ -2774,6 +2784,8 @@ mod tests {
         use craftstudiopaint_engine::text::TextCircle;
         let mut t = TextBox::new("round", 50.0, 60.0, 30.0, Rgba::BLACK);
         t.circle = Some(TextCircle { radius: 80.0, clockwise: false, start: 10.0, end: 200.0, even: true });
+        // the circle it was last on, kept while it runs across
+        t.circle_kept = Some(TextCircle { radius: 30.0, clockwise: true, start: 270.0, end: 240.0, even: false });
         assert_eq!(text_from(&text_json(&t)), t);
         let mut d = TextBox::new("down", 5.0, 6.0, 30.0, Rgba::BLACK);
         d.vertical = true;

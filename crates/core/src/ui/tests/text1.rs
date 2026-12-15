@@ -89,19 +89,18 @@ fn a_circular_text_shows_its_circle_and_the_ends_of_its_stretch_to_drag() {
             if (*x - cx).abs() < 0.01 && (*y - cy).abs() < 0.01 && (*rr - 100.0 * zoom).abs() < 0.01 && *colour == 0xFF00_97FF)
     });
     assert!(ring);
-    // its two ends, together all the way round (clockwise: under the middle)
-    assert!(start.distance(end) < 1e-3 && (start.y - (mid.y + 100.0)).abs() < 1e-3, "{start:?} {mid:?}");
+    // its two ends 330 degrees apart, the gap under the middle (clockwise, centred on the top)
+    let low = mid.y + 100.0 * 15f32.to_radians().cos();
+    assert!((start.y - low).abs() < 1e-2 && (end.y - low).abs() < 1e-2, "{start:?} {end:?} {mid:?}");
+    assert!(start.x < mid.x && end.x > mid.x && (start.distance(end) - 200.0 * 15f32.to_radians().sin()).abs() < 1e-2);
     assert!(r.find(Hit::TextArc(0)).is_some() && r.find(Hit::TextArc(1)).is_some());
     // the field draws no caret: ours does, on the circle
     assert_eq!(r.frame().field.map(|f| f.caret), Some(0));
     // the start dragged to the circle's right: a quarter round from the top
     let from = r.find(Hit::TextArc(0)).unwrap();
     r.drag(from, (cx + 100.0 * zoom, cy));
-    // (the two ends lie together: the one on top moves)
     let c = r.e.editing_text_box().unwrap().circle.unwrap();
-    let mut ends = [c.start, c.end];
-    ends.sort_by(f32::total_cmp);
-    assert_eq!(ends, [90.0, 180.0]);
+    assert_eq!((c.start, c.end), (90.0, 165.0));
 }
 
 #[test]

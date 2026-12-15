@@ -2815,7 +2815,8 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         let (min, max) = (craftstudiopaint_engine::text::CIRCLE_MIN, craftstudiopaint_engine::text::CIRCLE_MAX);
         return e.edit_editing_text_circle(|c| match id {
             op::CIRCLE_RADIUS => c.radius = value.clamp(min, max),
-            op::CIRCLE_DIRECTION => c.clockwise = value.round() == 0.0,
+            // the start and the end change places (the text keeps to its stretch)
+            op::CIRCLE_DIRECTION => c.set_clockwise(value.round() == 0.0),
             _ => c.even = value >= 0.5,
         });
     }
