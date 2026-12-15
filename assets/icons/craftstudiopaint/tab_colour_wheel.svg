@@ -1,3 +1,3 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor">
-  <circle cx="12.000" cy="12.000" r="7.500" fill="none" stroke-width="3.200"/><circle cx="12.000" cy="12.000" r="2.200" stroke="none"/>
+  <circle cx="12.000" cy="12.000" r="8.000" fill="none" stroke-width="1.600"/><polygon points="9.100,9.100 14.900,9.100 14.900,14.900 9.100,14.900" stroke-width="1.200" stroke-linejoin="round"/>
 </svg>

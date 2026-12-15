@@ -10,6 +10,11 @@ is built into crates/engine as the font text layers are drawn in, and both apps 
 text in it (the Android app carries it as an asset). Every asset added goes in
 ATTRIBUTION.md with its author, source and licence.
 
+Some interface icons are redrawn from openly licensed icon sets: Lucide (ISC; its icons derived
+from Feather also MIT, Cole Bemis), Tabler Icons (MIT, Paweł Kuna) and Iconoir (MIT, Luca Burgio).
+The SVGs used and each set's licence are in assets/icons/third_party; ATTRIBUTION.md lists which
+icons they are.
+
 The desktop app draws its interface text in egui's default fonts (epaint_default_fonts,
 https://github.com/emilk/egui): Ubuntu Light (Ubuntu Font Licence 1.0), Hack (MIT, with the
 Bitstream Vera licence), Noto Emoji (SIL Open Font License 1.1) and a subset of emoji-icon-font

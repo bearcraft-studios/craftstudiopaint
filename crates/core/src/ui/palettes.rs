@@ -1023,7 +1023,7 @@ fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
     match op {
         Some(OpSettings::Select(s)) => match s.shape {
             SelectShape::Lasso => Icon::LassoSingle,
-            SelectShape::Rectangle => Icon::ToolSelection,
+            SelectShape::Rectangle => Icon::SelectRectangle,
             SelectShape::Ellipse => Icon::GradEllipse,
             SelectShape::Polyline => Icon::ToolCorrectLine,
             SelectShape::Pen => Icon::PenEdit,

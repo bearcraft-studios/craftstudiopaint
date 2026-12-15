@@ -1,23 +1,28 @@
 # Icon style guide
 
-The rules for the interface's icons. Every one is our own drawing.
+The rules for the interface's icons. Each is our own drawing or an icon from an openly licensed
+set, redrawn in our line.
 
 ## Where an icon comes from
 
-- **Draw from the idea, never from another app's icon.** Start from what the control does ("a
-  padlock", "two stacked sheets") and build it from this guide's shapes. Don't trace, redraw or
-  adapt another app's glyph, and don't feed one to a tool.
-- **What we match is the slot, not the drawing.** Each icon's place, its size in the interface, its
-  colour and its states are measured facts; they live in the core's layout
-  (`crates/core/src/ui/`). An icon fills its slot; nothing else about another app's glyph is used.
-- **A distinctive mark gets our own idea.** Where a control's usual picture is one app's own
-  invention rather than a common metaphor, pick a different, plain idea.
+- **Never from another app's icon.** Don't trace, redraw or adapt another app's glyph, and don't
+  feed one to a tool.
+- **What we match is the slot and its picture's idea.** Each icon's place, its size in the
+  interface, its colour and its states are measured facts; they live in the core's layout
+  (`crates/core/src/ui/`). What the slot's picture shows (a hand, a lasso, a set square) is taken
+  as an idea, and the icon is whichever of these looks closest to it at its shown size: an icon of
+  that idea from an openly licensed set, one adapted from such a set, or our own drawing of it.
+- **Open sets, permissive licences only** (ISC, MIT, Apache-2.0; never GPL, non-commercial or
+  personal-use licences). Used so far: Lucide (ISC), Tabler (MIT) and Iconoir (MIT). Only the SVGs
+  used are kept, in `assets/icons/third_party/<set>/` beside the set's licence; `draw_icons.py`
+  reads them (`vendored()`) and redraws every stroke in this guide's line weights, so the whole
+  set reads as one family; the tables below name each one's source.
 - **Every drawing is recorded.** It is made by `tools/icons/draw_icons.py`, which writes its SVG
   master to `assets/icons/craftstudiopaint/` and its shapes to `crates/core/src/ui/icon_data.rs`
-  (both apps draw that table through the core), and it is listed in `ATTRIBUTION.md` as original
-  work.
+  (both apps draw that table through the core), and it is listed in `ATTRIBUTION.md`, as original
+  work or with its set.
 - **Undo and Redo** use the user's own arrow (a line back, a half circle up, a line on to an
-  arrowhead); Redo is it mirrored.
+  arrowhead) in the command bar's line; Redo is it mirrored.
 
 ## Grid and shapes
 
@@ -42,25 +47,25 @@ The rules for the interface's icons. Every one is our own drawing.
 
 | Tool | Idea |
 |---|---|
-| Pen | a fountain nib's outline with its slit and breather hole, on a barrel with a ring |
+| Pen | a nib's outline with its slit and breather hole (Iconoir: `design-nib`) |
 | Pencil | a pencil's outline, its cone open, the lead solid, a band of two lines near its end |
 | Brush | a round brush: a bristle tuft's outline with a solid point, a ferrule with a crimp, a handle |
 | Eraser | an eraser block on the slant, its worn end solid, a sleeve line, on a line |
 | Airbrush | a spray can's outline with its shoulder, a solid nozzle and a few dots of mist |
 | Decoration | a four-point sparkle's outline and a small solid one |
 | Blend | two drops, one solid, the other its outline overlapping it |
-| Liquify | a spiral |
-| Selection area | a dashed rectangle |
-| Auto select | a wand with an outlined sparkle at its tip |
+| Liquify | a rounded frame round a grid whose lines bend away from a point |
+| Selection area | a lasso: a loop, its tail and its knot (Lucide: `lasso`); its Rectangle sub tool a dashed rectangle |
+| Auto select | a wand with a burst of short rays at its tip (Lucide: `wand`) |
 | Fill | a bucket tipped to the right, its handle over it, its paint at its mouth, a drop falling from its lip |
 | Gradient | a rounded frame, solid at its left, thinning to empty in bars toward its right |
-| Operation | a pointer's outline over a box's corner |
-| Figure | a straight line between two ring handles |
-| Text | a capital T with small serifs |
-| Comic (balloon) | a speech balloon with its tail |
-| Ruler | a ruler on the slant, its marks long and short |
+| Operation | a box seen from its corner and a pointer over its lower right (Lucide: `box`, `mouse-pointer-2`) |
+| Figure | a straight line |
+| Text | a capital A |
+| Comic (balloon) | an oval speech balloon, its tail at its lower left |
+| Ruler | a set square: a right-angled triangle (Lucide: `triangle-right`), a triangle cut out of its middle |
 | Correct line | a curve with a square handle on it |
-| Move | four arrows out from a cross |
+| Move | an open hand (Tabler: `hand-stop`) |
 | Eyedropper | a dropper: tube, collar, bulb |
 
 ## The command bar
@@ -69,7 +74,7 @@ The rules for the interface's icons. Every one is our own drawing.
 |---|---|
 | Menu | three bars |
 | Hide all palettes | a rounded square with a two-way arrow across it from corner to corner |
-| Touch gestures | a hand pointing up with a pen beside it |
+| Touch gestures | a pointing hand (Lucide: `pointer`) |
 | New | a page with a folded corner and a plus |
 | Open | an open folder |
 | Save | a tray with an arrow down into it |
@@ -160,39 +165,39 @@ The rules for the interface's icons. Every one is our own drawing.
 | Tool Group tab | a list: three dots with lines |
 | Tool Settings tab | two sliders, their knobs rings |
 | Brush Size tab | three dots growing |
-| Color Wheel tab | a ring round a dot |
+| Color Wheel tab | a ring round a solid square (the wheel itself) |
 | Color Slider tab | three sliders with square knobs |
 | Color Set tab | nine swatches in a grid |
-| Color History tab | a clock face |
+| Color History tab | a strip of film (Lucide: `film`) |
 | Navigator tab | a frame with a smaller solid frame inside |
 | Layer tab | three stacked sheets, the top one's outline |
 | Layer Properties tab | two stacked sheets (the top one's outline) over three dots |
 | History tab | a clock's hands in a ring turning back (anticlockwise) to an arrowhead at its upper left |
 | Palette menu, collapse / expand, grip | three bars; double chevrons; three thin upright lines |
-| Zoom out / in / 100 % | a ring with a minus / a plus / a solid dot |
-| Fit | four corner marks round a small square |
-| Rotate left / right | an arc turning anticlockwise to its arrowhead / it mirrored |
+| Zoom out / in / 100 % | in the thin line: a ring with a minus / a plus / a solid square |
+| Fit | a rounded frame with a two-headed arrow corner to corner |
+| Rotate left / right | a ring turning anticlockwise / clockwise to its arrowhead (Lucide: `rotate-ccw` / `rotate-cw`) |
 | Reset rotation | a dial: a ring with a needle up |
 | Flip vertical | Flip horizontal turned a quarter |
 | New raster layer / vector layer / folder | a page / a curve between two nodes / a folder, each with a plus |
 | Clip to layer below | a page with a hooked arrow down from it |
-| Reference layer | a target: two rings and a dot |
-| Draft layer | a frame hatched across its corner |
+| Reference layer | a lighthouse (Lucide: `lighthouse`) |
+| Draft layer | a loose scribble on a line (Lucide: `signature`) |
 | Lock | a padlock, its keyhole cut out |
 | Lock mark (the tablet's layer rows) | the padlock taller, its shackle standing high, a keyhole with its slot |
 | A field's list arrow (the tablet's colour set field) | a thin V, its arms at 45 degrees with round ends, meeting in a sharp point |
-| Lock transparency | a frame with a checker |
-| Mask | a frame with a solid disc |
+| Lock transparency | a checker with a small padlock at its lower left |
+| Mask | a solid rounded square with a round hole |
 | Layer colour | a solid square behind an outlined one |
 | Delete | a bin with its lid and two slots |
 | Visible | an eye: two arcs and a pupil |
-| Editing target | the pencil, smaller |
+| Editing target | a pencil over a line (Lucide: `pencil-line`) |
 | Folder / Paper | a folder / a page |
 | Duplicate | two sheets, a plus in the front one |
 | Transfer to lower layer | a page with an arrow down out of it to a line |
 | Merge with layer below | an outlined sheet, an arrow from its side turning down into a solid one |
 | Apply mask to layer | a frame with a disc, an arrow out of it, a line under |
-| Fit to navigator | a frame with a smaller frame inside it |
+| Fit to navigator | a frame and an arrow from a small square in it out to its corner (Lucide: `scaling`) |
 | Set ruler range | the Ruler tool's ruler |
 | Tone (effect) | a grid of dots growing across it |
 | Border (effect) | a disc inside a ring |
@@ -219,3 +224,5 @@ The rules for the interface's icons. Every one is our own drawing.
 | Cut and paste / Copy and paste | scissors and a page / two frames and a page |
 | Scale/Rotate | a frame with eight handles |
 | Launcher settings | a dashed frame and a cog |
+| Wrench (a list's settings beside its field) | an open-ended wrench (Lucide: `wrench`) |
+| Add a colour (the colour set's foot) | a drop with a plus (Tabler: `droplet-plus`) |

@@ -11,11 +11,14 @@ when the app's icon changes. Needs nothing beyond Python 3. Run from anywhere:
 import math
 import os
 import re
+import xml.etree.ElementTree as ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MASTERS = os.path.join(ROOT, 'assets', 'icons', 'craftstudiopaint')
 TABLE = os.path.join(ROOT, 'crates', 'core', 'src', 'ui', 'icon_data.rs')
 MARK = os.path.join(ROOT, 'assets', 'icons', 'app', 'craftstudiopaint-mark.svg')
+# openly licensed icon sets' SVGs used here, each set in its own folder with its licence
+VENDORED = os.path.join(ROOT, 'assets', 'icons', 'third_party')
 
 W = 0.8  # half a line's width (lines are 1.6 units)
 GAP = 1.2  # a knockout's width
@@ -184,6 +187,330 @@ def arc_arrow(c, r, a0, a1, w=W, head=3.0):
     return [arc(c, r, a0, a1, w), arrowhead(tip, direction, head)]
 
 
+# ---- icons from openly licensed sets (assets/icons/third_party/<set>/, ATTRIBUTION.md) ----
+#
+# Such an icon's SVG is read and redrawn in this file's shapes: its strokes as lines of our own
+# weight with round ends (the family's), circles and round arcs as rings and arcs, curves as short
+# lines along them, its fills as polygons (a hole cut out of what it is in).
+
+def _floats(text):
+    return [float(v) for v in re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', text or '')]
+
+
+def _path_segments(d):
+    """An SVG path's subpaths: each a list of segments ('L', a, b), ('C', a, c1, c2, b),
+    ('A', a, rx, ry, phi, large, sweep, b), and whether it was closed."""
+    tokens = re.findall(r'[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', d)
+    subs, segs = [], []
+    cur = start = (0.0, 0.0)
+    last_c = last_q = None
+    cmd = None
+    i = 0
+
+    def num():
+        nonlocal i
+        v = float(tokens[i])
+        i += 1
+        return v
+
+    def flag():
+        # arc flags may be packed together ("011"): take one digit
+        nonlocal i
+        t = tokens[i]
+        if len(t) > 1 and t[0] in '01' and t.lstrip('+-').replace('.', '', 1).isdigit():
+            tokens[i] = t[1:]
+            return float(t[0])
+        i += 1
+        return float(t)
+
+    while i < len(tokens):
+        t = tokens[i]
+        if re.match(r'[A-Za-z]', t):
+            cmd = t
+            i += 1
+            if cmd in 'Zz':
+                if segs or cur != start:
+                    if cur != start:
+                        segs.append(('L', cur, start))
+                    subs.append((segs, True))
+                segs = []
+                cur = start
+                last_c = last_q = None
+                continue
+        rel = cmd.islower()
+        o = cur if rel else (0.0, 0.0)
+        c = cmd.upper()
+        if c == 'M':
+            if segs:
+                subs.append((segs, False))
+                segs = []
+            cur = start = (o[0] + num(), o[1] + num())
+            cmd = 'l' if rel else 'L'
+            last_c = last_q = None
+            continue
+        if c == 'L':
+            b = (o[0] + num(), o[1] + num())
+            segs.append(('L', cur, b))
+            cur, last_c, last_q = b, None, None
+        elif c == 'H':
+            b = ((cur[0] if rel else 0.0) + num(), cur[1])
+            segs.append(('L', cur, b))
+            cur, last_c, last_q = b, None, None
+        elif c == 'V':
+            b = (cur[0], (cur[1] if rel else 0.0) + num())
+            segs.append(('L', cur, b))
+            cur, last_c, last_q = b, None, None
+        elif c in 'CS':
+            if c == 'C':
+                c1 = (o[0] + num(), o[1] + num())
+            else:
+                c1 = (2 * cur[0] - last_c[0], 2 * cur[1] - last_c[1]) if last_c else cur
+            c2 = (o[0] + num(), o[1] + num())
+            b = (o[0] + num(), o[1] + num())
+            segs.append(('C', cur, c1, c2, b))
+            cur, last_c, last_q = b, c2, None
+        elif c in 'QT':
+            if c == 'Q':
+                q = (o[0] + num(), o[1] + num())
+            else:
+                q = (2 * cur[0] - last_q[0], 2 * cur[1] - last_q[1]) if last_q else cur
+            b = (o[0] + num(), o[1] + num())
+            c1 = (cur[0] + 2 / 3 * (q[0] - cur[0]), cur[1] + 2 / 3 * (q[1] - cur[1]))
+            c2 = (b[0] + 2 / 3 * (q[0] - b[0]), b[1] + 2 / 3 * (q[1] - b[1]))
+            segs.append(('C', cur, c1, c2, b))
+            cur, last_c, last_q = b, None, q
+        elif c == 'A':
+            rx, ry, phi = num(), num(), num()
+            large, sweep = flag(), flag()
+            b = (o[0] + num(), o[1] + num())
+            segs.append(('A', cur, abs(rx), abs(ry), phi, large, sweep, b))
+            cur, last_c, last_q = b, None, None
+        else:
+            i += 1
+    if segs:
+        subs.append((segs, False))
+    return subs
+
+
+def _arc_centre(a, rx, ry, phi, large, sweep, b):
+    """An SVG arc's centre and its start and end angles (degrees, as the screen turns), its radii
+    as scaled up when too small; None for a flat one."""
+    if rx == 0 or ry == 0 or a == b:
+        return None
+    t = math.radians(phi)
+    ct, st = math.cos(t), math.sin(t)
+    dx, dy = (a[0] - b[0]) / 2, (a[1] - b[1]) / 2
+    x1, y1 = ct * dx + st * dy, -st * dx + ct * dy
+    lam = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
+    if lam > 1:
+        rx, ry = rx * math.sqrt(lam), ry * math.sqrt(lam)
+    num_ = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
+    den = rx * rx * y1 * y1 + ry * ry * x1 * x1
+    k = math.sqrt(max(0.0, num_ / den)) if den else 0.0
+    if large == sweep:
+        k = -k
+    cx1, cy1 = k * rx * y1 / ry, -k * ry * x1 / rx
+    cx = ct * cx1 - st * cy1 + (a[0] + b[0]) / 2
+    cy = st * cx1 + ct * cy1 + (a[1] + b[1]) / 2
+    a0 = math.degrees(math.atan2((y1 - cy1) / ry, (x1 - cx1) / rx))
+    a1 = math.degrees(math.atan2((-y1 - cy1) / ry, (-x1 - cx1) / rx))
+    sweep_deg = (a1 - a0) % 360
+    if not sweep:
+        sweep_deg -= 360
+    if sweep_deg == 0:
+        sweep_deg = 360 if sweep else -360
+    return (cx, cy), rx, ry, phi, a0, a0 + sweep_deg
+
+
+def _seg_points(seg, step=0.6):
+    """Points along a segment, about `step` units apart (its own units)."""
+    kind = seg[0]
+    if kind == 'L':
+        return [seg[1], seg[2]]
+    if kind == 'C':
+        a, c1, c2, b = seg[1:]
+        rough = math.dist(a, c1) + math.dist(c1, c2) + math.dist(c2, b)
+        n = max(2, int(math.ceil(rough / step)))
+        out = []
+        for k in range(n + 1):
+            u = k / n
+            v = 1 - u
+            out.append((v ** 3 * a[0] + 3 * v * v * u * c1[0] + 3 * v * u * u * c2[0] + u ** 3 * b[0],
+                        v ** 3 * a[1] + 3 * v * v * u * c1[1] + 3 * v * u * u * c2[1] + u ** 3 * b[1]))
+        return out
+    a, rx, ry, phi, large, sweep, b = seg[1:]
+    got = _arc_centre(a, rx, ry, phi, large, sweep, b)
+    if got is None:
+        return [a, b]
+    c, rx, ry, phi, a0, a1 = got
+    n = max(2, int(math.ceil(abs(math.radians(a1 - a0)) * max(rx, ry) / step)))
+    t = math.radians(phi)
+    out = []
+    for k in range(n + 1):
+        e = math.radians(a0 + (a1 - a0) * k / n)
+        x, y = rx * math.cos(e), ry * math.sin(e)
+        out.append((c[0] + x * math.cos(t) - y * math.sin(t), c[1] + x * math.sin(t) + y * math.cos(t)))
+    return out
+
+
+def _inside(pt, pts):
+    inside = False
+    n = len(pts)
+    for i in range(n):
+        (xi, yi), (xj, yj) = pts[i], pts[i - 1]
+        if (yi > pt[1]) != (yj > pt[1]) and pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi:
+            inside = not inside
+    return inside
+
+
+def _style(el, inherited):
+    got = dict(inherited)
+    for key in ('fill', 'stroke', 'stroke-width'):
+        if el.get(key) is not None:
+            got[key] = el.get(key)
+    for part in (el.get('style') or '').split(';'):
+        if ':' in part:
+            k, v = (x.strip() for x in part.split(':', 1))
+            if k in ('fill', 'stroke', 'stroke-width'):
+                got[k] = v
+    return got
+
+
+def ink_bounds(prims):
+    """How far shapes' ink reaches (left, top, right, bottom), cuts left out."""
+    xs, ys = [], []
+    for p in flat(prims):
+        if p.get('cut'):
+            continue
+        v, r = p['p'], p['r']
+        if p['k'] in ('cap', 'poly'):
+            pts = list(zip(v[0::2], v[1::2]))
+        elif p['k'] == 'disc':
+            pts = [(v[0], v[1])]
+        elif p['k'] == 'ring':
+            pts, r = [(v[0], v[1])], r + v[2]
+        else:
+            n = max(2, int(abs(v[4] - v[3]) / 5))
+            pts = [(v[0] + v[2] * math.cos(math.radians(v[3] + (v[4] - v[3]) * i / n)),
+                    v[1] + v[2] * math.sin(math.radians(v[3] + (v[4] - v[3]) * i / n))) for i in range(n + 1)]
+        xs += [x - r for x, _ in pts] + [x + r for x, _ in pts]
+        ys += [y - r for _, y in pts] + [y + r for _, y in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def fitted(prims, size, centre=(12, 12)):
+    """A drawing scaled so its ink spans `size` units along its longer side, its middle at
+    `centre`; its lines, rings and arcs (and gaps cut round them) keep their weight."""
+    prims = flat(prims)
+    x0, y0, x1, y1 = ink_bounds(prims)
+    f = size / max(x1 - x0, y1 - y0)
+    c = ((x0 + x1) / 2, (y0 + y1) / 2)
+    out = moved(scaled(prims, f, c), centre[0] - c[0], centre[1] - c[1])
+    return [dict(q, r=p['r']) if q['k'] in ('cap', 'arc', 'ring') else q for p, q in zip(prims, out)]
+
+
+def vendored(set_name, name, r=None, fit=None, scale=1.0, about=(12, 12), shift=(0.0, 0.0), skip=()):
+    """The icon `name` of the openly licensed set `set_name` (its SVG in
+    assets/icons/third_party/<set>/), redrawn in this file's shapes: every stroke a line r each side
+    (the family's weight, whatever the set's), fills as solid shapes; its square fitted to our
+    24 units, then scaled by `scale` round `about` and moved by `shift`, or with `fit` its ink
+    scaled to that many units across its longer side and centred. `skip` leaves out the SVG's
+    drawn elements by their place in it (from 0)."""
+    r = T if r is None else r
+    root = ElementTree.parse(os.path.join(VENDORED, set_name, f'{name}.svg')).getroot()
+    vb = _floats(root.get('viewBox')) or [0, 0, 24, 24]
+    k0 = 24.0 / max(vb[2], vb[3])
+
+    def to24(pt):
+        x, y = (pt[0] - vb[0]) * k0, (pt[1] - vb[1]) * k0
+        return (about[0] + (x - about[0]) * scale + shift[0], about[1] + (y - about[1]) * scale + shift[1])
+
+    k = k0 * scale
+    out = []
+    drawn = [-1]
+
+    def stroke_seg(seg):
+        if seg[0] == 'A':
+            got = _arc_centre(*seg[1:])
+            if got is not None and abs(got[1] - got[2]) < 1e-3 * max(got[1], 1.0):
+                c, rr, _, _, a0, a1 = got
+                return [arc(to24(c), rr * k, min(a0, a1), max(a0, a1), r)]
+        pts = [to24(q) for q in _seg_points(seg)]
+        return [cap(a, b, r) for a, b in zip(pts, pts[1:])]
+
+    def fill_polys(polys):
+        polys = [ps for ps in polys if len(ps) >= 3]
+        depth = [sum(1 for j, other in enumerate(polys) if j != i and _inside(ps[0], other)) for i, ps in enumerate(polys)]
+        shapes = []
+        for d in sorted(set(depth)):
+            for ps, dp in zip(polys, depth):
+                if dp == d:
+                    shapes.append(dict(poly(ps), cut=True) if d % 2 else poly(ps))
+        return shapes
+
+    def walk(el, style):
+        tag = el.tag.split('}')[-1]
+        st = _style(el, style)
+        if tag in ('svg', 'g'):
+            for ch in el:
+                walk(ch, st)
+            return
+        if tag not in ('path', 'line', 'polyline', 'polygon', 'circle', 'ellipse', 'rect'):
+            return
+        drawn[0] += 1
+        if drawn[0] in skip:
+            return
+        stroked = st.get('stroke', 'none') not in ('none', 'transparent')
+        filled = st.get('fill', 'black') not in ('none', 'transparent')
+        f = lambda key: float(el.get(key) or 0)
+        if tag == 'circle' or (tag == 'ellipse' and abs(f('rx') - f('ry')) < 1e-6):
+            c, rr = to24((f('cx'), f('cy'))), (f('r') if tag == 'circle' else f('rx')) * k
+            if filled:
+                out.append(dot(c, rr + (r if stroked else 0.0)))
+            elif stroked:
+                out.append(ring(c, rr, r))
+            return
+        if tag == 'rect':
+            x, y, w, h = f('x'), f('y'), f('width'), f('height')
+            rad = min(f('rx') or f('ry'), w / 2, h / 2)
+            (x0, y0), (x1, y1) = to24((x, y)), to24((x + w, y + h))
+            if filled:
+                out.append(box(x0, y0, x1, y1, rad * k))
+            if stroked:
+                lines = rounded_frame(x0, y0, x1, y1, rad * k, r) if rad > 0 else frame(x0, y0, x1, y1, r)
+                out.extend(lines)
+            return
+        if tag == 'line':
+            subs = [([('L', (f('x1'), f('y1')), (f('x2'), f('y2')))], False)]
+        elif tag in ('polyline', 'polygon'):
+            v = _floats(el.get('points'))
+            pts = list(zip(v[0::2], v[1::2]))
+            subs = [([('L', a, b) for a, b in zip(pts, pts[1:])] + ([('L', pts[-1], pts[0])] if tag == 'polygon' else []), tag == 'polygon')]
+        elif tag == 'ellipse':
+            cx, cy, rx, ry = f('cx'), f('cy'), f('rx'), f('ry')
+            a, b = (cx + rx, cy), (cx - rx, cy)
+            subs = [([('A', a, rx, ry, 0, 0, 1, b), ('A', b, rx, ry, 0, 0, 1, a)], True)]
+        else:
+            subs = _path_segments(el.get('d') or '')
+        if filled:
+            polys = []
+            for segs, _ in subs:
+                pts = []
+                for seg in segs:
+                    q = _seg_points(seg)
+                    pts.extend(q if not pts else q[1:])
+                polys.append([to24(q) for q in pts])
+            out.extend(fill_polys(polys))
+        if stroked:
+            for segs, _ in subs:
+                for seg in segs:
+                    out.extend(stroke_seg(seg))
+
+    walk(root, {'fill': root.get('fill', 'black'), 'stroke': root.get('stroke', 'none')})
+    out = [{k_: v_ for k_, v_ in q.items() if k_ != 'stroke'} for q in out]
+    return fitted(out, fit) if fit else out
+
+
 # ---- the icons (our own ideas: see the style guide's tables) ----
 
 def sheet(x0, y0, x1, y1, fold=3.5):
@@ -265,11 +592,8 @@ def capsule_outline(u0, u1, h, r=T):
 
 
 def tool_pen():
-    nib = outline([(0, 0), (6.8, -3.5), (10.6, -3.5), (10.6, 3.5), (6.8, 3.5)])
-    slit = [cap((1.8, 0), (6.4, 0), T), dot((7.0, 0), 1.0)]
-    barrel = capsule_outline(10.6, 19.6, 2.7)
-    ring_line = [cap((13.2, -2.7), (13.2, 2.7), T)]
-    return along(nib + slit + barrel + ring_line, (3.6, 20.4))
+    # a pen's nib, its slit and breather hole (Iconoir: design-nib)
+    return vendored('iconoir', 'design-nib', fit=17.8)
 
 
 def tool_pencil():
@@ -329,16 +653,22 @@ def tool_blend():
 
 
 def tool_liquify():
-    pts = []
-    for k in range(0, 72):
-        t = k / 71
-        a = t * 3.6 * math.pi
-        rr = 1.0 + 8.9 * t
-        pts.append((12 + rr * math.cos(a), 12 + rr * math.sin(a)))
-    return line(pts, T)
+    # a rounded frame round a grid whose lines bend away from a point at its lower right (the
+    # picture pushed about)
+    out = rounded_frame(3.6, 3.6, 20.4, 20.4, 3.2, T)
+    for k, bow in ((9.2, 1.0), (14.8, 2.0)):
+        out += line([(k + bow * math.sin(math.pi * t), 3.6 + 16.8 * t) for t in [i / 16 for i in range(17)]], T)
+        out += line([(3.6 + 16.8 * t, k + bow * math.sin(math.pi * t)) for t in [i / 16 for i in range(17)]], T)
+    return out
 
 
 def tool_selection():
+    # a lasso: a loop, its tail and the knot where they meet (Lucide: lasso)
+    return vendored('lucide', 'lasso', fit=17.8)
+
+
+def select_rectangle():
+    # the rectangle selection: a dashed rectangle
     out = []
     x0, y0, x1, y1, n = 3.6, 4.4, 20.4, 19.6, 4
     for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
@@ -349,9 +679,8 @@ def tool_selection():
 
 
 def tool_auto_select():
-    shaft = [cap((4.2, 19.8), (12.8, 11.2), 1.3)] + cut(cap((5.0, 19.0), (12.0, 12.0), 0.35))
-    star = outline(sparkle_pts((16.2, 7.8), 4.3, 0.3))
-    return shaft + star + [dot((10.6, 4.4), 0.75), dot((19.8, 12.6), 0.75)]
+    # a wand, a burst of short rays at its tip (Lucide: wand)
+    return vendored('lucide', 'wand', fit=17.8)
 
 
 def tool_fill():
@@ -386,28 +715,43 @@ def tool_gradient():
 
 
 def tool_operation():
-    corner = [cap((3.6, 11.0), (3.6, 3.6), T), cap((3.6, 3.6), (11.0, 3.6), T)]
-    pointer = outline([(8.0, 8.0), (20.4, 13.2), (14.8, 14.8), (13.2, 20.4)])
-    return corner + pointer
+    # an object (a box seen from its corner) and a pointer over its lower right, a gap round the
+    # pointer (Lucide: box, mouse-pointer-2)
+    box_ = fitted(vendored('lucide', 'box'), 12.6, (9.3, 9.3))
+    pointer = fitted(vendored('lucide', 'mouse-pointer-2'), 9.6, (16.2, 16.2))
+    return box_ + cut([dict(q, r=q['r'] + GAP) for q in pointer]) + pointer
 
 
 def tool_figure():
-    return [cap((6.0, 18.0), (18.0, 6.0), T), ring((5.4, 18.6), 1.8, T), ring((18.6, 5.4), 1.8, T)]
+    # a straight line
+    return [cap((3.6, 20.4), (20.4, 3.6), T)]
 
 
 def tool_text():
-    return [cap((4.8, 4.2), (19.2, 4.2), 0.75), cap((12, 4.2), (12, 19.8), 0.8), cap((9.0, 19.8), (15.0, 19.8), T),
-            cap((4.8, 4.2), (4.8, 7.0), T), cap((19.2, 4.2), (19.2, 7.0), T)]
+    # a capital A
+    return [cap((4.6, 20.2), (12, 3.9), 0.8), cap((12, 3.9), (19.4, 20.2), 0.8), cap((7.7, 14.2), (16.3, 14.2), 0.75)]
 
 
 def tool_balloon():
-    return outline([(3.6, 5.0), (20.4, 5.0), (20.4, 15.4), (11.4, 15.4), (6.8, 19.8), (7.6, 15.4), (3.6, 15.4)])
+    # an oval speech balloon, its tail at its lower left
+    c, rx, ry = (12.0, 10.6), 8.4, 6.7
+    at = lambda a: (c[0] + rx * math.cos(math.radians(a)), c[1] + ry * math.sin(math.radians(a)))
+    rim = [at(110 + 335 * i / 48) for i in range(49)]
+    return line(rim, T) + line([at(110), (5.0, 20.4), at(145)], T)
 
 
 def tool_ruler():
-    shape = outline([(0, -3.2), (16.8, -3.2), (16.8, 3.2), (0, 3.2)])
-    ticks = [cap((x, -3.2), (x, -3.2 + (2.9 if i % 2 == 0 else 1.7)), T) for i, x in enumerate([3.2, 5.8, 8.4, 11.0, 13.6])]
-    return moved(turned(moved(shape + ticks, -8.4, 0), -45, (0, 0)), 12, 12)
+    # a set square: a right-angled triangle (Lucide: triangle-right) and the triangle cut out of
+    # its middle
+    outer = vendored('lucide', 'triangle-right', fit=17.8)
+    x0, y0, x1, y1 = ink_bounds(outer)
+    a, b, c = (x0 + T, y1 - T), (x1 - T, y1 - T), (x1 - T, y0 + T)
+    # the outline's own shape scaled about its inner circle's middle, 2.6 units in from it
+    leg = b[0] - a[0]
+    r_in = leg * (2 - math.sqrt(2)) / 2
+    m, k = (b[0] - r_in, b[1] - r_in), (r_in - 2.6) / r_in
+    inner = [(m[0] + (q[0] - m[0]) * k, m[1] + (q[1] - m[1]) * k) for q in (a, b, c)]
+    return outer + line(inner, T, True)
 
 
 def tool_correct_line():
@@ -416,10 +760,8 @@ def tool_correct_line():
 
 
 def tool_move():
-    out = [cap((12, 5.0), (12, 19.0), T), cap((5.0, 12), (19.0, 12), T)]
-    for tip, d in (((12, 3.4), (0, -1)), ((12, 20.6), (0, 1)), ((3.4, 12), (-1, 0)), ((20.6, 12), (1, 0))):
-        out.append(arrowhead(tip, d, 3.0))
-    return out
+    # an open hand (Tabler: hand-stop)
+    return vendored('tabler', 'hand-stop', fit=17.8)
 
 
 def tool_eyedropper():
@@ -453,13 +795,8 @@ def menu():
 
 
 def touch():
-    # a hand pointing up with a pen beside it (fingers and the pen each do their own work)
-    pen = along([cap((0, 0), (2.6, -1.1), T), cap((0, 0), (2.6, 1.1), T)]
-                + outline([(2.6, -1.1), (9.8, -1.1), (9.8, 1.1), (2.6, 1.1)]), (3.6, 20.6))
-    finger = [cap((13.0, 13.2), (13.0, 5.4), T), arc((14.6, 5.4), 1.6, 180, 360, T), cap((16.2, 5.4), (16.2, 12.6), T)]
-    knuckles = [arc((17.5, 11.2), 1.3, 180, 360, T), arc((19.6, 12.0), 1.0, 180, 360, T), cap((20.6, 12.0), (20.6, 16.2), T)]
-    palm = [arc((16.6, 16.2), 4.0, 0, 120, T), cap((13.0, 13.2), (11.6, 15.0), T), arc((13.4, 16.4), 2.3, 160, 220, T)]
-    return pen + finger + knuckles + palm
+    # a hand pointing (Lucide: pointer)
+    return vendored('lucide', 'pointer', fit=17.8)
 
 
 def new_doc():
@@ -587,7 +924,8 @@ def tab_brush_size():
 
 
 def tab_colour_wheel():
-    return [ring((12, 12), 7.5, 1.6), dot((12, 12), 2.2)]
+    # the wheel itself: a ring round a solid square
+    return [ring((12, 12), 8.0, W), box(8.5, 8.5, 15.5, 15.5, 0.6)]
 
 
 def tab_colour_slider():
@@ -708,7 +1046,8 @@ def info_l():
 
 
 def tab_colour_history():
-    return [ring((12, 12), 8, W), cap((12, 12), (12, 7)), cap((12, 12), (15.5, 14))]
+    # a strip of film (Lucide: film)
+    return vendored('lucide', 'film', r=W, fit=17.6)
 
 
 def tab_navigator():
@@ -747,24 +1086,24 @@ def zoom_in():
 
 
 def actual_size():
-    return [ring((12, 12), 8.5), dot((12, 12), 4.2)]
+    # a ring round a solid square
+    return [ring((12, 12), 8.5), box(8.4, 8.4, 15.6, 15.6, 1.0)]
 
 
 def fit():
-    out = []
-    for (x, y), (dx, dy) in (((4, 4), (1, 1)), ((20, 4), (-1, 1)), ((4, 20), (1, -1)), ((20, 20), (-1, -1))):
-        out += [cap((x, y), (x + 5 * dx, y)), cap((x, y), (x, y + 5 * dy))]
-    return out + [box(9, 9, 15, 15, 0.8)]
+    # a rounded frame with a two-headed arrow across it, corner to corner
+    body = [cap((9.4, 14.6), (14.6, 9.4))]
+    return rounded_frame(3.5, 3.5, 20.5, 20.5, 3.0) + body + [arrowhead((7.6, 16.4), (-1, 1), 2.4), arrowhead((16.4, 7.6), (1, -1), 2.4)]
 
 
 def rotate_right():
-    # an arc turning clockwise to its arrowhead at the top
-    return arc_arrow((12, 13), 7.5, 20, 250, W, 3.4)[::-1]
+    # a ring turning clockwise to an arrowhead at its upper right (Lucide: rotate-cw)
+    return vendored('lucide', 'rotate-cw', r=W, fit=17.0)
 
 
 def rotate_left():
-    # it mirrored: turning anticlockwise
-    return mirrored(rotate_right())
+    # a ring turning anticlockwise to an arrowhead at its upper left (Lucide: rotate-ccw)
+    return vendored('lucide', 'rotate-ccw', r=W, fit=17.0)
 
 
 def reset_rotation():
@@ -789,15 +1128,13 @@ def clip():
 
 
 def reference():
-    return [ring((12, 12), 8), ring((12, 12), 4), dot((12, 12), 1.4)]
+    # a lighthouse (Lucide: lighthouse)
+    return vendored('lucide', 'lighthouse', r=W, fit=17.0)
 
 
 def draft():
-    out = frame(4, 4, 20, 20)
-    for k in range(3):
-        o = 6 + k * 5
-        out.append(cap((4.5, o + 4), (o + 4, 4.5), T))
-    return out
+    # a loose scribble on a line (Lucide: signature)
+    return vendored('lucide', 'signature', r=W, fit=17.0)
 
 
 def lock():
@@ -815,17 +1152,22 @@ def lock_mark():
 
 
 def lock_alpha():
-    out = frame(4, 4, 20, 20)
+    # a checker (the clear pixels) with a small padlock at its lower left, a gap round it
+    out = []
     for i in range(4):
         for j in range(4):
             if (i + j) % 2 == 0:
                 x, y = 4 + i * 4, 4 + j * 4
                 out.append(box(x, y, x + 4, y + 4))
-    return out
+    body = box(3.0, 14.2, 11.6, 21.0, 0.9)
+    shackle = arc((7.3, 14.2), 2.6, 180, 360, 0.75)
+    clear = cut([box(1.6, 12.8, 13.0, 22.4, 1.2), dot((7.3, 13.4), 4.6)])
+    return out + clear + [body, shackle] + cut([dot((7.3, 17.4), 1.0)])
 
 
 def mask():
-    return frame(4, 4, 20, 20) + [dot((12, 12), 4.8)]
+    # a solid rounded square with a round hole (what the mask leaves showing)
+    return [box(4, 4, 20, 20, 2.6)] + cut(dot((12, 12), 4.8))
 
 
 def layer_colour():
@@ -843,7 +1185,8 @@ def eye():
 
 
 def pen_edit():
-    return scaled(pencil_solid(), 0.85)
+    # a pencil over a line (Lucide: pencil-line)
+    return vendored('lucide', 'pencil-line', r=W, fit=17.0)
 
 
 def paper():
@@ -871,7 +1214,8 @@ def apply_mask():
 
 
 def fit_navigator():
-    return frame(3.5, 5, 20.5, 19) + frame(8.5, 9, 15.5, 15)
+    # a frame and an arrow from a small square inside it out to its corner (Lucide: scaling)
+    return vendored('lucide', 'scaling', r=W, fit=17.0)
 
 
 def tone():
@@ -1841,6 +2185,11 @@ def wrench():
     return [cap((5.5, 18.5), (13.2, 10.8), 1.5), ring((16, 8), 4.3, 1.4)] + cut(poly([(16, 8), (23, 1), (23, 8.5)]))
 
 
+def wrench_light():
+    """The wrench in a palette's small buttons (Lucide: wrench)."""
+    return vendored('lucide', 'wrench', r=W, fit=17.0)
+
+
 def download_tray():
     # an arrow down into a round-cornered box through a gap in its top
     return [cap((12, 3), (12, 12.5)), arrowhead((12, 15.5), (0, 1), 3.4)] + rounded_frame(4, 8, 20, 20, 2.5, W, (9.5, 14.5))
@@ -1882,8 +2231,8 @@ def select_check():
 
 
 def colour_add():
-    # a colour tile and a plus at its lower right
-    return [box(4, 4, 15, 15, 0.8)] + plus_at((17.5, 17.5), 3.6, 0.9)
+    # a drop of colour with a plus at its lower right (Tabler: droplet-plus)
+    return vendored('tabler', 'droplet-plus', r=W, fit=17.0)
 
 
 def colour_replace():
@@ -2642,17 +2991,17 @@ ICONS = [
     ('TabColourHistory', tab_colour_history), ('TabNavigator', tab_navigator), ('TabLayer', tab_layer),
     ('TabLayerProperty', tab_layer_property), ('TabHistory', tab_history),
     # the navigator
-    ('ZoomOut', zoom_out), ('ZoomIn', zoom_in), ('ActualSize', actual_size), ('Fit', fit),
-    ('RotateLeft', rotate_left), ('RotateRight', rotate_right), ('ResetRotation', reset_rotation),
+    ('ZoomOut', thin(zoom_out)), ('ZoomIn', thin(zoom_in)), ('ActualSize', thin(actual_size)), ('Fit', thin(fit)),
+    ('RotateLeft', thin(rotate_left)), ('RotateRight', thin(rotate_right)), ('ResetRotation', thin(reset_rotation)),
     # the layer palette
     # (its flag and action buttons and the rows' eye in the tool icons' 1 unit line: measured, the
     # reference's draw 1.5 px lines at 150 %, ours were 2.4)
     ('NewRaster', thin(new_raster)), ('NewVector', thin(new_vector)), ('NewFolder', thin(new_folder)),
     ('Clip', thin(clip)), ('Reference', thin(reference)), ('Draft', thin(draft)), ('Lock', thin(lock)),
     ('LockAlpha', thin(lock_alpha)), ('Mask', thin(mask)), ('LayerColour', thin(layer_colour)),
-    ('Delete', thin(delete)), ('Eye', thin(eye)), ('PenEdit', pen_edit), ('Folder', folder),
+    ('Delete', thin(delete)), ('Eye', thin(eye)), ('PenEdit', thin(pen_edit)), ('Folder', folder),
     ('Paper', paper), ('Duplicate', thin(duplicate)), ('TransferDown', thin(transfer_down)),
-    ('MergeDown', thin(merge_down)), ('ApplyMask', thin(apply_mask)), ('FitNavigator', fit_navigator),
+    ('MergeDown', thin(merge_down)), ('ApplyMask', thin(apply_mask)), ('FitNavigator', thin(fit_navigator)),
     ('Tone', tone), ('Border', border),
     # the selection, fill, gradient and text tools' settings
     ('SelNew', sel_new), ('SelAdd', sel_add), ('SelRemove', sel_remove), ('SelIntersect', sel_intersect),
@@ -2683,7 +3032,7 @@ ICONS = [
     ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
     ('MaterialHead', material_head), ('MaterialPose', material_pose), ('Timeline', timeline),
     # the advanced settings, sub tool management, correction layers, rulers
-    ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
+    ('Wrench', wrench_light), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
     # the tablet's tool group foot, heavier than the command bar's
     ('FootDownload', foot_download), ('FootDuplicate', foot_duplicate), ('FootDelete', foot_bin),
     # the colour set's foot
@@ -2799,6 +3148,8 @@ ICONS = [
     ('BlurBorder', thin(blur_border)),
     # View > Snap: Show guides when snapping, Snap to canvas edge/inner border
     ('SnapGuides', thin(snap_guides)), ('SnapCanvas', thin(snap_canvas)),
+    # the rectangle selection's sub tools (the Selection area tool's own picture is a lasso)
+    ('SelectRectangle', select_rectangle),
 ]
 
 
