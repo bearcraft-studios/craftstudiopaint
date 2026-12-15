@@ -52,8 +52,8 @@ The rules for the interface's icons. Every one is our own drawing.
 | Liquify | a spiral |
 | Selection area | a dashed rectangle |
 | Auto select | a wand with an outlined sparkle at its tip |
-| Fill | a tipped bucket's outline with its handle, and a drop |
-| Gradient | a frame of upright lines, drawn closer and closer |
+| Fill | a bucket tipped to the right, its handle over it, its paint at its mouth, a drop falling from its lip |
+| Gradient | a rounded frame, solid at its left, thinning to empty in bars toward its right |
 | Operation | a pointer's outline over a box's corner |
 | Figure | a straight line between two ring handles |
 | Text | a capital T with small serifs |
@@ -86,11 +86,11 @@ The rules for the interface's icons. Every one is our own drawing.
 | The mode switch (the round button) | a card, its lower right half solid, between two arrows turning round it |
 | Cut / Copy / Paste (put on the bar in Command Bar Settings) | scissors / two pages, the front one's corner folded / a clipboard with two lines on it |
 | Select all / Reselect | a dashed square, its inside solid / a small dashed square with an arrow turning round at its lower right |
-| Merge visible layers / Flatten image | two page outlines bracketed into an arrow and a solid page / two stacked page outlines, an arrow down, one solid page |
+| Merge visible layers / Flatten image | two page outlines bracketed into an arrow and a solid page / two stacked page outlines, an arrow down clear of them, one solid page |
 | Save as / Close / Revert | Save's tray and arrow with a pen writing at the top right / a page with a cross over its lower right corner / a page with an arrow turning back inside it |
 | Change canvas size / Change image resolution | a square outline with a two-headed arrow corner to corner / a square of pixels, every other one solid |
 | Grid / Ruler bar / Quick mask | a square cut in thirds each way / two rulers along the top and the left, their marks reaching in / a solid sheet with a round hole |
-| Select color gamut / Preferences | a dashed ring round a solid drop / a gear: a thin ring, eight solid teeth, a small ring in its middle |
+| Select color gamut / Preferences | a dashed ring round a solid drop / a gear: a thin ring, eight square solid teeth, a small ring in its middle |
 | Tone curve / Brightness and contrast / Hue and saturation | a frame with an S-shaped curve rising across it / a disc, its left half solid / three rings overlapping |
 | Gaussian blur / Level correction | a solid dot in rings of smaller dots / a histogram's bars over a line with three small triangles under it |
 | Free transform / Flip layer horizontal / Flip layer vertical | a frame pulled out of square, a dot on each corner / a layer (a flat diamond) over a two-headed arrow across / a layer beside a two-headed arrow up and down |
@@ -119,7 +119,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Selection border / Selection launcher / Text launcher / Grid and ruler bar settings | an open eye in a dashed circle / a dashed frame over a bar of three buttons / a small T over the same bar / a grid with a slider along its foot and one up its side |
 | Convert to drawing color / Convert brightness to opacity / Pick screen color | a ring, an arrow round to a disc / a square half solid, its other half a few small squares / a screen on its stand with a crosshair |
 | Transform OK / Cancel | a box's four corners with a tick / with a cross |
-| New gradient, fill, tone and text layer / Frame border folder | the kind's mark at the upper left (a frame of crowding lines, a solid square, a frame of dots, a T, a folder with a cross of lines), a flat layer with a plus at the lower right |
+| New gradient, fill, tone and text layer / Frame border folder | the kind's mark at the upper left (the Gradient tool's frame and bars, a solid square, a frame of dots, a T, a folder with a cross of lines), a flat layer with a plus at the lower right |
 | Create perspective ruler / Create folder and insert / Ungroup | a point on a horizon, three lines running down from it, one across them / a folder holding a layer / a layer rising out of a folder |
 | Delete empty / hidden layers / Hide draft layers | a dashed layer, crossed out / a shut eye over a layer, crossed out / a shut eye over a dashed layer |
 | Mask outside selection / Mask selection / Edit mask | a solid square with a dashed round hole / a frame with a solid disc in a dashed ring / a framed disc with a pen on it |
@@ -167,11 +167,11 @@ The rules for the interface's icons. Every one is our own drawing.
 | Navigator tab | a frame with a smaller solid frame inside |
 | Layer tab | three stacked sheets, the top one's outline |
 | Layer Properties tab | two stacked sheets (the top one's outline) over three dots |
-| History tab | a clock with an arrow turning back round it |
+| History tab | a clock's hands in a ring turning back (anticlockwise) to an arrowhead at its upper left |
 | Palette menu, collapse / expand, grip | three bars; double chevrons; three thin upright lines |
 | Zoom out / in / 100 % | a ring with a minus / a plus / a solid dot |
 | Fit | four corner marks round a small square |
-| Rotate left / right | an arc with an arrowhead / it mirrored |
+| Rotate left / right | an arc turning anticlockwise to its arrowhead / it mirrored |
 | Reset rotation | a dial: a ring with a needle up |
 | Flip vertical | Flip horizontal turned a quarter |
 | New raster layer / vector layer / folder | a page / a curve between two nodes / a folder, each with a plus |
@@ -190,7 +190,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Folder / Paper | a folder / a page |
 | Duplicate | two sheets, a plus in the front one |
 | Transfer to lower layer | a page with an arrow down out of it to a line |
-| Merge with layer below | an outlined sheet over a solid one, an arrow turning down between them |
+| Merge with layer below | an outlined sheet, an arrow from its side turning down into a solid one |
 | Apply mask to layer | a frame with a disc, an arrow out of it, a line under |
 | Fit to navigator | a frame with a smaller frame inside it |
 | Set ruler range | the Ruler tool's ruler |
@@ -201,7 +201,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Anti-aliasing: none / weak / middle / strong | a stepped cross / a disc / a disc with a thin ring / a smaller disc with two rings |
 | Lasso: one stroke / several | a closed loop / an open loop and a small square |
 | Aspect: ratio / length | a frame with a slash between two dots / a frame with a two-headed arrow |
-| Refer: all / reference / selected / folder | three stacked diamonds / a balance / a ticked box / a folder |
+| Refer: all / reference / selected / folder | three layers stacked, each in front of the one under it / a balance / a ticked box / a folder |
 | Scaling: rectangle / round / darkest | an arrow out of a square corner / out of a rounded one / out of a square with two more beside it |
 | Gradient shape: line / circle / ellipse | a frame with an arrow / a ring with a radius / an ellipse with its middle |
 | Edge: no repeat / repeat / reverse / not drawn | four bands narrowing / alternating / mirrored / two bands and a slash |

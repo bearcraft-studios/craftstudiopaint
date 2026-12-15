@@ -203,8 +203,10 @@ mod tests {
         for icon in Icon::ALL {
             let [l, t, r, b] = ink_box(icon);
             assert!(r > l && b > t, "{icon:?} is empty");
-            // the drawing keeps within the grid's live area (2..22), a little leeway for rounding
-            assert!(l >= 0.75 && t >= 0.75 && r <= 23.25 && b <= 23.25, "{icon:?} spills: {l} {t} {r} {b}");
+            // the drawing keeps within the grid's live area (2..22), a burst's rays or a corner's
+            // badge a unit past it at most (further and it looks bigger than the rest and off its
+            // slot's middle)
+            assert!(l >= 1.0 && t >= 1.0 && r <= 23.0 && b <= 23.0, "{icon:?} spills: {l} {t} {r} {b}");
             // and is big enough to read: at least 8 units across one way
             assert!((r - l).max(b - t) >= 8.0, "{icon:?} too small: {l} {t} {r} {b}");
         }
@@ -264,6 +266,54 @@ mod tests {
         // the support button's balloon is an outline, unlike the dialogs' solid question mark
         let solid = |icon: Icon| mask(icon, 36).iter().filter(|a| **a > 128).count();
         assert!(solid(Icon::Support) * 2 < solid(Icon::Question));
+    }
+
+    /// Whether `icon`'s arrow turns anticlockwise on the screen: the gap found in its ring (the
+    /// circle of its longest arc), then the arrowhead's ink off the ring beside one end of the gap.
+    fn turns_anticlockwise(icon: Icon) -> bool {
+        let shapes = super::super::icon_data::shapes(icon);
+        let span = |p: &&Prim| (at(p.v, 4) - at(p.v, 3)).abs();
+        let ring = shapes
+            .iter()
+            .filter(|p| p.kind == Kind::Arc && !p.cut)
+            .max_by(|a, b| span(a).total_cmp(&span(b)))
+            .expect("an arc");
+        let (cx, cy, r) = (at(ring.v, 0), at(ring.v, 1), at(ring.v, 2));
+        let n = 96usize;
+        let m = mask(icon, n as u32);
+        let inked = |deg: i32, d: f32| {
+            let t = (deg as f32).to_radians();
+            let (x, y) = (((cx + (r + d) * t.cos()) * 4.0).floor(), ((cy + (r + d) * t.sin()) * 4.0).floor());
+            x >= 0.0 && y >= 0.0 && (x as usize) < n && (y as usize) < n && m[y as usize * n + x as usize] > 128
+        };
+        let on: Vec<bool> = (0..360).map(|t| [-0.4, 0.0, 0.4].iter().any(|d| inked(t, *d))).collect();
+        // the longest run of angles off the ring, round the circle
+        let (mut gap, mut g0) = (0usize, 0usize);
+        for s in 0..360usize {
+            if on[s] || !on[(s + 359) % 360] {
+                continue;
+            }
+            let k = (0..360usize).take_while(|k| !on[(s + k) % 360]).count();
+            if k > gap {
+                (gap, g0) = (k, s);
+            }
+        }
+        let (g0, g1) = (g0 as i32, ((g0 + gap + 359) % 360) as i32);
+        let off = |t0: i32, t1: i32| {
+            (t0..t1).map(|t| [1.4, 2.0, 2.6, 3.2, -1.4, -2.0, -2.6, -3.2].iter().filter(|d| inked(t, **d)).count()).sum::<usize>()
+        };
+        // angles grow clockwise: an arrow whose head is past the gap's far end came to it anticlockwise
+        off(g1 + 1, g1 + 46) > off(g0 - 45, g0)
+    }
+
+    #[test]
+    fn the_turning_arrows_turn_the_way_their_buttons_turn() {
+        // Rotate left turns the view anticlockwise and Rotate right clockwise (the navigator's and
+        // the Sub View's buttons, the Rotate sub tool); the History tab's clock turns back (ours
+        // turned the other way, all three)
+        assert!(turns_anticlockwise(Icon::RotateLeft), "Rotate left");
+        assert!(!turns_anticlockwise(Icon::RotateRight), "Rotate right");
+        assert!(turns_anticlockwise(Icon::TabHistory), "History");
     }
 
     #[test]

@@ -355,16 +355,34 @@ def tool_auto_select():
 
 
 def tool_fill():
-    bucket = turned(outline([(5.2, 8.0), (15.2, 8.0), (14.0, 19.4), (6.4, 19.4)]) + [cap((5.2, 10.6), (15.2, 10.6), T)], -35, (10, 13))
-    handle = turned([arc((10.2, 8.0), 4.4, 180, 360, T)], -35, (10, 13))
-    return bucket + handle + [poly(drop((18.8, 17.6), 2.0, 4.4), 0.2)]
+    # a bucket tipped to the right, its handle over it, paint pouring from its lip as a drop
+    body = outline([(4.0, 7.0), (15.0, 7.0), (13.6, 18.0), (5.4, 18.0)])
+    paint = [poly([(4.6, 7.6), (14.4, 7.6), (14.1, 10.0), (4.9, 10.0)], 0.1)]
+    handle = [arc((9.5, 7.0), 5.5, 180, 360, T)]
+    bucket = turned(body + paint + handle, 40, (9.5, 12.5))
+    return moved(bucket, -0.6, 0.2) + [poly(drop((18.4, 17.6), 2.2, 4.8), 0.2)]
+
+
+RAMP_SOLID = 0.28  # how much of a ramp's strip is solid, from its left
+
+
+def ramp(x0, y0, x1, y1):
+    """A strip filled solid at its left, thinning to empty in bars toward its right."""
+    w = x1 - x0
+    out = [box(x0, y0, x0 + RAMP_SOLID * w, y1)]
+    for a, b in ((0.37, 0.47), (0.57, 0.635), (0.735, 0.775)):
+        out.append(box(x0 + a * w, y0, x0 + b * w, y1))
+    return out
 
 
 def tool_gradient():
-    out = outline([(3.6, 3.6), (20.4, 3.6), (20.4, 20.4), (3.6, 20.4)])
-    for x in (6.0, 8.6, 11.0, 13.0, 14.8, 16.4, 17.8, 19.0):
-        out.append(cap((x, 3.6), (x, 20.4), T))
-    return out
+    # a rounded frame filled solid at its left, thinning to empty toward its right
+    x0, y0, x1, y1, rad = 3.6, 3.6, 20.4, 20.4, 3.0
+    xs = x0 + RAMP_SOLID * (x1 - x0)
+    corner = lambda c, a0, a1: [(c[0] + rad * math.cos(math.radians(a0 + (a1 - a0) * i / 8)),
+                                 c[1] + rad * math.sin(math.radians(a0 + (a1 - a0) * i / 8))) for i in range(9)]
+    solid = [poly([(xs, y0)] + corner((x0 + rad, y0 + rad), 270, 180) + corner((x0 + rad, y1 - rad), 180, 90) + [(xs, y1)])]
+    return rounded_frame(x0, y0, x1, y1, rad, T) + solid + ramp(x0, y0, x1, y1)[1:]
 
 
 def tool_operation():
@@ -709,11 +727,15 @@ def tab_layer():
 
 
 def tab_layer_property():
-    return sheets() + [dot((7, 19), 1.4), dot((12, 21), 1.4), dot((17, 19), 1.4)]
+    # two stacked sheets (the top one's outline) over a row of three dots, clear of them
+    top = line([(12, 2.8), (20.5, 7.3), (12, 11.8), (3.5, 7.3)], W, True)
+    mid = line([(3.5, 11.0), (12, 15.5), (20.5, 11.0)])
+    return top + mid + [dot((x, 20.0), 1.5) for x in (6.5, 12.0, 17.5)]
 
 
 def tab_history():
-    return [arc((12, 12), 7.5, -60, 230), arrowhead((5.3, 8.0), (-0.35, -1), 3.2), cap((12, 12), (12, 8)), cap((12, 12), (15, 13.5))]
+    # a clock's hands in a ring that turns back (anticlockwise) to an arrowhead at its upper left
+    return arc_arrow((12, 12), 8.0, 520, 212, W, 3.4) + [cap((12, 12), (12, 7.6)), cap((12, 12), (15.2, 13.8))]
 
 
 def zoom_out():
@@ -735,12 +757,14 @@ def fit():
     return out + [box(9, 9, 15, 15, 0.8)]
 
 
-def rotate_left():
+def rotate_right():
+    # an arc turning clockwise to its arrowhead at the top
     return arc_arrow((12, 13), 7.5, 20, 250, W, 3.4)[::-1]
 
 
-def rotate_right():
-    return mirrored(rotate_left())
+def rotate_left():
+    # it mirrored: turning anticlockwise
+    return mirrored(rotate_right())
 
 
 def reset_rotation():
@@ -837,7 +861,9 @@ def transfer_down():
 
 
 def merge_down():
-    return frame(3.5, 3.5, 14.5, 11) + [box(9.5, 13, 20.5, 20.5, 0.8)] + [cap((7, 11), (7, 14.5)), arrowhead((9.8, 16.6), (1, 0), 3.0)]
+    # an outlined sheet over a solid one, an arrow turning down from the first and on into the second
+    return (frame(3.5, 3.5, 13.5, 10.5) + [box(10.0, 14.0, 20.5, 20.5, 0.8)]
+            + line([(13.5, 7.0), (17.0, 7.0), (17.0, 9.6)]) + [arrowhead((17.0, 12.6), (0, 1), 3.0)])
 
 
 def apply_mask():
@@ -966,9 +992,11 @@ def aspect_length():
 
 
 def refer_all():
+    # three layers stacked, each in front of the one under it (a gap round it)
     out = []
-    for i, y in enumerate((6, 11, 16)):
-        out += line([(12, y - 3.5), (20, y), (12, y + 3.5), (4, y)], 0.7, True)
+    for y in (17.0, 12.0, 7.0):
+        sheet_ = layer_sheet((12, y), 8.0, 3.6)
+        out += cut([poly(sheet_, 0.7 + GAP)]) + line(sheet_, 0.7, True)
     return out
 
 
@@ -1052,7 +1080,8 @@ def letter_u():
 
 
 def letter_s():
-    return [arc((12, 8.5), 4, 190, 450), arc((12, 15.5), 4, 10, 270), cap((4, 12), (20, 12), 0.7)]
+    # an S (its upper bowl open to the lower right, its lower one to the upper left) struck through
+    return [arc((12, 8.25), 3.75, 90, 330), arc((12, 15.75), 3.75, 270, 510), cap((4, 12), (20, 12), 0.7)]
 
 
 def align_rows(xs):
@@ -1111,7 +1140,9 @@ def blur_border():
 
 
 def expand():
-    return dashed_rect(8, 8, 16, 16, 2) + [cap((6.5, 6.5), (4.5, 4.5)), arrowhead((3, 3), (-1, -1), 2.8), cap((17.5, 17.5), (19.5, 19.5)), arrowhead((21, 21), (1, 1), 2.8)]
+    # a dashed square, arrows out from its corners
+    return dashed_rect(7.5, 7.5, 16.5, 16.5, 2) + [cap((6.6, 6.6), (5.0, 5.0)), arrowhead((2.8, 2.8), (-1, -1), 3.0),
+                                                   cap((17.4, 17.4), (19.0, 19.0)), arrowhead((21.2, 21.2), (1, 1), 3.0)]
 
 
 def shrink():
@@ -1122,12 +1153,14 @@ def delete_outside():
     out = dashed_rect(7, 7, 17, 17)
     for a in range(0, 360, 45):
         t = math.radians(a)
-        out.append(cap((12 + 8.5 * math.cos(t), 12 + 8.5 * math.sin(t)), (12 + 10.5 * math.cos(t), 12 + 10.5 * math.sin(t)), 0.7))
+        out.append(cap((12 + 8.0 * math.cos(t), 12 + 8.0 * math.sin(t)), (12 + 9.9 * math.cos(t), 12 + 9.9 * math.sin(t)), 0.7))
     return out
 
 
 def cut_paste():
-    return [ring((7, 17.5), 2.6, 0.7), ring((14, 17.5), 2.6, 0.7), cap((8.5, 15.5), (15, 4), 0.8), cap((12.5, 15.5), (6, 4), 0.8)] + sheet(15.5, 11, 22, 20, 2)
+    # scissors at the left, a page at the right clear of them
+    return ([ring((5.4, 17.8), 2.3, 0.7), ring((11.0, 17.8), 2.3, 0.7), cap((6.8, 15.9), (12.0, 4.0), 0.8),
+             cap((9.6, 15.9), (4.4, 4.0), 0.8)] + sheet(14.5, 9.0, 21.0, 20.0, 2.2))
 
 
 def copy_paste():
@@ -1157,7 +1190,7 @@ def select_all():
 
 def reselect():
     # a dashed square and, at its lower right, an arrow turning round (the last selection back)
-    return dashed_rect(2.5, 2.5, 13, 13, 2) + arc_arrow((16.6, 16.6), 4.4, 250, 500, W, 2.8)
+    return dashed_rect(3.0, 3.0, 13.5, 13.5, 2) + arc_arrow((16.2, 16.0), 4.0, 250, 500, W, 2.8)
 
 
 def merge_visible():
@@ -1169,10 +1202,10 @@ def merge_visible():
 
 def flatten():
     # a stack of pages pressed into one: two outlines above, an arrow down, one solid page
-    top = line([(12, 2.5), (19, 5.8), (12, 9.1), (5, 5.8)], W, True)
-    under = line([(5, 9.3), (12, 12.6), (19, 9.3)])
-    page = poly([(12, 17.2), (19, 20.3), (12, 23.0 - 0.4), (5, 20.3)], 0.4)
-    return top + under + [arrowhead((12, 16.6), (0, 1), 2.6)] + [page]
+    top = line(layer_sheet((12, 5.4), 6.5, 2.8), W, True)
+    under = line([(5.5, 8.3), (12, 11.1), (18.5, 8.3)])
+    page = poly(layer_sheet((12, 19.1), 6.2, 2.6), 0.3)
+    return top + under + [cap((12, 12.4), (12, 13.6)), arrowhead((12, 15.6), (0, 1), 2.4)] + [page]
 
 
 def save_as():
@@ -1237,12 +1270,8 @@ def colour_gamut():
 
 
 def preferences():
-    # a gear: a ring with eight teeth, a hole in its middle
-    out = [ring((12, 12), 5.6)]
-    for a in range(0, 360, 45):
-        t = math.radians(a + 22.5)
-        out.append(cap((12 + 6.7 * math.cos(t), 12 + 6.7 * math.sin(t)), (12 + 8.3 * math.cos(t), 12 + 8.3 * math.sin(t)), 1.3))
-    return out + [ring((12, 12), 2.2)]
+    # a gear: a ring with eight square teeth, a small ring in its middle
+    return cog((12, 12), 9.0, 8, W) + [ring((12, 12), 2.4)]
 
 
 def tone_curve():
@@ -1395,7 +1424,7 @@ def rasterize():
     # a smooth curve between two points on the left, a stair of pixels on the right (lines made pixels)
     curve = line([(3.5, 19.0), (4.6, 14.6), (6.8, 11.0), (9.4, 8.2)])
     nodes = [box(2.2, 17.7, 4.8, 20.3), box(8.1, 6.9, 10.7, 9.5)]
-    stair = [box(12.5 + 2.6 * i, 17.6 - 3.2 * i, 15.1 + 2.6 * i, 20.8 - 3.2 * i) for i in range(4)]
+    stair = [box(12.0 + 2.6 * i, 17.6 - 3.2 * i, 14.6 + 2.6 * i, 20.8 - 3.2 * i) for i in range(4)]
     return curve + nodes + stair
 
 
@@ -1443,13 +1472,10 @@ def binarize():
 
 def gradient_map():
     # a strip fading from solid to empty, three stops under it (its tones given colours)
-    out = frame(3.5, 4, 20.5, 10)
-    for i in range(5):
-        x = 3.5 + i * 3.4
-        out.append(box(x, 4, x + 3.4 * (1 - i / 5), 10))
+    out = frame(3.5, 4.5, 20.5, 12.5) + ramp(3.5, 4.5, 20.5, 12.5)
     for x in (5.5, 12, 18.5):
-        out += [poly([(x, 12.2), (x - 1.8, 14.8), (x + 1.8, 14.8)], 0.2)] + frame(x - 1.8, 16.5, x + 1.8, 20.1)
-    return out + [box(10.2, 16.5, 13.8, 20.1)]
+        out.append(poly([(x, 15.0), (x - 2.2, 19.5), (x + 2.2, 19.5)], 0.3))
+    return out
 
 
 def colour_match():
@@ -1526,7 +1552,7 @@ def fish_eye():
 
 def geometric_distortion():
     # a square, its sides bowed out, and a cross through it (the picture bent like a lens)
-    side = [arc((12, 19), 17, 241.9, 298.1)]
+    side = [arc((12, 19.6), 16.0, 244.63, 295.37)]
     out = side + turned(side, 90) + turned(side, 180) + turned(side, 270)
     return out + [cap((12, 6.5), (12, 17.5)), cap((6.5, 12), (17.5, 12))]
 
@@ -1624,13 +1650,27 @@ def scale_rotate():
     return out
 
 
-def launcher_settings():
-    out = dashed_rect(3, 4, 17, 14, 2)
-    out += [ring((17, 17), 3.0, 0.9)]
-    for a in range(0, 360, 60):
-        t = math.radians(a)
-        out.append(cap((17 + 3.8 * math.cos(t), 17 + 3.8 * math.sin(t)), (17 + 5.2 * math.cos(t), 17 + 5.2 * math.sin(t)), 0.9))
+def cog(c, r, n_teeth=6, w=None):
+    """A cog: a ring (w each side, by default a sixth of r) with square teeth reaching to r."""
+    out = [ring(c, r * 0.62, r * 0.16 if w is None else w)]
+    for k in range(n_teeth):
+        t = math.radians(k * 360 / n_teeth + (180 / n_teeth if n_teeth == 8 else 0))
+        u, n = (math.cos(t), math.sin(t)), (-math.sin(t), math.cos(t))
+        h = r * (0.17 if n_teeth <= 6 else 0.13)
+        a0, a1 = r * 0.6, r
+        out.append(poly([(c[0] + u[0] * a0 + n[0] * h, c[1] + u[1] * a0 + n[1] * h),
+                         (c[0] + u[0] * a1 + n[0] * h * 0.8, c[1] + u[1] * a1 + n[1] * h * 0.8),
+                         (c[0] + u[0] * a1 - n[0] * h * 0.8, c[1] + u[1] * a1 - n[1] * h * 0.8),
+                         (c[0] + u[0] * a0 - n[0] * h, c[1] + u[1] * a0 - n[1] * h)], r * 0.05))
     return out
+
+
+def launcher_settings():
+    # a dashed frame (the launcher's selection) and a cog over its lower right corner
+    # (the dashes the cog would cover left out whole, so no stub of one shows beside it)
+    c = (16.5, 16.5)
+    near = lambda q: min(math.dist(c, (q['p'][0], q['p'][1])), math.dist(c, (q['p'][2], q['p'][3])))
+    return [q for q in dashed_rect(3, 3.5, 14.5, 13, 2) if near(q) > 7.2] + cog(c, 5.5)
 
 
 LOGO_INK = 17.8  # the mark's width: as far as the command bar's icons reach (17.8 units)
@@ -1847,8 +1887,8 @@ def colour_add():
 
 
 def colour_replace():
-    # a colour tile and an arrow coming into it
-    return [box(10, 10, 20, 20, 0.8), cap((4, 4), (8.6, 8.6)), arrowhead((10.2, 10.2), (1, 1), 3.2)]
+    # a colour tile and an arrow coming into it, a gap before it
+    return [box(10.5, 10.5, 20, 20, 0.8), cap((4, 4), (7.0, 7.0)), arrowhead((9.2, 9.2), (1, 1), 3.0)]
 
 
 def frame_panels():
@@ -1862,8 +1902,9 @@ def frame_divide():
 
 
 def balloon_tail():
-    # a tail's two sides running down from a short stretch of balloon to a point
-    return [cap((4, 5), (12, 5))] + line([(7, 5), (16, 19.5), (11, 5)], W)
+    # a balloon's outline and its tail, solid, running down from it to a point
+    tail = [(7.5, 11.5), (12.5, 11.5), (5.5, 20.5)]
+    return rounded_frame(3.5, 3.5, 20.5, 13.5, 5.0) + cut([poly(tail, GAP)]) + [poly(tail, 0.3)]
 
 
 def thought_tail():
@@ -1882,8 +1923,11 @@ def focus_lines():
 
 
 def speed_lines():
-    # level lines of different lengths, ending together at the right
-    return [cap((4, 5), (20, 5), 0.7), cap((9, 9.5), (20, 9.5), 0.7), cap((6, 14), (20, 14), 0.7), cap((11, 18.5), (20, 18.5), 0.7)]
+    # level streaks, each heavy at its right end and drawn out to a point at its left, staggered
+    out = []
+    for x0, x1, y in ((4.0, 17.5, 5.0), (8.0, 20.5, 9.5), (3.5, 15.5, 14.0), (9.0, 20.0, 18.5)):
+        out.append(poly([(x0, y), (x1, y - 1.0), (x1, y + 1.0)], 0.2))
+    return out
 
 
 def flash():
@@ -1928,21 +1972,22 @@ def figure_polygon():
 
 
 def correction():
-    out = [dot((12, 12), 6.5)] + cut(poly([(3, 3), (21, 21), (3, 21)])) + [ring((12, 12), 6.5, 0.8)]
+    # a sun, half its disc solid (a correction: light and dark)
+    out = [dot((12, 12), 5.6)] + cut(poly([(3, 3), (21, 21), (3, 21)])) + [ring((12, 12), 5.6, 0.8)]
     for a in range(0, 360, 45):
         t = math.radians(a)
-        out.append(cap((12 + 8.6 * math.cos(t), 12 + 8.6 * math.sin(t)), (12 + 10.2 * math.cos(t), 12 + 10.2 * math.sin(t)), 0.8))
+        out.append(cap((12 + 8.0 * math.cos(t), 12 + 8.0 * math.sin(t)), (12 + 9.4 * math.cos(t), 12 + 9.4 * math.sin(t)), 0.8))
     return out
 
 
 # ---- the tool groups' own icons (a group of another tool shows its tool's icon) ----
 
 def group_thick_paint():
-    # a flat brush: square bristles, a wide ferrule, a short handle
-    bristles = [poly([(0, -3.6), (6.2, -3.6), (6.2, 3.6), (0, 3.6)], 0.4)]
-    ferrule = [box(7.2, -3.0, 10.6, 3.0, 0.4)]
-    handle = [cap((12.0, 0), (19.5, 0), 1.3)]
-    return along(bristles + ferrule + handle, (4.0, 20.0))
+    # a flat brush: a wide square tuft, solid at its working end, a ferrule with a crimp, a handle
+    tuft = outline([(0, -3.4), (6.6, -3.4), (6.6, 3.4), (0, 3.4)]) + [box(0, -3.4, 2.6, 3.4, 0.3)]
+    ferrule = outline([(6.6, -3.4), (10.6, -2.6), (10.6, 2.6), (6.6, 3.4)]) + [cap((8.6, -3.0), (8.6, 3.0), T)]
+    handle = [cap((10.6, -1.6), (18.6, -1.1), T), cap((10.6, 1.6), (18.6, 1.1), T), arc((18.6, 0), 1.1, -90, 90, T)]
+    return along(tuft + ferrule + handle, (4.6, 19.4))
 
 
 def group_background():
@@ -2033,12 +2078,13 @@ def mesh():
 
 
 def puppet_warp():
-    # a bent strip cut in triangles, a pin (a ring) at each end holding it
-    top = [(4.0, 12.5), (9.5, 7.5), (15.0, 6.0), (20.0, 3.5)]
-    bottom = [(4.0, 18.5), (10.5, 13.5), (16.0, 12.0), (20.0, 9.5)]
-    out = [line(top), line(bottom), cap(top[0], bottom[0]), cap(top[3], bottom[3])]
-    out += [cap(bottom[i], top[i + 1]) for i in range(3)] + [cap(top[i], bottom[i]) for i in (1, 2)]
-    return out + [cut([dot((5.0, 19.0), 3.4)]), ring((5.0, 19.0), 2.2), cut([dot((19.0, 9.0), 3.4)]), ring((19.0, 9.0), 2.2)]
+    # a bent strip cut in triangles, a pin (a solid dot in a gap of its own) at each end holding it
+    top = [(4.0, 11.5), (9.0, 8.0), (14.5, 7.5), (20.0, 4.0)]
+    bottom = [(4.0, 18.5), (9.0, 15.0), (14.5, 14.5), (20.0, 11.0)]
+    out = [line(top), line(bottom)] + [cap(a, b) for a, b in zip(top, bottom)]
+    out += [cap(bottom[i], top[i + 1]) for i in range(3)]
+    pins = [bottom[0], top[3]]
+    return out + cut([dot(q, 3.0) for q in pins]) + [dot(q, 1.8) for q in pins]
 
 
 def new_correction(fn):
@@ -2047,9 +2093,9 @@ def new_correction(fn):
     def drawn():
         s = 0.66
         own = [dict(p, r=T / s) if p['k'] in ('cap', 'ring', 'arc') and abs(p['r'] - W) < 1e-6 else p for p in flat(fn())]
-        badge = layer_sheet((16.5, 19.0), 5.6, 2.8)
-        clear = cut([poly(layer_sheet((16.5, 19.0), 7.2, 4.0)), box(17.0, 9.0, 23.5, 16.0)])
-        return scaled(own, s, (1.5, 1.5)) + clear + line(badge, W, True) + plus_at((20.4, 12.4), 2.0)
+        badge = layer_sheet((16.0, 19.0), 5.6, 2.8)
+        clear = cut([poly(layer_sheet((16.0, 19.0), 7.2, 4.0)), box(16.5, 9.0, 23.5, 16.0)])
+        return scaled(own, s, (1.5, 1.5)) + clear + line(badge, W, True) + plus_at((19.8, 12.4), 2.0)
     return drawn
 
 
@@ -2325,12 +2371,13 @@ def pick_screen_colour():
 def new_layer_of(mark):
     """A New Layer line: the kind's mark at the upper left, a new layer with a plus at the lower right."""
     def drawn():
-        return flat(mark()) + lay((16.5, 19.0), 5.6, 2.8) + plus_at((20.0, 12.4), 2.0)
+        return flat(mark()) + lay((16.0, 19.0), 5.6, 2.8) + plus_at((19.6, 12.4), 2.0)
     return drawn
 
 
 def new_gradient():
-    return frame(3.5, 3.5, 14.0, 14.0) + [cap((x, 3.5), (x, 14.0)) for x in (6.5, 9.0, 11.0, 12.5)]
+    # the Gradient tool's frame, solid at its left thinning to empty
+    return frame(3.5, 3.5, 14.0, 14.0) + ramp(3.5, 3.5, 14.0, 14.0)
 
 
 def new_fill():
@@ -2362,7 +2409,8 @@ def group_layer():
 
 def ungroup_layer():
     # a layer rising out of a folder
-    return folder(3.0, 10.0, 21.0, 21.0) + lay((12.0, 4.8), 5.5, 2.4) + [cap((12.0, 17.0), (12.0, 12.0)), arrowhead((12.0, 9.6), (0, -1), 2.4)]
+    return (folder(3.0, 11.0, 21.0, 21.0) + lay((12.0, 4.6), 5.5, 2.4) + cut([cap((12.0, 11.0), (12.0, 15.5), 1.6)])
+            + [cap((12.0, 18.5), (12.0, 12.4)), arrowhead((12.0, 9.6), (0, -1), 2.6)])
 
 
 def delete_empty():
@@ -2433,7 +2481,7 @@ def layer_moved(up, far):
         out += [cap(a, (tip[0], tip[1] - d[1] * 2.4)), arrowhead(tip, d, 2.8)]
         if far:
             yb = 3.5 if up else 20.5
-            out.append(cap((15.5, yb), (22.5, yb)))
+            out.append(cap((15.5, yb), (21.5, yb)))
         return out
     return drawn
 
@@ -2484,7 +2532,7 @@ def canvas_flipped(across):
         if across:
             fold = [cap((12.0, y), (12.0, y + 1.8)) for y in (8.0, 11.6, 15.2, 18.8)]
             return sheet(5.0, 9.0, 19.0, 20.5, 3.0) + fold + two_way((3.5, 4.0), (20.5, 4.0))
-        fold = [cap((x, 12.0), (x + 1.8, 12.0)) for x in (1.8, 5.4, 9.0, 12.6)]
+        fold = [cap((x, 12.0), (x + 1.8, 12.0)) for x in (2.4, 5.8, 9.2, 12.6)]
         return sheet(3.5, 5.0, 14.5, 19.0, 3.0) + fold + two_way((19.5, 3.5), (19.5, 20.5))
     return drawn
 
@@ -2522,8 +2570,10 @@ def link(c, deg, half=2.6, r=2.2):
 
 
 def mask_link():
-    # a mask and a chain of two links hooked to it
-    return frame(3.5, 3.5, 13.5, 13.5) + [dot((8.5, 8.5), 2.6)] + link((14.0, 16.8), -45) + link((18.2, 12.6), -45)
+    # a mask and, off its lower right corner, a chain of two links (each cut clear of what it crosses)
+    a, b = link((13.6, 17.6), -45, 2.2, 1.9), link((17.6, 13.6), -45, 2.2, 1.9)
+    clear = lambda ls: cut([dict(q, r=q['r'] + 1.0) for q in ls])
+    return frame(3.5, 3.5, 12.5, 12.5) + [dot((8.0, 8.0), 2.4)] + clear(a) + a + clear(b) + b
 
 
 def show_layer():
