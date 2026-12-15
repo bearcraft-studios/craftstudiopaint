@@ -823,13 +823,14 @@ def chevron(direction, size=4.0, c=(12, 12), r=W):
 
 
 def user_arrow():
-    """The user's own arrow (an Android vector drawable on a 216-unit grid, 20-unit lines with
-    round ends): a line back, a half circle up, a line on to an arrowhead pointing left."""
+    """The user's own arrow (an Android vector drawable on a 216-unit grid): a line back, a half
+    circle up, a line on to an arrowhead pointing left; drawn in the command bar's lighter line
+    (1.1 units, the drawable's are 2.2), its head the same size, its corners sharper."""
     s = 24 / 216
-    r = 10 * s
+    r = 0.55
     p = lambda x, y: (x * s, y * s)
     out = [cap(p(42, 175), p(139, 175), r), arc(p(139, 124.5), 50.5 * s, -90, 90, r), cap(p(139, 74), p(82, 74), r)]
-    out.append(poly([p(28 + 7, 74), p(80 - 3, 43 + 8), p(80 - 3, 105 - 8)], 10 * s))
+    out.append(poly([p(28 + 4, 74), p(82, 74 - 34), p(82, 74 + 34)], 0.3))
     return out
 
 
