@@ -2,13 +2,17 @@
 //! Enable snapping, a row no measured list shows; Ctrl held lets it go for the moment): across
 //! and down on their own, the box's sides and middle (or the handle's point) go to the nearest
 //! line within reach: lines through the box's other handles, the sides and middles of the canvas
-//! (View › Snap › Snap to canvas edge/inner border) and of other image materials (Snap to
-//! objects), the grid's lines (Snap to grid, the grid shown). While snapped, guides show the lines
-//! (Show guides when snapping), each from the moved box to the box it went to; the grid shows
-//! none.
+//! (View › Snap › Snap to canvas edge/inner border) and of other objects in view (Snap to
+//! objects: image materials, vector lines, texts, balloons), the grid's lines (Snap to grid, the
+//! grid shown). A side handle, or a corner with the aspect kept, keeps to its line and goes where
+//! that line meets the nearest of them. A turn snaps the box's angle to a parallel line ruler's
+//! (Snap to special rulers). While snapped, guides show the lines (Show guides when snapping),
+//! each from the moved box to the box it went to, or for a turn the ruler's angle through the
+//! point turned about; the grid shows none.
 
-use craftstudiopaint_engine::document::{LayerId, LayerKind};
+use craftstudiopaint_engine::document::{Layer, LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::rulers::Ruler;
 
 use super::Editor;
 
@@ -19,6 +23,11 @@ pub const SNAP_REACH: f32 = 7.0;
 /// width ours).
 pub const GUIDE_COLOUR: u32 = 0xF5780C;
 pub const GUIDE_WIDTH: f32 = 1.0;
+/// How near (degrees) a turned box's angle must come to a parallel ruler's (or the ruler's + 180)
+/// to go to it, and the band either side of a right angle from it that goes to the right angle
+/// (read: within 5; from 85 to 95).
+pub const TURN_REACH: f32 = 5.0;
+pub const TURN_SQUARE: (f32, f32) = (85.0, 95.0);
 
 /// View › Snap's switches the transform reads, its own Enable snapping (no row shown), and Ctrl held.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,6 +141,124 @@ pub(crate) fn snap_box(t: &Targets, b: [f32; 4], reach: f32, ways: (bool, bool))
     (shift, guides)
 }
 
+/// A point `q` kept to the line through it along `dir`, snapped (read): the nearest line down the
+/// canvas within reach of its x and the nearest across within reach of its y are each met along
+/// the line; a meeting is taken only when it moves the point less than the reach the other way,
+/// and of two the one moving it less that other way (the line across on a tie). The shift and
+/// the guide.
+pub(crate) fn snap_along(t: &Targets, q: Vec2, dir: Vec2, reach: f32) -> (Vec2, Vec<Guide>) {
+    // where the line meets the nearest line down the canvas (by x) and across it (by y)
+    let by_x = t
+        .nearest(true, &[q.x], reach)
+        .filter(|_| dir.x.abs() > 1e-6)
+        .map(|s| (s, dir * (s.shift / dir.x)))
+        .filter(|(_, m)| m.y.abs() < reach);
+    let by_y = t
+        .nearest(false, &[q.y], reach)
+        .filter(|_| dir.y.abs() > 1e-6)
+        .map(|s| (s, dir * (s.shift / dir.y)))
+        .filter(|(_, m)| m.x.abs() < reach);
+    let (down, (s, m)) = match (by_x, by_y) {
+        (Some(a), Some(b)) if a.1.y.abs() < b.1.x.abs() => (true, a),
+        (_, Some(b)) => (false, b),
+        (Some(a), None) => (true, a),
+        (None, None) => return (Vec2::ZERO, Vec::new()),
+    };
+    let to = q + m;
+    let guides = match s.span {
+        Some((lo, hi)) if down => vec![Guide { down: true, at: s.at, from: lo.min(to.y), to: hi.max(to.y) }],
+        Some((lo, hi)) => vec![Guide { down: false, at: s.at, from: lo.min(to.x), to: hi.max(to.x) }],
+        None => Vec::new(),
+    };
+    (m, guides)
+}
+
+/// An angle (degrees) taken into −180 (out) .. 180 (in).
+fn half_turn(a: f32) -> f32 {
+    180.0 - (180.0 - a).rem_euclid(360.0)
+}
+
+/// A line's angle (degrees) taken into −90 (out) .. 90 (in), as a parallel ruler's is read for
+/// turning.
+pub(crate) fn fold_90(a: f32) -> f32 {
+    90.0 - (90.0 - a).rem_euclid(180.0)
+}
+
+/// A box's angle `a` (degrees) snapped to reference angle `r` (−90 .. 90) (read): to `r` within 5
+/// degrees, to `r` + 180 within 5 of that, to `r` ± 90 (the side it is on) from 85 to 95 degrees
+/// away; none farther. The angle comes back in −180 .. 180.
+pub(crate) fn snap_turn(a: f32, r: f32) -> Option<f32> {
+    let d = half_turn(a - r);
+    let m = d.abs();
+    if m < TURN_REACH {
+        Some(r)
+    } else if 180.0 - m < TURN_REACH {
+        Some(half_turn(r + 180.0))
+    } else if m > TURN_SQUARE.0 && m < TURN_SQUARE.1 {
+        Some(half_turn(if d > 0.0 { r + 90.0 } else { r - 90.0 }))
+    } else {
+        None
+    }
+}
+
+/// The endless line through `p` along `v` as it crosses the box `w` x `h` from (0, 0): its two
+/// ends there (none when it misses it).
+pub(crate) fn across_box(p: Vec2, v: Vec2, w: f32, h: f32) -> Option<(Vec2, Vec2)> {
+    let (mut lo, mut hi) = (f32::NEG_INFINITY, f32::INFINITY);
+    for (o, d, size) in [(p.x, v.x, w), (p.y, v.y, h)] {
+        if d.abs() < 1e-9 {
+            if o < 0.0 || o > size {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((0.0 - o) / d, (size - o) / d);
+        lo = lo.max(a.min(b));
+        hi = hi.min(a.max(b));
+    }
+    (lo.is_finite() && hi.is_finite() && lo < hi).then(|| (p + v * lo, p + v * hi))
+}
+
+/// The boxes Snap to objects takes from layer `l` (canvas pixels, x0, y0, x1, y1) (read): an
+/// image material's placed picture; each vector line (GUESS: round its path); a text's box in
+/// whole pixels outward (GUESS: those with something typed); a balloon layer's balloons (GUESS:
+/// round their outlines and tails) and texts. A raster layer's drawing, a fill's, a gradient's,
+/// focus and speed lines and a frame folder's borders give none.
+fn object_boxes(l: &Layer, dpi: u32) -> Vec<[f32; 4]> {
+    let tuple = |b: (f32, f32, f32, f32)| [b.0, b.1, b.2, b.3];
+    let texts = || {
+        l.text.iter().chain(&l.texts).filter(|t| !t.text.is_empty()).map(|t| {
+            let [x0, y0, x1, y1] = t.bounds(dpi);
+            [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()]
+        })
+    };
+    match l.kind {
+        LayerKind::Image => l.material.iter().map(|m| bounds(&m.corners())).collect(),
+        LayerKind::Vector => l.strokes.iter().filter_map(|s| s.bounds()).map(tuple).collect(),
+        LayerKind::Text => texts().collect(),
+        LayerKind::Balloon => l
+            .balloons
+            .iter()
+            .filter_map(|b| {
+                let mut pts = b.outline();
+                pts.extend(b.tails.iter().flat_map(|t| t.points.iter().copied()));
+                craftstudiopaint_engine::comic::bounds(&pts).map(tuple)
+            })
+            .chain(texts())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The layers shown (each with every folder holding it), bottom first, folders before their
+/// layers.
+fn shown_layers<'a>(layers: &'a [Layer], out: &mut Vec<&'a Layer>) {
+    for l in layers.iter().filter(|l| l.visible) {
+        out.push(l);
+        shown_layers(&l.children, out);
+    }
+}
+
 impl Editor {
     /// View › Snap's switches the transform reads and its own Enable snapping.
     pub fn snap_switches(&self) -> SnapSwitches {
@@ -181,10 +308,18 @@ impl Editor {
         if scale.is_finite() && scale > 1e-6 { px / scale } else { px }
     }
 
-    /// What a transform of layer `own` snaps to as View › Snap says: the canvas's box, other
-    /// image materials' boxes (GUESS: those shown, upright round their corners), the grid's
-    /// lines (its divisions too, as strokes snap: GUESS) while it shows; the box's handles are
-    /// added by the drag.
+    /// The canvas the view shows (x0, y0, x1, y1): the upright box round the screen's corners.
+    pub(crate) fn view_box(&self) -> Option<[f32; 4]> {
+        let back = self.to_screen().inverse()?;
+        let (w, h) = (self.viewport.width, self.viewport.height);
+        let corners = [Vec2::ZERO, Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)].map(|p| back.apply(p));
+        Some(bounds(&corners))
+    }
+
+    /// What a transform of layer `own` snaps to as View › Snap says: the canvas's box; the boxes
+    /// of the objects on the other layers shown (with their folders) that overlap the view (read;
+    /// see `object_boxes`); the grid's lines (its divisions too, as strokes snap: GUESS) while it
+    /// shows; the box's handles are added by the drag.
     pub(crate) fn snap_targets(&self, own: LayerId) -> Targets {
         let mut t = Targets::default();
         let doc = &self.document;
@@ -192,14 +327,12 @@ impl Editor {
             t.boxes.push([0.0, 0.0, doc.width as f32, doc.height as f32]);
         }
         if self.snapping.objects {
-            for l in doc.all() {
-                if l.kind == LayerKind::Image
-                    && l.id != own
-                    && l.visible
-                    && let Some(m) = &l.material
-                {
-                    t.boxes.push(bounds(&m.corners()));
-                }
+            let view = self.view_box();
+            let in_view = |b: &[f32; 4]| view.is_none_or(|v| b[0] < v[2] && b[2] > v[0] && b[1] < v[3] && b[3] > v[1]);
+            let mut shown = Vec::new();
+            shown_layers(&doc.layers, &mut shown);
+            for l in shown.into_iter().filter(|l| l.id != own) {
+                t.boxes.extend(object_boxes(l, doc.dpi).into_iter().filter(in_view));
             }
         }
         if self.snap_grid && self.grid.shown {
@@ -208,6 +341,22 @@ impl Editor {
             t.grid = Some((step, Vec2::new(x, y)));
         }
         t
+    }
+
+    /// The angle (degrees, −90 .. 90) a turn of layer `own` snaps to (read): a parallel line
+    /// ruler's, the last on the layer (the rulers its strokes follow: GUESS, ours act on their own
+    /// layer alone), while it shows, Snap to special rulers is on and snapping isn't let go.
+    pub(crate) fn turn_reference(&self, own: LayerId) -> Option<f32> {
+        if !self.snapping_now() || !self.snap_special {
+            return None;
+        }
+        let l = self.document.layer(own).filter(|l| l.visible)?;
+        l.rulers.iter().rev().find_map(|r| match r {
+            Ruler::Parallel { a, b } if a.distance(*b) > 1e-6 => {
+                Some(fold_90((b.y - a.y).atan2(b.x - a.x).to_degrees()))
+            }
+            _ => None,
+        })
     }
 }
 
@@ -372,6 +521,173 @@ mod tests {
         assert_eq!((snap(&e), e.snap_switches().guides), (both((false, true)), false));
         ui.act(&mut e, &mut touches, Action::SnapCanvas);
         assert_eq!((snap(&e), e.snap_switches().canvas), (both((false, false)), false));
+    }
+
+    #[test]
+    fn a_turn_goes_to_a_parallel_rulers_angle_with_a_guide_through_the_point_turned_about() {
+        // the angles taken (read): within 5 of the ruler's, of the ruler's + 180, 85..95 from it
+        assert_eq!(snap_turn(27.0, 30.0), Some(30.0));
+        assert_eq!(snap_turn(34.9, 30.0), Some(30.0));
+        assert_eq!(snap_turn(24.0, 30.0), None);
+        assert_eq!(snap_turn(-148.0, 30.0), Some(-150.0));
+        assert_eq!(snap_turn(118.0, 30.0), Some(120.0));
+        assert_eq!(snap_turn(-58.0, 30.0), Some(-60.0));
+        assert_eq!(snap_turn(126.0, 30.0), None);
+        assert_eq!((fold_90(210.0), fold_90(-90.0), fold_90(90.0), fold_90(-100.0)), (30.0, 90.0, 90.0, 80.0));
+        // a ruler at 30 degrees on the layer; the box turned about its middle by a drag round it
+        let ruled = || {
+            let mut e = boxed();
+            let (sin, cos) = 30f32.to_radians().sin_cos();
+            let ruler =
+                Ruler::Parallel { a: Vec2::new(50.0, 50.0), b: Vec2::new(50.0 + 100.0 * cos, 50.0 + 100.0 * sin) };
+            let id = e.layer();
+            e.document.layer_mut(id).unwrap().rulers.push(ruler);
+            e
+        };
+        let round = |deg: f32| {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            (200.0 + 150.0 * cos, 150.0 + 150.0 * sin)
+        };
+        let angle = |e: &Editor| e.transform_state().unwrap().0.angle;
+        // turned 27: at 30, a guide at 30 degrees through the middle across the view
+        let mut e = ruled();
+        let g = drag(&mut e, (350.0, 150.0), round(27.0), 1.0);
+        assert!((angle(&e) - 30.0).abs() < 1e-3, "{}", angle(&e));
+        let c = e.to_screen().apply(Vec2::new(200.0, 150.0));
+        assert_eq!(g.len(), 1, "{g:?}");
+        let (a, b) = g[0];
+        let u = (b - a) * (1.0 / (b - a).length());
+        assert!(((u.y).atan2(u.x).to_degrees() - 30.0).abs() < 1e-2, "{g:?}");
+        assert!(((c - a).x * u.y - (c - a).y * u.x).abs() < 1e-2, "{g:?}");
+        for q in [a, b] {
+            let edge = [q.x, q.y, 400.0 - q.x, 300.0 - q.y].iter().fold(f32::MAX, |m, v| m.min(v.abs()));
+            assert!(edge < 1e-2 && (-1e-2..=400.01).contains(&q.x) && (-1e-2..=300.01).contains(&q.y), "{g:?}");
+        }
+        // turned 118: square to it, at 120
+        let mut e = ruled();
+        drag(&mut e, (350.0, 150.0), round(118.0), 1.0);
+        assert!((angle(&e) - 120.0).abs() < 1e-3, "{}", angle(&e));
+        // turned 27, Ctrl held, Snap to special rulers off, no ruler: as turned; Shift: 45
+        for off in 0..4 {
+            let mut e = if off == 2 { boxed() } else { ruled() };
+            match off {
+                0 => e.set_ctrl(true),
+                1 => e.set_snap_special(false),
+                3 => e.held.0 = true,
+                _ => {}
+            }
+            let g = drag(&mut e, (350.0, 150.0), round(27.0), 1.0);
+            assert!(g.is_empty(), "{off} {g:?}");
+            let want = if off == 3 { 45.0 } else { 27.0 };
+            assert!((angle(&e) - want).abs() < 1e-3, "{off} {}", angle(&e));
+        }
+    }
+
+    #[test]
+    fn snap_to_objects_takes_vector_lines_texts_and_balloons_shown_in_the_view() {
+        use craftstudiopaint_engine::comic::{Balloon, BalloonShape};
+        let mut e = Editor::new(Document::new(400, 300, 72));
+        e.set_viewport(Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        e.actual_size();
+        e.set_snap_canvas(false);
+        let raster = e.layer();
+        e.select_all();
+        e.shrink_selection(100.0, false, true);
+        e.fill_layer(Rgba::BLACK);
+        e.deselect();
+        // a vector line from (20, 30) to (60, 50)
+        let vector = e.add_vector_layer();
+        e.select_tool_named("Pen");
+        let s = e.to_screen();
+        let (a, b) = (s.apply(Vec2::new(20.0, 30.0)), s.apply(Vec2::new(60.0, 50.0)));
+        e.stroke_begin_as(a, PenState::new(1.0, 0.0), false);
+        for k in 1..=20 {
+            e.stroke_to(a.lerp(b, k as f32 / 20.0), PenState::new(1.0, f64::from(k) * 0.01));
+        }
+        e.stroke_end();
+        let line = e.document.layer(vector).unwrap().strokes[0].bounds().unwrap();
+        let line = [line.0, line.1, line.2, line.3];
+        assert!(line[0] < 25.0 && line[2] > 55.0, "{line:?}");
+        // a text, its box in whole pixels outward
+        let text = e.add_text_layer("Snap");
+        let tb = e.document.layer(text).unwrap().text.as_ref().unwrap().bounds(72);
+        let tb = [tb[0].floor(), tb[1].floor(), tb[2].ceil(), tb[3].ceil()];
+        // a balloon layer's balloon (its tail too)
+        let mut balloons = e.document.layer(raster).unwrap().clone();
+        balloons.id = 9001;
+        balloons.kind = LayerKind::Balloon;
+        let mut balloon = Balloon::new(
+            BalloonShape::Box {
+                from: Vec2::new(250.0, 200.0),
+                to: Vec2::new(330.0, 260.0),
+                round: 0.0,
+                ellipse: false,
+            },
+            2.0,
+            Rgba::BLACK,
+            Rgba::WHITE,
+        );
+        balloon.tails.push(craftstudiopaint_engine::comic::Tail {
+            points: vec![Vec2::new(290.0, 260.0), Vec2::new(300.0, 285.0)],
+            bend: craftstudiopaint_engine::comic::TailBend::Straight,
+            width: 10.0,
+            thought: false,
+        });
+        balloons.balloons.push(balloon);
+        e.document.layers.push(balloons.clone());
+        let round = [250.0, 200.0, 330.0, 285.0];
+        assert_eq!(e.snap_targets(raster).boxes, vec![line, tb, round]);
+        // the layer being transformed, the raster layer's drawing: none
+        assert_eq!(e.snap_targets(vector).boxes, vec![tb, round]);
+        // in a hidden folder, or hidden: none
+        e.document.layers.pop();
+        let mut folder = balloons.clone();
+        folder.id = 9002;
+        folder.kind = LayerKind::Folder;
+        folder.balloons.clear();
+        folder.visible = false;
+        folder.children = vec![balloons];
+        e.document.layers.push(folder);
+        e.document.layer_mut(text).unwrap().visible = false;
+        assert_eq!(e.snap_targets(raster).boxes, vec![line]);
+        e.document.layer_mut(text).unwrap().visible = true;
+        e.document.layer_mut(9002).unwrap().visible = true;
+        assert_eq!(e.snap_targets(raster).boxes, vec![line, tb, round]);
+        // Snap to objects off: none
+        e.set_snap_objects(false);
+        assert!(e.snap_targets(raster).boxes.is_empty());
+        // out of the view (zoomed in on the top left): not taken
+        e.set_snap_objects(true);
+        e.zoom_to(e.zoom() * 8.0, e.to_screen().apply(Vec2::ZERO));
+        let v = e.view_box().unwrap();
+        assert!(v[2] < 60.0 && v[3] < 40.0, "{v:?}");
+        let boxes = e.snap_targets(raster).boxes;
+        assert!(boxes.contains(&line) && !boxes.contains(&round), "{boxes:?}");
+    }
+
+    #[test]
+    fn a_corner_with_the_aspect_kept_snaps_along_its_diagonal() {
+        // the bottom right corner dragged to (395, 251): along the diagonal to where it meets the
+        // canvas's right side, (400, 250); a guide down that side
+        let mut e = boxed();
+        let g = drag(&mut e, (300.0, 200.0), (395.0, 251.0), 1.0);
+        assert_eq!(placed(&e), [100.0, 100.0, 400.0, 250.0]);
+        assert!(same(&g, &[line(&e, (400.0, 0.0), (400.0, 300.0))]), "{g:?}");
+        // to (397, 296): the diagonal meets the canvas's bottom 8 px across from where it is: too
+        // far, left as dragged
+        let mut e = boxed();
+        let g = drag(&mut e, (300.0, 200.0), (397.0, 296.0), 1.0);
+        assert!(g.is_empty(), "{g:?}");
+        assert_eq!(placed(&e), [100.0, 100.0, 492.0, 296.0]);
+        // the line taken: across before down only when it moves the point less the other way
+        let t = Targets { boxes: vec![[0.0, 0.0, 400.0, 300.0]], ..Targets::default() };
+        let (d, _) = snap_along(&t, Vec2::new(398.0, 297.0), Vec2::new(2.0, 1.0), 7.0);
+        assert_eq!(d, Vec2::new(2.0, 1.0));
+        let (d, _) = snap_along(&t, Vec2::new(398.0, 299.5), Vec2::new(2.0, 1.0), 7.0);
+        assert_eq!(d, Vec2::new(1.0, 0.5));
+        // straight down the line: only the lines across meet it
+        let (d, _) = snap_along(&t, Vec2::new(203.0, 296.0), Vec2::new(0.0, 1.0), 7.0);
+        assert_eq!(d, Vec2::new(0.0, 4.0));
     }
 
     #[test]

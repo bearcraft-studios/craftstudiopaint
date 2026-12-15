@@ -6,10 +6,11 @@
 //! widened by a number of pixels, the largest triangle a share of the part's area set by the
 //! density (Low / Standard / High), pins on it (one to a place), a pin's turn (held, or found by
 //! the fit), the areas round the pins drawn in an order of their own, a fit by two linear solves
-//! kept from precomputed terms. Ours: the square cells the triangles come from, the widening's
-//! shape, the as-rigid-as-possible fit by alternating rotations and positions, a held turn holding
-//! the pin's point and its neighbours, a triangle's area being its nearest pin's, the bilinear
-//! read.
+//! kept from precomputed terms, the widening round. Ours: the square cells the triangles come
+//! from, the widening by the true distance on whole pixels (its corners' arcs not cut into ten
+//! chords a circle), the as-rigid-as-possible fit by alternating rotations and positions, a held
+//! turn holding the pin's point and its neighbours, a triangle's area being its nearest pin's, the
+//! bilinear read.
 
 use std::collections::HashMap;
 
@@ -117,40 +118,10 @@ impl PuppetMesh {
         for (s, o) in g.cells.iter_mut().zip(&outside.cells) {
             *s = !*o;
         }
-        // widened: the blocks within `expand` px of the shape (a two-pass chamfer distance: ours)
+        // widened round (read: round joins), the blocks within `expand` px of the shape (GUESS:
+        // the true distance, not the joins' ten-a-circle chords)
         if expand > 0.0 {
-            let mut d = Blocks::new(g.w, g.h, f32::INFINITY);
-            for (v, s) in d.cells.iter_mut().zip(&g.cells) {
-                if *s {
-                    *v = 0.0;
-                }
-            }
-            let far = |d: &Blocks<f32>, bx: i64, by: i64| d.get(bx, by).unwrap_or(f32::INFINITY);
-            let diag = std::f32::consts::SQRT_2;
-            for by in 0..g.h {
-                for bx in 0..g.w {
-                    let v = far(&d, bx, by)
-                        .min(far(&d, bx - 1, by) + 1.0)
-                        .min(far(&d, bx, by - 1) + 1.0)
-                        .min(far(&d, bx - 1, by - 1) + diag)
-                        .min(far(&d, bx + 1, by - 1) + diag);
-                    d.set(bx, by, v);
-                }
-            }
-            for by in (0..g.h).rev() {
-                for bx in (0..g.w).rev() {
-                    let v = far(&d, bx, by)
-                        .min(far(&d, bx + 1, by) + 1.0)
-                        .min(far(&d, bx, by + 1) + 1.0)
-                        .min(far(&d, bx + 1, by + 1) + diag)
-                        .min(far(&d, bx - 1, by + 1) + diag);
-                    d.set(bx, by, v);
-                }
-            }
-            let reach = expand / b as f32;
-            for (s, v) in g.cells.iter_mut().zip(&d.cells) {
-                *s = *v <= reach;
-            }
+            widen(&mut g, expand / b as f32);
         }
         // the separate parts (touching at a corner counts), each meshed on its own (read: each
         // outline is)
@@ -398,6 +369,54 @@ impl<T: Copy> Blocks<T> {
     }
 }
 
+/// The squared distance (in steps) from each place of a row to the nearest place `f` holds 0, `f`
+/// being 0 there and huge elsewhere (or the squared distances found so far across): the lower
+/// envelope of the parabolas rising from each place.
+fn squared_distances(f: &[f64]) -> Vec<f64> {
+    // the envelope's parabolas: where each rises from, its floor there, where it starts to lead
+    let mut env: Vec<(usize, f64, f64)> = Vec::new();
+    for (q, &fq) in f.iter().enumerate() {
+        let lift = |p: usize, fp: f64| fp + (p * p) as f64;
+        let mut start = f64::NEG_INFINITY;
+        while let Some(&(p, fp, from)) = env.last() {
+            start = (lift(q, fq) - lift(p, fp)) / (2.0 * (q - p) as f64);
+            if start <= from && env.len() > 1 {
+                env.pop();
+            } else {
+                break;
+            }
+        }
+        env.push((q, fq, start));
+    }
+    let mut k = 0;
+    (0..f.len())
+        .map(|q| {
+            while env.get(k + 1).is_some_and(|e| e.2 < q as f64) {
+                k += 1;
+            }
+            let (p, fp, _) = env.get(k).copied().unwrap_or((q, 0.0, 0.0));
+            let d = q as f64 - p as f64;
+            d * d + fp
+        })
+        .collect()
+}
+
+/// The shape on `g` widened by `reach` blocks round: every block whose middle is within `reach` of
+/// a shape block's middle.
+fn widen(g: &mut Blocks<bool>, reach: f32) {
+    const FAR: f64 = 1e30;
+    let (w, h) = (g.w.max(1) as usize, g.h.max(0) as usize);
+    let start: Vec<f64> = g.cells.iter().map(|s| if *s { 0.0 } else { FAR }).collect();
+    let rows: Vec<f64> = start.chunks(w).flat_map(squared_distances).collect();
+    let cols: Vec<Vec<f64>> =
+        (0..w).map(|x| squared_distances(&rows.iter().skip(x).step_by(w).copied().collect::<Vec<f64>>())).collect();
+    let most = f64::from(reach) * f64::from(reach);
+    for (i, s) in g.cells.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        *s = y < h && cols.get(x).and_then(|c| c.get(y)).is_some_and(|v| *v <= most);
+    }
+}
+
 /// The weights of `p` between triangle `a`, `b`, `c` (none outside it, or for a flat one).
 fn barycentric(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> Option<(f32, f32, f32)> {
     let det = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
@@ -538,6 +557,30 @@ mod tests {
         assert!(!d.tris.is_empty() && areas(&d).iter().all(|a| (a - LEAST_AREA).abs() < 0.01), "{:?}", areas(&d));
         // nothing drawn, no mesh
         assert!(PuppetMesh::over(&Raster::new(50, 50), [0.0, 0.0, 50.0, 50.0], 1, 0.0).tris.is_empty());
+    }
+
+    #[test]
+    fn the_expansion_widens_round() {
+        // one block widened by 10: every block whose middle is within 10 of it, as a circle (the
+        // 317 places within 10 of a point), so 8 across and 5 down (9.4 away) is in, 8 and 7
+        // (10.6) out, 10 straight along in and 11 out
+        let mut g = Blocks::new(31, 31, false);
+        g.set(15, 15, true);
+        widen(&mut g, 10.0);
+        assert_eq!(g.cells.iter().filter(|s| **s).count(), 317);
+        for (x, y, on) in
+            [(23, 20, true), (20, 23, true), (22, 22, true), (23, 22, false), (25, 15, true), (26, 15, false)]
+        {
+            assert_eq!(g.get(x, y), Some(on), "{x} {y}");
+        }
+        // a 3 x 1 bar widened by 2.5: its ends rounded (the corner block 2 across and 2 down out)
+        let mut g = Blocks::new(11, 7, false);
+        for x in 4..7 {
+            g.set(x, 3, true);
+        }
+        widen(&mut g, 2.5);
+        let got = [(2, 1), (3, 1), (5, 1), (2, 3), (1, 3), (2, 5)].map(|(x, y)| g.get(x, y) == Some(true));
+        assert_eq!(got, [false, true, true, true, false, false]);
     }
 
     #[test]

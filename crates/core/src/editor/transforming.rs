@@ -279,6 +279,12 @@ pub(crate) struct Transforming {
     notice: Option<String>,
     /// The lines the box or handle being dragged has snapped to (canvas pixels).
     guides: Vec<snapping::Guide>,
+    /// While a turn has snapped to a parallel ruler: the point turned about and the ruler's angle
+    /// (canvas pixels, degrees).
+    angle_guide: Option<(Vec2, f32)>,
+    /// What the drag under way snaps to, gathered at its first move (read: gathered again only
+    /// when the view changes).
+    snap_cache: Option<snapping::Targets>,
 }
 
 /// Where a transform stood: its placement, its mesh and its reference point.
@@ -439,6 +445,8 @@ impl Editor {
             mesh_angle: 0.0,
             notice: None,
             guides: Vec::new(),
+            angle_guide: None,
+            snap_cache: None,
         });
         self.show_transform();
         true
@@ -1013,6 +1021,8 @@ impl Editor {
         let Some(t) = self.transform.as_mut() else { return };
         t.pressed = Some(t.stage());
         t.guides.clear();
+        t.angle_guide = None;
+        t.snap_cache = None;
         let reach = REACH * self.viewport.density.max(0.1) * 1.5;
         let handle_at = |i: usize| {
             let (sx, sy) = HANDLES.get(i).copied().unwrap_or((0.0, 0.0));
@@ -1187,12 +1197,17 @@ impl Editor {
         // what the box or a handle snaps to, unless Ctrl lets it go (read)
         let snap = match self.transform.as_ref() {
             Some(t) if self.snapping_now() && t.mesh.is_none() && t.puppet.is_none() => {
-                Some((self.snap_targets(t.layer), self.snap_reach()))
+                Some((t.snap_cache.clone().unwrap_or_else(|| self.snap_targets(t.layer)), self.snap_reach()))
             }
             _ => None,
         };
+        // the angle a turn snaps to (a parallel ruler's), unless Ctrl lets it go (read)
+        let turn_ref = self.transform.as_ref().and_then(|t| self.turn_reference(t.layer));
         let view = self.to_screen();
         let Some(t) = self.transform.as_mut() else { return };
+        if let Some((targets, _)) = &snap {
+            t.snap_cache = Some(targets.clone());
+        }
         let Some(grab) = t.grab else { return };
         let keep = t.keep_aspect;
         let mode = t.mode;
@@ -1216,14 +1231,39 @@ impl Editor {
         // the turned box as the press found it moves, turns and scales with the picture
         let frame = t.pressed.as_ref().and_then(|s| s.frame);
         t.guides.clear();
+        t.angle_guide = None;
         // a handle's point goes to the nearest line within reach: through the box's other corners
-        // as the press found them (read: four of its handles; GUESS: the corners), or a target's
+        // as the press found them (read: four of its handles; GUESS: the corners), or a target's;
+        // a side handle, or a corner with the aspect kept, keeps to the line it moves along and
+        // goes where that line meets one (read)
         let p = match (grab, &snap) {
             (Grab::Handle(i, was, _), Some((targets, reach))) if !mode.free() => {
                 let corners = frame.unwrap_or_else(|| was.corners());
                 let mut targets = targets.clone();
                 targets.points.extend(corners.iter().enumerate().filter(|(k, _)| k * 2 != i).map(|(_, c)| *c));
-                let (d, guides) = snapping::snap_box(&targets, [p.x, p.y, p.x, p.y], *reach, (true, true));
+                // where the box's corners go with the handle dragged to `q` (as below)
+                let placed = |q: Vec2| match (frame, was.quad) {
+                    (Some(f), _) => scaled_in_frame(f, was.corners(), i, q, keep, alt.then_some(about)).map(|r| r.0),
+                    (None, Some(_)) => None,
+                    (None, None) if alt => Some(scaled_about(was, i, q, keep, about).corners()),
+                    (None, None) => Some(scaled_by_handle(was, i, q, keep).corners()),
+                };
+                let handle = |c: &[Vec2; 4], k: usize| {
+                    let (sx, sy) = HANDLES.get(k % 8).copied().unwrap_or((0.0, 0.0));
+                    box_point(c, ((sx + 1.0) / 2.0, (sy + 1.0) / 2.0))
+                };
+                let along = placed(p).and_then(|c| {
+                    let q = handle(&c, i);
+                    let from = if i % 2 == 0 && alt { about } else { handle(&c, i + 4) };
+                    (i % 2 == 1 || keep).then_some((q, q - from)).filter(|(_, d)| d.length() > 1e-3)
+                });
+                let (d, guides) = match along {
+                    Some((q, dir)) => {
+                        let (d, guides) = snapping::snap_along(&targets, q, dir, *reach);
+                        (if d == Vec2::ZERO { Vec2::ZERO } else { q + d - p }, guides)
+                    }
+                    None => snapping::snap_box(&targets, [p.x, p.y, p.x, p.y], *reach, (true, true)),
+                };
                 t.guides = guides;
                 p + d
             }
@@ -1301,6 +1341,14 @@ impl Editor {
                 // the mesh's whole turn goes round 0 to 360; with Shift in 45-degree steps
                 let a = (was + angle_round(about, p) - start).rem_euclid(360.0);
                 let a = if shift { snap_45(a) } else { a };
+                // without Shift to a parallel ruler's angle within reach (read)
+                let a = match turn_ref.filter(|_| !shift).and_then(|r| snapping::snap_turn(a, r).map(|s| (s, r))) {
+                    Some((s, r)) => {
+                        t.angle_guide = Some((about, r));
+                        s.rem_euclid(360.0)
+                    }
+                    None => a,
+                };
                 let (sin, cos) = (a - was).to_radians().sin_cos();
                 if let Some(m) = t.mesh.as_mut() {
                     for (q, w) in m.points.iter_mut().zip(&t.mesh_was) {
@@ -1336,6 +1384,19 @@ impl Editor {
                     (true, Some(_)) => snap_45(turn),
                     (true, None) => snap_45(was.angle + turn) - was.angle,
                 };
+                // without Shift the picture's whole angle goes to a parallel ruler's within reach
+                // (read; corners placed one by one: the turn itself, as with Shift), a guide at the
+                // ruler's angle through the point turned about
+                let base = if was.quad.is_some() { 0.0 } else { was.angle };
+                let turn =
+                    match turn_ref.filter(|_| !shift).and_then(|r| snapping::snap_turn(base + turn, r).map(|s| (s, r)))
+                    {
+                        Some((s, r)) => {
+                            t.angle_guide = Some((about, r));
+                            s - base
+                        }
+                        None => turn,
+                    };
                 let (sin, cos) = turn.to_radians().sin_cos();
                 let round = |v: Vec2| {
                     let d = v - about;
@@ -1412,7 +1473,8 @@ impl Editor {
             return Vec::new();
         }
         let s = self.to_screen();
-        t.guides
+        let mut out: Vec<(Vec2, Vec2)> = t
+            .guides
             .iter()
             .map(|g| {
                 let (a, b) = if g.down {
@@ -1422,7 +1484,16 @@ impl Editor {
                 };
                 (s.apply(a), s.apply(b))
             })
-            .collect()
+            .collect();
+        // a turn snapped to a ruler: its angle through the point turned about, across the view
+        // (read)
+        if let Some((c, deg)) = t.angle_guide {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            let (a, b) = (s.apply(c), s.apply(c + Vec2::new(cos, sin)));
+            let vp = self.viewport;
+            out.extend(snapping::across_box(a, b - a, vp.width, vp.height));
+        }
+        out
     }
 
     /// The press lets go.
@@ -1455,6 +1526,8 @@ impl Editor {
             }
             t.grab = None;
             t.guides.clear();
+            t.angle_guide = None;
+            t.snap_cache = None;
             // a drag that moved something is a change Ctrl+Z takes back
             if let Some(was) = t.pressed.take() {
                 t.record(was);
