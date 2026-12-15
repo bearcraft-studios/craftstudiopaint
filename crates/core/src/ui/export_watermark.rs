@@ -193,9 +193,13 @@ pub fn frame(w: &Watermark, pic: R, out: (u32, u32)) -> [(f32, f32); 4] {
 
 /// A handle's square, units across (read: 9 screen pixels times the display's ratio).
 const SQUARE: f32 = 9.0;
-/// How far past its square a handle still takes a press: a mouse or pen, a finger (read: 4 and 25).
+/// How far past its square a handle still takes a press: a mouse or pen every way, a finger away
+/// from the frame (read: 4 and 25; a finger's grip reaches 4 the other ways, the knob's half of 25
+/// every way).
 const GRIP: f32 = 4.0;
 const GRIP_FINGER: f32 = 25.0;
+/// The order the sides' handles are tried in: top, bottom, left, right (read).
+const SIDES: [u8; 4] = [SIDE, SIDE + 2, SIDE + 3, SIDE + 1];
 /// How near a side a press moves the frame (read: 5, a finger 20), and how far outside a side it
 /// still turns it (read: 20).
 const ON_SIDE: f32 = 5.0;
@@ -254,29 +258,20 @@ fn to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 /// Which of the frame's parts a press at `p` takes (`finger`: a finger's press), as the image
-/// transform's hit test finds them (read), in its order: the knob, the corners, the sides' handles
-/// (each a 9-unit square turned with the frame, 4 more each way, a finger 25); then within 5 units
-/// of a side (a finger 20) or inside the frame, the move; outside it within 20 units of a side, the
-/// turn; anywhere else nothing (read: the watermark's preview asks without "outside turns").
+/// transform's hit test finds them (read), in its order: the knob, the corners (top left, top
+/// right, bottom right, bottom left), the sides' handles (top, bottom, left, right); then within 5
+/// units of a side (a finger 20) or inside the frame, the move; outside it within 20 units of a
+/// side, the turn; anywhere else nothing (read: the watermark's preview asks without "outside
+/// turns"). A handle's grip ([`grips`]): for a mouse or pen a square on the screen about it, 9
+/// units and 4 more each way, not turned with the frame; for a finger its square turned with the
+/// frame, 25 more away from the frame and 4 the other ways, the knob's 12.5 every way (read).
 pub fn hit(w: &Watermark, pic: R, out: (u32, u32), p: (f32, f32), finger: bool) -> Option<u8> {
     w.picture.as_ref()?;
     let f = frame(w, pic, out);
-    let [tl, tr, _, bl] = f;
-    let unit = |a: (f32, f32), b: (f32, f32)| {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let len = dx.hypot(dy);
-        if len > 1e-6 { (dx / len, dy / len) } else { (1.0, 0.0) }
-    };
-    let (across, down) = (unit(tl, tr), unit(tl, bl));
-    let reach = SQUARE / 2.0 + if finger { GRIP_FINGER } else { GRIP };
-    let on = |c: (f32, f32)| {
-        let d = (p.0 - c.0, p.1 - c.1);
-        (d.0 * across.0 + d.1 * across.1).abs() <= reach && (d.0 * down.0 + d.1 * down.1).abs() <= reach
-    };
-    if on(knob(&f)) {
+    if grips(&f, TURN, p, finger) {
         return Some(TURN);
     }
-    if let Some(k) = (CORNER..TURN).find(|&k| on(handle_at(&f, k))) {
+    if let Some(k) = (CORNER..SIDE).chain(SIDES).find(|&k| grips(&f, k, p, finger)) {
         return Some(k);
     }
     let near = f.iter().zip(f.iter().cycle().skip(1)).map(|(a, b)| to_segment(p, *a, *b)).fold(f32::MAX, f32::min);
@@ -285,6 +280,63 @@ pub fn hit(w: &Watermark, pic: R, out: (u32, u32), p: (f32, f32), finger: bool) 
         return Some(MOVE);
     }
     (near <= TURN_BAND).then_some(TURN)
+}
+
+/// Whether the grip of the frame `f`'s handle `k` (`CORNER..TURN`, or `TURN`: the knob) takes a
+/// press at `p` (`finger`: a finger's). A mouse's or a pen's: a square on the screen about the
+/// handle, half of 9 units and 4 more each way, as the frame lies or turned (read). A finger's:
+/// the handle's square turned with the frame (ours: 9 units, as drawn), stretched 25 units away
+/// from the frame where the handle sits on its edge (out past a corner both ways, a side's
+/// outwards) and 4 every other way; the knob's stretched 12.5 every way (read).
+pub fn grips(f: &[(f32, f32); 4], k: u8, p: (f32, f32), finger: bool) -> bool {
+    let c = if k == TURN { knob(f) } else { handle_at(f, k) };
+    let d = (p.0 - c.0, p.1 - c.1);
+    let half = SQUARE / 2.0;
+    if !finger {
+        return d.0.abs() <= half + GRIP && d.1.abs() <= half + GRIP;
+    }
+    let [tl, tr, _, bl] = *f;
+    let unit = |a: (f32, f32), b: (f32, f32)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dy);
+        if len > 1e-6 { (dx / len, dy / len) } else { (1.0, 0.0) }
+    };
+    let (across, down) = (unit(tl, tr), unit(tl, bl));
+    let (u, v) = (d.0 * across.0 + d.1 * across.1, d.0 * down.0 + d.1 * down.1);
+    // how far the grip reaches each way along one of the frame's axes: away from the frame where
+    // the handle stands on that edge (`side` -1 or 1), else 4
+    let within = |t: f32, side: f32| {
+        let (back, ahead) = if k == TURN {
+            (GRIP_FINGER / 2.0, GRIP_FINGER / 2.0)
+        } else if side < 0.0 {
+            (GRIP_FINGER, GRIP)
+        } else if side > 0.0 {
+            (GRIP, GRIP_FINGER)
+        } else {
+            (GRIP, GRIP)
+        };
+        t >= -half - back && t <= half + ahead
+    };
+    let (sx, sy) = HANDLES.get(usize::from(k.wrapping_sub(CORNER))).copied().unwrap_or((0.0, 0.0));
+    within(u, sx) && within(v, sy)
+}
+
+/// How far the pointer must go from its press (units, across and down added) before a press on
+/// the frame drags it: under the first nothing moves; from the second it drags; between them only
+/// once it has been held long enough that the time held (milliseconds) times the way gone times
+/// [`DRAG_HOLD`] reaches the second (read: 1 and 3 screen pixels times the display's ratio, and
+/// 0.006; GUESS: the event's time in milliseconds).
+pub const DRAG_START: (f32, f32) = (1.0, 3.0);
+pub const DRAG_HOLD: f64 = 0.006;
+
+/// Whether a press at `from` with the pointer now at `to`, held `held` seconds, has become a drag
+/// of the frame ([`DRAG_START`]).
+pub fn drag_starts(from: (f32, f32), to: (f32, f32), held: f64) -> bool {
+    let d = (to.0 - from.0).abs() + (to.1 - from.1).abs();
+    if d.is_nan() || d < DRAG_START.0 {
+        return false;
+    }
+    d >= DRAG_START.1 || held.max(0.0) * 1000.0 * f64::from(d) * DRAG_HOLD >= f64::from(DRAG_START.1)
 }
 
 /// A drag `d` kept to the nearest of eight ways (Shift while moving, as an image transform's):

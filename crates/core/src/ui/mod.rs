@@ -5261,7 +5261,7 @@ impl Ui {
         let _ = t;
         match p.hit {
             Hit::Slider(SliderId::Watermark(k)) if k < export_watermark::OPACITY_BAR => {
-                self.watermark_drag(p.start, (x, y), (t.keys.shift, t.keys.alt), p.finger)
+                self.watermark_drag(p.start, (x, y), (t.keys.shift, t.keys.alt), p.finger, self.now - p.at)
             }
             Hit::Slider(s) => self.slide(e, s, tx, ty, dx, dy, r),
             Hit::TextHandle(k) => {
@@ -5695,7 +5695,7 @@ impl Ui {
     /// `to`, units.
     /// The watermark's preview dragged from `from` to `to`: the part of its frame the press took
     /// found where it went down (a finger's grip wider), then moved, scaled or turned by it.
-    fn watermark_drag(&mut self, from: (f32, f32), to: (f32, f32), keys: (bool, bool), finger: bool) {
+    fn watermark_drag(&mut self, from: (f32, f32), to: (f32, f32), keys: (bool, bool), finger: bool, held: f64) {
         let lift = self.dialog_lift();
         let area = self.area;
         let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() else { return };
@@ -5705,14 +5705,24 @@ impl Ui {
         let r = Dialog::ExportSettings(x.clone()).rect_in(area, lift);
         let out = x.out_size();
         let pic = export_watermark::picture_rect(export_watermark::preview_rect(export_watermark::page_rect(r)), out);
-        let (start, part) = x
+        let (start, part, started) = x
             .watermark_grab
             .get_or_insert_with(|| {
                 let w = x.options.watermark.clone();
                 let part = export_watermark::hit(&w, pic, out, from, finger);
-                (w, part)
+                (w, part, false)
             })
             .clone();
+        // the press becomes a drag only once the pointer has gone far enough or been held long
+        // enough (read); then it drags from the press
+        if !started {
+            if !export_watermark::drag_starts(from, to, held) {
+                return;
+            }
+            if let Some(g) = x.watermark_grab.as_mut() {
+                g.2 = true;
+            }
+        }
         if let Some(k) = part {
             export_watermark::drag(&mut x.options.watermark, &start, k, (from, to), pic, out, keys);
         }

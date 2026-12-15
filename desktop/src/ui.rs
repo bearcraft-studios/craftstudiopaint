@@ -567,12 +567,13 @@ fn requests(session: &Session, state: &mut UiState) {
                 let old = craftstudiopaint_core::old_project_extension();
                 let clip = FileKind::Clip.extension();
                 let picked = rfd::FileDialog::new()
-                    .add_filter("All supported files", &[ext, old.as_str(), clip, "png", "psd", "jpg", "jpeg"])
+                    .add_filter("All supported files", &[ext, old.as_str(), clip, "png", "psd", "psb", "jpg", "jpeg"])
                     .add_filter(craftstudiopaint_core::APP_NAME, &[ext, old.as_str()])
                     .add_filter(".clip", &[clip])
                     .add_filter("PNG", &["png"])
                     .add_filter("JPEG", &["jpg", "jpeg"])
                     .add_filter("Photoshop Document", &["psd"])
+                    .add_filter("Photoshop Big Document", &["psb"])
                     .pick_file();
                 let Some(path) = picked else { continue };
                 open_path(session, &path);
