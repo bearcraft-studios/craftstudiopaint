@@ -6,19 +6,23 @@
 //! fixed fields end, the point count, the flags word, the box, the main and sub colours (three
 //! words each, a channel in a word's top byte), the opacity, then from where the named fields
 //! end the brush: its style's number and its radius. A point: its place, its box, its flags
-//! (bit 0 a corner), thirteen numbers (the pen's pressure first, the line's width share sixth,
-//! its opacity share seventh), then a quadratic piece's handle or a cubic piece's two.
+//! (bit 0 a corner), thirteen numbers (the pen's pressure, tilt and velocity first, the line's
+//! width share sixth, its opacity share seventh), then a quadratic piece's handle or a cubic
+//! piece's two. A line is drawn with its brush style's size, density and opacity dynamics read
+//! at each dab from those numbers, the size then times the width share and the density times the
+//! opacity share.
 //!
 //! Our own lines are written the same way ([`record`]), each with a brush style of the file's
-//! ([`Style`]): a plain round brush, its anti-aliasing and hardness.
+//! ([`Style`]): a round brush, its anti-aliasing, hardness and density, and the dynamics of its
+//! size, opacity and density, their graphs kept as the file's graph rows ([`graph_curve`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::dynamics::{Input, RANDOM, VELOCITY};
+use craftstudiopaint_engine::curve::Curve;
+use craftstudiopaint_engine::dynamics::{Effector, PRESSURE, RANDOM, TILT, VELOCITY, default_tilt_curve};
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::stroke::PathPoint;
 use craftstudiopaint_engine::subtool::{AntiAliasing, BrushSettings};
 use craftstudiopaint_engine::vector::{CurveKind, KeptPoint, VectorStroke, kept_path};
 
@@ -31,8 +35,10 @@ const BRUSH_LINE: u32 = 0x2000;
 /// after them, then the brush), and a point's fixed fields' size.
 const HEADER: usize = 92;
 const NAMED: usize = 76;
-/// A point's flags: a corner.
+/// A point's flags: a corner, and a corner's spike (its length and way the point's eighth to
+/// tenth numbers).
 const CORNER: u32 = 0x1;
+const SPIKE: u32 = 0x2;
 /// The least a header and a point hold, bytes (a point: its place, box, flags and 13 numbers).
 const LEAST_HEADER: usize = 72;
 const LEAST_POINT: usize = 88;
@@ -52,16 +58,149 @@ pub(crate) struct KeptObject {
     pub style: Option<u32>,
 }
 
-/// What a brush style row says that our lines keep: its anti-aliasing and hardness (0..100),
-/// and whether it is plain: a round brush whose settings take no inputs (no pressure, tilt,
-/// speed or chance) and lay no pattern, texture, spray, watercolour, edge, blur or colour change,
-/// so a line drawn with our round brush of its size loses nothing of it. Our own lines are
-/// written with plain styles.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What a brush style row says that our lines keep: its anti-aliasing, hardness and density
+/// (0..100), the dynamics of its size, opacity and density, and whether it is plain: a round brush
+/// whose size, opacity and density take only the pen's pressure and tilt, the velocity and chance
+/// (none the starting and ending), whose other settings take no inputs, and which lays no pattern,
+/// texture, spray, watercolour, edge, blur or colour change, so a line drawn with our round brush
+/// of its size and these dynamics loses nothing of it. Our own lines are written with plain
+/// styles.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Style {
     pub anti_aliasing: AntiAliasing,
     pub hardness: f32,
+    pub flow: f32,
+    pub size: Effector,
+    pub opacity: Effector,
+    pub density: Effector,
     pub plain: bool,
+}
+
+impl Style {
+    /// The style a line drawn with `s` is written with.
+    pub(crate) fn of(s: &BrushSettings) -> Style {
+        let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 100.0) } else { 100.0 };
+        Style {
+            anti_aliasing: s.anti_aliasing,
+            hardness: unit(s.tip.hardness),
+            flow: unit(s.tip.flow),
+            size: s.size_effector.clone(),
+            opacity: s.ink.opacity_effector.clone(),
+            density: s.tip.flow_effector.clone(),
+            plain: true,
+        }
+    }
+}
+
+/// An effector's word: bit 0 its setting follows it at all (a plain style's size, opacity,
+/// density and thickness hold the word 1, its other settings 0), the inputs it takes, and the
+/// stroke's starting and ending (a share each point keeps, which our lines don't).
+const EFFECTOR_ON: u32 = 0x1;
+const INPUTS: u32 = PRESSURE | TILT | VELOCITY | RANDOM;
+/// The most points a graph row keeps, and the bytes one takes (its x and y).
+pub(crate) const GRAPH_POINTS: usize = 16;
+const GRAPH_POINT: usize = 16;
+
+/// A setting's dynamics as a brush style keeps them (`b`, big-endian words): the effector's word,
+/// then for pressure its minimum and its graph's number, for tilt its minimum and its graph's
+/// number, the velocity's minimum, chance's minimum, the starting and ending's minimum, then (when
+/// the bytes go on) tilt's maximum and the velocity's graph's number; minimums and the maximum
+/// as 32-bit floats. A graph `graphs` doesn't hold is the one a new effector starts with
+/// (pressure straight up, velocity straight down, tilt full until half upright). None when the
+/// bytes are short, or it takes the starting and ending or anything else our lines don't keep.
+pub(crate) fn effector_of(b: &[u8], graphs: &HashMap<u32, Curve>) -> Option<Effector> {
+    let flags = if b.is_empty() { 0 } else { be32(b, 0)? };
+    if flags & !(EFFECTOR_ON | INPUTS) != 0 || (flags & INPUTS != 0 && flags & EFFECTOR_ON == 0) {
+        return None;
+    }
+    let mut at = 4usize;
+    let mut word = || {
+        let w = be32(b, at);
+        at += 4;
+        w
+    };
+    let number = |w: u32| Some(f32::from_bits(w)).filter(|v| v.is_finite());
+    let mut e = Effector { on: flags & INPUTS, ..Effector::off() };
+    let graph = |id: u32, or: Curve| graphs.get(&id).cloned().unwrap_or(or);
+    if flags & PRESSURE != 0 {
+        e.pressure_min = number(word()?)?;
+        e.pressure_curve = graph(word()?, Curve::linear());
+    }
+    if flags & TILT != 0 {
+        e.tilt_min = number(word()?)?;
+        e.tilt_curve = graph(word()?, default_tilt_curve());
+    }
+    if flags & VELOCITY != 0 {
+        e.velocity_min = number(word()?)?;
+    }
+    if flags & RANDOM != 0 {
+        e.random_min = number(word()?)?;
+    }
+    if flags & TILT != 0
+        && let Some(w) = word()
+    {
+        e.tilt_max = number(w)?;
+    }
+    if flags & VELOCITY != 0
+        && let Some(w) = word()
+    {
+        e.velocity_curve = graph(w, Curve::falling());
+    }
+    Some(e.clamped())
+}
+
+/// `e` as a brush style keeps it (see [`effector_of`]), every part written; `graph` numbers each
+/// of its graphs.
+pub(crate) fn effector_blob(e: &Effector, graph: &mut dyn FnMut(&Curve) -> u32) -> Vec<u8> {
+    let on = e.on & e.available & INPUTS;
+    let mut out = Vec::new();
+    put32(&mut out, EFFECTOR_ON | on);
+    let number = |v: f32| if v.is_finite() { v.to_bits() } else { 0 };
+    if on & PRESSURE != 0 {
+        put32(&mut out, number(e.pressure_min));
+        put32(&mut out, graph(&e.pressure_curve));
+    }
+    if on & TILT != 0 {
+        put32(&mut out, number(e.tilt_min));
+        put32(&mut out, graph(&e.tilt_curve));
+    }
+    if on & VELOCITY != 0 {
+        put32(&mut out, number(e.velocity_min));
+    }
+    if on & RANDOM != 0 {
+        put32(&mut out, number(e.random_min));
+    }
+    if on & TILT != 0 {
+        put32(&mut out, number(e.tilt_max));
+    }
+    if on & VELOCITY != 0 {
+        put32(&mut out, graph(&e.velocity_curve));
+    }
+    out
+}
+
+/// A graph row's curve: `count` points (at most [`GRAPH_POINTS`]), each `size` bytes of `b`, its
+/// x and y big-endian doubles first. None with fewer than two.
+pub(crate) fn graph_curve(count: i64, size: i64, b: &[u8]) -> Option<Curve> {
+    let n = usize::try_from(count).ok()?.min(GRAPH_POINTS);
+    let size = usize::try_from(size).ok().filter(|s| *s >= GRAPH_POINT)?;
+    let pts: Vec<(f32, f32)> = (0..n)
+        .map_while(|k| Some((be_f64(b, k * size)? as f32, be_f64(b, k * size + 8)? as f32)))
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .collect();
+    (pts.len() >= 2).then(|| Curve::new(&pts))
+}
+
+/// A graph row's numbers for `c`: its point count, a point's size and the points (its first
+/// [`GRAPH_POINTS`]).
+pub(crate) fn graph_blob(c: &Curve) -> (i64, i64, Vec<u8>) {
+    let pts: Vec<(f32, f32)> = c.points().iter().take(GRAPH_POINTS).copied().collect();
+    let mut out = Vec::with_capacity(pts.len() * GRAPH_POINT);
+    for (x, y) in &pts {
+        put_f64(&mut out, f64::from(*x));
+        put_f64(&mut out, f64::from(*y));
+    }
+    (pts.len() as i64, GRAPH_POINT as i64, out)
 }
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
@@ -126,11 +265,21 @@ pub(crate) fn objects(data: &[u8]) -> Vec<KeptObject> {
                 };
                 let handle =
                     |n: usize| (fixed >= LEAST_POINT && fixed + 16 * (n + 1) <= size).then(|| place(fixed + 16 * n));
+                let flags = be32(data, p + 32).unwrap_or(0);
+                let spike = (flags & SPIKE != 0)
+                    .then(|| {
+                        let (len, x, y) = (be_f32(data, p + 64)?, be_f32(data, p + 68)?, be_f32(data, p + 72)?);
+                        (len.is_finite() && len > 0.0 && x.is_finite() && y.is_finite()).then(|| (Vec2::new(x, y), len))
+                    })
+                    .flatten();
                 KeptPoint {
                     at: place(0),
                     handles: [handle(0), handle(1)],
-                    corner: be32(data, p + 32).is_some_and(|f| f & CORNER != 0),
+                    corner: flags & CORNER != 0,
+                    spike,
                     pressure: finite(be_f32(data, p + 36), 1.0).clamp(0.0, 1.0),
+                    tilt: finite(be_f32(data, p + 40), 1.0).clamp(0.0, 1.0),
+                    velocity: finite(be_f32(data, p + 44), 0.0).clamp(0.0, 1.0),
                     width: finite(be_f32(data, p + 56), 1.0).max(0.0),
                     opacity: finite(be_f32(data, p + 60), 1.0).clamp(0.0, 1.0),
                 }
@@ -145,7 +294,7 @@ pub(crate) fn objects(data: &[u8]) -> Vec<KeptObject> {
 /// The lines among `objects` (each with points and a brush) as our lines, moved by `offset` (the
 /// layer's place on the canvas): its kind from its flags word, laid along its curve, its control
 /// points the kept points, a round brush of its radius at its opacity, with its style's
-/// anti-aliasing and hardness when `styles` holds it.
+/// anti-aliasing, hardness, density and dynamics when `styles` holds it.
 pub(crate) fn lines(objects: &[KeptObject], offset: Vec2, styles: &HashMap<u32, Style>) -> Vec<Arc<VectorStroke>> {
     let mut out = Vec::new();
     for o in objects {
@@ -164,6 +313,10 @@ pub(crate) fn lines(objects: &[KeptObject], offset: Vec2, styles: &HashMap<u32, 
         if let Some(st) = o.style.and_then(|n| styles.get(&n)) {
             settings.anti_aliasing = st.anti_aliasing;
             settings.tip.hardness = st.hardness;
+            settings.tip.flow = st.flow;
+            settings.size_effector = st.size.clone();
+            settings.ink.opacity_effector = st.opacity.clone();
+            settings.tip.flow_effector = st.density.clone();
         }
         out.push(Arc::new(VectorStroke {
             path,
@@ -216,19 +369,16 @@ fn box_round(pts: impl Iterator<Item = Vec2>, r: f32) -> [i32; 4] {
     [whole((x0 - r).floor()), whole((y0 - r).floor()), whole((x1 + r).ceil()), whole((y1 + r).ceil())]
 }
 
-/// Our line `line` as the file keeps it, its brush style `style`: its control points with their
-/// kind's handles (see `VectorStroke::kept_points`), each with the pen's pressure, its width share
-/// (the sample's width times what its size takes from the pen's pressure and tilt) and its
-/// opacity share; its radius half its brush size; the kind in the flags word (with the bit every
-/// brush line has, for quadratic lines), closed when it ends where it starts; its colours and
-/// opacity; its seed in the header and every point. None for a line with no samples.
+/// Our line `line` as the file keeps it, its brush style `style` (one of [`Style::of`] its
+/// settings, the dynamics the style's): its control points with their kind's handles (see
+/// `VectorStroke::kept_points`), each with the pen's pressure and tilt, the velocity input, its
+/// width share and its opacity share; its radius half its brush size; the kind in the flags word
+/// (with the bit every brush line has, for quadratic lines), closed when it ends where it starts;
+/// its colours and opacity; its seed in the header and every point. None for a line with no
+/// samples.
 pub(crate) fn record(line: &VectorStroke, style: u32) -> Option<Vec<u8>> {
-    let effector = &line.settings.size_effector;
-    let width = |p: &PathPoint| {
-        let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: 0.0, random: 1.0 };
-        let w = p.scale * effector.factor_without(&input, VELOCITY | RANDOM);
-        if w.is_finite() { w.max(0.0) } else { 1.0 }
-    };
+    let width =
+        |p: &craftstudiopaint_engine::stroke::PathPoint| if p.scale.is_finite() { p.scale.max(0.0) } else { 1.0 };
     let (points, closed) = line.kept_points(&width);
     if points.is_empty() {
         return None;
@@ -279,9 +429,13 @@ pub(crate) fn record(line: &VectorStroke, style: u32) -> Option<Vec<u8>> {
         for v in box_round(piece, radius) {
             put32(&mut out, v as u32);
         }
-        put32(&mut out, u32::from(p.corner) * CORNER);
+        let spike = if p.spike.is_some() { SPIKE } else { 0 };
+        put32(&mut out, if p.corner { CORNER | spike } else { spike });
         let mut f = [0f32; 13];
-        (f[0], f[1], f[4], f[5], f[6]) = (p.pressure, 1.0, 1.0, p.width, p.opacity);
+        (f[0], f[1], f[2], f[4], f[5], f[6]) = (p.pressure, p.tilt, p.velocity, 1.0, p.width, p.opacity);
+        if let Some((way, len)) = p.spike {
+            (f[7], f[8], f[9]) = (len, way.x, way.y);
+        }
         for v in f {
             out.extend_from_slice(&v.to_be_bytes());
         }
@@ -338,7 +492,7 @@ pub(crate) mod tests {
             b.extend_from_slice(&[0; 16]);
             b.extend_from_slice(&u32::from(*corner).to_be_bytes());
             let mut f = [0f32; 13];
-            (f[0], f[5], f[6]) = (*pressure, *width, 1.0);
+            (f[0], f[1], f[5], f[6]) = (*pressure, 1.0, *width, 1.0);
             for v in f {
                 b.extend_from_slice(&v.to_be_bytes());
             }
@@ -399,5 +553,115 @@ pub(crate) mod tests {
         // not lines (a fill, a balloon) left out
         let fill = object(88, 72, 0x102, [0, 0, 0], 1.0, &[(0.0, 0.0, false, 1.0, 1.0, vec![])]);
         assert!(lines(&objects(&fill), Vec2::new(0.0, 0.0), &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_corner_is_written_with_its_spike_and_read_back() {
+        use craftstudiopaint_engine::stroke::PathPoint;
+        // an L of straight pieces, a hard 4 px brush, its corner kept
+        let p = |x: f32, y: f32| PathPoint {
+            x,
+            y,
+            pressure: 1.0,
+            tilt: 1.0,
+            azimuth: 0.0,
+            twist: 0.0,
+            time: 0.0,
+            speed: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+        };
+        let mut path: Vec<PathPoint> = (0..=60).map(|k| p(20.0 + k as f32, 50.0)).collect();
+        path.extend((1..=60).map(|k| p(80.0, 50.0 + k as f32)));
+        let line = VectorStroke {
+            path,
+            pins: vec![60],
+            corners: vec![60],
+            fitted: true,
+            settings: Arc::new(BrushSettings::round(4.0)),
+            colour: Rgba::new(0.0, 0.0, 0.0, 1.0),
+            sub: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            zoom: 1.0,
+            seed: 3,
+            curve: CurveKind::Polyline,
+        };
+        let o = objects(&record(&line, 1).unwrap());
+        let pts = &o[0].points;
+        // the corner: both flags, out √2 × its 2 px reach toward the outer corner; the ends none
+        let point = |k: usize| 92 + k * 88;
+        let bytes = record(&line, 1).unwrap();
+        assert_eq!(be32(&bytes, point(1) + 32), Some(CORNER | SPIKE));
+        assert_eq!((be32(&bytes, point(0) + 32), be32(&bytes, point(2) + 32)), (Some(CORNER), Some(0)));
+        let (way, len) = pts[1].spike.unwrap();
+        assert!((len - 2.0 * std::f32::consts::SQRT_2).abs() < 1e-4, "{len}");
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((way.x - half).abs() < 1e-4 && (way.y + half).abs() < 1e-4, "{way:?}");
+        assert!(pts[0].spike.is_none() && pts[2].spike.is_none());
+    }
+
+    /// Big-endian words.
+    fn words(w: &[u32]) -> Vec<u8> {
+        w.iter().flat_map(|w| w.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn a_styles_dynamics_read_and_written_as_the_file_keeps_them() {
+        let bent = Curve::new(&[(0.0, 0.0), (0.4, 0.8), (1.0, 1.0)]);
+        let lean = Curve::new(&[(0.0, 1.0), (0.3, 0.5), (1.0, 0.0)]);
+        let graphs: HashMap<u32, Curve> = [(5, bent.clone()), (6, lean.clone())].into();
+        // every input: the word, pressure's minimum and graph, tilt's, velocity's and chance's
+        // minimums, then tilt's maximum and velocity's graph (7: not in the file)
+        let all = PRESSURE | TILT | VELOCITY | RANDOM;
+        let b = words(&[
+            1 | all,
+            0.25f32.to_bits(),
+            5,
+            0.5f32.to_bits(),
+            6,
+            0.1f32.to_bits(),
+            0.3f32.to_bits(),
+            2.0f32.to_bits(),
+            7,
+        ]);
+        let e = effector_of(&b, &graphs).unwrap();
+        assert_eq!(e.on, all);
+        assert_eq!((e.pressure_min, e.tilt_min, e.velocity_min, e.random_min, e.tilt_max), (0.25, 0.5, 0.1, 0.3, 2.0));
+        assert_eq!((&e.pressure_curve, &e.tilt_curve, &e.velocity_curve), (&bent, &lean, &Curve::falling()));
+        // written back the same way, each graph by the number it is given
+        let mut named = Vec::new();
+        let again = effector_blob(&e, &mut |c| {
+            named.push(c.clone());
+            [5, 6, 7][named.len() - 1]
+        });
+        assert_eq!(again, b);
+        assert_eq!(named, vec![bent.clone(), lean.clone(), Curve::falling()]);
+        // the older, shorter form: tilt's maximum 1 and velocity's graph the falling line
+        let short = words(&[1 | TILT | VELOCITY, 0.5f32.to_bits(), 9, 0.2f32.to_bits()]);
+        let e = effector_of(&short, &graphs).unwrap();
+        assert_eq!((e.tilt_max, &e.tilt_curve, &e.velocity_curve), (1.0, &default_tilt_curve(), &Curve::falling()));
+        // pressure alone; no inputs (the word 1, or no bytes)
+        let p = effector_of(&words(&[0x11, 0.0f32.to_bits(), 5]), &graphs).unwrap();
+        assert_eq!((p.on, p.pressure_min, &p.pressure_curve), (PRESSURE, 0.0, &bent));
+        assert!(!effector_of(&words(&[1]), &graphs).unwrap().is_on());
+        assert!(!effector_of(&[], &graphs).unwrap().is_on());
+        // not ours: the starting and ending, inputs without the word's first bit, cut short
+        assert!(effector_of(&words(&[0x101, 0.5f32.to_bits()]), &graphs).is_none());
+        assert!(effector_of(&words(&[0x10, 0.5f32.to_bits(), 5]), &graphs).is_none());
+        assert!(effector_of(&words(&[0x11, 0.5f32.to_bits()]), &graphs).is_none());
+        // a graph row: its points, each a size apart, at most 16
+        let mut pts = Vec::new();
+        for (x, y) in [(0.0f64, 0.0f64), (0.4, 0.8), (1.0, 1.0)] {
+            pts.extend_from_slice(&x.to_be_bytes());
+            pts.extend_from_slice(&y.to_be_bytes());
+            pts.extend_from_slice(&[0; 8]);
+        }
+        assert_eq!(graph_curve(3, 24, &pts), Some(bent.clone()));
+        assert_eq!(graph_curve(1, 24, &pts), None);
+        let (count, size, blob) = graph_blob(&bent);
+        assert_eq!((count, size, blob.len()), (3, 16, 48));
+        assert_eq!(graph_curve(count, size, &blob), Some(bent));
+        let many: Vec<(f32, f32)> = (0..20).map(|k| (k as f32 / 19.0, 1.0)).collect();
+        let (count, size, blob) = graph_blob(&Curve::new(&many));
+        assert_eq!((count, graph_curve(99, size, &blob).map(|c| c.points().len())), (16, Some(16)));
     }
 }

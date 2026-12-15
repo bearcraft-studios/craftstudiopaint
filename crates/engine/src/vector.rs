@@ -14,7 +14,7 @@ use crate::colour::Rgba;
 use crate::geom::Vec2;
 use crate::paint::StrokePaint;
 use crate::raster::Raster;
-use crate::stroke::{PathPoint, lay_path};
+use crate::stroke::{Dab, PathPoint, lay_path};
 use crate::subtool::BrushSettings;
 
 mod kept;
@@ -108,17 +108,99 @@ impl VectorStroke {
 
     /// Paints the stroke onto `target`.
     pub fn paint(&self, target: &mut Raster) {
-        let dabs = lay_path(&self.settings, &self.path, self.colour, self.sub, self.zoom, self.seed);
+        let mut dabs = lay_path(&self.settings, &self.path, self.colour, self.sub, self.zoom, self.seed);
+        self.lay_spikes(&mut dabs);
         // a line faded at its control points lays fainter dabs that build up (measured)
         let mut p = StrokePaint::new(target, &self.settings, self.colour, self.seed as u32);
         p.paint(&dabs, target);
         p.finish(target);
     }
 
+    /// Its corners' spikes (see [`corner_spike`]) laid onto `dabs`: from each corner out to where
+    /// the line's outer edges meet, copies of the main brush's dab laid nearest the corner, a gap
+    /// apart (the gap to the dab after it), from the corner itself on; each narrowing straight to
+    /// [`SPIKE_TIP_WIDTH`] × (1 − the hardness) of its width at the tip and its density fading
+    /// straight to the hardness's share of it there. The second brush's dabs lay none (GUESS).
+    fn lay_spikes(&self, dabs: &mut Vec<Dab>) {
+        let h = self.settings.tip.hardness / 100.0;
+        let h = if h.is_finite() { h.clamp(0.0, 1.0) } else { 1.0 };
+        let mut extra = Vec::new();
+        for &c in &self.corners {
+            let Some(p) = self.path.get(c) else { continue };
+            let at = Vec2::new(p.x, p.y);
+            let far = |d: &Dab| (d.x - at.x).hypot(d.y - at.y);
+            let Some((k, &d)) =
+                dabs.iter().enumerate().filter(|(_, d)| !d.dual).min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)))
+            else {
+                continue;
+            };
+            let gap = dabs
+                .iter()
+                .skip(k + 1)
+                .find(|e| !e.dual)
+                .map(|e| (e.x - d.x).hypot(e.y - d.y))
+                .filter(|g| g.is_finite() && *g > 0.05)
+                .unwrap_or(1.0);
+            let Some((way, len)) = corner_spike(&self.path, c, d.radius) else { continue };
+            let mut s = 0.0f32;
+            while s < len {
+                let t = s / len;
+                extra.push(Dab {
+                    x: at.x + way.x * s,
+                    y: at.y + way.y * s,
+                    radius: d.radius * (1.0 - t + t * SPIKE_TIP_WIDTH * (1.0 - h)),
+                    flow: d.flow * (1.0 - t + t * h),
+                    ..d
+                });
+                s += gap;
+            }
+        }
+        dabs.extend(extra);
+    }
+
     /// The same stroke along part of its path (its own control points dropped).
     fn with_path(&self, path: Vec<PathPoint>) -> VectorStroke {
         VectorStroke { path, pins: Vec::new(), corners: Vec::new(), fitted: false, ..self.clone() }
     }
+}
+
+/// A corner turning by less than 30° lays no spike (the cosine between its ways in and out above
+/// this), nor one doubling back nearly the whole way (below [`SPIKE_BACK`]), nor one whose outer
+/// edges run alongside (their cross product under 0.01) or meet within a tenth of a
+/// pixel of it.
+pub const SPIKE_LEAST_TURN: f32 = 0.866;
+pub const SPIKE_BACK: f32 = -0.99;
+const SPIKE_PARALLEL: f32 = 0.01;
+/// A spike's tip: its width this share of the line's at the corner, times one less the hardness
+/// (a hard brush's spike comes to a point).
+pub const SPIKE_TIP_WIDTH: f32 = 0.2;
+/// A spike reaches at most this many times the line's reach (twice both edges' reach together).
+const SPIKE_MOST: f32 = 4.0;
+
+/// The spike that sharpens a corner at sample `c` of `path`, a line reaching `r` either side: the
+/// way from the corner to where the line's two outer edges (its ways in and out, to the nearest
+/// samples at least half a pixel off, moved `r` outward) meet, and how far that is (at most
+/// 4 `r`). None at an end, or as [`SPIKE_LEAST_TURN`] says.
+pub fn corner_spike(path: &[PathPoint], c: usize, r: f32) -> Option<(Vec2, f32)> {
+    let at = |p: &PathPoint| Vec2::new(p.x, p.y);
+    let p = at(path.get(c)?);
+    let before = path.get(..c)?.iter().rev().map(at).find(|q| q.distance(p) >= 0.5)?;
+    let after = path.get(c + 1..)?.iter().map(at).find(|q| q.distance(p) >= 0.5)?;
+    let (din, dout) = ((p - before) * (1.0 / p.distance(before)), (after - p) * (1.0 / after.distance(p)));
+    let cos = din.dot(dout);
+    let turn = din.cross(dout);
+    if !(r.is_finite() && r > 0.0) || cos > SPIKE_LEAST_TURN || cos < SPIKE_BACK || turn.abs() < SPIKE_PARALLEL {
+        return None;
+    }
+    // the outer side: right of the way when the line turns left, left when it turns right
+    let side = if turn > 0.0 { -1.0 } else { 1.0 };
+    let out = |d: Vec2| Vec2::new(-d.y, d.x) * side;
+    let (a, b) = (p + out(din) * r, p + out(dout) * r);
+    let w = b - a;
+    let meet = a + din * (w.cross(dout) / turn);
+    let v = meet - p;
+    let len = v.length();
+    (len * len >= 0.01 && len.is_finite()).then(|| (v * (1.0 / len), len.min(SPIKE_MOST * r)))
 }
 
 /// How far (canvas pixels) the kept path may stray from the line through its control points,
@@ -3416,5 +3498,51 @@ mod tests {
             assert_eq!(at(&r, i), (at(&ring, i).0, -10.0), "{i}");
         }
         assert!((150..=250).all(|i| r.path[i] == ring.path[i]));
+    }
+
+    #[test]
+    fn corners_are_sharpened_by_a_spike_out_to_where_the_outer_edges_meet() {
+        let path = |pts: &[(f32, f32)]| polyline(pts, 10.0).path;
+        // a right angle: half a diagonal out, the edges' reach × √2 (a corner of the files' sample
+        // rectangle: 0.75 px each side, 1.0607 out along (−0.7071, −0.7071))
+        let l = path(&[(20.0, 50.0), (80.0, 50.0), (80.0, 110.0)]);
+        let (way, len) = corner_spike(&l, 60, 0.75).unwrap();
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            (len - 0.75 * std::f32::consts::SQRT_2).abs() < 1e-4
+                && (way.x - half).abs() < 1e-4
+                && (way.y + half).abs() < 1e-4
+        );
+        let up = path(&[(20.0, 50.0), (80.0, 50.0), (80.0, -10.0)]);
+        let (way, _) = corner_spike(&up, 60, 5.0).unwrap();
+        assert!(way.x > 0.7 && way.y > 0.7, "{way:?}");
+        // a sharp turn (to 30° between the lines): r ÷ sin 15°; sharper still, at most 4 r
+        let sharp = path(&[(20.0, 50.0), (80.0, 50.0), (80.0 - 60.0 * 0.866, 50.0 + 30.0)]);
+        let (_, len) = corner_spike(&sharp, 60, 1.0).unwrap();
+        assert!((len - 1.0 / 15f32.to_radians().sin()).abs() < 0.02, "{len}");
+        let sharper = path(&[(20.0, 50.0), (80.0, 50.0), (20.0, 62.0)]);
+        assert_eq!(corner_spike(&sharper, 60, 1.0).map(|s| s.1), Some(4.0));
+        // none: a turn under 30°, a line doubling back, an end
+        assert!(corner_spike(&path(&[(20.0, 50.0), (80.0, 50.0), (140.0, 80.0)]), 60, 1.0).is_none());
+        assert!(corner_spike(&path(&[(20.0, 50.0), (80.0, 50.0), (20.0, 50.5)]), 60, 1.0).is_none());
+        assert!(corner_spike(&l, 0, 1.0).is_none() && corner_spike(&l, l.len() - 1, 1.0).is_none());
+        // drawn: a hard 10 px line's corner comes to a point, the round dabs alone leave it round
+        let mut s = polyline(&[(20.0, 50.0), (80.0, 50.0), (80.0, 110.0)], 10.0);
+        s.settings =
+            Arc::new(BrushSettings { anti_aliasing: crate::subtool::AntiAliasing::None, ..BrushSettings::round(10.0) });
+        let draw = |s: &VectorStroke| {
+            let mut r = Raster::new(160, 160);
+            s.paint(&mut r);
+            r
+        };
+        let round = draw(&s);
+        s.corners = vec![60];
+        let sharp = draw(&s);
+        for (x, y) in [(84, 46), (83, 45)] {
+            assert!(round.pixel(x, y)[3] < 40, "{x}, {y}: {}", round.pixel(x, y)[3]);
+            assert!(sharp.pixel(x, y)[3] > 128, "{x}, {y}: {}", sharp.pixel(x, y)[3]);
+        }
+        // the spike stays inside the corner's square: nothing past the meeting point
+        assert!(sharp.pixel(86, 43)[3] < 13 && sharp.pixel(84, 40)[3] < 13);
     }
 }

@@ -15,6 +15,7 @@ mod vector;
 use std::collections::HashMap;
 
 use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::curve::Curve;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, Paper};
 use craftstudiopaint_engine::fills::Expression;
 use craftstudiopaint_engine::geom::Vec2;
@@ -120,9 +121,9 @@ struct Writer {
     offscreens: Vec<Vec<Value>>,
     thumbs: Vec<Vec<Value>>,
     /// The vector lists written (each a `VectorObjectList` row) and the brush styles their lines
-    /// use (anti-aliasing code and hardness 0..1; a style's number is its place plus one).
+    /// use (a style's number is its place plus one).
     vector_lists: Vec<Vec<Value>>,
-    styles: Vec<(i32, f64)>,
+    styles: Vec<vector::Style>,
     width: u32,
     height: u32,
 }
@@ -751,12 +752,11 @@ impl Writer {
 
 impl Writer {
     /// The vector list of layer `l` (row `layer`): each line's record, with a brush style of its
-    /// anti-aliasing and hardness; the list's MainId.
+    /// anti-aliasing, hardness, density and dynamics; the list's MainId.
     fn vector_list(&mut self, layer: i64, l: &Layer) -> i64 {
         let mut data = Vec::new();
         for line in &l.strokes {
-            let style =
-                (line.settings.anti_aliasing.code(), f64::from(line.settings.tip.hardness / 100.0).clamp(0.0, 1.0));
+            let style = vector::Style::of(&line.settings);
             let n = match self.styles.iter().position(|s| *s == style) {
                 Some(i) => i + 1,
                 None => {
@@ -782,13 +782,18 @@ impl Writer {
     }
 }
 
-/// A plain round brush style row of the file (number `n`, the next `next`, none: 0) with
-/// anti-aliasing `aa` and hardness `hardness` (0..1): every other column as the app's own plain
-/// styles hold it (the effectors with nothing on, no pattern, texture, spray or colour change).
-fn style_row(n: i64, next: i64, aa: i32, hardness: f64) -> Vec<Value> {
+/// A round brush style row of the file (number `n`, the next `next`, none: 0) for style `st`: its
+/// anti-aliasing, hardness, density and the dynamics of its size, opacity and density (`graph`
+/// numbering their graphs); every other column as the app's own plain styles hold it (the other
+/// effectors with nothing on, no pattern, texture, spray or colour change).
+fn style_row(n: i64, next: i64, st: &vector::Style, graph: &mut dyn FnMut(&Curve) -> u32) -> Vec<Value> {
     let (int, real) = (Value::Int, Value::Real);
     let on = || Value::Blob(1u32.to_be_bytes().to_vec());
     let off = || Value::Blob(0u32.to_be_bytes().to_vec());
+    let share = |v: f32| (f64::from(v) / 100.0).clamp(0.0, 1.0);
+    let size = Value::Blob(vector::effector_blob(&st.size, graph));
+    let opacity = Value::Blob(vector::effector_blob(&st.opacity, graph));
+    let density = Value::Blob(vector::effector_blob(&st.density, graph));
     vec![
         int(n),
         int(n),
@@ -796,13 +801,13 @@ fn style_row(n: i64, next: i64, aa: i32, hardness: f64) -> Vec<Value> {
         int(next),
         int(116_224),
         real(0.0),
-        on(),
-        on(),
-        real(1.0),
-        on(),
-        int(i64::from(aa)),
+        size,
+        opacity,
+        real(share(st.flow)),
+        density,
+        int(i64::from(st.anti_aliasing.code())),
         int(0),
-        real(hardness),
+        real(share(st.hardness)),
         real(1.0),
         off(),
         int(2),
@@ -866,6 +871,17 @@ fn style_row(n: i64, next: i64, aa: i32, hardness: f64) -> Vec<Value> {
         real(0.0),
     ]
 }
+
+/// The effector graph table's columns (GUESS: their order; the app reads them by name).
+const GRAPH_COLUMNS: &[(&str, &str)] = &[
+    ("_PW_ID", "INTEGER"),
+    ("MainId", "INTEGER"),
+    ("CanvasId", "INTEGER"),
+    ("NextIndex", "INTEGER"),
+    ("ControlNumber", "INTEGER"),
+    ("ControlDataSize", "INTEGER"),
+    ("ControlPoints", "BLOB"),
+];
 
 /// The brush style table's columns, as the app's files lay them out.
 const STYLE_COLUMNS: &[(&str, &str)] = &[
@@ -1356,17 +1372,53 @@ fn database(
     }
     let canvas = vec![canvas_row];
     let n_styles = w.styles.len() as i64;
+    // each graph once, numbered from 1 in the order the styles name them
+    let mut curves: Vec<Curve> = Vec::new();
+    let mut graph = |c: &Curve| -> u32 {
+        let k = curves.iter().position(|g| g == c).unwrap_or_else(|| {
+            curves.push(c.clone());
+            curves.len() - 1
+        });
+        k as u32 + 1
+    };
     let styles: Vec<Vec<Value>> = w
         .styles
         .iter()
         .enumerate()
-        .map(|(i, (aa, hardness))| {
+        .map(|(i, st)| {
             let n = i as i64 + 1;
-            style_row(n, if n < n_styles { n + 1 } else { 0 }, *aa, *hardness)
+            style_row(n, if n < n_styles { n + 1 } else { 0 }, st, &mut graph)
         })
         .collect();
-    let manager =
-        vec![vec![int(1), int(1), int(1), int(0), int(0), int(0), int(0), int(i64::from(n_styles > 0)), int(0)]];
+    let n_graphs = curves.len() as i64;
+    let graphs: Vec<Vec<Value>> = curves
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let n = i as i64 + 1;
+            let (count, size, points) = vector::graph_blob(c);
+            vec![
+                int(n),
+                int(n),
+                int(1),
+                int(if n < n_graphs { n + 1 } else { 0 }),
+                int(count),
+                int(size),
+                Value::Blob(points),
+            ]
+        })
+        .collect();
+    let manager = vec![vec![
+        int(1),
+        int(1),
+        int(1),
+        int(i64::from(n_graphs > 0)),
+        int(0),
+        int(0),
+        int(0),
+        int(i64::from(n_styles > 0)),
+        int(0),
+    ]];
     let preview = vec![vec![int(1), int(1), int(1), int(1), int(i64::from(pw)), int(i64::from(ph)), Value::Blob(png)]];
     let ext: Vec<Vec<Value>> =
         EXTERNAL_COLUMNS.iter().map(|(t, c)| vec![Value::Text((*t).into()), Value::Text((*c).into())]).collect();
@@ -1390,6 +1442,9 @@ fn database(
             ("BrushStyleManager", manager),
             ("BrushStyle", styles),
         ]);
+        if !graphs.is_empty() {
+            names_and_rows.push(("BrushEffectorGraphData", graphs));
+        }
     }
     // the row-id counters of the tables numbering their own rows
     let seq: Vec<Vec<Value>> = names_and_rows
@@ -1408,6 +1463,7 @@ fn database(
                 "VectorObjectList" => &list_cols,
                 "BrushStyleManager" => &manager_cols,
                 "BrushStyle" => STYLE_COLUMNS,
+                "BrushEffectorGraphData" => GRAPH_COLUMNS,
                 "CanvasPreview" => &preview_cols,
                 "Layer" => LAYER_COLUMNS,
                 "Mipmap" => &mipmap_cols,
@@ -1793,10 +1849,25 @@ fn vector_whole(
         && vector::all_plain(&vector_objects(lists, chunks, t.int(row, "VectorNormalStrokeIndex")), styles)
 }
 
-/// The brush styles of a file's `BrushStyle` table by their numbers: each one's anti-aliasing and
-/// hardness, and whether it is plain (its effectors' words name no input, a word alone, and it
-/// lays no pattern, texture, spray, watercolour, edge, second brush, blur or colour change).
-fn brush_styles(t: &Rows) -> HashMap<u32, vector::Style> {
+/// The curves of a file's effector graph rows by their numbers.
+fn effector_graphs(t: &Rows) -> HashMap<u32, Curve> {
+    let mut out = HashMap::new();
+    for row in &t.rows {
+        let Ok(n) = u32::try_from(t.int(row, "MainId")) else { continue };
+        let points = t.get(row, "ControlPoints").and_then(Value::as_bytes).unwrap_or(&[]);
+        if let Some(c) = vector::graph_curve(t.int(row, "ControlNumber"), t.int(row, "ControlDataSize"), points) {
+            out.insert(n, c);
+        }
+    }
+    out
+}
+
+/// The brush styles of a file's `BrushStyle` table by their numbers (`graphs` its effector
+/// graphs): each one's anti-aliasing, hardness, density and the dynamics of its size, opacity and
+/// density, and whether it is plain (those three take only inputs our lines keep, the others'
+/// words name no input, a word alone, and it lays no pattern, texture, spray, watercolour, edge,
+/// second brush, blur or colour change).
+fn brush_styles(t: &Rows, graphs: &HashMap<u32, Curve>) -> HashMap<u32, vector::Style> {
     let mut out = HashMap::new();
     for row in &t.rows {
         let Ok(n) = u32::try_from(t.int(row, "MainId")) else { continue };
@@ -1805,10 +1876,14 @@ fn brush_styles(t: &Rows) -> HashMap<u32, vector::Style> {
             None => true,
             Some(b) => b.is_empty() || (b.len() == 4 && u32_at(b, 0).is_some_and(|w| w & !1 == 0)),
         };
+        // the size's, opacity's and density's dynamics, when ours draw them
+        let dynamics = |c: &str| match t.get(row, c).and_then(Value::as_bytes) {
+            None => Some(craftstudiopaint_engine::dynamics::Effector::off()),
+            Some(b) => vector::effector_of(b, graphs),
+        };
+        let (size, opacity, density) =
+            (dynamics("SizeEffector"), dynamics("OpacityEffector"), dynamics("FlowEffector"));
         let effectors = [
-            "SizeEffector",
-            "OpacityEffector",
-            "FlowEffector",
             "IntervalEffector",
             "ThicknessEffector",
             "TextureDensityEffector",
@@ -1832,9 +1907,17 @@ fn brush_styles(t: &Rows) -> HashMap<u32, vector::Style> {
             "FixedSpray",
         ];
         let zero = ["BlurBase", "SubColorBase", "HueChangeBase", "SaturationChangeBase", "ValueChangeBase"];
-        let plain = effectors.iter().all(|c| no_inputs(c))
+        let plain = size.is_some()
+            && opacity.is_some()
+            && density.is_some()
+            && effectors.iter().all(|c| no_inputs(c))
             && off.iter().all(|c| t.int(row, c) == 0)
             && zero.iter().all(|c| t.real(row, c) == 0.0);
+        let flow = match t.get(row, "FlowBase") {
+            Some(Value::Null) | None => 100.0,
+            Some(_) => (t.real(row, "FlowBase") * 100.0).clamp(0.0, 100.0) as f32,
+        };
+        let off_or = |e: Option<craftstudiopaint_engine::dynamics::Effector>| e.unwrap_or_default();
         let hardness = match t.get(row, "Hardness") {
             Some(Value::Null) | None => 100.0,
             Some(_) => (t.real(row, "Hardness") * 100.0).clamp(0.0, 100.0) as f32,
@@ -1843,7 +1926,18 @@ fn brush_styles(t: &Rows) -> HashMap<u32, vector::Style> {
             craftstudiopaint_engine::subtool::AntiAliasing::Middle,
             craftstudiopaint_engine::subtool::AntiAliasing::from_code,
         );
-        out.insert(n, vector::Style { anti_aliasing, hardness, plain });
+        out.insert(
+            n,
+            vector::Style {
+                anti_aliasing,
+                hardness,
+                flow,
+                size: off_or(size),
+                opacity: off_or(opacity),
+                density: off_or(density),
+                plain,
+            },
+        );
     }
     out
 }
@@ -1910,7 +2004,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     let info = Rows::of(&db, "MipmapInfo");
     let off = Rows::of(&db, "Offscreen");
     let vectors = Rows::of(&db, "VectorObjectList");
-    let styles = brush_styles(&Rows::of(&db, "BrushStyle"));
+    let styles = brush_styles(&Rows::of(&db, "BrushStyle"), &effector_graphs(&Rows::of(&db, "BrushEffectorGraphData")));
     let base = Document::new(width, height, dpi.round() as u32);
     let mut paper = Paper::NONE;
     let mut next_id: LayerId = 1;
@@ -2775,27 +2869,166 @@ mod tests {
     }
 
     #[test]
+    fn pressure_lines_are_written_with_their_dynamics_and_read_back_whole_with_their_curves() {
+        use craftstudiopaint_engine::dynamics::{Effector, PRESSURE, TILT};
+        use craftstudiopaint_engine::stroke::PathPoint;
+        use craftstudiopaint_engine::subtool::BrushSettings;
+        use craftstudiopaint_engine::vector::{CurveKind, VectorStroke};
+        use std::sync::Arc;
+        // a pen's line: its size follows the pressure on a bent graph from a fifth, its density
+        // the pressure and the tilt, at 60 %; the pen presses harder, leans and speeds up
+        let bent = Curve::new(&[(0.0, 0.0), (0.3, 0.7), (1.0, 1.0)]);
+        let mut pen = BrushSettings::round(16.0);
+        pen.size_effector =
+            Effector { on: PRESSURE, pressure_min: 0.2, pressure_curve: bent.clone(), ..Effector::off() };
+        pen.tip.flow = 60.0;
+        pen.tip.flow_effector = Effector { on: PRESSURE | TILT, pressure_min: 0.5, tilt_min: 0.25, ..Effector::off() };
+        let path: Vec<PathPoint> = (0..=200)
+            .map(|i| PathPoint {
+                x: 50.0 + i as f32,
+                y: 60.0,
+                pressure: i as f32 / 200.0,
+                tilt: 1.0 - i as f32 / 400.0,
+                azimuth: 0.0,
+                twist: 0.0,
+                time: f64::from(i) * 0.01,
+                speed: i as f32 * 20.0,
+                scale: 1.0,
+                opacity: 1.0,
+            })
+            .collect();
+        let line = Arc::new(VectorStroke {
+            path,
+            pins: Vec::new(),
+            corners: Vec::new(),
+            fitted: false,
+            settings: Arc::new(pen.clone()),
+            colour: Rgba::new(0.0, 0.0, 0.0, 1.0),
+            sub: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            zoom: 1.0,
+            seed: 5,
+            curve: CurveKind::Quadratic,
+        });
+        let mut doc = Document::new(300, 120, 72);
+        let first = doc.layers.last().map(|l| l.id);
+        let id = doc.add_above(first, LayerKind::Vector);
+        if let Some(l) = doc.layer_mut(id) {
+            l.strokes = vec![line];
+        }
+        doc.redraw(id);
+        let bytes = write(&doc, id);
+        // the file: a graph row for each curve once (the size's bent one first, then the density's
+        // straight pressure and its tilt's), the style naming them, the points keeping the pressure
+        // and an untouched width
+        let sqli = u64::from_be_bytes(bytes[48..56].try_into().unwrap()) as usize;
+        let db = sqlite::open(&bytes[sqli + 16..]).unwrap();
+        let graphs = effector_graphs(&Rows::of(&db, "BrushEffectorGraphData"));
+        assert_eq!(graphs.len(), 3);
+        assert_eq!(
+            (&graphs[&1], &graphs[&2], &graphs[&3]),
+            (&bent, &Curve::linear(), &craftstudiopaint_engine::dynamics::default_tilt_curve())
+        );
+        let manager = Rows::of(&db, "BrushStyleManager");
+        assert_eq!(manager.int(&manager.rows[0], "FirstGraphData"), 1);
+        let styles = brush_styles(&Rows::of(&db, "BrushStyle"), &graphs);
+        let st = &styles[&1];
+        assert!(st.plain);
+        assert_eq!((st.size.on, st.size.pressure_min, &st.size.pressure_curve), (PRESSURE, 0.2, &bent));
+        assert_eq!((st.density.on, st.density.tilt_min, st.flow), (PRESSURE | TILT, 0.25, 60.0));
+        let lists = Rows::of(&db, "VectorObjectList");
+        let mut chunks: HashMap<Vec<u8>, &[u8]> = HashMap::new();
+        let mut at = 24usize;
+        while let (Some(tag), Some(len)) = (bytes.get(at..at + 8), bytes.get(at + 8..at + 16)) {
+            let len = u64::from_be_bytes(len.try_into().unwrap()) as usize;
+            if tag == b"CHNKExta" {
+                chunks.insert(bytes[at + 24..at + 64].to_vec(), &bytes[at + 72..at + 16 + len]);
+            }
+            at += 16 + len;
+        }
+        let objs = vector_objects(&lists, &chunks, lists.int(&lists.rows[0], "MainId"));
+        let pts = &objs[0].points;
+        assert!(
+            pts.iter().all(|p| (p.width - 1.0).abs() < 1e-6),
+            "{:?}",
+            pts.iter().map(|p| p.width).collect::<Vec<_>>()
+        );
+        assert!(pts[0].pressure < 0.05 && pts[pts.len() - 1].pressure > 0.95);
+        assert!(pts[pts.len() - 1].tilt < 0.55 && pts[pts.len() - 1].velocity > 0.3);
+        // read back whole, the line as drawn: thin where the pen was light, its curve's width in
+        // the middle, full at the end
+        let (back, chosen, whole) = read(&bytes).unwrap();
+        assert!(whole);
+        let l = back.layer(chosen).unwrap();
+        let s = &l.strokes[0].settings;
+        assert_eq!((&s.size_effector.pressure_curve, s.size_effector.pressure_min), (&bent, 0.2));
+        assert_eq!((s.tip.flow, s.tip.flow_effector.on), (60.0, PRESSURE | TILT));
+        let at = |x: f32| *l.strokes[0].path.iter().min_by(|p, q| (p.x - x).abs().total_cmp(&(q.x - x).abs())).unwrap();
+        assert!((at(150.0).pressure - 0.5).abs() < 0.02 && (at(150.0).tilt - 0.75).abs() < 0.02);
+        assert!(
+            (craftstudiopaint_engine::dynamics::velocity_input(at(150.0).speed)
+                - craftstudiopaint_engine::dynamics::velocity_input(2000.0))
+            .abs()
+                < 0.02
+        );
+        let inked = |d: &Document, layer: LayerId, x: u32| {
+            let p = &d.layer(layer).unwrap().pixels;
+            (0..120).filter(|y| p.pixel(x, *y)[3] > 128).count() as i32
+        };
+        for x in [60, 120, 150, 200, 245] {
+            let (was, now) = (inked(&doc, id, x), inked(&back, chosen, x));
+            assert!((was - now).abs() <= 1, "x {x}: {was} then {now}");
+        }
+        assert!(inked(&back, chosen, 60) < inked(&back, chosen, 245) - 6);
+    }
+
+    #[test]
     fn a_brush_style_with_inputs_or_more_keeps_its_lines_from_being_written_back() {
-        let cols = ["MainId", "SizeEffector", "Hardness", "AntiAlias", "PatternStyle"];
+        let cols = ["MainId", "SizeEffector", "Hardness", "AntiAlias", "PatternStyle", "IntervalEffector"];
+        let word = |w: &[u32]| Value::Blob(w.iter().flat_map(|w| w.to_be_bytes()).collect());
         let rows = Rows {
             columns: cols.iter().enumerate().map(|(i, c)| ((*c).to_owned(), i)).collect(),
             rows: vec![
                 // a plain round brush, half hard, no anti-aliasing
-                vec![Value::Int(1), Value::Blob(vec![0, 0, 0, 1]), Value::Real(0.5), Value::Int(0), Value::Int(0)],
-                // its size following the pen's pressure
-                vec![Value::Int(2), Value::Blob(vec![0, 0, 0, 0x11]), Value::Real(1.0), Value::Int(3), Value::Int(0)],
+                vec![Value::Int(1), word(&[1]), Value::Real(0.5), Value::Int(0), Value::Int(0), word(&[0])],
+                // its size following the pen's pressure, the effector cut short
+                vec![Value::Int(2), word(&[0x11]), Value::Real(1.0), Value::Int(3), Value::Int(0), word(&[0])],
                 // a pattern
-                vec![Value::Int(3), Value::Null, Value::Null, Value::Null, Value::Int(1)],
+                vec![Value::Int(3), Value::Null, Value::Null, Value::Null, Value::Int(1), Value::Null],
+                // its size following the pen's pressure on graph 4
+                vec![
+                    Value::Int(4),
+                    word(&[0x11, 0.2f32.to_bits(), 4]),
+                    Value::Real(1.0),
+                    Value::Int(1),
+                    Value::Int(0),
+                    word(&[0]),
+                ],
+                // its size following the starting and ending; its gap the pressure
+                vec![
+                    Value::Int(5),
+                    word(&[0x101, 0.5f32.to_bits()]),
+                    Value::Real(1.0),
+                    Value::Int(1),
+                    Value::Int(0),
+                    word(&[0]),
+                ],
+                vec![Value::Int(6), word(&[1]), Value::Real(1.0), Value::Int(1), Value::Int(0), word(&[0x11, 0, 4])],
             ],
         };
-        let styles = brush_styles(&rows);
-        let s1 = styles[&1];
+        let bent = Curve::new(&[(0.0, 0.0), (0.5, 0.9), (1.0, 1.0)]);
+        let styles = brush_styles(&rows, &[(4, bent.clone())].into());
+        let s1 = &styles[&1];
         assert_eq!(
-            (s1.plain, s1.hardness, s1.anti_aliasing),
-            (true, 50.0, craftstudiopaint_engine::subtool::AntiAliasing::None)
+            (s1.plain, s1.hardness, s1.anti_aliasing, s1.flow, s1.size.is_on()),
+            (true, 50.0, craftstudiopaint_engine::subtool::AntiAliasing::None, 100.0, false)
         );
         assert!(!styles[&2].plain && !styles[&3].plain);
         assert_eq!(styles[&3].hardness, 100.0);
+        // the pen's pressure on its graph: plain, the size's dynamics as kept
+        let s4 = &styles[&4];
+        assert!(s4.plain);
+        assert_eq!((s4.size.on, s4.size.pressure_min, &s4.size.pressure_curve), (0x10, 0.2, &bent));
+        assert!(!styles[&5].plain && !styles[&6].plain);
         // a list is whole when every line's style is plain
         let obj = |style: u32| vector::KeptObject {
             flags: 0x11,
@@ -2810,6 +3043,6 @@ mod tests {
         assert!(!vector::all_plain(&[obj(1), obj(2)], &styles));
         assert!(!vector::all_plain(&[obj(9)], &styles));
         // the style rows written fill every column
-        assert_eq!(style_row(1, 0, 2, 1.0).len(), STYLE_COLUMNS.len());
+        assert_eq!(style_row(1, 0, &styles[&4], &mut |_| 1).len(), STYLE_COLUMNS.len());
     }
 }

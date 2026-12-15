@@ -33,6 +33,12 @@ pub fn velocity_input(speed: f32) -> f32 {
     if speed.is_finite() && speed > 0.0 { (speed / FULL_VELOCITY).powf(VELOCITY_POWER).clamp(0.0, 1.0) } else { 0.0 }
 }
 
+/// The speed (canvas pixels a second) whose [`velocity_input`] is `v` (0..1; full velocity's
+/// speed for 1 and over).
+pub fn speed_of_velocity(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { FULL_VELOCITY * v.min(1.0).powf(1.0 / VELOCITY_POWER) } else { 0.0 }
+}
+
 /// The highest tilt maximum: five times the set value.
 pub const MAX_TILT_MAX: f32 = 5.0;
 
@@ -261,6 +267,11 @@ mod tests {
         assert_eq!(velocity_input(0.0), 0.0);
         assert_eq!(velocity_input(20000.0), 1.0);
         assert_eq!(velocity_input(f32::NAN), 0.0);
+        // and back: the speed of an input
+        for v in [0.015f32, 0.2, 0.716, 1.0] {
+            assert!((velocity_input(speed_of_velocity(v)) - v).abs() < 1e-4, "{v}");
+        }
+        assert_eq!((speed_of_velocity(0.0), speed_of_velocity(2.0)), (0.0, FULL_VELOCITY));
     }
 
     #[test]

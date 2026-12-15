@@ -10,7 +10,8 @@
 //! Bézier piece's handles laid so its curve runs nearest the line's samples between its two
 //! points.
 
-use super::{CurveKind, VectorStroke, closed_path, lengths};
+use super::{CurveKind, VectorStroke, closed_path, corner_spike, lengths};
+use crate::dynamics::{Input, RANDOM, speed_of_velocity, velocity_input};
 use crate::geom::Vec2;
 use crate::stroke::PathPoint;
 
@@ -25,10 +26,16 @@ pub struct KeptPoint {
     pub corner: bool,
     /// The pen's pressure here, 0..1.
     pub pressure: f32,
+    /// How upright the pen stood here, 0..1 (1 upright), and the stroke's velocity input here, 0..1
+    /// (as the dynamics read them).
+    pub tilt: f32,
+    pub velocity: f32,
     /// The line's width here, a share of its size.
     pub width: f32,
     /// How opaque the line is here, a share of its opacity (the control point tool's fades).
     pub opacity: f32,
+    /// A corner's spike (see [`super::corner_spike`]): its way out and its length.
+    pub spike: Option<(Vec2, f32)>,
 }
 
 /// How far apart (canvas pixels) a kept line's samples lie at most along its pieces.
@@ -134,19 +141,22 @@ fn piece_at(kind: CurveKind, p0: &KeptPoint, p1: &KeptPoint, six: &[Vec2; 6], t:
 }
 
 /// The path a line of kind `kind` through `points` runs (closed: on round to its first point,
-/// which ends it again), its samples no more than [`KEPT_SAMPLE`] apart, with the pen's pressure,
-/// the width and the opacity going straight from point to point; and where in it each point lies.
+/// which ends it again), its samples no more than [`KEPT_SAMPLE`] apart, with the pen's pressure
+/// and tilt, the velocity, the width and the opacity going straight from point to point by the
+/// curve's own parameter (as the line drawer lays them: each dab, placed by its length along the
+/// piece, takes the numbers at the parameter found there, not at its share of the length); and
+/// where in it each point lies.
 pub fn kept_path(kind: CurveKind, points: &[KeptPoint], closed: bool) -> (Vec<PathPoint>, Vec<usize>) {
     let n = points.len();
     let sample = |p: Vec2, k: &KeptPoint, o: &KeptPoint, t: f32, i: usize| PathPoint {
         x: p.x,
         y: p.y,
         pressure: k.pressure + (o.pressure - k.pressure) * t,
-        tilt: 1.0,
+        tilt: k.tilt + (o.tilt - k.tilt) * t,
         azimuth: 0.0,
         twist: 0.0,
         time: (i as f64 + f64::from(t)) * 0.01,
-        speed: 0.0,
+        speed: speed_of_velocity(k.velocity + (o.velocity - k.velocity) * t),
         scale: k.width + (o.width - k.width) * t,
         opacity: k.opacity + (o.opacity - k.opacity) * t,
     };
@@ -185,8 +195,9 @@ impl VectorStroke {
     /// point). Each point: its place; the handles of the piece after it by the line's kind (a
     /// quadratic piece's one, a cubic piece's two), laid so the piece's curve runs nearest the
     /// line's own samples between its two points (by their share of the piece's length); whether
-    /// it is a corner (an open line's first point is one, as files keep it); the pen's pressure,
-    /// `width(sample)` and the opacity there.
+    /// it is a corner (an open line's first point is one, as files keep it) and a corner's spike
+    /// (its reach there: half its size times the sample's width and what its size takes from the
+    /// pen); the pen's pressure and tilt, the velocity input, `width(sample)` and the opacity there.
     pub fn kept_points(&self, width: &dyn Fn(&PathPoint) -> f32) -> (Vec<KeptPoint>, bool) {
         let controls = self.controls();
         let along = lengths(&self.path);
@@ -194,6 +205,10 @@ impl VectorStroke {
         let closed = closed_path(&self.path, total) && controls.len() > 2;
         let n = if closed { controls.len() - 1 } else { controls.len() };
         let at = |i: usize| self.path.get(i).map_or(Vec2::ZERO, |p| Vec2::new(p.x, p.y));
+        let reach = |p: &PathPoint| {
+            let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: velocity_input(p.speed), random: 1.0 };
+            self.half_width() * p.scale * self.settings.size_effector.factor_without(&input, RANDOM)
+        };
         let mut out = Vec::with_capacity(n);
         for k in 0..n {
             let Some((&a, p)) = controls.get(k).and_then(|a| Some((a, self.path.get(*a)?))) else { break };
@@ -225,8 +240,11 @@ impl VectorStroke {
                 handles,
                 corner: self.corners.contains(&a) || (!closed && k == 0),
                 pressure: p.pressure,
+                tilt: p.tilt,
+                velocity: velocity_input(p.speed),
                 width: width(p),
                 opacity: p.opacity,
+                spike: if self.corners.contains(&a) { corner_spike(&self.path, a, reach(p)) } else { None },
             });
         }
         (out, closed)
@@ -289,8 +307,11 @@ mod tests {
                 handles: [None; 2],
                 corner: false,
                 pressure: 1.0,
+                tilt: 1.0,
+                velocity: 0.0,
                 width: 1.0,
                 opacity: 1.0,
+                spike: None,
             })
             .collect()
     }
@@ -465,8 +486,19 @@ mod tests {
         let mut pts = kept(&[(0.0, 0.0), (10.0, 0.0)]);
         (pts[0].pressure, pts[0].width) = (0.2, 0.5);
         (pts[1].pressure, pts[1].width) = (1.0, 1.5);
+        (pts[0].tilt, pts[1].tilt, pts[1].velocity) = (0.2, 1.0, 0.5);
         let (path, _) = kept_path(CurveKind::Polyline, &pts, false);
         let mid = path[5];
         assert!((mid.pressure - 0.6).abs() < 1e-5 && (mid.scale - 1.0).abs() < 1e-5, "{mid:?}");
+        // the tilt and the velocity input too
+        assert!((mid.tilt - 0.6).abs() < 1e-5 && (velocity_input(mid.speed) - 0.25).abs() < 1e-4, "{mid:?}");
+        // by the curve's parameter, not by length: a quadratic piece whose handle sits near its
+        // end runs slowly there, so half way along its length the width has gone more than half
+        let mut q = kept(&[(0.0, 0.0), (100.0, 0.0)]);
+        (q[0].width, q[1].width, q[0].handles[0]) = (0.0, 1.0, Some(Vec2::new(95.0, 0.0)));
+        let (path, _) = kept_path(CurveKind::Quadratic, &q, false);
+        let half = path.iter().find(|p| p.x >= 50.0).unwrap();
+        // x(t) = 190 t (1 − t) + 100 t² = 50 at t = 0.3081
+        assert!((half.scale - 0.3081).abs() < 0.012, "{half:?}");
     }
 }
