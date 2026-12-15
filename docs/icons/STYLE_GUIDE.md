@@ -29,9 +29,12 @@ set, redrawn in our line.
 - A 24-unit square; the drawing stays inside the live area 2 to 22, its ink about 16 to 18 units
   across. The core scales the square to the icon's slot.
 - One colour (the interface tints it: light grey on the dark theme, dark grey on the light one,
-  dimmer when the control can't be used). No gradients, shadows or text. A picture that needs more
-  colours (the expression colours) is drawn as layers, each its own one-colour drawing, laid over
-  one another by the core in their measured colours.
+  dimmer when the control can't be used). No shadows or text, and no gradients but a **ramp**: a
+  shape whose ink fades along a line (the Gradient tool's square), or one laid at a share of its
+  ink to show a part dimmed (the layer under a clipped one, a mask's area shown); its master's SVG
+  fills it with a linear gradient of the icon's colour. A picture that needs more colours (the
+  expression colours) is drawn as layers, each its own one-colour drawing, laid over one another by
+  the core in their measured colours.
 - Built from plain geometry: lines with round ends, discs, rings, arcs, polygons with rounded
   corners. **Line icons**: outlines and strokes 1.6 units thick, with small solid parts where a
   part is the point of the idea (a bristle tuft, a nib, a lead). **The tool palette's and the
@@ -57,14 +60,14 @@ set, redrawn in our line.
 | Liquify | a rounded frame round a grid whose lines bend away from a point |
 | Selection area | a lasso: a loop, its tail and its knot (Lucide: `lasso`); its Rectangle sub tool a dashed rectangle |
 | Auto select | a wand with a burst of short rays at its tip (Lucide: `wand`) |
-| Fill | a bucket tipped to the right, its handle over it, its paint at its mouth, a drop falling from its lip |
-| Gradient | a rounded frame, solid at its left, thinning to empty in bars toward its right |
+| Fill | a bucket tipped over, a square stood on its corner: its upper half an outline, solid paint lying level across its lower half and running out over its left corner and down |
+| Gradient | a rounded square, its inside a smooth fade (a ramp) from nearly solid at its lower left to clear at its upper right |
 | Operation | a box seen from its corner and a pointer over its lower right (Lucide: `box`, `mouse-pointer-2`) |
 | Figure | a straight line |
 | Text | a capital A |
 | Comic (balloon) | an oval speech balloon, its tail at its lower left |
 | Ruler | a set square: a right-angled triangle (Lucide: `triangle-right`), a triangle cut out of its middle |
-| Correct line | a curve with a square handle on it |
+| Correct line | a control point: a solid square, its two lines running off along the top and down the left, a pointer's solid head at its lower right aimed at it |
 | Move | an open hand (Tabler: `hand-stop`) |
 | Eyedropper | a dropper: tube, collar, bulb |
 
@@ -74,7 +77,7 @@ set, redrawn in our line.
 |---|---|
 | Menu | three bars |
 | Hide all palettes | a rounded square with a two-way arrow across it from corner to corner |
-| Touch gestures | a pointing hand (Lucide: `pointer`) |
+| Touch gestures | a finger drawing on a screen: a rounded screen's outline at the lower left, a curl drawn on it from a solid fingertip come in from the upper right, a gap round the finger |
 | New | a page with a folded corner and a plus |
 | Open | an open folder |
 | Save | a tray with an arrow down into it |
@@ -91,7 +94,7 @@ set, redrawn in our line.
 | The mode switch (the round button) | a card, its lower right half solid, between two arrows turning round it |
 | Cut / Copy / Paste (put on the bar in Command Bar Settings) | scissors / two pages, the front one's corner folded / a clipboard with two lines on it |
 | Select all / Reselect | a dashed square, its inside solid / a small dashed square with an arrow turning round at its lower right |
-| Merge visible layers / Flatten image | two page outlines bracketed into an arrow and a solid page / two stacked page outlines, an arrow down clear of them, one solid page |
+| Merge visible layers / Flatten image | an open eye over an arrow down into one solid layer / two stacked page outlines, an arrow down clear of them, one solid page |
 | Save as / Close / Revert | Save's tray and arrow with a pen writing at the top right / a page with a cross over its lower right corner / a page with an arrow turning back inside it |
 | Change canvas size / Change image resolution | a square outline with a two-headed arrow corner to corner / a square of pixels, every other one solid |
 | Grid / Ruler bar / Quick mask | a square cut in thirds each way / two rulers along the top and the left, their marks reaching in / a solid sheet with a round hole |
@@ -112,9 +115,9 @@ set, redrawn in our line.
 | Sharpen / Sharpen more / Unsharp mask | a solid sharp peak / two peaks with a gap between them / a solid peak inside a larger outline of itself |
 | Scale / Rotate / Distort | a small frame in a big one's corner marks, an arrow out to them / a square turned a little under a turning arrow / an uneven four-sided shape, one corner held and pulled out by an arrow |
 | Skew / Perspective / Mesh transformation | a slanted frame under an arrow along its top / a floor narrow at its top, its middle lines meeting far off, its far corners held / a frame with a net of bent lines |
-| New correction layer (each of the nine) | its correction's own picture smaller at the upper left, a flat layer with a plus at the lower right |
+| New correction layer (each of the nine) | its correction's own picture smaller at the upper left, a plus at the lower right with a gap round it (as New raster layer's) |
 | Create new from clipboard / Batch export / Quit | a clipboard with a plus / pages one behind another, an arrow leaving them / an open door frame, an arrow going out |
-| Export (each format) | a page with the format's mark, an arrow leaving it: a swept stroke (ours), a paper clip, four pixels, hills under a sun, a checker, two pages, a square with a round hole, a globe, two solid layers, three open layers, lines of print |
+| Export (each format) | a page with the format's mark, an arrow leaving it through the page's lower right corner, cut away round it: a swept stroke (ours), a paper clip, four pixels, hills under a sun, a checker, two pages, a square with a round hole, a globe, two solid layers, three open layers, lines of print |
 | About / Share log / Simple mode | a ring round a small i / a list on a page, an arrow leaving up to the right / a screen with one big round button |
 | Reset to default / Desktop layout / Tablet layout | a window with an arrow turning back inside it / a monitor on its stand / a tablet held upright |
 | Command bar / Advanced tool settings / Hide title bar | a window with a band of buttons on top / three sliders with knobs / a window, its top band dashed away above it, an arrow up |
@@ -124,20 +127,21 @@ set, redrawn in our line.
 | Selection border / Selection launcher / Text launcher / Grid and ruler bar settings | an open eye in a dashed circle / a dashed frame over a bar of three buttons / a small T over the same bar / a grid with a slider along its foot and one up its side |
 | Convert to drawing color / Convert brightness to opacity / Pick screen color | a ring, an arrow round to a disc / a square half solid, its other half a few small squares / a screen on its stand with a crosshair |
 | Transform OK / Cancel | a box's four corners with a tick / with a cross |
-| New gradient, fill, tone and text layer / Frame border folder | the kind's mark at the upper left (the Gradient tool's frame and bars, a solid square, a frame of dots, a T, a folder with a cross of lines), a flat layer with a plus at the lower right |
+| New gradient, fill, tone and text layer / Frame border folder | the kind's mark smaller at the upper left (the Gradient tool's square, a solid square, a frame of dots, a T, a folder with a cross of lines), a plus at the lower right with a gap round it |
 | Create perspective ruler / Create folder and insert / Ungroup | a point on a horizon, three lines running down from it, one across them / a folder holding a layer / a layer rising out of a folder |
-| Delete empty / hidden layers / Hide draft layers | a dashed layer, crossed out / a shut eye over a layer, crossed out / a shut eye over a dashed layer |
+| Delete empty / hidden layers / Hide draft layers | an empty layer's outline, crossed out / a shut eye, crossed out / a shut eye over the Draft layer's scribble (Lucide: `signature`) |
 | Mask outside selection / Mask selection / Edit mask | a solid square with a dashed round hole / a frame with a solid disc in a dashed ring / a framed disc with a pen on it |
-| Change layer name / Convert to lines and tones / Merge visible to new layer | a layer and a typing cursor / a drawn line beside a tone's dots / two layers, an arrow down to a solid one, a plus |
-| Selection from layer: create / add / delete | a solid layer in a dashed frame / the same smaller with a plus / with a minus |
+| Change layer name / Convert to lines and tones / Merge visible to new layer | a layer and a typing cursor / a drawn line beside a tone's dots / Merge visible layers' eye, arrow and solid layer, a plus at the upper right |
+| Selection from layer: create / add / delete | a solid layer in a frame of long dashes / the same smaller with a plus / with a minus |
 | Layer order: top / up / down / bottom | a layer beside an arrow up to a bar / up / down / down to a bar |
 | Outline selection | a pen tracing a dashed square's edge with a solid line |
 | Canvas: rotate 90 clockwise / 180 / 90 counterclockwise | a page, its corner folded, under an arrow a quarter round to the right / half round / a quarter round to the left |
 | Canvas: flip horizontal / vertical | the page cut by a dashed fold under a two-headed arrow across / beside one up and down |
 | Divide frame border equally | three panels of one width over a line of evenly spaced marks |
-| Enable mask / Show mask area / Link mask to layer | a framed disc over a switch, its knob on / a hatched frame round a clear disc / a framed disc and two chain links |
+| Enable mask / Show mask area / Link mask to layer | a framed disc over a switch, its knob on / a frame dimmed (a ramp at half its ink) round a clear disc / a framed disc and two chain links |
 | Show layer / Palette color in folder / on canvas | an open eye over a layer / a folder with a solid swatch / a canvas on an easel with a solid swatch |
-| Selection from layer: overlap / Merge selected layers | the solid layer in a dashed frame with an arch on two legs / two layers, an arrow down to a solid one, a tick |
+| Selection from layer: overlap / Merge selected layers | the solid layer in a dashed frame with an arch on two legs / two layers, an arrow down to a solid one, a tick at the upper right |
+| Blur border / Puppet warp | a dashed square, a band round it fading out from it (ramps) / a bent strip held by three pins along its middle |
 
 ## Expression colours (the New dialog, in layers)
 
@@ -177,10 +181,10 @@ set, redrawn in our line.
 | Zoom out / in / 100 % | in the thin line: a ring with a minus / a plus / a solid square |
 | Fit | a rounded frame with a two-headed arrow corner to corner |
 | Rotate left / right | a ring turning anticlockwise / clockwise to its arrowhead (Lucide: `rotate-ccw` / `rotate-cw`) |
-| Reset rotation | a dial: a ring with a needle up |
+| Reset rotation | a dial back at its start: a ring, its upper left quarter only three dots, a needle up from a solid hub |
 | Flip vertical | Flip horizontal turned a quarter |
 | New raster layer / vector layer / folder | a page / a curve between two nodes / a folder, each with a plus |
-| Clip to layer below | a page with a hooked arrow down from it |
+| Clip to layer below | the layer under dimmed (a ramp at half its ink) at the lower left, the clipped layer's square at the upper right solid where it lies over it, a gap between, the rest of its edge dashed |
 | Reference layer | a lighthouse (Lucide: `lighthouse`) |
 | Draft layer | a loose scribble on a line (Lucide: `signature`) |
 | Lock | a padlock, its keyhole cut out |
@@ -226,3 +230,5 @@ set, redrawn in our line.
 | Launcher settings | a dashed frame and a cog |
 | Wrench (a list's settings beside its field) | an open-ended wrench (Lucide: `wrench`) |
 | Add a colour (the colour set's foot) | a drop with a plus (Tabler: `droplet-plus`) |
+| Replace a colour (the colour set's foot) | an arrow in from the upper left, turning down into a box open at its top |
+| Add from downloads (the tool group's foot, the colour set's field) | an arrow with an open head down into a round-cornered box through a gap in its top, in a 1.27-unit line (measured on the desktop: the box about 16.3 units wide and 15 tall) |

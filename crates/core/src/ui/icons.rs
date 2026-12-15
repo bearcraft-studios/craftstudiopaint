@@ -17,7 +17,10 @@ uniffi::custom_type!(Icon, u16, {
 /// - `Ring`: centre (v0, v1), radius v2 to the middle of its line, `r` each side;
 /// - `Arc`: centre (v0, v1), radius v2, from angle v3 to v4 (degrees, clockwise on the screen
 ///   from +x), `r` each side, round ends;
-/// - `Poly`: a polygon's corners (x, y pairs), grown by `r` (its corners rounded).
+/// - `Poly`: a polygon's corners (x, y pairs), grown by `r` (its corners rounded);
+/// - `Ramp`: a `Poly` (its corners from v6) whose ink fades along a line, from v2 of solid at
+///   (v0, v1) to v5 at (v3, v4), as it is before and past them (a gradient's picture, or a part
+///   shown dimmed when the two are the same).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Cap,
@@ -25,6 +28,7 @@ pub(crate) enum Kind {
     Ring,
     Arc,
     Poly,
+    Ramp,
 }
 
 /// One shape of an icon; a cut takes away from what was drawn before it.
@@ -80,24 +84,42 @@ fn distance(p: &Prim, x: f32, y: f32) -> f32 {
             };
             d - p.r
         }
-        Kind::Poly => {
-            let n = v.len() / 2;
-            if n < 2 {
-                return f32::INFINITY;
-            }
-            let mut best = f32::INFINITY;
-            let mut inside = false;
-            for i in 0..n {
-                let j = (i + n - 1) % n;
-                let (xi, yi, xj, yj) = (at(v, 2 * i), at(v, 2 * i + 1), at(v, 2 * j), at(v, 2 * j + 1));
-                best = best.min(segment_distance(x, y, xj, yj, xi, yi));
-                if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
-                    inside = !inside;
-                }
-            }
-            (if inside { -best } else { best }) - p.r
+        Kind::Poly => polygon_distance(v, x, y) - p.r,
+        Kind::Ramp => polygon_distance(v.get(6..).unwrap_or(&[]), x, y) - p.r,
+    }
+}
+
+/// The signed distance from (x, y) to a polygon's edge (negative inside); its corners `v` as x, y
+/// pairs.
+fn polygon_distance(v: &[f32], x: f32, y: f32) -> f32 {
+    let n = v.len() / 2;
+    if n < 2 {
+        return f32::INFINITY;
+    }
+    let mut best = f32::INFINITY;
+    let mut inside = false;
+    for i in 0..n {
+        let j = (i + n - 1) % n;
+        let (xi, yi, xj, yj) = (at(v, 2 * i), at(v, 2 * i + 1), at(v, 2 * j), at(v, 2 * j + 1));
+        best = best.min(segment_distance(x, y, xj, yj, xi, yi));
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
         }
     }
+    if inside { -best } else { best }
+}
+
+/// How much of its ink a shape lays at (x, y), 0..1: all of it but where a ramp fades.
+fn shade(p: &Prim, x: f32, y: f32) -> f32 {
+    if p.kind != Kind::Ramp {
+        return 1.0;
+    }
+    let v = p.v;
+    let (ax, ay, bx, by) = (at(v, 0), at(v, 1), at(v, 3), at(v, 4));
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (at(v, 2) + (at(v, 5) - at(v, 2)) * t).clamp(0.0, 1.0)
 }
 
 /// How much of a pixel (one pixel `px` grid units across) at (x, y) the icon covers, 0..1.
@@ -105,7 +127,7 @@ fn coverage(shapes: &[Prim], x: f32, y: f32, px: f32) -> f32 {
     let mut c = 0.0f32;
     for p in shapes {
         let d = distance(p, x, y);
-        let a = (0.5 - d / px).clamp(0.0, 1.0);
+        let a = (0.5 - d / px).clamp(0.0, 1.0) * shade(p, x, y);
         c = if p.cut { c.min(1.0 - a) } else { c.max(a) };
     }
     c
@@ -367,7 +389,9 @@ mod tests {
         let inked = |icon: Icon, x: f32, y: f32| mask(icon, 48)[(y * 2.0) as usize * 48 + (x * 2.0) as usize] > 128;
         assert!(inked(Icon::FootDownload, 10.5, 13.0) && inked(Icon::FootDownload, 13.5, 13.0));
         assert!(!inked(Icon::FootDownload, 10.75, 12.25) && !inked(Icon::FootDownload, 13.25, 12.25));
-        assert!(inked(Icon::DownloadTray, 10.75, 12.25));
+        // the desktop's is open too (measured on its tool group foot and colour set field), in its
+        // lighter line
+        assert!(!inked(Icon::DownloadTray, 10.75, 12.25) && inked(Icon::DownloadTray, 10.45, 13.2));
         // as wide and tall as measured: download 33 x 32 px, copy 35 x 35, bin 30 x 35 (its lid's ends
         // half pixels: 553.5-583.5)
         for (icon, w, h) in
@@ -377,6 +401,127 @@ mod tests {
             let px = 14.0 * crate::ui::draw::GLYPH_SCALE * 2.5 / 24.0;
             assert!(((r - l) * px - w).abs() < 1.5 && ((b - t) * px - h).abs() < 1.5, "{icon:?}: {l} {t} {r} {b}");
         }
+    }
+
+    /// `icon`'s ink at (x, y) on its grid, 0..=255 (drawn 4 pixels a unit).
+    fn ink_at(icon: Icon, x: f32, y: f32) -> u8 {
+        mask(icon, 96)[(y * 4.0) as usize * 96 + (x * 4.0) as usize]
+    }
+
+    #[test]
+    fn the_gradient_tools_square_fades_smoothly_and_the_fill_tools_bucket_holds_solid_paint() {
+        // measured on the tool palette: the gradient a rounded square in a light line, its inside a
+        // smooth fade from light at the lower left to the palette's own grey at the upper right (ours
+        // were bars in a frame); the fill a bucket stood on its corner, its upper half an outline, its
+        // lower half solid paint running out over its left corner (ours an outlined bucket and a drop)
+        let fade: Vec<u8> =
+            (0..=8).map(|k| ink_at(Icon::ToolGradient, 6.0 + k as f32 * 1.5, 18.0 - k as f32 * 1.5)).collect();
+        assert!(fade.windows(2).all(|w| w[0] > w[1]), "a fade lighter to the lower left: {fade:?}");
+        assert!(fade[0] > 200 && fade[8] < 16 && (80..170).contains(&fade[4]), "{fade:?}");
+        // its rim solid all round
+        for (x, y) in [(3.8, 12.0), (20.2, 12.0), (12.0, 3.8), (12.0, 20.2)] {
+            assert!(ink_at(Icon::ToolGradient, x, y) > 200, "rim at {x} {y}");
+        }
+        // the bucket: clear above the paint inside its outline, solid paint under it, the paint
+        // hanging from its left corner with a notch between it and the bucket's side
+        assert!(ink_at(Icon::ToolFill, 12.9, 6.5) < 30 && ink_at(Icon::ToolFill, 12.9, 3.6) > 200);
+        assert!(ink_at(Icon::ToolFill, 12.9, 12.0) == 255 && ink_at(Icon::ToolFill, 17.0, 11.0) == 255);
+        assert!(ink_at(Icon::ToolFill, 5.6, 16.0) == 255 && ink_at(Icon::ToolFill, 8.4, 16.5) < 30);
+    }
+
+    #[test]
+    fn the_icons_redrawn_after_their_measured_pictures_show_their_parts() {
+        let inked = |icon: Icon, x: f32, y: f32| ink_at(icon, x, y) > 128;
+        // the correct line tool: a control point's solid square, its two lines along the top and down
+        // the left, a pointer's solid head at its lower right (ours was a curve with a square on it)
+        assert!(inked(Icon::ToolCorrectLine, 5.5, 5.5) && inked(Icon::ToolCorrectLine, 19.0, 5.5));
+        assert!(inked(Icon::ToolCorrectLine, 5.5, 19.0) && inked(Icon::ToolCorrectLine, 14.5, 14.5));
+        assert!(!inked(Icon::ToolCorrectLine, 9.0, 9.0), "a gap between the point and the pointer");
+        // touch gestures: a screen's outline at the lower left, a solid fingertip from the upper
+        // right drawing on it, a gap round the finger where it crosses the screen's edge
+        assert!(inked(Icon::Touch, 3.4, 16.0) && inked(Icon::Touch, 17.2, 6.8) && inked(Icon::Touch, 15.0, 9.0));
+        assert!(!inked(Icon::Touch, 16.4, 11.5) && inked(Icon::Touch, 16.4, 17.0));
+        // reset rotation: a needle up from a solid hub, the ring whole but for its upper left, where
+        // dots stand
+        assert!(inked(Icon::ResetRotation, 12.0, 12.0) && inked(Icon::ResetRotation, 12.0, 6.0));
+        assert!(inked(Icon::ResetRotation, 20.0, 12.0) && inked(Icon::ResetRotation, 4.0, 12.0));
+        let on_ring = |deg: f32| {
+            let t = deg.to_radians();
+            ink_at(Icon::ResetRotation, 12.0 + 8.0 * t.cos(), 12.0 + 8.0 * t.sin())
+        };
+        let dots = (190..263).map(|d| on_ring(d as f32)).collect::<Vec<_>>();
+        let runs = dots.windows(2).filter(|w| w[0] <= 128 && w[1] > 128).count();
+        assert_eq!(runs, 3, "the ring's upper left in three dots");
+        // clip to the layer below: the layer under dimmed (about half its ink), the clipped layer
+        // solid over it with a gap between, the rest of its edge dashed
+        let dim = ink_at(Icon::Clip, 5.5, 18.5);
+        assert!((100..156).contains(&dim), "{dim}");
+        assert!(ink_at(Icon::Clip, 12.0, 12.0) == 255 && ink_at(Icon::Clip, 8.1, 12.0) < 30);
+        let edge: Vec<bool> = (0..40).map(|k| inked(Icon::Clip, 10.0 + k as f32 * 0.25, 3.4)).collect();
+        assert!(edge.windows(2).filter(|w| w[0] != w[1]).count() >= 4, "a dashed top edge");
+        // colour replace: an arrow in from the upper left turning down into an open box
+        assert!(inked(Icon::ColourReplace, 4.0, 4.6) && inked(Icon::ColourReplace, 13.2, 11.0));
+        assert!(inked(Icon::ColourReplace, 5.2, 15.0) && inked(Icon::ColourReplace, 19.4, 15.0));
+        assert!(!inked(Icon::ColourReplace, 11.0, 8.6) && inked(Icon::ColourReplace, 7.0, 8.6));
+        // the download tray as measured on the desktop: the box about 16.3 units wide and 15 tall
+        // (its top either side of the gap at 6), the shaft over it
+        let [l, _, r, b] = ink_box(Icon::DownloadTray);
+        assert!((r - l - 16.3).abs() < 0.6 && (b - 5.4 - 15.0).abs() < 0.6, "{l} {r} {b}");
+        assert!(inked(Icon::DownloadTray, 6.5, 6.0) && !inked(Icon::DownloadTray, 10.5, 6.0));
+        assert!(inked(Icon::DownloadTray, 12.0, 6.0) && inked(Icon::DownloadTray, 12.0, 4.0));
+    }
+
+    #[test]
+    fn the_export_pictures_leave_no_stub_of_the_pages_corner_under_the_arrow() {
+        // the page's lower right corner cut away where the arrow leaves (a speck of it stood under
+        // the arrow at the bar's size)
+        let exports = [
+            Icon::ExportCraft,
+            Icon::ExportClip,
+            Icon::ExportBmp,
+            Icon::ExportJpeg,
+            Icon::ExportPng,
+            Icon::ExportTiff,
+            Icon::ExportTga,
+            Icon::ExportWebp,
+            Icon::ExportPsb,
+            Icon::ExportPsd,
+            Icon::ExportPdf,
+        ];
+        for icon in exports {
+            for (x, y) in [(16.0, 19.5), (16.0, 20.5), (14.0, 20.5)] {
+                assert!(ink_at(icon, x, y) < 30, "{icon:?} at {x} {y}");
+            }
+            // the page's left and bottom and the arrow stay
+            assert!(ink_at(icon, 3.5, 12.0) > 200 && ink_at(icon, 7.0, 20.5) > 200 && ink_at(icon, 18.0, 17.6) > 200);
+        }
+    }
+
+    #[test]
+    fn a_ramp_fades_its_ink_along_its_line() {
+        // the ramp shape: a polygon whose ink goes from one share at a point to another at a second
+        // point, and stays so before and past them
+        let ramp = [Prim {
+            kind: Kind::Ramp,
+            cut: false,
+            r: 0.0,
+            v: &[4.0, 12.0, 1.0, 20.0, 12.0, 0.0, 2.0, 2.0, 22.0, 2.0, 22.0, 22.0, 2.0, 22.0],
+        }];
+        let at = |x: f32| coverage(&ramp, x, 12.0, 0.25);
+        assert!((at(3.0) - 1.0).abs() < 1e-6 && (at(12.0) - 0.5).abs() < 1e-3 && at(21.0) < 1e-6);
+        // outside its polygon, nothing
+        assert!(coverage(&ramp, 23.0, 12.0, 0.25) < 1e-6);
+        // the same share at both ends: a part dimmed evenly
+        let dim = [Prim {
+            kind: Kind::Ramp,
+            cut: false,
+            r: 0.0,
+            v: &[0.0, 0.0, 0.5, 1.0, 0.0, 0.5, 2.0, 2.0, 22.0, 2.0, 22.0, 22.0, 2.0, 22.0],
+        }];
+        assert!(
+            (coverage(&dim, 5.0, 9.0, 0.25) - 0.5).abs() < 1e-6
+                && (coverage(&dim, 18.0, 15.0, 0.25) - 0.5).abs() < 1e-6
+        );
     }
 
     #[test]

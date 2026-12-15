@@ -51,6 +51,22 @@ def poly(pts, r=0.0):
     return {'k': 'poly', 'p': [v for p in pts for v in p], 'r': r}
 
 
+def shaded(pts, a=(0, 0), b=(24, 24), alpha=(1.0, 0.0), r=0.0):
+    """A filled polygon (corners rounded by r) whose ink fades along a line: `alpha[0]` of solid at
+    `a` and before it, `alpha[1]` at `b` and past it (a gradient's picture, or a part shown dimmed
+    with both the same)."""
+    return {'k': 'ramp', 'p': [a[0], a[1], alpha[0], b[0], b[1], alpha[1]] + [v for p in pts for v in p], 'r': r}
+
+
+def _ramp_points(v):
+    """A ramp's numbers as its points (its line's two ends, then its polygon's corners)."""
+    return [(v[0], v[1]), (v[3], v[4])] + list(zip(v[6::2], v[7::2]))
+
+
+def _ramp_numbers(v, pts):
+    return [pts[0][0], pts[0][1], v[2], pts[1][0], pts[1][1], v[5]] + [c for pt in pts[2:] for c in pt]
+
+
 def line(pts, r=W, closed=False):
     """A polyline of capsules."""
     seq = list(pts) + ([pts[0]] if closed else [])
@@ -89,6 +105,8 @@ def moved(prims, dx, dy):
         v = list(p['p'])
         if p['k'] in ('cap', 'poly'):
             v = [x + (dx if i % 2 == 0 else dy) for i, x in enumerate(v)]
+        elif p['k'] == 'ramp':
+            v = _ramp_numbers(v, [(x + dx, y + dy) for x, y in _ramp_points(v)])
         else:
             v[0] += dx
             v[1] += dy
@@ -112,6 +130,8 @@ def turned(prims, deg, about=(12, 12)):
         if p['k'] in ('cap', 'poly'):
             pts = [tp(v[i], v[i + 1]) for i in range(0, len(v), 2)]
             v = [c for pt in pts for c in pt]
+        elif p['k'] == 'ramp':
+            v = _ramp_numbers(v, [tp(x, y) for x, y in _ramp_points(v)])
         else:
             v[0], v[1] = tp(v[0], v[1])
             if p['k'] == 'arc':
@@ -133,6 +153,9 @@ def mirrored(prims, axis=12):
             if p['k'] == 'poly':
                 pts = [(v[i], v[i + 1]) for i in range(0, len(v), 2)][::-1]
                 v = [c for pt in pts for c in pt]
+        elif p['k'] == 'ramp':
+            pts = [(2 * axis - x, y) for x, y in _ramp_points(v)]
+            v = _ramp_numbers(v, pts[:2] + pts[2:][::-1])
         else:
             v[0] = 2 * axis - v[0]
             if p['k'] == 'arc':
@@ -149,6 +172,8 @@ def scaled(prims, s, about=(12, 12)):
         v = list(p['p'])
         if p['k'] in ('cap', 'poly'):
             v = [about[i % 2] + (x - about[i % 2]) * s for i, x in enumerate(v)]
+        elif p['k'] == 'ramp':
+            v = _ramp_numbers(v, [(about[0] + (x - about[0]) * s, about[1] + (y - about[1]) * s) for x, y in _ramp_points(v)])
         else:
             v[0] = about[0] + (v[0] - about[0]) * s
             v[1] = about[1] + (v[1] - about[1]) * s
@@ -385,6 +410,8 @@ def ink_bounds(prims):
         v, r = p['p'], p['r']
         if p['k'] in ('cap', 'poly'):
             pts = list(zip(v[0::2], v[1::2]))
+        elif p['k'] == 'ramp':
+            pts = _ramp_points(v)[2:]
         elif p['k'] == 'disc':
             pts = [(v[0], v[1])]
         elif p['k'] == 'ring':
@@ -576,6 +603,47 @@ def dashed_rect(x0, y0, x1, y1, n=3):
     return out
 
 
+def rounded_pts(x0, y0, x1, y1, rad, n=6):
+    """A rectangle's corners rounded by rad, as a polygon's points (clockwise from its top left)."""
+    pts = []
+    for cx, cy, a0 in ((x0 + rad, y0 + rad, 180), (x1 - rad, y0 + rad, 270), (x1 - rad, y1 - rad, 0), (x0 + rad, y1 - rad, 90)):
+        pts += [(cx + rad * math.cos(math.radians(a0 + 90 * i / n)), cy + rad * math.sin(math.radians(a0 + 90 * i / n)))
+                for i in range(n + 1)]
+    return pts
+
+
+def dashed_path(pts, dash, gap, r=W):
+    """Dashes `dash` long with `gap` between them along a polyline, from its first point."""
+    out, on, left = [], True, dash
+    for a, b in zip(pts, pts[1:]):
+        n = math.hypot(b[0] - a[0], b[1] - a[1])
+        t = 0.0
+        while n - t > 1e-9:
+            step = min(left, n - t)
+            if on:
+                p0 = (a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n)
+                p1 = (a[0] + (b[0] - a[0]) * (t + step) / n, a[1] + (b[1] - a[1]) * (t + step) / n)
+                if out and out[-1]['p'][2:] == [p0[0], p0[1]]:
+                    out[-1] = cap((out[-1]['p'][0], out[-1]['p'][1]), p1, r)
+                else:
+                    out.append(cap(p0, p1, r))
+            t += step
+            left -= step
+            if left <= 1e-9:
+                on = not on
+                left = dash if on else gap
+    return out
+
+
+def teardrop(tip, c, rad, n=16):
+    """A solid drop's points: a round end of radius rad about c, tapering to a point at tip."""
+    d = math.hypot(c[0] - tip[0], c[1] - tip[1])
+    back = math.atan2(tip[1] - c[1], tip[0] - c[0])
+    half = math.acos(min(1.0, rad / d))
+    return [tip] + [(c[0] + rad * math.cos(back + half + (2 * math.pi - 2 * half) * i / n),
+                     c[1] + rad * math.sin(back + half + (2 * math.pi - 2 * half) * i / n)) for i in range(n + 1)]
+
+
 # the tool palette: outlines 1 unit thick (measured: the reference's tool and command bar icons draw
 # 1.5 px lines at 150 %, their ink 27 px square), small solid parts where they are the point
 
@@ -684,12 +752,18 @@ def tool_auto_select():
 
 
 def tool_fill():
-    # a bucket tipped to the right, its handle over it, paint pouring from its lip as a drop
-    body = outline([(4.0, 7.0), (15.0, 7.0), (13.6, 18.0), (5.4, 18.0)])
-    paint = [poly([(4.6, 7.6), (14.4, 7.6), (14.1, 10.0), (4.9, 10.0)], 0.1)]
-    handle = [arc((9.5, 7.0), 5.5, 180, 360, T)]
-    bucket = turned(body + paint + handle, 40, (9.5, 12.5))
-    return moved(bucket, -0.6, 0.2) + [poly(drop((18.4, 17.6), 2.2, 4.8), 0.2)]
+    # a bucket tipped over, a square standing on its corner: its upper half an outline, paint lying
+    # level across its lower half and running out over its left corner and down
+    c, h = (12.9, 11.0), 7.6
+    top, right, bottom, left = (c[0], c[1] - h), (c[0] + h, c[1]), (c[0], c[1] + h), (c[0] - h, c[1])
+    level = c[1] - 2.7
+    rise = level - top[1]
+    rim = line([left, top, right], T)
+    paint = poly([(c[0] - rise, level), (c[0] + rise, level), right, bottom, left], T)
+    # the paint running over the corner: a tongue hanging from it, rounder than the corner, a notch
+    # between it and the bucket's side
+    pour = cap((left[0] + 0.35, left[1] + 0.2), (left[0] + 0.05, left[1] + 6.3), 1.3)
+    return rim + [paint, pour]
 
 
 RAMP_SOLID = 0.28  # how much of a ramp's strip is solid, from its left
@@ -704,14 +778,15 @@ def ramp(x0, y0, x1, y1):
     return out
 
 
+GRADIENT_FADE = (0.9, 0.0)  # the gradient tool's fade: how much ink at its lower left and its upper right
+
+
 def tool_gradient():
-    # a rounded frame filled solid at its left, thinning to empty toward its right
-    x0, y0, x1, y1, rad = 3.6, 3.6, 20.4, 20.4, 3.0
-    xs = x0 + RAMP_SOLID * (x1 - x0)
-    corner = lambda c, a0, a1: [(c[0] + rad * math.cos(math.radians(a0 + (a1 - a0) * i / 8)),
-                                 c[1] + rad * math.sin(math.radians(a0 + (a1 - a0) * i / 8))) for i in range(9)]
-    solid = [poly([(xs, y0)] + corner((x0 + rad, y0 + rad), 270, 180) + corner((x0 + rad, y1 - rad), 180, 90) + [(xs, y1)])]
-    return rounded_frame(x0, y0, x1, y1, rad, T) + solid + ramp(x0, y0, x1, y1)[1:]
+    # a rounded square, its inside a smooth fade from nearly solid at its lower left to clear at its
+    # upper right
+    x0, y0, x1, y1, rad = 3.8, 3.8, 20.2, 20.2, 1.9
+    inside = shaded(rounded_pts(x0, y0, x1, y1, rad), (x0 + 2.5, y1 - 2.5), (x1 - 2.5, y0 + 2.5), GRADIENT_FADE)
+    return rounded_frame(x0, y0, x1, y1, rad, T) + [inside]
 
 
 def tool_operation():
@@ -755,8 +830,12 @@ def tool_ruler():
 
 
 def tool_correct_line():
-    pts = [(3.8 + 16.6 * t, 19.0 - 12.0 * math.sin(t * math.pi * 0.85)) for t in [k / 28 for k in range(29)]]
-    return line(pts, T) + cut(box(9.4, 3.2, 15.0, 8.8)) + outline([(10.4, 4.2), (14.0, 4.2), (14.0, 7.8), (10.4, 7.8)])
+    # a line's control point: a solid square, its two lines running off along the top and down the
+    # left, a pointer's solid head at its lower right aimed at it
+    point = [box(3.2, 3.2, 7.8, 7.8, 0.3)]
+    lines = [cap((7.0, 5.5), (20.4, 5.5), T), cap((5.5, 7.0), (5.5, 20.4), T)]
+    pointer = [poly([(10.4, 10.4), (19.9, 13.9), (15.3, 15.3), (13.9, 19.9)], 0.45)]
+    return point + lines + pointer
 
 
 def tool_move():
@@ -795,8 +874,15 @@ def menu():
 
 
 def touch():
-    # a hand pointing (Lucide: pointer)
-    return vendored('lucide', 'pointer', fit=17.8)
+    # a finger drawing on a screen: a rounded screen's outline at the lower left, a curl drawn on it
+    # from a solid fingertip come in from the upper right, a gap round the finger
+    screen = rounded_frame(3.4, 8.4, 16.4, 20.6, 1.8, T)
+    tip = (11.4, 13.0)
+    finger = teardrop(tip, (17.2, 6.8), 3.3)
+    curl_c, curl_r = (8.7, 15.3), 2.0
+    start = (curl_c[0] + curl_r * math.cos(math.radians(-40)), curl_c[1] + curl_r * math.sin(math.radians(-40)))
+    curl = [cap(tip, start, T), arc(curl_c, curl_r, -40, 215, T)]
+    return screen + curl + cut(poly(finger, 1.0)) + [poly(finger, 0.3)]
 
 
 def new_doc():
@@ -1108,7 +1194,11 @@ def rotate_left():
 
 
 def reset_rotation():
-    return [ring((12, 12), 8.5), poly([(12, 4.5), (14.2, 12), (9.8, 12)], 0.3), dot((12, 12), 1.6)]
+    # a dial back at its start: a ring, its last quarter (the upper left) only dots, a needle up from
+    # a solid hub to where the ring starts
+    c, r = (12.0, 12.0), 8.0
+    dots = [dot((c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a))), 0.75) for a in (204, 229, 254)]
+    return [arc(c, r, -90, 180), cap(c, (c[0], c[1] - r)), dot(c, 2.0)] + dots
 
 
 def new_raster():
@@ -1124,8 +1214,23 @@ def new_folder():
     return folder(3, 5, 19, 18) + plus_badge((18, 17.5))
 
 
+CLIP_DIM = 0.5  # how much ink the layer under a clipped one lays (its picture's dimmed part)
+
+
 def clip():
-    return sheet(5, 3, 17, 13, 3) + [cap((11, 13), (11, 18)), cap((11, 18), (15.5, 18)), arrowhead((19, 18), (1, 0), 3.4)]
+    # clipped to the layer below: the lower layer's square dimmed at the lower left, the clipped
+    # layer's square at the upper right solid only where it lies over it, the rest of its edge dashed
+    lo, hi = (3.4, 8.6, 15.4, 20.6), (8.6, 3.4, 20.6, 15.4)
+    rad = 1.6
+    under = shaded(rounded_pts(*lo, rad), alpha=(CLIP_DIM, CLIP_DIM), r=0.0)
+    over = poly(rounded_pts(hi[0], lo[1], lo[2], hi[3], 0.8), 0.0)
+    gap = cut(poly(rounded_pts(hi[0] - 1.0, lo[1] - 1.0, lo[2], hi[3] + 1.0, 1.0), 0.0))
+    edge = dashed_path([(hi[0], lo[1] - 1.2), (hi[0], hi[1] + rad)] + [
+        (hi[0] + rad - rad * math.cos(math.radians(a)), hi[1] + rad - rad * math.sin(math.radians(a))) for a in (30, 60, 90)] +
+        [(hi[2] - rad, hi[1])] + [(hi[2] - rad + rad * math.sin(math.radians(a)), hi[1] + rad - rad * math.cos(math.radians(a))) for a in (30, 60, 90)] +
+        [(hi[2], hi[3] - rad)] + [(hi[2] - rad + rad * math.cos(math.radians(a)), hi[3] - rad + rad * math.sin(math.radians(a))) for a in (30, 60, 90)] +
+        [(lo[2] + 1.2, hi[3])], 1.7, 1.1, T)
+    return [under] + gap + [over] + edge
 
 
 def reference():
@@ -1474,14 +1579,16 @@ def invert():
 
 
 def blur_border():
-    """A dashed square fading out: a row of dots round it, smaller further out."""
-    out = dashed_rect(7, 7, 17, 17, 2)
-    for d, r in ((3.0, 0.8), (5.5, 0.5)):
-        lo, hi = 7 - d, 17 + d
-        for k in range(4):
-            t = lo + (hi - lo) * (k + 0.5) / 4
-            out += [dot((t, lo), r), dot((t, hi), r), dot((lo, t), r), dot((hi, t), r)]
-    return out
+    """A selection's edge blurred: a dashed square, a band round it fading out from it."""
+    lo, hi, d = 7.5, 16.5, 4.5
+    bands = []
+    for (a, b, c, e), (f0, f1) in (
+            (((lo, lo), (hi, lo), (hi + d, lo - d), (lo - d, lo - d)), ((12, lo), (12, lo - d))),
+            (((hi, lo), (hi, hi), (hi + d, hi + d), (hi + d, lo - d)), ((hi, 12), (hi + d, 12))),
+            (((hi, hi), (lo, hi), (lo - d, hi + d), (hi + d, hi + d)), ((12, hi), (12, hi + d))),
+            (((lo, hi), (lo, lo), (lo - d, lo - d), (lo - d, hi + d)), ((lo, 12), (lo - d, 12)))):
+        bands.append(shaded([a, b, c, e], f0, f1, (0.55, 0.0)))
+    return bands + cut([box(lo - 1.2, lo - 1.2, hi + 1.2, hi + 1.2)]) + dashed_rect(lo, lo, hi, hi, 2)
 
 
 def expand():
@@ -1538,11 +1645,22 @@ def reselect():
     return dashed_rect(3.0, 3.0, 13.5, 13.5, 2) + arc_arrow((16.2, 16.0), 4.0, 250, 500, W, 2.8)
 
 
+def merged_into(top, x=12.0):
+    """Layers merged down into one: `top` over an arrow down to a solid layer, the column at x."""
+    return flat(top) + [cap((x, 10.6), (x, 12.6)), arrowhead((x, 15.4), (0, 1), 2.8), poly(layer_sheet((x, 19.0), 7.0, 2.9), 0.3)]
+
+
+def open_eye(c, hw=6.5):
+    """An open eye's outline and its pupil, hw half its width."""
+    k = hw / 6.5
+    rr = 8.0 * k
+    h = rr * math.cos(math.radians(54))
+    return [arc((c[0], c[1] + h), rr, 234, 306), arc((c[0], c[1] - h), rr, 54, 126), dot(c, 1.7 * k)]
+
+
 def merge_visible():
-    # two pages' outlines joined by a bracket and an arrow into one solid page
-    pages = frame(3, 4, 9, 9) + frame(3, 14, 9, 19)
-    bracket = line([(9, 6.5), (11.5, 6.5), (11.5, 16.5), (9, 16.5)])
-    return pages + bracket + [cap((11.5, 11.5), (13.2, 11.5)), arrowhead((15.8, 11.5), (1, 0), 2.6), box(16.6, 6, 21.5, 17, 0.8)]
+    # the visible layers (an open eye) merged down into one solid layer
+    return merged_into(open_eye((12.0, 5.8), 6.8))
 
 
 def flatten():
@@ -2192,8 +2310,11 @@ def wrench_light():
 
 
 def download_tray():
-    # an arrow down into a round-cornered box through a gap in its top
-    return [cap((12, 3), (12, 12.5)), arrowhead((12, 15.5), (0, 1), 3.4)] + rounded_frame(4, 8, 20, 20, 2.5, W, (9.5, 14.5))
+    # an arrow with an open head down into a round-cornered box through a gap in its top (measured on
+    # the desktop: the box about 16.3 units wide and 15 tall, the arrow's head a V 2 units under its
+    # middle, lines about 1.3 units)
+    return [cap((12, 3.6), (12, 15.0), F), cap((8.9, 11.4), (12, 15.0), F), cap((15.1, 11.4), (12, 15.0), F)] + \
+        rounded_frame(4.5, 6.0, 19.5, 19.7, 2.1, F, (9.7, 14.3))
 
 
 # the tablet's tool group foot: its own copies of the three pictures, in lines about 2.5 px wide at
@@ -2237,8 +2358,13 @@ def colour_add():
 
 
 def colour_replace():
-    # a colour tile and an arrow coming into it, a gap before it
-    return [box(10.5, 10.5, 20, 20, 0.8), cap((4, 4), (7.0, 7.0)), arrowhead((9.2, 9.2), (1, 1), 3.0)]
+    # a colour put in another's place: an arrow in from the upper left, turning down into an open box
+    # through a gap in its top
+    box_ = rounded_frame(5.2, 8.6, 19.4, 20.6, 2.0, F, (9.9, 16.1))
+    bend = (10.6, 7.2)
+    arrow = [cap((3.4, 4.6), (bend[0], 4.6), F), arc(bend, 2.6, 270, 360, F), cap((bend[0] + 2.6, bend[1]), (bend[0] + 2.6, 13.6), F),
+             arrowhead((bend[0] + 2.6, 15.9), (0, 1), 3.2, 0.7)]
+    return box_ + arrow
 
 
 def frame_panels():
@@ -2428,31 +2554,44 @@ def mesh():
 
 
 def puppet_warp():
-    # a bent strip cut in triangles, a pin (a solid dot in a gap of its own) at each end holding it
-    top = [(4.0, 11.5), (9.0, 8.0), (14.5, 7.5), (20.0, 4.0)]
-    bottom = [(4.0, 18.5), (9.0, 15.0), (14.5, 14.5), (20.0, 11.0)]
-    out = [line(top), line(bottom)] + [cap(a, b) for a, b in zip(top, bottom)]
-    out += [cap(bottom[i], top[i + 1]) for i in range(3)]
-    pins = [bottom[0], top[3]]
-    return out + cut([dot(q, 3.0) for q in pins]) + [dot(q, 1.8) for q in pins]
+    # a bent strip held by three pins (solid dots in gaps of their own) along its middle
+    mid = [(3.6 + 16.8 * t, 15.8 - 8.6 * t + 3.4 * math.sin(math.pi * t * 2)) for t in [k / 24 for k in range(25)]]
+    def off(d):
+        out = []
+        for i, q in enumerate(mid):
+            a, b = mid[max(i - 1, 0)], mid[min(i + 1, len(mid) - 1)]
+            n = math.hypot(b[0] - a[0], b[1] - a[1])
+            out.append((q[0] - (b[1] - a[1]) / n * d, q[1] + (b[0] - a[0]) / n * d))
+        return out
+    edge = off(-2.6) + off(2.6)[::-1]
+    pins = [mid[2], mid[12], mid[22]]
+    return line(edge, W, True) + cut([dot(q, 2.4) for q in pins]) + [dot(q, 1.5) for q in pins]
 
 
-def new_correction(fn):
-    """A New Correction Layer line: its correction's picture smaller at the upper left, a new layer
-    (a flat sheet with a plus) at the lower right."""
+def badged(fn, s=0.74):
+    """A New ... line: its kind's own picture made smaller at the upper left, a plus at the lower
+    right with a gap round it, the picture's lines keeping their weight."""
     def drawn():
-        s = 0.66
-        own = [dict(p, r=T / s) if p['k'] in ('cap', 'ring', 'arc') and abs(p['r'] - W) < 1e-6 else p for p in flat(fn())]
-        badge = layer_sheet((16.0, 19.0), 5.6, 2.8)
-        clear = cut([poly(layer_sheet((16.0, 19.0), 7.2, 4.0)), box(16.5, 9.0, 23.5, 16.0)])
-        return scaled(own, s, (1.5, 1.5)) + clear + line(badge, W, True) + plus_at((19.8, 12.4), 2.0)
+        own = scaled(flat(fn()), s, (2.4, 2.4))
+        own = [dict(q, r=W) if q['k'] in ('cap', 'ring', 'arc') and abs(q['r'] - W * s) < 1e-6 else
+               dict(q, r=T) if q['k'] in ('cap', 'ring', 'arc') and abs(q['r'] - T * s) < 1e-6 else q for q in own]
+        # the picture's corner cleared square round the plus (a round gap left specks of it)
+        c, k = (18.3, 18.3), 3.0
+        return own + cut([box(c[0] - k - 1.4, c[1] - k - 1.4, 24.0, 24.0)]) + plus_at(c, k)
     return drawn
 
 
+def new_correction(fn):
+    """A New Correction Layer line: its correction's picture smaller at the upper left, a plus at the
+    lower right."""
+    return badged(fn)
+
+
 def export_sheet(mark):
-    """A file written out: a page with the format's mark, an arrow leaving it at the lower right."""
-    return sheet(3.5, 3.0, 16.0, 20.5) + cut([box(11.5, 15.5, 23.5, 19.5)]) + flat(mark) + [
-        cap((11.0, 17.5), (18.8, 17.5)), arrowhead((21.5, 17.5), (1, 0), 2.8)]
+    """A file written out: a page with the format's mark, an arrow leaving it at the lower right
+    through the page's corner, cut away round it (no stub of the corner left under the arrow)."""
+    return sheet(3.5, 3.0, 16.0, 20.5) + cut([box(11.3, 15.2, 23.5, 23.5)]) + flat(mark) + [
+        cap((11.0, 17.6), (18.8, 17.6)), arrowhead((21.5, 17.6), (1, 0), 2.8)]
 
 
 def export_craft():
@@ -2719,31 +2858,29 @@ def pick_screen_colour():
 
 
 def new_layer_of(mark):
-    """A New Layer line: the kind's mark at the upper left, a new layer with a plus at the lower right."""
-    def drawn():
-        return flat(mark()) + lay((16.0, 19.0), 5.6, 2.8) + plus_at((19.6, 12.4), 2.0)
-    return drawn
+    """A New Layer line: the kind's mark at the upper left, a plus at the lower right."""
+    return badged(mark)
 
 
 def new_gradient():
-    # the Gradient tool's frame, solid at its left thinning to empty
-    return frame(3.5, 3.5, 14.0, 14.0) + ramp(3.5, 3.5, 14.0, 14.0)
+    # the Gradient tool's picture: a rounded square fading across
+    return tool_gradient()
 
 
 def new_fill():
-    return [box(3.5, 3.5, 14.0, 14.0, 1.0)]
+    return [box(3.5, 3.5, 20.5, 20.5, 2.0)]
 
 
 def new_tone():
-    return frame(3.5, 3.5, 14.0, 14.0) + [dot((x, y), 1.0) for x in (6.2, 8.75, 11.3) for y in (6.2, 8.75, 11.3)]
+    return rounded_frame(3.5, 3.5, 20.5, 20.5, 2.0) + [dot((x, y), 1.5) for x in (8.0, 12.0, 16.0) for y in (8.0, 12.0, 16.0)]
 
 
 def new_text():
-    return scaled(letter_t(), 0.65, (3.0, 3.0))
+    return letter_t()
 
 
 def new_frame_folder():
-    return folder(3.0, 3.5, 15.0, 14.0) + [cap((9.0, 7.5), (9.0, 12.0)), cap((9.0, 9.5), (13.0, 9.5))]
+    return folder(3.0, 4.5, 21.0, 19.5) + [cap((11.0, 10.0), (11.0, 16.5)), cap((11.0, 13.0), (17.0, 13.0))]
 
 
 def perspective_ruler():
@@ -2764,18 +2901,18 @@ def ungroup_layer():
 
 
 def delete_empty():
-    # an empty (dashed) layer, crossed out
-    return dashed_poly(layer_sheet((11.0, 10.0), 8.0, 4.2)) + x_badge((18.0, 18.0))
+    # an empty layer (its outline only), crossed out
+    return lay((10.5, 9.5), 7.5, 4.0) + x_badge((18.0, 18.0), 2.8)
 
 
 def delete_hidden():
-    # a shut eye over a layer, crossed out
-    return closed_eye((10.5, 5.5)) + lay((10.5, 13.5), 7.0, 3.3) + x_badge((18.5, 18.5))
+    # a hidden layer (a shut eye), crossed out
+    return closed_eye((10.5, 6.6), 7.0) + x_badge((18.0, 18.0), 2.8)
 
 
 def hide_drafts():
-    # a shut eye over a draft (dashed) layer
-    return closed_eye((12.0, 5.5), 6.0) + dashed_poly(layer_sheet((12.0, 16.0), 8.5, 4.2))
+    # a shut eye over the draft layer's mark (a loose scribble on a line: Lucide signature)
+    return closed_eye((12.0, 3.8), 6.6) + fitted(vendored('lucide', 'signature', r=W), 11.0, (12.0, 16.0))
 
 
 def mask_outside():
@@ -2803,8 +2940,8 @@ def selection_from(badge):
     """A selection taken from a layer: a solid layer in a dashed edge, a badge saying how."""
     def drawn():
         if badge is None:
-            return dashed_rect(3.5, 3.5, 20.5, 20.5) + [poly(layer_sheet((12.0, 12.0), 5.5, 2.6))]
-        return dashed_rect(3.5, 3.5, 17.0, 17.0) + [poly(layer_sheet((10.25, 10.25), 4.0, 2.0))] + badge
+            return dashed_rect(3.5, 3.5, 20.5, 20.5, 2) + [poly(layer_sheet((12.0, 12.0), 5.5, 2.6))]
+        return dashed_rect(3.5, 3.5, 17.0, 17.0, 2) + [poly(layer_sheet((10.25, 10.25), 4.5, 2.2))] + badge
     return drawn
 
 
@@ -2814,9 +2951,8 @@ def lines_tones():
 
 
 def merge_visible_new():
-    # two layers merged down into a new solid one, a plus beside it
-    stack = lay((9.5, 5.8), 6.0, 2.8) + line([(3.5, 9.0), (9.5, 11.8), (15.5, 9.0)])
-    return stack + [cap((9.5, 13.2), (9.5, 14.6)), arrowhead((9.5, 17.0), (0, 1), 2.2), poly(layer_sheet((9.5, 19.6), 5.5, 2.3))] + plus_at((19.0, 13.0), 2.4)
+    # the visible layers merged into a new solid layer: the eye, the arrow and the layer, a plus
+    return merged_into(open_eye((9.5, 5.8), 5.8), 9.5) + plus_at((19.2, 6.2), 2.6)
 
 
 def layer_moved(up, far):
@@ -2900,14 +3036,13 @@ def mask_on_off():
     return frame(6.5, 3.0, 17.5, 12.5) + [dot((12.0, 7.75), 2.8)] + rounded_frame(5.0, 15.0, 19.0, 21.0, 3.0) + [dot((16.0, 18.0), 1.9)]
 
 
+MASK_SHOWN = 0.45  # how much ink the masked area lays when it is shown (dimmed)
+
+
 def show_mask_area():
-    # the masked part shown: a frame hatched round a clear disc
-    hatch = []
-    for k in range(11, 41, 4):
-        x0, y0 = max(3.5, k - 20.5), min(20.5, k - 3.5)
-        x1, y1 = min(20.5, k - 3.5), max(3.5, k - 20.5)
-        hatch.append(cap((x0, y0), (x1, y1)))
-    return hatch + cut(dot((12.0, 12.0), 5.6)) + frame(3.5, 3.5, 20.5, 20.5) + [ring((12.0, 12.0), 4.4)]
+    # the masked part shown: a frame dimmed round a clear disc
+    return ([shaded([(3.5, 3.5), (20.5, 3.5), (20.5, 20.5), (3.5, 20.5)], alpha=(MASK_SHOWN, MASK_SHOWN))]
+            + cut(dot((12.0, 12.0), 5.6)) + frame(3.5, 3.5, 20.5, 20.5) + [ring((12.0, 12.0), 4.4)])
 
 
 def link(c, deg, half=2.6, r=2.2):
@@ -2949,10 +3084,9 @@ def intersect_badge(c, s=2.2):
 
 
 def merge_selected():
-    # two chosen layers (a tick beside them) merged down into one solid layer
-    stack = lay((9.5, 5.8), 6.0, 2.8) + line([(3.5, 9.0), (9.5, 11.8), (15.5, 9.0)])
-    tick = line([(15.5, 15.5), (17.6, 17.8), (21.0, 13.0)])
-    return stack + [cap((9.5, 13.2), (9.5, 14.6)), arrowhead((9.5, 17.0), (0, 1), 2.2), poly(layer_sheet((9.5, 19.6), 5.5, 2.3))] + tick
+    # the chosen layers (a stack of two, a tick beside them) merged down into one solid layer
+    stack = lay((9.5, 5.2), 6.0, 2.6) + line([(3.5, 7.8), (9.5, 10.4), (15.5, 7.8)])
+    return merged_into(stack, 9.5) + line([(16.4, 5.6), (18.2, 7.6), (21.4, 3.4)])
 
 
 def modifier_keys():
@@ -3172,15 +3306,31 @@ def svg_prim(p):
         large = 1 if abs(a1 - a0) % 360 > 180 else 0
         sweep = 1 if a1 > a0 else 0
         return f'<path d="M{x0:.3f},{y0:.3f} A{rr:.3f},{rr:.3f} 0 {large},{sweep} {x1:.3f},{y1:.3f}" fill="none" stroke-width="{2 * r:.3f}" stroke-linecap="round"/>'
+    if k == 'ramp':
+        pts = ' '.join(f'{x:.3f},{y:.3f}' for x, y in _ramp_points(v)[2:])
+        paint = f'url(#{p["shade"]})'
+        return f'<polygon points="{pts}" fill="{paint}" stroke="{paint}" stroke-width="{2 * r:.3f}" stroke-linejoin="round"/>'
     pts = ' '.join(f'{v[i]:.3f},{v[i + 1]:.3f}' for i in range(0, len(v), 2))
     return f'<polygon points="{pts}" stroke-width="{2 * r:.3f}" stroke-linejoin="round"/>'
+
+
+def svg_shade(p, name):
+    """A ramp's fade as an SVG gradient of the icon's colour."""
+    v = p['p']
+    return (f'<linearGradient id="{name}" gradientUnits="userSpaceOnUse" x1="{v[0]:.3f}" y1="{v[1]:.3f}" '
+            f'x2="{v[3]:.3f}" y2="{v[4]:.3f}"><stop offset="0" stop-color="currentColor" stop-opacity="{v[2]:.3f}"/>'
+            f'<stop offset="1" stop-color="currentColor" stop-opacity="{v[5]:.3f}"/></linearGradient>')
 
 
 def svg(prims):
     """Shapes in order; a cut takes away from everything before it (an SVG mask)."""
     body = ''
     n = 0
+    shades = []
     for p in prims:
+        if p['k'] == 'ramp':
+            p = dict(p, shade=f'g{len(shades) + 1}')
+            shades.append(svg_shade(p, p['shade']))
         if p.get('cut'):
             n += 1
             body = (f'<mask id="m{n}" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">'
@@ -3188,15 +3338,16 @@ def svg(prims):
                     f'<g mask="url(#m{n})">{body}</g>')
         else:
             body += svg_prim(p)
+    defs = f'<defs>{"".join(shades)}</defs>' if shades else ''
     return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor">\n'
-            f'  {body}\n</svg>\n')
+            f'  {defs}{body}\n</svg>\n')
 
 
 def rust_prim(p):
     v = p['p']
     nums = ', '.join(f'{x:.3f}' for x in v)
     cut_ = 'true' if p.get('cut') else 'false'
-    k = {'cap': 'Cap', 'disc': 'Disc', 'ring': 'Ring', 'arc': 'Arc', 'poly': 'Poly'}[p['k']]
+    k = {'cap': 'Cap', 'disc': 'Disc', 'ring': 'Ring', 'arc': 'Arc', 'poly': 'Poly', 'ramp': 'Ramp'}[p['k']]
     return f'        Prim {{ kind: Kind::{k}, cut: {cut_}, r: {p["r"]:.3f}, v: &[{nums}] }},'
 
 
