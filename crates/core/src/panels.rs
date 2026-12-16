@@ -20,6 +20,7 @@ use craftstudiopaint_engine::transform::{Interp, Placement};
 
 use crate::editor::Editor;
 use crate::editor::transforming::{MESH_DRAGS, MESH_PICKS, REFERENCE_NAMES, TransformMode};
+use crate::prefs::TextUnit;
 use crate::ui::icons::Icon;
 
 /// The panel's width, interface units (on the screen's right).
@@ -711,22 +712,26 @@ pub(crate) fn op_rows_of(op: &OpSettings, e: &Editor, shown: Vec<u32>) -> Vec<Pr
                     let name = fonts::chosen(&text_font(e)).info.display();
                     PropertyRow::new(id, "Font", Control::Choice { options: vec![name], selected: 0 })
                 }
-                (OpSettings::Text(t), op::FONT_SIZE) => PropertyRow::new(
-                    id,
-                    "Size",
-                    Control::Slider {
-                        min: craftstudiopaint_engine::text::MIN_SIZE,
-                        max: craftstudiopaint_engine::text::MAX_SIZE,
-                        step: 0.1,
-                        // while a text is typed, its own (as the rows then show it)
-                        value: e.editing_text_box().map_or(t.size, |b| {
-                            let (from, to) = e.text_selection().unwrap_or((0, 0));
-                            b.size_of(from, to)
-                        }),
-                        unit: "pt".into(),
-                        log: true,
-                    },
-                ),
+                // in the preferences' text unit (read: 1 to 1000 pt, converted)
+                (OpSettings::Text(t), op::FONT_SIZE) => {
+                    let unit = e.prefs().text_unit;
+                    PropertyRow::new(
+                        id,
+                        "Size",
+                        Control::Slider {
+                            min: unit.from_pt(TEXT_SIZE_MIN),
+                            max: unit.from_pt(TEXT_SIZE_MAX),
+                            step: 0.1,
+                            // while a text is typed, its own (as the rows then show it)
+                            value: unit.from_pt(e.editing_text_box().map_or(t.size, |b| {
+                                let (from, to) = e.text_selection().unwrap_or((0, 0));
+                                b.size_of(from, to)
+                            })),
+                            unit: unit.name().into(),
+                            log: true,
+                        },
+                    )
+                }
                 (OpSettings::Text(t), op::STYLE) => PropertyRow::new(
                     id,
                     "Style",
@@ -869,7 +874,7 @@ fn freeform_choice(v: u8) -> Control {
 
 /// Sets item `id` of a tool that lays no strokes to `value` (a slider's number, a toggle's 0 or
 /// 1, a choice's or button's index).
-fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
+fn set_op(op: &mut OpSettings, id: u32, value: f32, text_unit: TextUnit) -> bool {
     let on = value >= 0.5;
     let index = value.round().max(0.0) as usize;
     match (op, id) {
@@ -911,9 +916,7 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Gradient(g), item::BLEND_MODE) => {
             g.blend = BlendMode::ALL.get(index).copied().unwrap_or(BlendMode::Normal)
         }
-        (OpSettings::Text(t), op::FONT_SIZE) => {
-            t.size = value.clamp(craftstudiopaint_engine::text::MIN_SIZE, craftstudiopaint_engine::text::MAX_SIZE)
-        }
+        (OpSettings::Text(t), op::FONT_SIZE) => t.size = text_size(value, text_unit),
         (OpSettings::Text(t), op::ALIGNMENT) => t.alignment = index.min(2) as u8,
         (OpSettings::Text(t), op::DRAG) => t.drag = index.min(2) as u8,
         (OpSettings::Text(t), op::WRAP) => t.wrap = on,
@@ -924,7 +927,9 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         }
         (OpSettings::Text(t), op::CIRCLE_DIRECTION) => t.clockwise = index == 0,
         (OpSettings::Text(t), op::CIRCLE_EVEN) => t.even = on,
-        (OpSettings::Text(t), op::READING_SIZE..=op::READING_SPACE_VALUE) => set_reading_row(&mut t.reading, id, value),
+        (OpSettings::Text(t), op::READING_SIZE..=op::READING_SPACE_VALUE) => {
+            set_reading_row(&mut t.reading, id, value, text_unit)
+        }
         (OpSettings::Text(t), op::TEXT_COLOUR) => {
             t.colour = match index {
                 0 => TextColour::Main,
@@ -1075,8 +1080,16 @@ fn reading_row(e: &Editor, t: &craftstudiopaint_engine::optools::TextTool, id: u
         READING_ADJUST, READING_GAP_MAX, READING_GAP_MIN, READING_SIZE_MAX, READING_SIZE_MIN,
     };
     let r = shown_reading(e, t);
-    let points =
-        |min: f32, max: f32, value: f32| Control::Slider { min, max, step: 0.01, value, unit: "pt".into(), log: false };
+    // lengths in points shown in the preferences' text unit (read)
+    let unit = e.prefs().text_unit;
+    let points = |min: f32, max: f32, value: f32| Control::Slider {
+        min: unit.from_pt(min),
+        max: unit.from_pt(max),
+        step: 0.01,
+        value: unit.from_pt(value),
+        unit: unit.name().into(),
+        log: false,
+    };
     let names = |all: &[&str], selected: usize| Control::Choice {
         options: all.iter().map(|n| (*n).to_owned()).collect(),
         selected: selected.min(all.len().saturating_sub(1)) as u32,
@@ -1122,24 +1135,37 @@ fn reading_row(e: &Editor, t: &craftstudiopaint_engine::optools::TextTool, id: u
     })
 }
 
-/// Sets Reading row `id` of reading `r` to `value` (a slider's number, a choice's index).
-fn set_reading_row(r: &mut craftstudiopaint_engine::text::Reading, id: u32, value: f32) {
+/// Sets Reading row `id` of reading `r` to `value` (a slider's number, a choice's index); its
+/// lengths come in `unit`, in hundredths of it, and are kept as points.
+fn set_reading_row(r: &mut craftstudiopaint_engine::text::Reading, id: u32, value: f32, unit: TextUnit) {
     use craftstudiopaint_engine::text::{
         READING_ADJUST, READING_GAP_MAX, READING_GAP_MIN, READING_SIZE_MAX, READING_SIZE_MIN,
     };
     let index = value.round().max(0.0) as usize;
-    let hundredths = |v: f32| (v * 100.0).round() / 100.0;
+    let length = |lo: f32, hi: f32| {
+        let v = value.clamp(unit.from_pt(lo), unit.from_pt(hi));
+        unit.to_pt((v * 100.0).round() / 100.0).clamp(lo, hi)
+    };
     match id {
         op::READING_SIZE => r.size = value.clamp(READING_SIZE_MIN, READING_SIZE_MAX).round(),
         op::READING_POSITION => r.align = index.min(2) as u8,
-        op::READING_ADJUST => r.adjust = hundredths(value.clamp(-READING_ADJUST, READING_ADJUST)),
-        op::READING_DISTANCE => r.distance = hundredths(value.clamp(READING_GAP_MIN, READING_GAP_MAX)),
+        op::READING_ADJUST => r.adjust = length(-READING_ADJUST, READING_ADJUST),
+        op::READING_DISTANCE => r.distance = length(READING_GAP_MIN, READING_GAP_MAX),
         op::READING_SPACE => {
             r.spacing = craftstudiopaint_engine::text::Reading::spacing_from_tool(index.min(3) as u8 + 1)
         }
-        op::READING_SPACE_VALUE => r.space = hundredths(value.clamp(READING_GAP_MIN, READING_GAP_MAX)),
+        op::READING_SPACE_VALUE => r.space = length(READING_GAP_MIN, READING_GAP_MAX),
         _ => {}
     }
+}
+
+/// The text tool's Size row's range, points (read: 1 to 1000 pt, shown in the text unit).
+pub const TEXT_SIZE_MIN: f32 = 1.0;
+pub const TEXT_SIZE_MAX: f32 = 1000.0;
+
+/// The Size row's number `v`, in `unit`, as the points a text is set in (kept in the row's range).
+fn text_size(v: f32, unit: TextUnit) -> f32 {
+    unit.to_pt(v).clamp(TEXT_SIZE_MIN, TEXT_SIZE_MAX)
 }
 
 pub(crate) fn texture_mode(m: TextureMode) -> Control {
@@ -2904,6 +2930,8 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     if e.transforming() {
         return set_transform(e, id, value);
     }
+    // the text tool's sizes and reading lengths come in the preferences' text unit (read)
+    let text_unit = e.prefs().text_unit;
     // while a text is typed, wrapping at its frame is its own (measured)
     // a justify button pressed again lets it go (the lines as aligned)
     if e.editing_text_box().is_some() && id == op::JUSTIFY {
@@ -2925,7 +2953,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         if let Some((a, b)) = run {
             let (a, b) = if from == to { (a, b) } else { (from, to) };
             return e.style_editing_text(|t| {
-                t.change_readings(a, b, |r| set_reading_row(r, id, value));
+                t.change_readings(a, b, |r| set_reading_row(r, id, value, text_unit));
             });
         }
     }
@@ -2944,7 +2972,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         let (from, to) = e.text_selection().unwrap_or((0, 0));
         return e.style_editing_text(|b| match id {
             // the selected characters alone (measured), or the whole text
-            op::FONT_SIZE => b.set_size(from, to, value),
+            op::FONT_SIZE => b.set_size(from, to, text_size(value, text_unit)),
             op::ALIGNMENT => b.align = TextAlign::from_code(index.min(2) as u8),
             _ => b.vertical = index == 1,
         });
@@ -2953,7 +2981,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         // the selection pens' brush rows are set as a brush's
         let pen = matches!(op, OpSettings::Select(s) if s.shape == craftstudiopaint_engine::optools::SelectShape::Pen);
         if !(pen && matches!(id, item::SIZE | item::HARDNESS | item::FLOW | item::STABILIZATION)) {
-            return set_op(op, id, value);
+            return set_op(op, id, value, text_unit);
         }
     }
     let on = value >= 0.5;

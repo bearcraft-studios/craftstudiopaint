@@ -572,9 +572,7 @@ pub(super) const RULER: &[P] = &[
         "With a perspective ruler, going back to the start point resets the drawing direction",
     ),
     P::Group(228.0, 401.0, 947.0, 494.0, "Unit"),
-    // its length unit's list drawn live by the dialog
-    P::Label(744.0, 454.0, "Text unit:"),
-    P::Drop(776.0, 435.0, 97.0, 38.0, "pt"),
+    // its length unit's and text unit's lists drawn live by the dialog
 ];
 pub(super) const RULER_HEIGHT: f32 = 506.0;
 
@@ -584,10 +582,9 @@ pub(super) const CANVAS: &[P] = &[
     P::Label(495.0, 124.0, "Display quality:"),
     P::Drop(527.0, 105.0, 135.0, 38.0, "Default"),
     P::Group(257.0, 169.0, 916.0, 240.0, "Transparency"),
+    // its two colours' wells drawn live by the dialog
     P::Label(465.0, 207.0, "Color 1:"),
-    P::Well(482.0, 188.0, 80.0, 38.0, 0xFFFFFF),
     P::Label(780.0, 207.0, "Color 2:"),
-    P::Well(797.0, 188.0, 80.0, 38.0, 0xCCCCCC),
     P::Group(227.0, 281.0, 631.0, 659.0, "Scale"),
     // the scale list, its field and buttons and the angle's step are drawn live by the dialog
     P::Text(542.0, 318.0, ">"),

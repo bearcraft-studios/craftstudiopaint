@@ -745,6 +745,8 @@ pub enum ColourTarget {
     IconColour,
     /// Preferences › Layer/Frame › Mask's area colour.
     MaskArea,
+    /// Preferences › Canvas › Transparency's Color 1 (0) or Color 2 (1).
+    Checker(u8),
     /// The gradient map's (or Edit gradient's) node worked on: its Specified color.
     GradientNode,
 }
@@ -2242,6 +2244,9 @@ impl Dialog {
                 crate::prefs::LENGTH_UNITS.iter().map(|s| (*s).to_owned()).collect(),
                 Some(live.prefs.length_unit.index()),
             ),
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_TEXT_UNIT)) => {
+                (crate::prefs::TEXT_UNITS.iter().map(|s| (*s).to_owned()).collect(), Some(live.prefs.text_unit.index()))
+            }
             (Dialog::Adjust(a), id) => a.choices(id),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => {
                 (CONVERT_KINDS.iter().map(|s| (*s).to_owned()).collect(), Some(c.kind))
@@ -2387,6 +2392,9 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_LENGTH_UNIT)) => {
                 live.prefs.length_unit = LengthUnit::from_index(i);
+            }
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_TEXT_UNIT)) => {
+                live.prefs.text_unit = crate::prefs::TextUnit::from_index(i);
             }
             (Dialog::Adjust(a), id) => a.choose(id, i),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.choose_type(i),
@@ -4659,6 +4667,8 @@ pub const PREF_PNG_LEVEL: u8 = 0;
 pub const PREF_COPY_NAMING: u8 = 1;
 /// The Preferences' lists: Ruler/Unit › Length unit.
 pub const PREF_LENGTH_UNIT: u8 = 2;
+/// The Preferences' lists: Ruler/Unit › Text unit.
+pub const PREF_TEXT_UNIT: u8 = 12;
 /// The page of the Preferences list that holds the rulers' and units' settings.
 pub const RULER_PAGE: u8 = 9;
 /// The page of the Preferences list that holds the layers' and frames' settings.
@@ -4921,6 +4931,10 @@ pub(super) fn preferences(
         label(out, 436.0, 454.0 - offset, "Length unit:", true);
         let b = at(468.0, 435.0 - offset, 98.0, 38.0);
         dropdown(out, b, live.prefs.length_unit.name(), Some(ChoiceId::Pref(PREF_LENGTH_UNIT)));
+        // the text unit's beside it (measured place; read: pt and Q)
+        label(out, 744.0, 454.0 - offset, "Text unit:", true);
+        let b = at(776.0, 435.0 - offset, 97.0, 38.0);
+        dropdown(out, b, live.prefs.text_unit.name(), Some(ChoiceId::Pref(PREF_TEXT_UNIT)));
     }
     if page == FILE_PAGE {
         // the PNG group's list (the page scrolled)
@@ -4978,6 +4992,17 @@ fn canvas_prefs(out: &mut Out, r: R, live: &PrefsEdit, th: &Theme, ui: Option<&m
         FieldId::Pref(PREF_ROTATION_STEP),
     );
     value_box(out, at(422.0, 300.0, 98.0, 38.0), live.scale_text.clone(), FieldId::Pref(PREF_SCALE));
+    // Transparency's two colours: wells as the mask's area colour's (the same kind of button, read),
+    // each opening the colour settings dialog
+    for (k, x) in [(0u8, 482.0), (1, 797.0)] {
+        let well = at(x, 188.0, 80.0, 38.0);
+        out.rect(well, th.pref_box);
+        out.outline(well, th.pref_box_rim, 1.0 / 1.5, 0.0);
+        out.rect(at(x + 6.0, 194.0, 68.0, 26.0), th.list);
+        let colour = live.prefs.checker.get(usize::from(k)).copied().unwrap_or(0xFF_FFFF);
+        out.rect(at(x + 7.0, 195.0, 66.0, 24.0), colour);
+        out.hit(well, Hit::Act(Action::PrefChecker(k)));
+    }
     // the scale list: dark, without a rim, 32 px rows from 2 px down, scrolling (measured)
     let (row, list) = (px(32.0), at(250.0, 300.0, 150.0, 300.0));
     out.rect(list, th.list_box);

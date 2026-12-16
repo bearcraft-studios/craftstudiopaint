@@ -144,7 +144,13 @@ pub struct Renderer {
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
     renders: u64,
+    /// The checker's two colours under clear parts of the canvas, `0xRRGGBB`: the light squares'
+    /// (the canvas's corner) and the others'.
+    checker: [u32; 2],
 }
+
+/// The checker's colours at first: white and `#CCCCCC`.
+pub const CHECKER: [u32; 2] = [0xFF_FFFF, 0xCC_CCCC];
 
 const PREMULTIPLIED_OVER: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
@@ -338,7 +344,14 @@ impl Renderer {
             composed: None,
             layers: HashMap::new(),
             renders: 0,
+            checker: CHECKER,
         }
+    }
+
+    /// The checker's two colours under clear parts of the canvas, `0xRRGGBB`: the light squares'
+    /// (the one at the canvas's corner) and the others'.
+    pub fn set_checker(&mut self, checker: [u32; 2]) {
+        self.checker = checker.map(|c| c & 0xFF_FFFF);
     }
 
     /// The format of the targets it draws into.
@@ -550,10 +563,12 @@ impl Renderer {
             return;
         }
         let [va, vb, vc, vd, ve, vf] = view;
+        let [light, other] = self.checker;
         let p = DisplayParams {
             m: [va, vb, vc, vd],
             t: [ve, vf, canvas.size.0 as f32, canvas.size.1 as f32],
-            screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, 0.0, 0.0],
+            // the checker's colours as whole numbers (24 bits: exact in a float)
+            screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, light as f32, other as f32],
         };
         queue.write_buffer(&self.display_params, 0, bytemuck::bytes_of(&p));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -293,6 +293,8 @@ pub enum Action {
     IconMainColour,
     /// Preferences › Layer/Frame › Mask's area colour: the colour settings dialog.
     PrefMaskColour,
+    /// Preferences › Canvas › Transparency's Color 1 (0) or Color 2 (1): the colour settings dialog.
+    PrefChecker(u8),
     /// The colour set's foot: the main colour added in front of the chosen tile, put in the chosen
     /// tile, or the chosen tile deleted.
     ColourAdd,

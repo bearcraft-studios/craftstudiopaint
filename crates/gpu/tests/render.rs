@@ -143,6 +143,36 @@ fn a_clear_canvas_shows_a_checker_of_eight_screen_pixels() {
 }
 
 #[test]
+fn the_checker_takes_the_colours_it_is_given() {
+    // read: the canvas's checker is in Preferences › Canvas › Transparency's Color 1 (the corner's
+    // squares) and Color 2
+    let Some(gpu) = gpu() else { return };
+    let ink = Raster::new(40, 40);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let frame = Frame {
+        canvas: (40, 40),
+        paper: None,
+        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None }],
+        revision: 1,
+    };
+    let (tw, th) = (60, 60);
+    let out = target(&gpu, tw, th);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let map = [1.0, 0.0, 0.0, 1.0, 4.0, 4.0];
+    r.set_checker([0x10_2030, 0xA0_B0FF]);
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, [0.0, 0.0, 0.0, 1.0])]);
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    assert!(close(at(&px, tw, 6, 6), [0x10, 0x20, 0x30, 255]), "{:?}", at(&px, tw, 6, 6));
+    assert!(close(at(&px, tw, 16, 6), [0xA0, 0xB0, 0xFF, 255]), "{:?}", at(&px, tw, 16, 6));
+    assert!(close(at(&px, tw, 16, 16), [0x10, 0x20, 0x30, 255]));
+    // back to the first ones
+    r.set_checker(craftstudiopaint_gpu::CHECKER);
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, [0.0, 0.0, 0.0, 1.0])]);
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    assert!(close(at(&px, tw, 6, 6), [255, 255, 255, 255]) && close(at(&px, tw, 16, 6), [204, 204, 204, 255]));
+}
+
+#[test]
 fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
     let Some(gpu) = gpu() else { return };
     let (w, h) = (130, 70);

@@ -142,6 +142,62 @@ impl LengthUnit {
     }
 }
 
+/// Ruler/Unit › Text unit: the unit the text tool's sizes and reading lengths are shown and typed
+/// in (read: pt or Q, pt at first; kept with the length unit). The sizes themselves stay points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextUnit {
+    #[default]
+    Pt,
+    Q,
+}
+
+/// The text units as the list names them, in its order (read).
+pub const TEXT_UNITS: [&str; 2] = ["pt", "Q"];
+
+/// Q a point is: 72 points and 101.6 Q (quarter millimetres) an inch (read).
+pub const Q_PER_PT: f32 = 101.6 / 72.0;
+
+impl TextUnit {
+    /// The unit in the list's row `i` (the last row past the end).
+    pub fn from_index(i: usize) -> TextUnit {
+        if i == 0 { TextUnit::Pt } else { TextUnit::Q }
+    }
+
+    /// The unit's row in the list.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The unit's name as the list and the text tool's rows show it.
+    pub fn name(self) -> &'static str {
+        let [pt, q] = TEXT_UNITS;
+        match self {
+            TextUnit::Pt => pt,
+            TextUnit::Q => q,
+        }
+    }
+
+    /// `pt` points in this unit.
+    pub fn from_pt(self, pt: f32) -> f32 {
+        match self {
+            TextUnit::Pt => pt,
+            TextUnit::Q => pt * Q_PER_PT,
+        }
+    }
+
+    /// `v` in this unit as points.
+    pub fn to_pt(self, v: f32) -> f32 {
+        match self {
+            TextUnit::Pt => v,
+            TextUnit::Q => v / Q_PER_PT,
+        }
+    }
+}
+
+/// Canvas › Transparency's Color 1 and Color 2 at first: the checker under clear parts, white and
+/// `#CCCCCC` (read).
+pub const CHECKER: [u32; 2] = [0xFF_FFFF, 0xCC_CCCC];
+
 /// The preferences, as the app uses them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -206,6 +262,11 @@ pub struct Prefs {
     pub modifier_keys: crate::modkeys::ModifierKeys,
     /// Ruler/Unit › Length unit (read: px at first).
     pub length_unit: LengthUnit,
+    /// Ruler/Unit › Text unit (read: pt at first).
+    pub text_unit: TextUnit,
+    /// Canvas › Transparency's Color 1 and Color 2, `0xRRGGBB`: the checker's squares under clear
+    /// parts of the canvas and the layer thumbnails (read).
+    pub checker: [u32; 2],
 }
 
 impl Default for Prefs {
@@ -236,6 +297,8 @@ impl Default for Prefs {
             sub_tool_checks: false,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
             length_unit: LengthUnit::Px,
+            text_unit: TextUnit::Pt,
+            checker: CHECKER,
         }
     }
 }
@@ -339,6 +402,8 @@ impl Prefs {
             "selectionLauncher": self.selection_launcher,
             "subToolChecks": self.sub_tool_checks,
             "lengthUnit": self.length_unit.index(),
+            "textUnit": self.text_unit.index(),
+            "checkerColours": self.checker,
         });
         // the modifier keys only once changed
         if let (Some(m), Some(keys)) = (v.as_object_mut(), self.modifier_keys.to_json()) {
@@ -431,6 +496,16 @@ impl Prefs {
         if let Some(i) = m.get("lengthUnit").and_then(Value::as_u64).filter(|i| *i < LENGTH_UNITS.len() as u64) {
             p.length_unit = LengthUnit::from_index(i as usize);
         }
+        if let Some(i) = m.get("textUnit").and_then(Value::as_u64).filter(|i| *i < TEXT_UNITS.len() as u64) {
+            p.text_unit = TextUnit::from_index(i as usize);
+        }
+        if let Some(c) = m.get("checkerColours").and_then(Value::as_array) {
+            for (k, v) in c.iter().take(2).enumerate() {
+                if let (Some(slot), Some(v)) = (p.checker.get_mut(k), v.as_u64().filter(|v| *v <= 0xFF_FFFF)) {
+                    *slot = v as u32;
+                }
+            }
+        }
         p
     }
 }
@@ -506,6 +581,7 @@ mod tests {
         assert_eq!((p.vertical_gutter, p.horizontal_gutter), (20.0, 50.0));
         assert_eq!((p.mask_colour, p.mask_opacity, p.mask_shown_on_make), (0x0000FF, 30, false));
         assert_eq!((p.copy_naming, COPY_NAMINGS[0]), (CopyNaming::Copy, "\"  \" Copy"));
+        assert_eq!((p.text_unit, p.checker), (TextUnit::Pt, [0xFFFFFF, 0xCCCCCC]));
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -541,6 +617,8 @@ mod tests {
             sub_tool_checks: true,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
             length_unit: LengthUnit::Mm,
+            text_unit: TextUnit::Q,
+            checker: [0x102030, 0xA0B0C0],
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };
@@ -562,6 +640,11 @@ mod tests {
         assert_eq!((m.mask_colour, m.mask_opacity), (0x0000FF, 100));
         assert_eq!(Prefs::from_json(&json!({ "copyNaming": 9 })).copy_naming, CopyNaming::Copy);
         assert_eq!(Prefs::from_json(&json!({ "lengthUnit": 5 })).length_unit, LengthUnit::Px);
+        assert_eq!(Prefs::from_json(&json!({ "textUnit": 2 })).text_unit, TextUnit::Pt);
+        let c = Prefs::from_json(&json!({ "checkerColours": [0x1_000000, 0x123456, 7] })).checker;
+        assert_eq!(c, [0xFFFFFF, 0x123456]);
+        // read: 1 pt is 101.6 / 72 Q (25.4 / 72 mm, a Q a quarter millimetre)
+        assert!((TextUnit::Q.from_pt(72.0) - 101.6).abs() < 1e-3 && (TextUnit::Q.to_pt(101.6) - 72.0).abs() < 1e-3);
         let (px, mm) = (LengthUnit::Mm.to_px(25.4, 350.0), LengthUnit::Mm.from_px(350.0, 350.0));
         assert!((px - 350.0).abs() < 1e-3 && (mm - 25.4).abs() < 1e-4, "{px} {mm}");
         assert_eq!(Prefs::from_json(&json!({ "toolHoldMs": 99_999 })).tool_hold_ms, 5000);

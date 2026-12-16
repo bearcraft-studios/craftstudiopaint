@@ -1649,9 +1649,13 @@ impl Editor {
         // fewer undo levels drop the oldest steps
         self.history.set_limit(p.undo_levels as usize);
         let shown = (p.mask_colour, p.mask_opacity) != (self.prefs.mask_colour, self.prefs.mask_opacity);
+        // the checker's colours show on the canvas and in the thumbnails: drawn again
+        let checker = p.checker != self.prefs.checker;
         self.prefs = p;
         if shown && self.show_mask_area {
             self.changed();
+        } else if checker {
+            self.mark_changed();
         }
     }
 

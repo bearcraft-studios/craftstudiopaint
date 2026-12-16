@@ -398,6 +398,8 @@ pub(crate) fn draw(
     let frame = editor.render_frame();
     let m = editor.to_screen();
     let surround = Rgba::from_rgb_hex(surround);
+    // the checker under clear parts in Preferences › Canvas › Transparency's colours (read)
+    renderer.set_checker(editor.prefs().checker);
     renderer.render(
         device,
         queue,

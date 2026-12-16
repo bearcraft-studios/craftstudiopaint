@@ -356,7 +356,12 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
             let paper = &e.document().paper;
             let c = if paper.present { paper.colour } else { Rgba::WHITE };
             let flat = (w.flags & THUMB_FLAT != 0).then_some([c.r, c.g, c.b]);
-            thumbnail(layer, width, height, w.value, w.flags, flat)
+            // the checker in Preferences › Canvas › Transparency's colours (read)
+            let checker = e.prefs().checker.map(|c| {
+                let c = Rgba::from_rgb_hex(c);
+                [c.r, c.g, c.b]
+            });
+            thumbnail(layer, width, height, w.value, w.flags, Ground { checker, flat })
         }
         _ if id >= PREVIEW => {
             let k = id - PREVIEW;
@@ -710,15 +715,16 @@ const DESKTOP_THUMB_BAND: [f32; 4] = [0x60 as f32 / 255.0, 0x60 as f32 / 255.0, 
 /// squares across. `flags`: `THUMB_AREA` shows only the box round the layer's drawn pixels, fitted
 /// whole in the picture and centred, the rest as round a canvas of another shape (the tablet's: its
 /// checker) (GUESSES: a layer with nothing drawn, a fill or a gradient layer show the whole canvas);
-/// `flat` (Display transparent area off) is the colour under clear pixels instead of the checker.
-fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, flat: Option<[f32; 3]>) -> Vec<u8> {
+/// `ground`: the checker's colours, or (Display transparent area off) the flat colour under clear
+/// pixels instead of the checker.
+fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, ground: Ground) -> Vec<u8> {
     let (cw, ch) = (layer.pixels.width(), layer.pixels.height());
     let (tablet, desktop) = (cell > 0.0, cell < 0.0);
     let area = (flags & THUMB_AREA != 0 && !matches!(layer.kind, LayerKind::Fill | LayerKind::Gradient))
         .then(|| layer.pixels.painted_bounds())
         .filter(|b| !b.is_empty() && (b.width(), b.height()) != (cw, ch));
     if let Some(b) = area {
-        return area_thumbnail(layer, b, width, height, cell, flat);
+        return area_thumbnail(layer, b, width, height, cell, ground);
     }
     let (sx, sy, ox, oy) = if tablet {
         (width as f32 / cw.max(1) as f32, height as f32 / ch.max(1) as f32, 0.0, 0.0)
@@ -760,7 +766,7 @@ fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, flat:
                 _ => sample(&layer.pixels, x, y),
             };
             let check = (((i as f32 + phase) / cell) as u32 + ((j as f32 + phase) / cell) as u32).is_multiple_of(2);
-            put(&mut out, over_ground([r, g, b, a], check, flat));
+            put(&mut out, over_ground([r, g, b, a], check, ground));
         }
     }
     out
@@ -768,14 +774,14 @@ fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, flat:
 
 /// Show only layer area's thumbnail: the layer's pixels in `area` fitted whole in the picture and
 /// centred, round it the desktop's bands or (the tablet's) the checker; clear pixels over the checker
-/// of `cell` (as `thumbnail`), or over the `flat` colour.
+/// of `cell` (as `thumbnail`), or over the ground's flat colour.
 fn area_thumbnail(
     layer: &Layer,
     area: craftstudiopaint_engine::geom::IRect,
     width: u32,
     height: u32,
     cell: f32,
-    flat: Option<[f32; 3]>,
+    ground: Ground,
 ) -> Vec<u8> {
     let (aw, ah) = (area.width(), area.height());
     let (s, ox, oy) = fit(aw, ah, width as f32, height as f32);
@@ -799,17 +805,26 @@ fn area_thumbnail(
             let [r, g, b, a] =
                 if inside { sample(&layer.pixels, area.x0 as f32 + x, area.y0 as f32 + y) } else { [0.0; 4] };
             let check = (((i as f32 + phase) / cell) as u32 + ((j as f32 + phase) / cell) as u32).is_multiple_of(2);
-            put(&mut out, over_ground([r, g, b, a], check, flat));
+            put(&mut out, over_ground([r, g, b, a], check, ground));
         }
     }
     out
 }
 
-/// A thumbnail's pixel `c` (premultiplied) over its ground: the checker's light square (white) or
-/// dark one (`#CCCCCC`), or the `flat` colour.
-fn over_ground(c: [f32; 4], light: bool, flat: Option<[f32; 3]>) -> [f32; 4] {
+/// What a thumbnail's clear pixels show: the checker's two colours (Color 1 on its light squares,
+/// Color 2 on the others), or one flat colour (Display transparent area off).
+#[derive(Clone, Copy, Debug)]
+struct Ground {
+    checker: [[f32; 3]; 2],
+    flat: Option<[f32; 3]>,
+}
+
+/// A thumbnail's pixel `c` (premultiplied) over its ground: the checker's light square (Color 1,
+/// white at first) or other one (Color 2, `#CCCCCC` at first), or the flat colour.
+fn over_ground(c: [f32; 4], light: bool, ground: Ground) -> [f32; 4] {
     let k = 1.0 - c[3];
-    let g = flat.unwrap_or(if light { [1.0; 3] } else { [0.8; 3] });
+    let [one, two] = ground.checker;
+    let g = ground.flat.unwrap_or(if light { one } else { two });
     [c[0] + g[0] * k, c[1] + g[1] * k, c[2] + g[2] * k, 1.0]
 }
 
@@ -1157,6 +1172,39 @@ mod tests {
         assert_eq!(&n.rgba[mid..mid + 4], &[255, 255, 255, 255]);
         // an id nothing asked for gives nothing
         assert!(images.get(99, &e).is_none());
+    }
+
+    #[test]
+    fn a_thumbnails_checker_takes_the_preferences_transparency_colours() {
+        // read: the layer palette's thumbnails read Preferences › Canvas › Transparency's Color 1
+        // and Color 2 (white and #CCCCCC at first) for their checker
+        let mut e = Editor::new(Document::new(64, 48, 72));
+        let mut images = Images::default();
+        let id = THUMBNAIL + e.layer();
+        // the colours of the picture's opaque pixels (the canvas fitted: clear round it)
+        let colours = |img: &UiImage| {
+            let mut c: Vec<[u8; 4]> =
+                img.rgba.chunks(4).filter_map(|p| p.try_into().ok()).filter(|p: &[u8; 4]| p[3] == 255).collect();
+            c.sort_unstable();
+            c.dedup();
+            c
+        };
+        images.want_thumb(id, 30.0, 20.0, 1.0, e.revision(), 0.0, 0);
+        let img = images.get(id, &e).expect("thumbnail");
+        assert_eq!(colours(&img), [[204, 204, 204, 255], [255, 255, 255, 255]]);
+        e.set_prefs(crate::prefs::Prefs { checker: [0x102030, 0xA0B0C0], ..e.prefs().clone() });
+        images.want_thumb(id, 30.0, 20.0, 1.0, e.revision(), 0.0, 0);
+        let img = images.get(id, &e).expect("thumbnail");
+        assert_eq!(colours(&img), [[0x10, 0x20, 0x30, 255], [0xA0, 0xB0, 0xC0, 255]]);
+        // the light squares Color 1's: the first square's (the tablet's squares start a fifth in;
+        // another size, the picture made again)
+        images.want_thumb(id, 32.0, 24.0, 1.0, e.revision(), 10.0, 0);
+        let img = images.get(id, &e).expect("thumbnail");
+        assert_eq!(&img.rgba[..4], &[0x10, 0x20, 0x30, 255]);
+        // Display transparent area off: the flat colour still
+        images.want_thumb(id, 32.0, 24.0, 1.0, e.revision(), 10.0, THUMB_FLAT);
+        let img = images.get(id, &e).expect("thumbnail");
+        assert_eq!(colours(&img), [[255, 255, 255, 255]]);
     }
 
     #[test]
