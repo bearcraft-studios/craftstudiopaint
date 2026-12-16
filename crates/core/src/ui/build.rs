@@ -1277,6 +1277,7 @@ fn title_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
 }
 
 fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
+    let from = out.shapes.len();
     out.rect(bar, th.bar);
     out.hit(bar, Hit::Block);
     let lit = |out: &mut Out, r: R, menu: u8| {
@@ -1311,6 +1312,7 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
         );
         out.hit(r, Hit::MenuTitle(i as u8));
     }
+    out.system_text_since(from);
 }
 
 /// Where line `i` of a menu starts below its panel's top.
@@ -1465,6 +1467,7 @@ fn menu_panel(
     scroll: Option<u8>,
     th: &Theme,
 ) -> (R, f32) {
+    let first_shape = out.shapes.len();
     let look = menu_look(ui);
     let keys_of = |it: &Item| if look.keys { it.keys } else { "" };
     let item = look.item;
@@ -1583,6 +1586,7 @@ fn menu_panel(
     if scroll.is_some() {
         out.unclip();
     }
+    out.system_text_since(first_shape);
     (panel, shift)
 }
 

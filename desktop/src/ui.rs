@@ -9,6 +9,7 @@ use craftstudiopaint_core::{
     FileKind, HeldKeys, Icon, Phase, PointerButtons, PointerEvent, PointerKind, Session, Shape, UiFrame, UiRequest,
     ui::Align,
 };
+use egui::epaint::FontColorTransferFunction;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
 /// An `0xAARRGGBB` colour from the core.
@@ -64,6 +65,9 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
             family.insert(0, "inter".into());
         }
         ui.ctx().set_fonts(fonts);
+        // the letters' pictures keep their edges as covered, whatever theme the system is in (egui's
+        // dark one lit them more, its light one didn't): `text_passes` says how often each is laid
+        ui.ctx().all_styles_mut(|s| s.visuals.text_options.color_transfer_function = FontColorTransferFunction::Off);
         state.fonts = true;
     }
     let screen = ui.max_rect();
@@ -141,7 +145,7 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     let o = full.min.to_vec2();
     let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y) + o, vec2(w, h));
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    for s in &frame.shapes {
+    for (i, s) in frame.shapes.iter().enumerate() {
         match s {
             Shape::Rect { x, y, w, h, colour, radius } => {
                 fill(&painter, r(*x, *y, *w, *h), *radius, argb(*colour), ppp);
@@ -162,7 +166,8 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
             Shape::Text { x, y, w, h, text, size, colour, align, scale_x } => {
                 let b = r(*x, *y, *w, *h);
                 let clip = painter.clip_rect().intersect(b.expand(1.0));
-                words(&painter.with_clip_rect(clip), b, text, *size, argb(*colour), *align, *scale_x);
+                let passes = text_passes(frame, i);
+                words(&painter.with_clip_rect(clip), b, text, *size, argb(*colour), *align, *scale_x, passes);
             }
             Shape::TextUp { x, y, w, h, text, size, colour } => {
                 let b = r(*x, *y, *w, *h);
@@ -173,7 +178,9 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 let shape =
                     egui::epaint::TextShape::new(at, galley, argb(*colour)).with_angle(-std::f32::consts::FRAC_PI_2);
                 let clip = painter.clip_rect().intersect(b.expand(1.0));
-                painter.with_clip_rect(clip).add(shape);
+                for _ in 0..text_passes(frame, i) {
+                    painter.with_clip_rect(clip).add(shape.clone());
+                }
             }
             Shape::Glyph { x, y, w, h, icon, colour } => {
                 let px = (w * ppp).round().clamp(1.0, 512.0) as u32;
@@ -226,8 +233,17 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     }
 }
 
+/// How often the frame's shape `i`, a text, is laid over itself. The letters' pictures keep their
+/// edges as covered (`c`): the menus' words, the system's in the app we match, once, as measured
+/// (see `UiFrame::system_text`); every other text twice, which lights an edge `2c - c²` over what is
+/// under it, as the palettes' and dialogs' words were measured (and as egui's dark theme lit them).
+fn text_passes(frame: &UiFrame, i: usize) -> usize {
+    if u32::try_from(i).is_ok_and(|i| frame.system_text.binary_search(&i).is_ok()) { 1 } else { 2 }
+}
+
 /// One line of words in box `b`, set across by `align` and centred up and down, `scale_x` times as
-/// wide where the core squeezes it (about the edge or middle it is set by); where it went.
+/// wide where the core squeezes it (about the edge or middle it is set by), laid `passes` times
+/// (see `text_passes`); where it went.
 fn words(
     painter: &egui::Painter,
     b: Rect,
@@ -236,6 +252,7 @@ fn words(
     colour: Color32,
     align: Align,
     scale_x: Option<f32>,
+    passes: usize,
 ) -> Rect {
     let (at, anchor) = match align {
         Align::Left => (pos2(b.left(), b.center().y), Align2::LEFT_CENTER),
@@ -248,8 +265,25 @@ fn words(
         _ => galley,
     };
     let rect = anchor.anchor_size(at, galley.size());
-    painter.galley(rect.min, galley, colour);
+    for _ in 0..passes {
+        painter.galley(rect.min, std::sync::Arc::clone(&galley), colour);
+    }
     rect
+}
+
+/// `galley` with only its letters' triangles (a text field's selection box left out).
+fn letters_only(galley: &egui::Galley) -> egui::Galley {
+    let mut g = galley.clone();
+    for placed in &mut g.rows {
+        let mut row = (*placed.row).clone();
+        let letters = row.visuals.glyph_vertex_range.clone();
+        let mesh = &mut row.visuals.mesh;
+        let kept =
+            mesh.indices.as_chunks::<3>().0.iter().filter(|t| t.iter().all(|&v| letters.contains(&(v as usize))));
+        mesh.indices = kept.flatten().copied().collect();
+        placed.row = std::sync::Arc::new(row);
+    }
+    g
 }
 
 /// `galley` `k` times as wide across from its left: its rows' places and their letters' pictures
@@ -310,6 +344,13 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 .margin(egui::Margin::symmetric(4, 2))
                 .min_size(rect.size());
             let output = ui.allocate_ui(rect.size(), |ui| edit.show(ui)).inner;
+            // a one-line field's letters laid once more where it laid them, as the dialogs' words are
+            // (`text_passes`; a text typed on the canvas shows there)
+            if !f.multiline {
+                let letters = std::sync::Arc::new(letters_only(&output.galley));
+                let at = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
+                ui.painter_at(output.text_clip_rect.expand(1.0)).galley(at, letters, argb(f.colour));
+            }
             // characters selected on the canvas (a drag over the text), or those a one-line field
             // opens with: the field selects them
             if f.select_version != state.field_select_version || (!state.field_open && !f.multiline) {
@@ -813,7 +854,7 @@ mod tests {
             placed.clear();
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
             for (align, k) in lines {
-                placed.push(words(&painter, b, "System: 50%", 12.0, Color32::WHITE, *align, *k));
+                placed.push(words(&painter, b, "System: 50%", 12.0, Color32::WHITE, *align, *k, 1));
             }
         });
         let shapes = std::mem::take(&mut out.shapes);
@@ -926,6 +967,106 @@ mod tests {
         for d in [rad - width / 2.0, rad + width / 2.0] {
             assert!((100..=155).contains(&alpha(d)), "{d}: {}", alpha(d));
         }
+    }
+
+    #[test]
+    fn the_letters_keep_their_edges_as_covered_in_either_system_theme() {
+        // egui's dark theme lit a letter's edges in its pictures (2c - c²) and its light one didn't:
+        // the interface's words were lighter on a system in its light theme
+        let session = Session::new();
+        let mut state = UiState { headless: true, ..UiState::default() };
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| editor(ui, &session, &mut state)).drop_without_applying_deltas();
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let got = ctx.style_of(theme).visuals.text_options.color_transfer_function;
+            assert_eq!(got, FontColorTransferFunction::Off, "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn the_menus_words_are_laid_once_and_every_other_text_twice() {
+        let session = Session::new();
+        let mut state = UiState { headless: true, ..UiState::default() };
+        let text = |t: &str, y: f32| Shape::Text {
+            x: 10.0,
+            y,
+            w: 200.0,
+            h: 20.0,
+            text: t.into(),
+            size: 12.0,
+            colour: 0xFFDA_DADA,
+            align: Align::Left,
+            scale_x: None,
+        };
+        let up = Shape::TextUp {
+            x: 300.0,
+            y: 10.0,
+            w: 20.0,
+            h: 200.0,
+            text: "Ruler".into(),
+            size: 12.0,
+            colour: 0xFFDA_DADA,
+        };
+        let frame = UiFrame {
+            shapes: vec![text("Layer 1", 10.0), text("Animation", 40.0), up, text("Window", 70.0)],
+            canvas_x: 0.0,
+            canvas_y: 0.0,
+            canvas_w: 0.0,
+            canvas_h: 0.0,
+            field: None,
+            background: 0xFF2B_2B2B,
+            revision: 0,
+            resize_edge: None,
+            system_text: vec![1, 3],
+        };
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| paint(ui, &session, &mut state, &frame));
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        let laid = |words: &str| {
+            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == words)).count()
+        };
+        assert_eq!([laid("Layer 1"), laid("Animation"), laid("Ruler"), laid("Window")], [2, 1, 2, 1]);
+    }
+
+    #[test]
+    fn two_passes_of_the_covered_edges_light_them_as_the_lit_pictures_did_within_a_level() {
+        // a letter's edge over what is under it: the GPU blends the colour, then keeps whole levels,
+        // pass by pass; over the measured grounds of the dark palettes and dialogs and the light ones
+        let pass = |under: f32, over: f32, a: f32| (over * a + under * (1.0 - a)).round();
+        let level =
+            |f: FontColorTransferFunction, c: u8| f.to_atlas_color(Color32::from_white_alpha(c)).a() as f32 / 255.0;
+        for (ink, ground) in [(218.0, 63.0), (218.0, 78.0), (51.0, 230.0), (51.0, 255.0)] {
+            for c in 0..=255u8 {
+                let lit = pass(ground, ink, level(FontColorTransferFunction::TwoCoverageMinusCoverageSq, c));
+                let a = level(FontColorTransferFunction::Off, c);
+                let twice = pass(pass(ground, ink, a), ink, a);
+                assert!((twice - lit).abs() <= 1.0, "{c} over {ground}: {twice} for {lit}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fields_letters_are_laid_again_without_its_selections_box() {
+        let ctx = egui::Context::default();
+        let mut kept = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut galley =
+                ui.painter().layout_no_wrap("Illustration 2".into(), FontId::proportional(12.0), Color32::WHITE);
+            let plain = galley.rows.iter().map(|r| r.row.visuals.mesh.indices.len()).sum::<usize>();
+            let range =
+                egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(5));
+            egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), &range, None);
+            let selected = galley.rows.iter().map(|r| r.row.visuals.mesh.indices.len()).sum::<usize>();
+            let letters = letters_only(&galley);
+            let again = letters.rows.iter().map(|r| r.row.visuals.mesh.indices.len()).sum::<usize>();
+            kept = Some((plain, selected, again));
+        })
+        .drop_without_applying_deltas();
+        // the box is two triangles; the letters' all kept
+        let (plain, selected, again) = kept.expect("laid out");
+        assert!(plain >= 6 * 13, "{plain}");
+        assert_eq!((selected, again), (plain + 6, plain));
     }
 
     #[test]

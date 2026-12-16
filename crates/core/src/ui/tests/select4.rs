@@ -20,6 +20,44 @@ fn display_lines(r: &Rig) -> Vec<(String, bool, bool, Option<Action>)> {
 }
 
 #[test]
+fn the_layer_palettes_menu_ends_the_layer_menus_lines_at_flatten_image_and_its_own_carry_their_letters() {
+    // measured at 150 %: Flatten image, a line, then the palette's own (no Layer Order or Change
+    // Selected Layer), the letters as read
+    let r = Rig::new(LayoutKind::Desktop);
+    let menu = build::menu_items(&r.ui, &r.e, crate::ui::LAYER_MENU);
+    let tail: Vec<&str> = menu
+        .iter()
+        .skip_while(|i| i.label != "Merge visible to new layer(X)")
+        .map(|i| if i.separator { "-" } else { i.label.as_str() })
+        .collect();
+    let want = [
+        "Merge visible to new layer(X)",
+        "Flatten image",
+        "-",
+        "Thumbnail size",
+        "Thumbnail display settings",
+        "Show properties bar(K)",
+        "Show command bar",
+        "Set command bar below list(Q)",
+        "-",
+        "Hide Layer palette",
+        "Show Layer Properties palette",
+        "Show History palette",
+        "Show Search Layer palette(F)",
+        "Show Animation cels palette",
+        "Show Align/Distribute palette(1)",
+        "Show Layer Comps palette(2)",
+        "Show Auto Action palette",
+    ];
+    assert_eq!(tail, want);
+    // the Layer menu itself keeps them
+    let layer = build::menu_items(&r.ui, &r.e, 4);
+    assert!(
+        layer.iter().any(|i| i.label == "Layer Order") && layer.iter().any(|i| i.label == "Change Selected Layer(I)")
+    );
+}
+
+#[test]
 fn the_layer_palettes_display_lines_are_live_with_their_read_ticks() {
     // read: Show whole canvas / Show only layer area one choice, Display transparent area, Show
     // properties bar and Show command bar on, Set command bar below list off

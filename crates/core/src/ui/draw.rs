@@ -227,6 +227,10 @@ pub const GLYPH_SCALE: f32 = 1.35;
 pub struct Out {
     pub shapes: Vec<Shape>,
     pub hits: Vec<(R, Hit)>,
+    /// The texts among `shapes` set as the system's menus set theirs (see [`UiFrame::system_text`]).
+    ///
+    /// [`UiFrame::system_text`]: super::UiFrame::system_text
+    pub system_text: Vec<u32>,
     /// The clips set, innermost last.
     clips: Vec<R>,
 }
@@ -352,6 +356,12 @@ impl Out {
             Some(c) => self.shapes.push(Shape::Clip { x: c.x, y: c.y, w: c.w, h: c.h }),
             None => self.shapes.push(Shape::Unclip),
         }
+    }
+
+    /// The texts drawn since shape `from` are set as the system's menus set theirs.
+    pub fn system_text_since(&mut self, from: usize) {
+        let texts = self.shapes.iter().enumerate().skip(from).filter(|(_, s)| matches!(s, Shape::Text { .. }));
+        self.system_text.extend(texts.map(|(i, _)| i as u32));
     }
 
     /// `r` takes the pointer for `hit` (only the part inside the clip set).

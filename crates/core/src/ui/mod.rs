@@ -252,6 +252,12 @@ pub struct UiFrame {
     pub revision: u64,
     /// The window's edge under the pointer, where a press resizes it (its pointer shows that way).
     pub resize_edge: Option<WindowEdge>,
+    /// Where the menu bar's titles and the menus' lines are among `shapes`: the app we match leaves
+    /// them to the system, whose subpixel text there lights about a fifth less than the plain grey
+    /// edges of the palettes' and dialogs' (measured at 150 % on the dark menu bar: 1690 against our
+    /// 2092 lit pixels' worth; the palettes' and dialogs' words as ours, within a few in a hundred).
+    /// An app that draws its text in grey coverage draws these with their edges as covered.
+    pub system_text: Vec<u32>,
 }
 
 /// A spin arrow that repeats while it is held: which way it steps, when the hold began by the
@@ -1649,6 +1655,7 @@ impl Ui {
         }
         let out = build::build(self, e, t);
         self.hits = out.hits;
+        let system_text = out.system_text;
         let c = self.canvas_rect();
         let mut field = self.text_field(e);
         // the interface's units to the app's (Interface Scaling)
@@ -1675,6 +1682,7 @@ impl Ui {
                 Some(Hit::WindowEdge(edge)) => Some(edge),
                 _ => None,
             },
+            system_text,
         }
     }
 
