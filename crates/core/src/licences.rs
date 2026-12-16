@@ -44,21 +44,44 @@ pub const THIRD_PARTY: &[Licence] = &[
     },
 ];
 
-/// What About › Licenses shows, paragraph by paragraph (a paragraph's own line breaks kept as
-/// separate paragraphs; an empty one a gap): the app's licence, the notice, then each third-party
-/// licence under a heading.
+/// What About › Licenses shows, paragraph by paragraph (an empty one a gap): the app's licence, the
+/// notice, then each third-party licence under a heading, every word of each in its order.
 pub fn paragraphs() -> Vec<String> {
     let app = format!("{} is licensed under the MIT License or the Apache License 2.0.", crate::APP_NAME);
     let mut out = vec![app, String::new()];
-    out.extend(NOTICE.lines().map(|l| l.trim_end().to_owned()));
+    out.extend(joined(NOTICE));
     for l in THIRD_PARTY {
         out.push(String::new());
         out.push(format!("{} ({}): {}", l.name, l.used_for, l.kind));
         out.push(String::new());
-        out.extend(l.text.lines().map(|l| l.trim_end().to_owned()));
+        out.extend(joined(l.text));
     }
     out
 }
+
+/// A text's lines with those wrapped by hand joined back into their paragraphs, for the page to wrap
+/// to its own width: a line joins the one before when that one ran long (past [`WRAPPED`]
+/// characters) and it doesn't start a list's item; blank lines stay as gaps.
+fn joined(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.lines().map(str::trim_end) {
+        let item = line.trim_start().starts_with(['-', '*', '•'])
+            || line.trim_start().starts_with(|c: char| c.is_ascii_digit());
+        match out.last_mut() {
+            Some(last) if open && !line.is_empty() && !item => {
+                last.push(' ');
+                last.push_str(line.trim_start());
+            }
+            _ => out.push(line.to_owned()),
+        }
+        open = line.chars().count() > WRAPPED;
+    }
+    out
+}
+
+/// How long a line of a text wrapped by hand runs before its paragraph goes on in the next line.
+const WRAPPED: usize = 60;
 
 #[cfg(test)]
 mod tests {
@@ -83,16 +106,23 @@ mod tests {
     #[test]
     fn every_vendored_icon_sets_licence_is_built_in_and_shown_whole() {
         // the ISC and MIT licences ask for their text in every copy: each set's licence in full in
-        // the library and on About's Licenses page, line by line in its order
+        // the library and on About's Licenses page, every word in its order
         let sets = vendored_sets();
         assert!(sets.len() >= 3, "{sets:?}");
         let shown = paragraphs();
+        let words: Vec<&str> = shown.iter().flat_map(|p| p.split_whitespace()).collect();
         for (set, text) in &sets {
             assert!(THIRD_PARTY.iter().any(|l| l.text == text.as_str()), "{set}'s licence isn't built in");
-            let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-            let at = shown.windows(lines.len()).position(|w| w.iter().map(String::as_str).eq(lines.iter().copied()));
-            assert!(at.is_some(), "{set}'s licence isn't shown whole");
+            let want: Vec<&str> = text.split_whitespace().collect();
+            assert!(words.windows(want.len()).any(|w| w == want.as_slice()), "{set}'s licence isn't shown whole");
         }
+        // a licence's paragraphs kept apart, the lines wrapped by hand joined in them (the MIT
+        // licence's grant one paragraph, its notice condition another)
+        let grant = shown
+            .iter()
+            .filter(|p| p.starts_with("Permission is hereby granted") && p.ends_with("following conditions:"));
+        assert!(grant.count() >= 2, "Tabler's and Iconoir's grants each one paragraph");
+        assert!(shown.iter().any(|p| p == "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."));
         // their names and licences headed, and the notice naming them first
         for name in ["Lucide", "Tabler Icons", "Iconoir"] {
             assert!(shown.iter().any(|p| p.starts_with(name) && (p.contains("ISC") || p.contains("MIT"))), "{name}");
