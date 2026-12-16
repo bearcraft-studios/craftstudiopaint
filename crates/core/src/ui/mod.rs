@@ -1202,15 +1202,7 @@ impl Ui {
                 let dpi = self.last_new.as_ref().map_or(dialog::DEFAULT_CANVAS.2, |n| n.dpi);
                 let doc = craftstudiopaint_engine::document::Document::new(width, height, dpi);
                 let name = self.fresh_name();
-                self.last_new = Some(NewCanvas {
-                    name: name.clone(),
-                    width,
-                    height,
-                    dpi,
-                    paper: true,
-                    size: dialog::SIZES.len() - 1,
-                    expression: 0,
-                });
+                self.last_new = Some(NewCanvas::sized(name.clone(), width, height, dpi));
                 self.add_doc(e, doc, &name, false, None, FileKind::Project);
             }
         }
@@ -6010,6 +6002,8 @@ impl Ui {
             | ChoiceId::BarSource
             | ChoiceId::WorkingProfile
             | ChoiceId::NewExpression
+            | ChoiceId::NewUnit
+            | ChoiceId::NewTimelapse
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::PickWays => {
@@ -6103,6 +6097,7 @@ impl Ui {
             | ChoiceId::AdjustList(_)
             | ChoiceId::BarSource
             | ChoiceId::NewExpression
+            | ChoiceId::NewUnit
             | ChoiceId::Interp => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.choose(id, i);
@@ -6113,7 +6108,8 @@ impl Ui {
                 self.adjust_preview(e);
             }
             // ours sRGB only: another working profile isn't built (said over the dialog, which stays)
-            ChoiceId::WorkingProfile => {
+            // ours records no timelapse: Off only, the others said not built
+            ChoiceId::WorkingProfile | ChoiceId::NewTimelapse => {
                 if i != 0 {
                     self.tell_over(NOT_YET.to_owned());
                 }

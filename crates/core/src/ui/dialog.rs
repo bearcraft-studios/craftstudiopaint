@@ -34,10 +34,21 @@ pub const RESOLUTIONS: [u32; 6] = [72, 144, 300, 350, 600, 1200];
 /// The new canvas's defaults (measured): 1600 × 1200 px at 72 dpi on white paper.
 pub const DEFAULT_CANVAS: (u32, u32, u32) = (1600, 1200, 72);
 
+/// The New dialog's Unit list in its order, each unit with its count to the inch (none for px): read
+/// from the dialog's strings in the tablet app's interface resource (cm, mm, in, px, pt; the same in
+/// 5.1.4 and 5.2.1) and the length units' table (cm 2.54, mm 25.4, inch 1, point 72).
+pub const NEW_UNITS: [(&str, Option<f64>); 5] =
+    [("cm", Some(2.54)), ("mm", Some(25.4)), ("in", Some(1.0)), ("px", None), ("pt", Some(72.0))];
+/// Pixels' place in [`NEW_UNITS`] (the unit the dialog opens with, measured).
+pub const NEW_UNIT_PX: usize = 3;
+/// The Record timelapse list (read from the same strings): only Off is ours (no recording yet).
+pub const NEW_TIMELAPSE: [&str; 3] = ["Off", "Prioritize quality", "Prioritize file size"];
+
 /// The New dialog's values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewCanvas {
     pub name: String,
+    /// The canvas's size in pixels (what OK makes).
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
@@ -46,6 +57,121 @@ pub struct NewCanvas {
     pub size: usize,
     /// The basic expression colour: 0 Color, 1 Gray, 2 Monochrome (`fills::Expression::NAMES`).
     pub expression: usize,
+    /// The Unit list's choice ([`NEW_UNITS`]).
+    pub unit: usize,
+    /// The width and height in a unit other than px (the fields show them to hundredths): typed (to
+    /// hundredths), from the size list's millimetres or the pixels turned into the unit; a typed
+    /// one's pixels worked out from it at the resolution. None in px.
+    pub lengths: Option<[f64; 2]>,
+}
+
+/// A length to hundredths, as the dialog shows it (read: its messages give the range in other
+/// units than px with two decimals).
+fn hundredths(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+impl NewCanvas {
+    /// A new canvas `width` x `height` px at `dpi`, in px (the dialog's first values).
+    pub fn sized(name: String, width: u32, height: u32, dpi: u32) -> NewCanvas {
+        NewCanvas {
+            name,
+            width,
+            height,
+            dpi,
+            paper: true,
+            size: SIZES.len() - 1,
+            expression: 0,
+            unit: NEW_UNIT_PX,
+            lengths: None,
+        }
+    }
+
+    /// The chosen unit's count to the inch (none for px).
+    pub fn per_inch(&self) -> Option<f64> {
+        NEW_UNITS.get(self.unit).and_then(|u| u.1)
+    }
+
+    /// Side `k`'s field (0 the width, 1 the height): whole pixels, else the length to hundredths.
+    pub fn shown(&self, k: usize) -> String {
+        match self.lengths {
+            Some([w, h]) if self.per_inch().is_some() => format!("{:.2}", if k == 0 { w } else { h }),
+            _ => (if k == 0 { self.width } else { self.height }).to_string(),
+        }
+    }
+
+    /// Pixels for `length` in the chosen unit at the resolution (GUESS: rounded half away, as the
+    /// size list's), unlimited.
+    fn raw_pixels(&self, length: f64) -> f64 {
+        (length * f64::from(self.dpi) / self.per_inch().unwrap_or(1.0)).round()
+    }
+
+    /// [`Self::raw_pixels`] within the canvas's limits.
+    fn pixels(&self, length: f64) -> u32 {
+        use craftstudiopaint_engine::document::{MAX_SIDE, MIN_SIDE};
+        self.raw_pixels(length).clamp(f64::from(MIN_SIDE), f64::from(MAX_SIDE)) as u32
+    }
+
+    /// Side `k` typed as `v` in the chosen unit: kept as typed (to hundredths) and the pixels
+    /// worked out; a length past the canvas's limits shows the limit's (GUESS: the reference says
+    /// the range instead).
+    fn type_length(&mut self, k: usize, v: f64) {
+        let Some(per_inch) = self.per_inch() else { return };
+        let mut l = self.lengths.unwrap_or_else(|| self.lengths_from_pixels(per_inch));
+        let typed = hundredths(v);
+        let px = self.pixels(typed);
+        let kept = if f64::from(px) == self.raw_pixels(typed) {
+            typed
+        } else {
+            hundredths(f64::from(px) * per_inch / f64::from(self.dpi.max(1)))
+        };
+        if let Some(side) = l.get_mut(k) {
+            *side = kept;
+        }
+        if k == 0 {
+            self.width = px;
+        } else {
+            self.height = px;
+        }
+        self.lengths = Some(l);
+    }
+
+    /// The size in the chosen unit (shown to hundredths): a named size's own millimetres when one
+    /// is chosen, else the pixels at the resolution.
+    fn lengths_from_pixels(&self, per_inch: f64) -> [f64; 2] {
+        match SIZES.get(self.size) {
+            Some((_, Some((w, h)))) => [f64::from(*w), f64::from(*h)].map(|mm| mm / 25.4 * per_inch),
+            _ => [self.width, self.height].map(|p| f64::from(p) * per_inch / f64::from(self.dpi.max(1))),
+        }
+    }
+
+    /// Unit `i` chosen: the canvas keeps its pixels, the fields show them in the new unit (a
+    /// length kept in another unit turned into the new one, else worked out from the pixels).
+    pub fn set_unit(&mut self, i: usize) {
+        let i = i.min(NEW_UNITS.len() - 1);
+        let before = self.per_inch();
+        self.unit = i;
+        self.lengths = match (before, self.lengths, self.per_inch()) {
+            (_, _, None) => None,
+            (Some(old), Some(l), Some(new)) if SIZES.get(self.size).is_none_or(|s| s.1.is_none()) => {
+                Some(l.map(|v| v / old * new))
+            }
+            (_, _, Some(new)) => Some(self.lengths_from_pixels(new)),
+        };
+    }
+
+    /// The resolution `dpi`: a named size keeps its millimetres and a length in another unit than
+    /// px its length (their pixels worked out again); in px the pixels stay.
+    pub fn set_dpi(&mut self, dpi: u32) {
+        self.dpi = dpi.clamp(1, 9_999);
+        if let Some((_, Some((w, h)))) = SIZES.get(self.size) {
+            let dpi = self.dpi as f32;
+            let px = |mm: f32| ((mm / 25.4 * dpi).round() as u32).max(1);
+            (self.width, self.height) = (px(*w), px(*h));
+        } else if let (Some(l), Some(_)) = (self.lengths, self.per_inch()) {
+            (self.width, self.height) = (self.pixels(l[0]), self.pixels(l[1]));
+        }
+    }
 }
 
 /// The Expand / Shrink selected area dialog's values.
@@ -1141,7 +1267,7 @@ impl Dialog {
         let (width, height, dpi) = DEFAULT_CANVAS;
         let n = match last {
             Some(l) => NewCanvas { name, ..l.clone() },
-            None => NewCanvas { name, width, height, dpi, paper: true, size: SIZES.len() - 1, expression: 0 },
+            None => NewCanvas::sized(name, width, height, dpi),
         };
         Dialog::NewCanvas(n)
     }
@@ -1198,8 +1324,8 @@ impl Dialog {
                 format!("{:.2}", live.prefs.horizontal_gutter)
             }
             (Dialog::NewCanvas(n), FieldId::DialogName) => n.name.clone(),
-            (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.width.to_string(),
-            (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
+            (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.shown(0),
+            (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.shown(1),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             (Dialog::Outline(o), FieldId::DialogAmount) => format!("{}", o.width),
@@ -1535,6 +1661,8 @@ impl Dialog {
         }
         let Dialog::NewCanvas(n) = self else { return };
         let number = text.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as u32);
+        // a width or height in another unit than px: hundredths (read: its range given so)
+        let length = text.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
         let side =
             |v: u32| v.clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE);
         match id {
@@ -1542,6 +1670,12 @@ impl Dialog {
                 let t = text.trim();
                 if !t.is_empty() {
                     n.name = t.chars().take(120).collect();
+                }
+            }
+            FieldId::DialogWidth | FieldId::DialogHeight if n.per_inch().is_some() => {
+                if let Some(v) = length {
+                    n.type_length(usize::from(id == FieldId::DialogHeight), v);
+                    n.size = SIZES.len() - 1;
                 }
             }
             FieldId::DialogWidth => {
@@ -1558,7 +1692,7 @@ impl Dialog {
             }
             FieldId::DialogDpi => {
                 if let Some(v) = number {
-                    n.dpi = v.clamp(1, 9_999);
+                    n.set_dpi(v);
                 }
             }
             _ => {}
@@ -1568,6 +1702,9 @@ impl Dialog {
     pub fn swap(&mut self) {
         if let Dialog::NewCanvas(n) = self {
             std::mem::swap(&mut n.width, &mut n.height);
+            if let Some([w, h]) = n.lengths {
+                n.lengths = Some([h, w]);
+            }
         }
     }
 
@@ -1715,6 +1852,12 @@ impl Dialog {
             (Dialog::NewCanvas(n), ChoiceId::DialogDpi) => {
                 (RESOLUTIONS.iter().map(|d| format!("{d} dpi")).collect(), RESOLUTIONS.iter().position(|d| *d == n.dpi))
             }
+            (Dialog::NewCanvas(n), ChoiceId::NewUnit) => {
+                (NEW_UNITS.iter().map(|(u, _)| (*u).to_owned()).collect(), Some(n.unit))
+            }
+            (Dialog::NewCanvas(_), ChoiceId::NewTimelapse) => {
+                (NEW_TIMELAPSE.iter().map(|t| (*t).to_owned()).collect(), Some(0))
+            }
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(usize::from(*theme == ThemeKind::Dark)))
             }
@@ -1844,24 +1987,20 @@ impl Dialog {
                 p.settings.options.pdf.compression = i.min(crate::pdf::COMPRESSIONS.len() - 1) as u8;
             }
             (Dialog::NewCanvas(n), ChoiceId::DialogSize) => {
-                if let Some((_, Some((w, h)))) = SIZES.get(i) {
-                    let dpi = n.dpi as f32;
-                    let px = |mm: f32| ((mm / 25.4 * dpi).round() as u32).max(1);
-                    n.width = px(*w);
-                    n.height = px(*h);
-                }
                 n.size = i.min(SIZES.len() - 1);
+                // a named size's pixels at the resolution, its millimetres shown in the unit
+                if SIZES.get(n.size).is_some_and(|s| s.1.is_some()) {
+                    n.set_dpi(n.dpi);
+                    n.lengths = n.per_inch().map(|u| n.lengths_from_pixels(u));
+                }
             }
             (Dialog::NewCanvas(n), ChoiceId::DialogDpi) => {
                 if let Some(d) = RESOLUTIONS.get(i) {
-                    // a size from the list keeps its millimetres
-                    n.dpi = *d;
-                    if let Some((_, Some((w, h)))) = SIZES.get(n.size) {
-                        n.width = ((w / 25.4 * n.dpi as f32).round() as u32).max(1);
-                        n.height = ((h / 25.4 * n.dpi as f32).round() as u32).max(1);
-                    }
+                    // a size from the list keeps its millimetres, a length typed in a unit its length
+                    n.set_dpi(*d);
                 }
             }
+            (Dialog::NewCanvas(n), ChoiceId::NewUnit) => n.set_unit(i),
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
             }
@@ -3492,7 +3631,7 @@ fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
 /// the project kinds (the illustration chosen; the others greyed), the file name, the preset and
 /// unit, the canvas block (orientation, width and height with the sizes list, resolution, the
 /// expression colour, paper colour, template, the canvas's shape), the colour profile, the
-/// animation option and timelapse recording (greyed: not built).
+/// animation option (not built) and timelapse recording (Off only).
 /// Narrower than that (the tablet's screen, measured at 640 units), the left part stays where it
 /// is, the right column (OK, Cancel, the unit, the preset's buttons) moves left by what is missing
 /// and the fields and the canvas block narrow by as much, the block keeping a scroll track 5.2
@@ -3704,7 +3843,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     // the file's name
     label(out, 127.0, 154.0, "File name:", true);
     value_box(out, name_r, n.name.clone(), Some(FieldId::DialogName), th.field);
-    // the preset and the unit (not built: greyed)
+    // the preset (not built: greyed)
     label(out, 127.0, 245.0, "Preset:", true);
     dropdown(out, preset_r, "Custom", None, th.field, lit_mark);
     boxed(out, save_r, th.field);
@@ -3717,8 +3856,10 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         out.outline(delete_r, rim_of(th.field), rim, 0.0);
     }
     out.icon(delete_r, Icon::Delete, 14.0, th.icon_disabled);
+    // the unit (the fields' lengths shown in it)
     label(out, 900.0 - short, 245.0, "Unit:", true);
-    dropdown(out, unit_r, "px", None, th.field, mark);
+    let unit = NEW_UNITS.get(n.unit).map_or("px", |u| u.0);
+    dropdown(out, unit_r, unit, Some(Hit::Choice(ChoiceId::NewUnit)), th.field, mark);
     // the canvas block on its darker panel (the tablet's: its own measured top and foot, as far in
     // from either side)
     let block = if tablet {
@@ -3751,13 +3892,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
     };
     label(out, 234.0, 326.0, "Width:", true);
-    value_box(
-        out,
-        field_at(242.0, 307.0, 127.0, 37.0, 0),
-        n.width.to_string(),
-        Some(FieldId::DialogWidth),
-        block_field,
-    );
+    value_box(out, field_at(242.0, 307.0, 127.0, 37.0, 0), n.shown(0), Some(FieldId::DialogWidth), block_field);
     out.icon(field_at(385.0, 307.0, 20.0, 37.0, 0), Icon::ChevronRight, 11.0, th.icon);
     let size_name = SIZES.get(n.size).map_or("Custom", |s| s.0);
     dropdown(
@@ -3769,13 +3904,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         mark,
     );
     label(out, 234.0, 371.0, "Height:", true);
-    value_box(
-        out,
-        field_at(242.0, 352.0, 127.0, 37.0, 1),
-        n.height.to_string(),
-        Some(FieldId::DialogHeight),
-        block_field,
-    );
+    value_box(out, field_at(242.0, 352.0, 127.0, 37.0, 1), n.shown(1), Some(FieldId::DialogHeight), block_field);
     out.icon(field_at(385.0, 352.0, 20.0, 37.0, 1), Icon::ChevronRight, 11.0, th.icon);
     label(out, 234.0, 417.0, "Resolution:", true);
     value_box(out, field_at(242.0, 398.0, 127.0, 37.0, 2), n.dpi.to_string(), Some(FieldId::DialogDpi), block_field);
@@ -3873,7 +4002,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         out.rect(R::new(link.x, link.bottom() - 2.0, link_w, 1.0 / 1.5), NEW_LINK);
     }
     out.hit(R::new(link.x, link.y, link_w, link.h), Hit::Act(Action::NotYet));
-    // the animated illustration and its note (our words), the timelapse (not built: greyed)
+    // the animated illustration and its note (our words)
     check(out, 31.0, 843.5, false, "Create animated illustration", not_yet, TABLET_NEW_CHECKS[3]);
     rule(out, 265.0, 954.0 - short, 843.0);
     if tablet {
@@ -3889,15 +4018,24 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.text(at(84.0, 866.0 + 24.0 * k as f32, 600.0, 24.0), *line, ts, th.text, Align::Left);
         }
     }
-    // (the tablet's: the words at the block's left, the list 20 units tall, both measured)
+    // the timelapse: its list lit, Off ours (no recording yet: the others say so); the tablet's words
+    // at the block's left and the list 20 units tall, both measured
+    let timelapse = Some(Hit::Choice(ChoiceId::NewTimelapse));
     if tablet {
         let (y, h) = TABLET_NEW_TIMELAPSE;
         let words = R::new(block.x, r.y + y, px(337.0) - (block.x - r.x), h);
-        out.text(words, "Record timelapse:", ts, th.text_disabled, Align::Left);
-        dropdown(out, R::new(r.x + px(337.0), r.y + y, px(270.0), h), "Off", None, th.field, short_mark);
+        out.text(words, "Record timelapse:", ts, th.text, Align::Left);
+        dropdown(
+            out,
+            R::new(r.x + px(337.0), r.y + y, px(270.0), h),
+            NEW_TIMELAPSE[0],
+            timelapse,
+            th.field,
+            short_mark,
+        );
     } else {
-        label(out, 200.0, 1033.0, "Record timelapse:", false);
-        dropdown(out, at(337.0, 1015.0, 270.0, 36.0), "Off", None, th.field, mark);
+        label(out, 200.0, 1033.0, "Record timelapse:", true);
+        dropdown(out, at(337.0, 1015.0, 270.0, 36.0), NEW_TIMELAPSE[0], timelapse, th.field, mark);
     }
     out.unclip();
 }

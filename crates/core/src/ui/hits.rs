@@ -578,6 +578,10 @@ pub enum ChoiceId {
     WorkingProfile,
     /// The New dialog's basic expression colour.
     NewExpression,
+    /// The New dialog's Unit list.
+    NewUnit,
+    /// The New dialog's Record timelapse list.
+    NewTimelapse,
 }
 
 /// Which edge or corner of the window a press resizes it from.

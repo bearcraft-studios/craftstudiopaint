@@ -914,13 +914,17 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("colour".into(), json!(hex(st.editor.colour())));
     m.insert("subColour".into(), json!(hex(st.editor.sub_colour())));
     if let Some(n) = &ui.last_new {
-        m.insert(
-            "newCanvas".into(),
-            json!({
-                "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper, "size": n.size,
-                "expression": n.expression
-            }),
-        );
+        // (the unit by its name, and the lengths shown in it when not px: the reference keeps the
+        // unit with the dialog's last values)
+        let unit = crate::ui::dialog::NEW_UNITS.get(n.unit).map_or("px", |u| u.0);
+        let mut new = json!({
+            "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper, "size": n.size,
+            "expression": n.expression, "unit": unit
+        });
+        if let (Some(l), Some(o)) = (n.lengths, new.as_object_mut()) {
+            o.insert("lengths".into(), json!(l));
+        }
+        m.insert("newCanvas".into(), new);
     }
     if !ui.recent.is_empty() {
         m.insert("recent".into(), json!(ui.recent.iter().map(|(n, l)| json!([n, l])).collect::<Vec<_>>()));
@@ -1190,7 +1194,21 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
             })
         };
         let (w, h, dpi) = crate::ui::dialog::DEFAULT_CANVAS;
-        ui.last_new = Some(NewCanvas {
+        let units = crate::ui::dialog::NEW_UNITS;
+        let unit = n
+            .get("unit")
+            .and_then(Value::as_str)
+            .and_then(|u| units.iter().position(|(name, _)| *name == u))
+            .unwrap_or(crate::ui::dialog::NEW_UNIT_PX);
+        // the lengths only with a unit that has them, each a positive number
+        let lengths = n.get("lengths").and_then(Value::as_array).and_then(|a| {
+            let l: Vec<f64> = a.iter().filter_map(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).collect();
+            match l.as_slice() {
+                [w, h] if units.get(unit).is_some_and(|u| u.1.is_some()) => Some([*w, *h]),
+                _ => None,
+            }
+        });
+        let mut last = NewCanvas {
             name: String::new(),
             width: side("width", w),
             height: side("height", h),
@@ -1201,7 +1219,15 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
                 .and_then(Value::as_u64)
                 .map_or(crate::ui::dialog::SIZES.len() - 1, |s| (s as usize).min(crate::ui::dialog::SIZES.len() - 1)),
             expression: n.get("expression").and_then(Value::as_u64).map_or(0, |x| x.min(2) as usize),
-        });
+            unit: crate::ui::dialog::NEW_UNIT_PX,
+            lengths: None,
+        };
+        // (a unit kept without its lengths shows the pixels in it)
+        last.set_unit(unit);
+        if lengths.is_some() {
+            last.lengths = lengths;
+        }
+        ui.last_new = Some(last);
     }
     if let Some(t) = v.get("tools") {
         apply_tools(e, t, &st.sub_tool_files);
@@ -1341,6 +1367,8 @@ mod tests {
                 paper: false,
                 size: 9,
                 expression: 1,
+                unit: 0,
+                lengths: Some([5.42, 4.06]),
             });
             if let Some(c) = ui.work.column_mut(crate::ui::Side::Left, 1) {
                 c.width = 250.0;
@@ -1396,6 +1424,8 @@ mod tests {
                 ui.last_new.as_ref().map(|n| (n.width, n.height, n.dpi, n.paper, n.expression)),
                 Some((640, 480, 300, false, 1))
             );
+            // the unit kept by its name, the lengths shown in it as they were
+            assert_eq!(ui.last_new.as_ref().map(|n| (n.unit, n.lengths)), Some((0, Some([5.42, 4.06]))));
             assert_eq!(ui.workspace().column(crate::ui::Side::Left, 1).map(|c| c.width), Some(250.0));
             e.select_tool_named("Pen");
             let g = e.tools().group().unwrap();
