@@ -13874,7 +13874,9 @@ fn a_booths_tabs_behind_show_icons_alone_when_the_front_one_would_not_fit_named(
     // at its face's edge, the fourth from 334 to 377 (the row ends at 379)
     let mut r = desktop_at_150();
     let px = |v: f32| (v * 1.5 * 100.0).round() / 100.0;
-    let full = |p: Palette| px(24.0 + build::text_width(p.name(), layout::TAB_TEXT) + 8.0);
+    let full = |p: Palette| {
+        px(build::DESKTOP_TAB_WORDS + build::text_width_unkerned(p.name(), layout::tab_text()) + build::DESKTOP_TAB_END)
+    };
     // the faces (x and width in px) of the booth showing `p`, in order
     let faces = |r: &mut Rig, p: Palette| {
         let f = r.frame();
@@ -13907,7 +13909,7 @@ fn a_booths_tabs_behind_show_icons_alone_when_the_front_one_would_not_fit_named(
             .iter()
             .filter_map(|s| match s {
                 Shape::Text { x, y, text, size, .. }
-                    if (*size - layout::TAB_TEXT).abs() < 1e-3 && inside(&R::new(*x, *y, 0.0, 0.0)) =>
+                    if (*size - layout::tab_text()).abs() < 1e-3 && inside(&R::new(*x, *y, 0.0, 0.0)) =>
                 {
                     Some(text.clone())
                 }
@@ -13945,6 +13947,80 @@ fn a_booths_tabs_behind_show_icons_alone_when_the_front_one_would_not_fit_named(
     assert_eq!(named, vec!["Approximate Color".to_string()]);
     assert!(full(Palette::ApproximateColour) > 144.0);
     assert!(clips.contains(&(189.0, 144.0)), "the words cut at the face's edge: {clips:?}");
+}
+
+#[test]
+fn the_desktop_tabs_words_icons_and_the_sub_tool_names_stand_and_size_as_measured() {
+    // measured at 150 %: a named tab's words from 43 px into its face, its icon's middle 21.2 px in,
+    // an icon tab's icon at its middle
+    let mut r = desktop_at_150();
+    let tab_of = |r: &Rig, x: f32, y: f32| {
+        r.ui.hits.iter().find_map(|(b, h)| (matches!(h, Hit::Tab { .. }) && b.contains(x, y)).then_some(*b))
+    };
+    let icon_mid = |f: &UiFrame, tab: R| {
+        f.shapes.iter().find_map(|s| match *s {
+            Shape::Glyph { x, y, w, h, icon, .. }
+                if icon == palettes::tab_icon(Palette::Navigator) && tab.contains(x + w / 2.0, y + h / 2.0) =>
+            {
+                Some(x + w / 2.0)
+            }
+            _ => None,
+        })
+    };
+    let f = r.frame();
+    let words = f
+        .shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Text { x, y, h, text, size, .. }
+                if text == "Navigator" && (*size - layout::tab_text()).abs() < 1e-3 =>
+            {
+                Some((*x, *y + *h / 2.0))
+            }
+            _ => None,
+        })
+        .expect("the Navigator tab's words");
+    let tab = tab_of(&r, words.0 + 1.0, words.1).expect("its tab");
+    assert!(((words.0 - tab.x) * 1.5 - 43.0).abs() < 1e-3, "{words:?} in {tab:?}");
+    let mid = icon_mid(&f, tab).expect("its icon");
+    assert!(((mid - tab.x) * 1.5 - 21.2).abs() < 1e-3, "{mid} in {tab:?}");
+    // with Information in front the Navigator's tab an icon alone, at its middle (its booth's tabs:
+    // the row's, the icon strip's buttons left out)
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Information));
+    let f = r.frame();
+    let row = |b: &R| (b.y - tab.y).abs() < 1e-3 && b.x > tab.x - 1e-3;
+    let icons: Vec<R> =
+        r.ui.hits.iter().filter_map(|(b, h)| (matches!(h, Hit::Tab { .. }) && row(b)).then_some(*b)).collect();
+    let mid = icons.iter().find_map(|t| icon_mid(&f, *t).map(|m| (m, *t))).expect("the Navigator's icon tab");
+    assert!((mid.0 - (mid.1.x + mid.1.w / 2.0)).abs() < 1e-3 && (mid.1.w * 1.5 - 44.0).abs() < 1e-3, "{mid:?}");
+    // in the measured face, where the system has it: each named tab 47.3 px longer than its name at
+    // 14 px (measured: Navigator 108, Sub View 105, Tool Group 117, Color Wheel 123, Color Slider
+    // 119); the sub tool names at the measured size, 18 px, though the measured ones are in Arial
+    // (their ink: Pencil 46, Charcoal 70, Crayon 56, Mechanical pencil 140): these words' advances in
+    // Segoe UI come within 2 px of that ink
+    let face = std::env::var_os("WINDIR")
+        .and_then(|d| std::fs::read(std::path::PathBuf::from(d).join("Fonts").join("segoeui.ttf")).ok());
+    let Some(face) = face else {
+        eprintln!("no system face: the measured widths left unchecked");
+        return;
+    };
+    let advance = |w: &str, size: f32| {
+        1.5 * craftstudiopaint_engine::text::face_advance(&face, w, size, false).expect("the system's face")
+    };
+    for (name, wide) in [
+        ("Navigator", 108.0),
+        ("Sub View", 105.0),
+        ("Tool Group", 117.0),
+        ("Color Wheel", 123.0),
+        ("Color Slider", 119.0),
+    ] {
+        let w = 1.5 * (build::DESKTOP_TAB_WORDS + build::DESKTOP_TAB_END) + advance(name, layout::SYSTEM_TAB_TEXT);
+        assert!((w - wide).abs() <= 1.0, "{name}: {w} px, measured {wide}");
+    }
+    for (name, ink) in [("Pencil", 46.0), ("Charcoal", 70.0), ("Crayon", 56.0), ("Mechanical pencil", 140.0)] {
+        let w = advance(name, layout::SYSTEM_SUB_TOOL_TEXT);
+        assert!((w - ink).abs() <= 2.0, "{name}: {w} px, measured ink {ink}");
+    }
 }
 
 #[test]

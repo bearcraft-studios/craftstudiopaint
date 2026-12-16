@@ -69,6 +69,21 @@ pub const TEXT: f32 = 12.0;
 pub const TAB_TEXT: f32 = 8.8;
 /// A sub tool's name in the tool group palette (measured: "Mechanical pencil" 142 px at 150 %).
 pub const SUB_TOOL_TEXT: f32 = 11.1;
+
+/// A palette tab's name and a sub tool's name in the tool group palette's list, by the face they're
+/// drawn in. In the system's face at the measured sizes (at 150 %: the tabs' names in Segoe UI at
+/// 14 px, "Tool Group" 68 px of ink, Navigator 59, Layer 32, each tab 47 px wider than its name; the
+/// sub tool names at 18 px, Pencil 47, Crayon 56, Charcoal 70, measured in Arial: ours, in Segoe UI,
+/// up to 4 px narrower). In the built-in face, wider, smaller to take the same room ([`TAB_TEXT`],
+/// [`SUB_TOOL_TEXT`]).
+pub fn tab_text() -> f32 {
+    if craftstudiopaint_engine::text::interface_face_is_built_in() { TAB_TEXT } else { SYSTEM_TAB_TEXT }
+}
+pub fn sub_tool_text() -> f32 {
+    if craftstudiopaint_engine::text::interface_face_is_built_in() { SUB_TOOL_TEXT } else { SYSTEM_SUB_TOOL_TEXT }
+}
+pub const SYSTEM_TAB_TEXT: f32 = 14.0 / 1.5;
+pub const SYSTEM_SUB_TOOL_TEXT: f32 = TEXT;
 /// The gap a fitted canvas keeps from the canvas window's edges, on the side that binds
 /// (measured: 10 screen pixels at 150 %).
 pub const FIT_MARGIN: f32 = 20.0 / 3.0;

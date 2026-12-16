@@ -293,3 +293,45 @@ fn the_desktop_menus_shadow_darkens_the_measured_pixels() {
     let under: Vec<u32> = (604..610).map(|y| shade(anim, 400, y, 0x4E4E4E)).collect();
     assert_eq!(under, vec![0x2B, 0x34, 0x41, 0x4A, 0x4D, 0x4E]);
 }
+
+#[test]
+fn the_desktop_menus_are_as_wide_as_measured() {
+    // measured at 150 %, rim to rim: the menu bar's menus whose lines are the measured ones (Edit to
+    // Window), the Edit menu's Transform and the Filter menu's Sharpen submenus and the Color History
+    // palette's menu, their words in the system's face (Windows' Segoe UI)
+    let mut r = desktop();
+    r.ui.show_palette(&mut r.e, crate::ui::layout::Palette::ColourHistory);
+    // in the app: as wide as the rule makes it in the face it draws in, on whole pixels
+    let drawn = |w: &str| build::menu_text_width() * build::text_width_unkerned(w, crate::ui::layout::TEXT);
+    for menu in [1u8, 4, 7] {
+        r.ui.open_menu(menu);
+        let (p, _) = panel(&mut r, None);
+        let items = build::menu_items(&r.ui, &r.e, menu);
+        let want = px(build::desktop_menu_width(&items, drawn)).round();
+        assert!((px(p.w) - want).abs() < 1e-3, "menu {menu}: {} px, the rule {want}", px(p.w));
+    }
+    // in the measured face, where the system has it
+    let face = std::env::var_os("WINDIR")
+        .and_then(|d| std::fs::read(std::path::PathBuf::from(d).join("Fonts").join("segoeui.ttf")).ok());
+    let Some(face) = face else {
+        eprintln!("no system face: the measured widths left unchecked");
+        return;
+    };
+    let segoe = |w: &str| {
+        craftstudiopaint_engine::text::face_advance(&face, w, crate::ui::layout::TEXT, false)
+            .expect("the system's face")
+    };
+    let wide = |items: &[crate::ui::menus::Item]| px(build::desktop_menu_width(items, segoe)).round();
+    for (menu, want) in
+        [(1u8, 457.0), (2, 356.0), (3, 310.0), (4, 449.0), (5, 426.0), (6, 428.0), (7, 218.0), (8, 358.0)]
+    {
+        assert_eq!(wide(&build::menu_items(&r.ui, &r.e, menu)), want, "menu {menu}");
+    }
+    let sub = |menu: u8, label: &str| {
+        let items = build::menu_items(&r.ui, &r.e, menu);
+        items.into_iter().find(|it| it.label == label).expect("the line").sub
+    };
+    assert_eq!(wide(&sub(1, "Transform")), 382.0);
+    assert_eq!(wide(&sub(7, "Sharpen")), 240.0);
+    assert_eq!(wide(&build::menu_items(&r.ui, &r.e, crate::ui::HISTORY_MENU)), 399.0);
+}

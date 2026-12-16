@@ -381,12 +381,24 @@ pub fn interface_face_is_built_in() -> bool {
 
 /// How wide one line of `text` is in the interface's face at `size` (its em), the same units.
 pub fn interface_advance(text: &str, size: f32) -> f32 {
-    let Ok(font) = FontRef::try_from_slice(interface_face()) else { return advance(text, size) };
+    face_advance(interface_face(), text, size, true).unwrap_or_else(|| advance(text, size))
+}
+
+/// The same with each letter's own advance, no pair kerning (as the app we match measures its
+/// menus and palette tabs: measured, the kerned widths miss them by up to 1.5 px).
+pub fn interface_advance_unkerned(text: &str, size: f32) -> f32 {
+    face_advance(interface_face(), text, size, false).unwrap_or_else(|| advance(text, size))
+}
+
+/// How wide one line of `text` is set in the font `face` (a font file's bytes) at `size` (its em),
+/// the same units, with the face's pair kerning or without; none when `face` isn't a font.
+pub fn face_advance(face: &[u8], text: &str, size: f32, kerned: bool) -> Option<f32> {
+    let font = FontRef::try_from_slice(face).ok()?;
     if !(size.is_finite() && size > 0.0) {
-        return 0.0;
+        return Some(0.0);
     }
     let scaled = font.as_scaled(em_scale(&font, size));
-    line_advance(&scaled, text)
+    Some(line_advance(&scaled, text, kerned))
 }
 
 /// How wide one line of `text` is set in the built-in font at `size` (its em, as the apps' text
@@ -397,7 +409,7 @@ pub fn advance(text: &str, size: f32) -> f32 {
         return 0.0;
     }
     let scaled = font.as_scaled(em_scale(&font, size));
-    line_advance(&scaled, text)
+    line_advance(&scaled, text, true)
 }
 
 /// The glyph scale that makes a face's em `px` (ab_glyph's scale is its height, ascent to
@@ -407,12 +419,14 @@ fn em_scale(font: &impl Font, px: f32) -> PxScale {
     PxScale::from(px * font.height_unscaled() / em)
 }
 
-fn line_advance<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, text: &str) -> f32 {
+fn line_advance<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, text: &str, kerned: bool) -> f32 {
     let mut x = 0.0;
     let mut prev: Option<GlyphId> = None;
     for ch in text.chars() {
         let id = scaled.glyph_id(ch);
-        if let Some(p) = prev {
+        if let Some(p) = prev
+            && kerned
+        {
             x += scaled.kern(p, id);
         }
         prev = Some(id);

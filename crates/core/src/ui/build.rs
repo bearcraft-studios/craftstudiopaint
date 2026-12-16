@@ -25,6 +25,12 @@ pub fn text_width(text: &str, size: f32) -> f32 {
     craftstudiopaint_engine::text::interface_advance(text, size)
 }
 
+/// The same with each letter's own advance, no pair kerning (as the desktop's menus and palette
+/// tabs are measured).
+pub fn text_width_unkerned(text: &str, size: f32) -> f32 {
+    craftstudiopaint_engine::text::interface_advance_unkerned(text, size)
+}
+
 /// The menu bar's titles' boxes, edge to edge, and where each title's words start in its box
 /// (measured at 150 %: the boxes from 5, 63, 125, 219, 334, 408, 487, 557, 628 and 726 px to 795
 /// px, the words 16 to 18 px in).
@@ -66,11 +72,19 @@ const MENU_TOP: f32 = 22.0;
 const HAIR: f32 = 2.0 / 3.0;
 /// The menus' text as the measured face sets it against the interface's (measured: its menus' words
 /// 0.93 of the built-in face's across, the same height; the system's face as wide as measured), for
-/// the panels' widths; and the room between a line's words and its keys (measured: 32 px at 150 %).
-fn menu_text_width() -> f32 {
+/// the panels' widths.
+pub(crate) fn menu_text_width() -> f32 {
     if craftstudiopaint_engine::text::interface_face_is_built_in() { 0.93 } else { 1.0 }
 }
-const KEYS_GAP: f32 = 32.0 / 1.5;
+/// The desktop menus' widths (measured at 150 %: the menu bar's ten menus, the Sharpen, Snap and
+/// Transform submenus and the Color History palette's menu, all fourteen to the pixel against the
+/// system's face, its letters' own advances without pair kerning): the widest line's words measured
+/// 3 % wider than they're drawn (as 18.58 px sets them where they're drawn at 18), with 111.8 px of
+/// room beside them; a line with keys measured as its name without its key letter's "(X)" and its
+/// "...", 46.2 px and its keys, the others as shown.
+pub(crate) const MENU_MEASURE: f32 = 18.58 / 18.0;
+pub(crate) const MENU_WIDTH_ROOM: f32 = 111.8 / 1.5;
+pub(crate) const MENU_KEYS_ROOM: f32 = 46.2 / 1.5;
 /// A menu's lines: their height, a separator's, where the label and keys sit (measured at 150 %, the
 /// menu bar's ten menus: a separator 8 px, so that every line stands on whole pixels).
 const SEPARATOR: f32 = 8.0 / 1.5;
@@ -124,7 +138,8 @@ pub(crate) struct MenuLook {
     /// A line's height and a separator's.
     pub item: f32,
     pub separator: f32,
-    /// Where the words start, and the room after the widest line's words (its keys included).
+    /// Where the words start, and how far short of the panel's right edge the keys end (the
+    /// tablet's: the room after the widest line's words).
     pub label_x: f32,
     pub right: f32,
     /// The room above the first line, and below the last.
@@ -1361,18 +1376,40 @@ fn item_top(items: &[Item], i: usize, look: &MenuLook) -> f32 {
     look.pad + items.iter().take(i).map(|it| if it.separator { look.separator } else { look.item }).sum::<f32>()
 }
 
-/// A menu's width: its widest line's words (and keys) with the room before and after, at least
-/// `least`.
+/// A menu's width: its widest line's words with the room before and after (the desktop's as
+/// [`desktop_menu_width`] measures them), at least `least`.
 fn menu_width(ui: &Ui, items: &[Item], least: f32) -> f32 {
     let look = menu_look(ui);
-    items
-        .iter()
-        .map(|it| {
-            let keys = if look.keys { it.keys } else { "" };
-            let keys = if keys.is_empty() { 0.0 } else { menu_text_width() * text_width(keys, look.text) + KEYS_GAP };
-            look.label_x + menu_text_width() * text_width(&it.label, look.text) + keys + look.right
-        })
-        .fold(least, f32::max)
+    if ui.desktop {
+        let measure = |words: &str| menu_text_width() * text_width_unkerned(words, look.text);
+        return desktop_menu_width(items, measure).max(least);
+    }
+    let measure = |words: &str| menu_text_width() * text_width(words, look.text);
+    items.iter().map(|it| look.label_x + measure(&it.label) + look.right).fold(least, f32::max)
+}
+
+/// The desktop menus' width from their lines' words, `measure` giving how wide words are drawn at
+/// the menus' text size (see [`MENU_MEASURE`]).
+pub(crate) fn desktop_menu_width(items: &[Item], measure: impl Fn(&str) -> f32) -> f32 {
+    let line = |it: &Item| {
+        if it.keys.is_empty() {
+            return MENU_MEASURE * measure(&it.label);
+        }
+        let name = keyed_name(&it.label);
+        MENU_MEASURE * (measure(&name) + measure(it.keys)) + MENU_KEYS_ROOM
+    };
+    MENU_WIDTH_ROOM + items.iter().filter(|it| !it.separator).map(line).fold(0.0, f32::max)
+}
+
+/// A line's words as the desktop menus measure them beside its keys: without its key letter's "(X)"
+/// and its "...".
+fn keyed_name(label: &str) -> String {
+    let mut name = label.replace("...", "");
+    let letter = |w: &[u8]| matches!(w, [b'(', c, b')'] if c.is_ascii_uppercase() || c.is_ascii_digit());
+    while let Some(i) = name.as_bytes().windows(3).position(letter) {
+        name.replace_range(i..i + 3, "");
+    }
+    name
 }
 
 /// The tablet app's menus whose panels were measured rim to rim (2.5 px a unit: File 667 px, Window
@@ -4654,6 +4691,13 @@ const TABLET_TAB_FIT: f32 = 0.954;
 const TABLET_TAB_WORDS: f32 = 72.0 / 2.5;
 const TABLET_TAB_END: f32 = 9.5 / 2.5;
 const TABLET_TAB_WORDS_H: f32 = 50.0 / 2.5;
+/// The desktop's named tabs (measured at 150 %: Navigator, Tool Group and Color Wheel): the words
+/// from 43 px into the face (their ink 43-44 px in), the face 4.3 px longer than their advance in
+/// the system's face (47.3 px more than the name), the icon's middle 21.2 px in (an icon tab's at
+/// its middle).
+pub(crate) const DESKTOP_TAB_WORDS: f32 = 43.0 / 1.5;
+pub(crate) const DESKTOP_TAB_END: f32 = 4.3 / 1.5;
+const DESKTOP_TAB_ICON: f32 = 21.2 / 1.5;
 /// The tab icons' size: the reference's are drawn larger than ours were at 13 (the largest side of
 /// their ink: the Tool Group's 37 px, the sliders' 41, Layer's 39; ours 30, 32 and 35), so ours are
 /// a fifth larger, each within 3 px of its measured side.
@@ -4735,8 +4779,9 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     // #DADADA and icon #B2B2B2, those behind #828282 and #7F7F7F
     let tablet = ui.work.app;
     let line = if tablet { layout::DEVICE_LINE } else { px };
-    let size = if tablet { TABLET_TAB_TEXT } else { layout::TAB_TEXT };
-    let (words_x, words_end) = if tablet { (TABLET_TAB_WORDS, TABLET_TAB_END) } else { (24.0, 8.0) };
+    let size = if tablet { TABLET_TAB_TEXT } else { layout::tab_text() };
+    let (words_x, words_end) =
+        if tablet { (TABLET_TAB_WORDS, TABLET_TAB_END) } else { (DESKTOP_TAB_WORDS, DESKTOP_TAB_END) };
     let tab_h = if tablet { TABLET_TAB_HEIGHT } else { layout::TAB_HEIGHT };
     // (the tablet's tabs on whole pixels from the pixel the row stands nearest)
     let mut x = if tablet { (row.x / line).round() * line + TABLET_TAB_FROM } else { row.x + 33.0 * px };
@@ -4748,7 +4793,10 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     // 150 % "Navigator" and "Sub View" both named, but with Information in front the two behind as
     // icons and Information whole; Approximate Color third of four in front, cut 44 px and a line
     // short of the row's end)
-    let full = |p: &layout::Palette| words_x + text_width(p.name(), size) + words_end;
+    // (the desktop's measured without pair kerning, as the measured faces are)
+    let measure =
+        |p: &layout::Palette| if tablet { text_width(p.name(), size) } else { text_width_unkerned(p.name(), size) };
+    let full = |p: &layout::Palette| words_x + measure(p) + words_end;
     // 2 units a tab for its lines (named, Information in front would end at 2503 px, past the row's
     // 2494)
     let all: f32 = booth.tabs.iter().map(|p| full(p) + 2.0).sum();
@@ -4805,17 +4853,18 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
                 }
             }
         } else {
+            let mid = if named { DESKTOP_TAB_ICON } else { w / 2.0 };
             out.icon(
-                R::new(tab.x + 4.0, tab.y, 16.0, tab.h - layout::TAB_BAND + 2.0),
+                R::new(tab.x + mid - 8.0, tab.y, 16.0, tab.h - layout::TAB_BAND + 2.0),
                 palettes::tab_icon(*p),
                 14.0,
                 colour,
             );
             if named {
                 out.text(
-                    R::new(tab.x + 24.0, tab.y, label_w + 4.0, tab.h - layout::TAB_BAND + 2.0),
+                    R::new(tab.x + words_x, tab.y, label_w + 4.0, tab.h - layout::TAB_BAND + 2.0),
                     p.name(),
-                    layout::TAB_TEXT,
+                    size,
                     colour,
                     Align::Left,
                 );

@@ -990,7 +990,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         // the tablet's names a little narrower than ours at the desktop's size (see
         // `TABLET_SUB_NAME_FIT`)
-        let name_size = super::layout::SUB_TOOL_TEXT * if tablet { TABLET_SUB_NAME_FIT } else { 1.0 };
+        let name_size =
+            if tablet { super::layout::SUB_TOOL_TEXT * TABLET_SUB_NAME_FIT } else { super::layout::sub_tool_text() };
         let tw = text_width(&name, name_size);
         if tablet {
             // measured on the tablet (2.5 px a unit): the words' ink ends 8 px short of the row's
@@ -1016,13 +1017,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             if i == chosen || tick {
                 name_box(out, R::new(label.x, label.y, label.w, 16.0), th.selected_row);
             }
-            out.text(
-                R::new(label.x + 3.0, label.y, tw + 1.0, label.h),
-                name.clone(),
-                super::layout::SUB_TOOL_TEXT,
-                th.text,
-                Align::Left,
-            );
+            out.text(R::new(label.x + 3.0, label.y, tw + 1.0, label.h), name.clone(), name_size, th.text, Align::Left);
             if locks.get(i) == Some(&true) {
                 lock_mark(out, label.x, label.y + 8.0, th);
             }
