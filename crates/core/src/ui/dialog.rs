@@ -439,6 +439,15 @@ pub fn width_slider(blur: bool, unit: LengthUnit) -> (f32, i64, i64, i64, i64) {
     }
 }
 
+/// A selection dialog's width as its pop-up changes it: the number, its unit, whether it is Blur
+/// border's, and the pop-up's place while open.
+struct WidthParts<'a> {
+    w: &'a mut f32,
+    unit: LengthUnit,
+    blur: bool,
+    popup: &'a mut Option<(f32, f32)>,
+}
+
 /// The pop-up slider's sizes (read, units: the tablet layout's tap kind): 38 x 76, its track 60
 /// long from 8 down, the knob's middle 12 across.
 pub const WIDTH_POPUP: (f32, f32) = (38.0, 76.0);
@@ -1516,10 +1525,12 @@ impl Dialog {
 
     /// A selection dialog's width, its unit, whether it is Blur border's and its pop-up (none for
     /// the other dialogs).
-    fn width_parts(&mut self) -> Option<(&mut f32, LengthUnit, bool, &mut Option<(f32, f32)>)> {
+    fn width_parts(&mut self) -> Option<WidthParts<'_>> {
         match self {
-            Dialog::BlurBorder(w, unit, popup) => Some((w, *unit, true, popup)),
-            Dialog::Selection(c) => Some((&mut c.width, c.unit, false, &mut c.popup)),
+            Dialog::BlurBorder(w, unit, popup) => Some(WidthParts { w, unit: *unit, blur: true, popup }),
+            Dialog::Selection(c) => {
+                Some(WidthParts { w: &mut c.width, unit: c.unit, blur: false, popup: &mut c.popup })
+            }
             _ => None,
         }
     }
@@ -1540,7 +1551,7 @@ impl Dialog {
     /// it), or closes when open.
     pub fn flip_width_popup(&mut self, at: (f32, f32)) {
         let place = self.width_place().unwrap_or(0.0);
-        if let Some((_, _, _, popup)) = self.width_parts() {
+        if let Some(WidthParts { popup, .. }) = self.width_parts() {
             let (top, track) = WIDTH_POPUP_TRACK;
             let open = Some((at.0 - 9.0, at.1 - (top + track) + place * track));
             *popup = if popup.is_some() { None } else { open };
@@ -1550,7 +1561,7 @@ impl Dialog {
     /// The width's pop-up slider's track pressed or dragged `t` from its top (its most) to its
     /// foot (its least): the width there (read: linear, whole slider steps, the box following).
     pub fn slide_width(&mut self, t: f32) {
-        if let Some((w, unit, blur, _)) = self.width_parts() {
+        if let Some(WidthParts { w, unit, blur, .. }) = self.width_parts() {
             let (scale, lo, hi, ..) = width_slider(blur, unit);
             let v = lo + ((hi - lo) as f32 * (1.0 - t.clamp(0.0, 1.0))) as i64;
             *w = selection_width(v.clamp(lo, hi) as f32 / scale, blur, unit);
@@ -1561,7 +1572,7 @@ impl Dialog {
     /// down by the small one, 3 down by the big one): the next whole step above or below (read:
     /// 137 by 10 goes to 140 or 130), within the range.
     pub fn step_width(&mut self, k: u8) {
-        if let Some((w, unit, blur, _)) = self.width_parts() {
+        if let Some(WidthParts { w, unit, blur, .. }) = self.width_parts() {
             let (scale, lo, hi, big, small) = width_slider(blur, unit);
             let step = if k == 0 || k == 3 { big } else { small };
             let v = (*w * scale).round() as i64;
