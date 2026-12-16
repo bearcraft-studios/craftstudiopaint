@@ -108,6 +108,9 @@ pub struct NewCanvas {
     /// from the tablet app's library: the project settings dialog's second layout, no file name or
     /// preset rows, the unit and the canvas block higher), OK changing that canvas; else New.
     pub properties: bool,
+    /// The presets added (listed after the app's), the one last chosen, Add to presets and the
+    /// questions while open (see [`super::new_presets`]).
+    pub user: super::new_presets::UserPresets,
 }
 
 /// A length to hundredths, as the dialog shows it (read: its messages give the range in other
@@ -131,6 +134,7 @@ impl NewCanvas {
             lengths: None,
             screen: [0, 0],
             properties: false,
+            user: super::new_presets::UserPresets::default(),
         }
     }
 
@@ -146,7 +150,7 @@ impl NewCanvas {
     }
 
     /// The Preset list's names (the screen's two with their pixels, as the strings' "Screen size
-    /// (%d x %dpx)" and "Square (%d x %dpx)").
+    /// (%d x %dpx)" and "Square (%d x %dpx)"), then the presets added (GUESS: after the app's).
     pub fn preset_names(&self) -> Vec<String> {
         NEW_PRESETS
             .iter()
@@ -155,6 +159,7 @@ impl NewCanvas {
                 (PresetSize::Screen | PresetSize::Square, Some((w, h))) => format!("{name} ({w} x {h}px)"),
                 _ => (*name).to_owned(),
             })
+            .chain(self.user.kept.list.iter().map(|p| p.name.clone()))
             .collect()
     }
 
@@ -171,17 +176,31 @@ impl NewCanvas {
         Some((px(w), px(h), *dpi))
     }
 
-    /// The preset the Preset box names: the first whose pixels and resolution the values have, else
-    /// none (the box says Custom). GUESS: the reference names UXGA (1600 x 1200px) at the default
-    /// 1600 x 1200 px at 72 dpi (measured) and keeps no other record of a choice.
+    /// The preset the Preset box names (its place in the list): an added one last chosen or added
+    /// while the values agree with it, else the first of the app's whose pixels and resolution the
+    /// values have, else the first added one they agree with, else none (the box says Custom).
+    /// GUESS: the reference names UXGA (1600 x 1200px) at the default 1600 x 1200 px at 72 dpi
+    /// (measured) and keeps no other record of a choice of the app's.
     pub fn preset(&self) -> Option<usize> {
-        (0..NEW_PRESETS.len()).find(|i| self.preset_pixels(*i) == Some((self.width, self.height, self.dpi)))
+        let user = |j: usize| NEW_PRESETS.len() + j;
+        self.user_match()
+            .map(user)
+            .or_else(|| {
+                (0..NEW_PRESETS.len()).find(|i| self.preset_pixels(*i) == Some((self.width, self.height, self.dpi)))
+            })
+            .or_else(|| self.any_user_match().map(user))
     }
 
-    /// Preset `i` chosen: its resolution, its unit and its size; in a length unit the fields show
-    /// its lengths, and the size list the named size of the same millimetres (else Custom). GUESS:
-    /// the unit follows the preset's, as each stock size set carries one.
+    /// Preset `i` chosen: one of the app's (its resolution, its unit and its size; in a length unit
+    /// the fields show its lengths, and the size list the named size of the same millimetres, else
+    /// Custom; GUESS: the unit follows the preset's, as each stock size set carries one), or an
+    /// added one (see [`super::new_presets::CanvasPreset::apply`]).
     pub fn set_preset(&mut self, i: usize) {
+        if let Some(j) = i.checked_sub(NEW_PRESETS.len()) {
+            self.set_user_preset(j);
+            return;
+        }
+        self.user.chosen = None;
         let (Some((width, height, dpi)), Some((w, h)), Some(p)) =
             (self.preset_pixels(i), self.preset_size(i), NEW_PRESETS.get(i))
         else {
@@ -1686,7 +1705,10 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_HORIZONTAL_GUTTER)) => {
                 format!("{:.2}", live.prefs.horizontal_gutter)
             }
-            (Dialog::NewCanvas(n), FieldId::DialogName) => n.name.clone(),
+            // (Add to presets open: its name)
+            (Dialog::NewCanvas(n), FieldId::DialogName) => {
+                n.user.add.as_ref().map_or(n.name.clone(), |a| a.name.clone())
+            }
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.shown(0),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.shown(1),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
@@ -2029,6 +2051,12 @@ impl Dialog {
         let side =
             |v: u32| v.clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE);
         match id {
+            // (Add to presets open: its name, as typed)
+            FieldId::DialogName if n.user.add.is_some() => {
+                if let Some(a) = n.user.add.as_mut() {
+                    a.name = text.chars().filter(|c| !c.is_control()).take(64).collect();
+                }
+            }
             FieldId::DialogName => {
                 let t = text.trim();
                 if !t.is_empty() {
@@ -2702,6 +2730,22 @@ impl Dialog {
         }
         if let Dialog::NewCanvas(n) = self {
             new_canvas(out, r, n, th, field, tablet);
+            // Add to presets and the questions over it
+            if let Some(add) = &n.user.add {
+                super::new_presets::draw_page(out, area, r, add, th, field, tablet);
+            }
+            if let Some((line, buttons)) = n.preset_question() {
+                out.hit(area, Hit::Block);
+                let q = question_rect(area, lift, &line, tablet, buttons.len());
+                if tablet {
+                    tablet_ask(out, q, &line, None, &buttons, th);
+                } else {
+                    // (the desktop's default first, as its save prompt's)
+                    let mut buttons = buttons;
+                    buttons.reverse();
+                    prompt_buttons(out, q, &line, &buttons, th);
+                }
+            }
             return;
         }
         if let Dialog::Preferences { theme, kind, size, scaling, page, live } = self {
@@ -3524,6 +3568,36 @@ const PROMPT_FRAME: f32 = 2.0;
 /// The prompt to save before a document is closed (measured: its own window's dark title bar and
 /// frame, a question icon, the line, and Save (the default), Do Not Save, Cancel).
 fn save_prompt(out: &mut Out, r: R, name: &str, th: &Theme) {
+    let buttons = [
+        ("Save", Action::DialogOk, true),
+        ("Do Not Save", Action::DialogDiscard, false),
+        ("Cancel", Action::DialogCancel, false),
+    ];
+    prompt_buttons(out, r, &prompt_text(name), &buttons, th);
+}
+
+/// Where a question over a dialog stands (its line `line`, `n` buttons): as the tablet's message
+/// boxes (see [`Dialog::rect_on`]), else as the desktop's save prompt, as wide as its line and
+/// buttons need, centred `lift` units above the area's middle.
+fn question_rect(area: R, lift: f32, line: &str, tablet: bool, n: usize) -> R {
+    if tablet {
+        let (w, h) = tablet_ask_size(line);
+        let l = super::layout::DEVICE_LINE;
+        let x = area.x + ((area.w - w).max(0.0) / 2.0 / l + 1e-3).floor() * l;
+        let y = area.y + ((area.h - h).max(0.0) / 3.0 / l + 1e-3).floor() * l;
+        return R::new(x, y, w, h);
+    }
+    let (bw, _) = PROMPT_BUTTON;
+    let buttons = 2.0 * PROMPT_MARGIN + n as f32 * bw + n.saturating_sub(1) as f32 * PROMPT_GAP;
+    let text = super::build::text_width(line, TEXT);
+    let w = (PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5).max(buttons);
+    let r = area.centred(w.min(area.w), (164.0 / 1.5_f32).min(area.h));
+    R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
+}
+
+/// The desktop's question box (the save prompt's, measured): its one line beside the question
+/// mark, `buttons` in a row at the right of its foot.
+fn prompt_buttons(out: &mut Out, r: R, line: &str, buttons: &[(&str, Action, bool)], th: &Theme) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
@@ -3536,21 +3610,18 @@ fn save_prompt(out: &mut Out, r: R, name: &str, th: &Theme) {
     let (ix, iy, is) = PROMPT_ICON;
     let icon = R::new(r.x + ix, body.y + iy, is, is);
     out.icon(icon, super::icons::Icon::Question, is, th.icon);
-    let line = R::new(r.x + PROMPT_TEXT_X, icon.y, body.right() - r.x - PROMPT_TEXT_X, is);
-    out.text(line, prompt_text(name), TEXT, th.text, Align::Left);
+    let line_r = R::new(r.x + PROMPT_TEXT_X, icon.y, body.right() - r.x - PROMPT_TEXT_X, is);
+    out.text(line_r, line, TEXT, th.text, Align::Left);
     let (bw, bh) = PROMPT_BUTTON;
-    let mut x = body.right() - PROMPT_MARGIN - 3.0 * bw - 2.0 * PROMPT_GAP;
+    let n = buttons.len() as f32;
+    let mut x = body.right() - PROMPT_MARGIN - n * bw - (n - 1.0).max(0.0) * PROMPT_GAP;
     let y = body.bottom() - PROMPT_MARGIN - bh;
-    for (label, action, default) in [
-        ("Save", Action::DialogOk, true),
-        ("Do Not Save", Action::DialogDiscard, false),
-        ("Cancel", Action::DialogCancel, false),
-    ] {
+    for (label, action, default) in buttons {
         let b = R::new(x, y, bw, bh);
-        out.rect(b, if default { th.default_button_rim } else { th.button_rim });
-        out.rect(b.inset(1.0 / 1.5), if default { th.default_button } else { th.field });
-        out.text(b, label, TEXT, th.text, Align::Centre);
-        out.hit(b, Hit::Act(action));
+        out.rect(b, if *default { th.default_button_rim } else { th.button_rim });
+        out.rect(b.inset(1.0 / 1.5), if *default { th.default_button } else { th.field });
+        out.text(b, *label, TEXT, th.text, Align::Centre);
+        out.hit(b, Hit::Act(*action));
         x += bw + PROMPT_GAP;
     }
 }
@@ -4022,6 +4093,8 @@ pub(super) fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) 
 /// units wide at its right and the canvas's shape fitted from 374.8 units in to 19.6 short of the
 /// track.
 fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<FieldId>, tablet: bool) {
+    // (with Add to presets open the field typed is its name)
+    let field = field.filter(|_| n.user.add.is_none());
     let px = |v: f32| v / 1.5;
     // the tablet's title bar is shorter: what stands under the project row moves up by as much
     let dy = if tablet { TABLET_TITLE - px(38.0) } else { 0.0 };
@@ -4251,16 +4324,23 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         dropdown(out, preset_r, &preset, Some(Hit::Choice(ChoiceId::NewPreset)), th.field, lit_mark);
         boxed(out, save_r, th.field);
         out.icon(save_r, Icon::DownloadTray, 14.0, th.icon);
-        // (Add to presets, lit as measured: registering a preset isn't built, a press says so)
-        out.hit(save_r, Hit::Act(Action::NotYet));
-        // (the greyed delete button: the tablet's a flat face with no rim, measured)
-        if tablet {
-            out.round(delete_r, th.tablet_greyed, super::layout::TABLET_CORNER);
+        // (Add to presets, lit as measured)
+        out.hit(save_r, Hit::Toggle(ToggleId::NewPreset(super::new_presets::ADD)));
+        // the delete button: lit while the box names a preset added (asked first), else greyed (the
+        // tablet's a flat face with no rim, measured with UXGA named)
+        if n.shown_user().is_some() {
+            boxed(out, delete_r, th.field);
+            out.icon(delete_r, Icon::Delete, 14.0, th.icon);
+            out.hit(delete_r, Hit::Toggle(ToggleId::NewPreset(super::new_presets::DELETE)));
         } else {
-            out.rect(delete_r, th.field);
-            out.outline(delete_r, rim_of(th.field), rim, 0.0);
+            if tablet {
+                out.round(delete_r, th.tablet_greyed, super::layout::TABLET_CORNER);
+            } else {
+                out.rect(delete_r, th.field);
+                out.outline(delete_r, rim_of(th.field), rim, 0.0);
+            }
+            out.icon(delete_r, Icon::Delete, 14.0, th.icon_disabled);
         }
-        out.icon(delete_r, Icon::Delete, 14.0, th.icon_disabled);
     }
     // the unit (the fields' lengths shown in it); Canvas Properties' higher (the tablet's on whole
     // pixels)

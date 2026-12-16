@@ -117,7 +117,7 @@ fn the_tablet_apps_new_dialog_unit_and_timelapse_lists_open_as_its_others() {
     let across = |b: R| (((b.x - d.x) * 2.5).round(), ((b.right() - d.x) * 2.5).round());
     assert_eq!(across(unit), (1438.0, 1563.0), "the unit's box as measured");
     for (list, rows, lit) in
-        [(ChoiceId::NewUnit, 5.0, 3.0), (ChoiceId::NewTimelapse, 3.0, 0.0), (ChoiceId::NewPreset, 15.0, 7.0)]
+        [(ChoiceId::NewUnit, 5.0, 3.0), (ChoiceId::NewTimelapse, 3.0, 0.0), (ChoiceId::NewPreset, 16.0, 8.0)]
     {
         let b = r.rect(Hit::Choice(list));
         r.click(Hit::Choice(list));
@@ -187,17 +187,17 @@ fn the_new_dialogs_preset_box_names_the_preset_the_values_match_and_its_list_set
         let preset = r.rect(Hit::Choice(ChoiceId::NewPreset));
         let named = |r: &mut Rig, name: &str| words_in(&r.frame().shapes, preset, name);
         assert_eq!(named(&mut r, "UXGA (1600 x 1200px)"), Some(text), "UXGA lit ({tablet})");
-        // Add to presets beside it, lit (measured): not built, a press says so over the dialog
+        // Add to presets beside it, lit (measured): opens its dialog (see `presets1`), Cancel closes it
         r.frame();
         let mid = preset.y + preset.h / 2.0;
-        let save = r.ui.hits.iter().find(|(b, h)| {
-            *h == Hit::Act(Action::NotYet) && b.x >= preset.right() && (b.y + b.h / 2.0 - mid).abs() < 2.0
-        });
+        let add = Hit::Toggle(ToggleId::NewPreset(super::super::new_presets::ADD));
+        let save =
+            r.ui.hits.iter().find(|(b, h)| *h == add && b.x >= preset.right() && (b.y + b.h / 2.0 - mid).abs() < 2.0);
         let save = save.map(|(b, _)| *b).expect("the Add to presets button answers");
         r.click_at(save.x + save.w / 2.0, save.y + save.h / 2.0);
-        assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == NOT_YET), "{:?}", r.ui.dialog);
-        r.click(Hit::Act(Action::DialogOk));
-        assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(_))), "{:?}", r.ui.dialog);
+        assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.user.add.is_some()), "{:?}", r.ui.dialog);
+        r.click(Hit::Act(Action::DialogCancel));
+        assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.user.add.is_none()), "{:?}", r.ui.dialog);
         r.click(Hit::Choice(ChoiceId::NewPreset));
         let listed = r.ui.popup.as_ref().map(|p| (p.items.clone(), p.selected));
         let (w, h) = if tablet { (640, 985) } else { (1707, 1019) };

@@ -716,6 +716,8 @@ pub enum ToggleId {
     DivideMode(u8),
     /// The grid settings' start point (its place in `GridOrigin::ALL`).
     GridOrigin(u8),
+    /// New's preset buttons and Add to presets' checks (`new_presets::ADD`, `DELETE`, `TICK`).
+    NewPreset(u8),
 }
 
 /// A text field.

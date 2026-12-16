@@ -937,6 +937,9 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         let list: Vec<Value> = ui.export_presets.iter().map(crate::ui::export_presets::preset_json).collect();
         m.insert("exportPresets".into(), Value::Array(list));
     }
+    if let Some(p) = crate::ui::new_presets::presets_json(&ui.new_presets) {
+        m.insert("newPresets".into(), p);
+    }
     m.insert("export".into(), export_json(&ui.export_options));
     m.insert("workspace".into(), workspace_json(&ui.work));
     if !ui.tool_materials.is_empty() {
@@ -1108,6 +1111,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     if let Some(a) = v.get("exportPresets").and_then(Value::as_array) {
         ui.export_presets = a.iter().filter_map(crate::ui::export_presets::preset_of).collect();
     }
+    if let Some(p) = v.get("newPresets") {
+        ui.new_presets = crate::ui::new_presets::presets_of(p);
+    }
     if let Some(b) = v.get("selectionLauncher").and_then(Value::as_bool) {
         ui.selection_launcher = b;
     }
@@ -1223,6 +1229,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
             lengths: None,
             screen: [0, 0],
             properties: false,
+            user: Default::default(),
         };
         // (a unit kept without its lengths shows the pixels in it)
         last.set_unit(unit);
@@ -1373,6 +1380,7 @@ mod tests {
                 lengths: Some([5.42, 4.06]),
                 screen: [0, 0],
                 properties: false,
+                user: Default::default(),
             });
             if let Some(c) = ui.work.column_mut(crate::ui::Side::Left, 1) {
                 c.width = 250.0;
@@ -1700,6 +1708,26 @@ mod tests {
         let back = Session::new();
         back.set_settings_folder(dir.to_string_lossy().into_owned());
         back.with_ui(|ui, _, _| assert_eq!(ui.export_presets, vec![preset.clone()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_presets_are_kept_between_launches() {
+        use crate::ui::new_presets::{CanvasPreset, NewPresets};
+        let dir = temp("new-presets");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        let n = NewCanvas::sized(String::new(), 1000, 500, 300);
+        let kept = NewPresets {
+            list: vec![CanvasPreset::of("Mine".into(), [true, true, false, false, false, false], &n)],
+            ticks: [true, true, false, false, false, false],
+        };
+        s.with_ui(|ui, _, _| ui.new_presets = kept.clone());
+        s.keep_settings();
+        let back = Session::new();
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|ui, _, _| assert_eq!(ui.new_presets, kept.clone()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

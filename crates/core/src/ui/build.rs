@@ -2210,13 +2210,29 @@ fn light_list_box(out: &mut Out, hit: Hit, open: bool) {
     }
 }
 
-/// A tablet dialog's list (see [`TABLET_PROFILE_ROWS`]): its rows, the working profiles under their
-/// headings.
+/// New's Preset list's headings (read: the stock presets are listed under "Default", the ones added
+/// under "User preset"; GUESS: drawn as the working profiles' headings, as the phone's list shows
+/// its "Default"): each before the row at its place.
+fn preset_headings(rows: usize) -> Vec<(usize, &'static str)> {
+    let stock = super::dialog::NEW_PRESETS.len();
+    let mut h = vec![(0, "Default")];
+    if rows > stock {
+        h.push((stock, "User preset"));
+    }
+    h
+}
+
+/// A tablet dialog's list (see [`TABLET_PROFILE_ROWS`]): its rows, the working profiles and New's
+/// presets under their headings.
 fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     use super::dialog::{TABLET_TEXT, WORKING_PROFILE_HEADINGS};
     let l = layout::DEVICE_LINE;
+    let headings: Vec<(usize, &str)> = match p.choice {
+        super::hits::ChoiceId::WorkingProfile => WORKING_PROFILE_HEADINGS.to_vec(),
+        super::hits::ChoiceId::NewPreset => preset_headings(p.items.len()),
+        _ => Vec::new(),
+    };
     let profiles = p.choice == super::hits::ChoiceId::WorkingProfile;
-    let headings: &[(usize, &str)] = if profiles { &WORKING_PROFILE_HEADINGS } else { &[] };
     let pictures = p.choice == super::hits::ChoiceId::NewExpression;
     let [pitch, top, lit_in, lit_down] = TABLET_PROFILE_ROWS.map(|v| v * l);
     let [picture_pitch, picture_mid, picture_words] = TABLET_PICTURE_ROWS;
@@ -2251,7 +2267,12 @@ fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     for (i, label) in p.items.iter().enumerate() {
         if let Some((h, (_, heading))) = headings.iter().enumerate().find(|(_, (before, _))| *before == i) {
             let r = row_at(k);
-            let from = if h == 0 { rgb_from } else { cmyk_from };
+            // (the profiles' measured; another heading's as far after its words as RGB's)
+            let from = match (profiles, h) {
+                (true, 0) => rgb_from,
+                (true, _) => cmyk_from,
+                _ => rgb_from + text_width(heading, TABLET_TEXT) - text_width("RGB", TABLET_TEXT),
+            };
             out.text(R::new(r.x + heading_in, r.y, r.w - heading_in, r.h), *heading, TABLET_TEXT, th.text, Align::Left);
             out.rect(R::new(r.x + from, r.y + line_down, r.w - from - line_short, line_h), TABLET_PROFILE_LINE_INK);
             k += 1;

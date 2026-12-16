@@ -26,6 +26,7 @@ mod licences_dialog;
 pub mod linetone;
 pub mod menus;
 pub(crate) mod modifier_keys;
+pub mod new_presets;
 pub mod output_curve;
 mod palettes;
 mod popup_hold;
@@ -607,6 +608,8 @@ pub struct Ui {
     pub(crate) line_tone_presets: Vec<linetone::Preset>,
     /// The export settings' presets (Add to presets), kept between launches.
     pub(crate) export_presets: Vec<export_presets::ExportPreset>,
+    /// New's presets added (its Add to presets) and the items last ticked, kept between launches.
+    pub(crate) new_presets: new_presets::NewPresets,
     /// Color Match's source pictures (ours, then those added from files).
     match_pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
     /// What the font list's search holds.
@@ -784,6 +787,7 @@ impl Ui {
             line_tone_shown: None,
             line_tone_presets: linetone::stock_presets(),
             export_presets: Vec::new(),
+            new_presets: new_presets::NewPresets::default(),
             match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
@@ -1216,6 +1220,9 @@ impl Ui {
         let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
         if let Dialog::NewCanvas(n) = &mut d {
             n.screen = [self.window.0, self.window.1].map(|v| v.round().max(1.0) as u32);
+            // the presets added as kept; the one last chosen while it is still there
+            let chosen = n.user.chosen.filter(|j| *j < self.new_presets.list.len());
+            n.user = new_presets::UserPresets { kept: self.new_presets.clone(), chosen, add: None, ask: None };
         }
         d
     }
@@ -2864,6 +2871,32 @@ impl Ui {
         self.act_now(e, t, a);
         self.line_tone_sync(e);
         self.export_preset_sync();
+        self.new_preset_sync();
+    }
+
+    /// New's presets added or deleted, and the items ticked as one is added, are kept at once.
+    fn new_preset_sync(&mut self) {
+        if let Some(Dialog::NewCanvas(n)) = &self.dialog
+            && n.user.kept != self.new_presets
+        {
+            self.new_presets = n.user.kept.clone();
+        }
+    }
+
+    /// What a press on New's presets did: a notice over the dialog, or Add to presets' name ready
+    /// for typing (all of it chosen).
+    fn new_preset_done(&mut self, done: new_presets::Done) {
+        match done {
+            new_presets::Done::Open => {}
+            new_presets::Done::Tell(m) => self.tell_over(m),
+            new_presets::Done::TypeName => {
+                if let Some(d) = &self.dialog {
+                    self.field = Some((FieldId::DialogName, d.field(FieldId::DialogName)));
+                    self.field_selected = self.field.clone();
+                }
+            }
+        }
+        self.new_preset_sync();
     }
 
     /// Presets added, renamed, saved or deleted in the export settings are kept at once.
@@ -3703,6 +3736,13 @@ impl Ui {
             Action::TransformReset => e.transform_set(|p, _, _| *p = Placement::new(p.from)),
             Action::TransformFlip(down) => e.transform_flip(down),
             Action::DialogDiscard => {
+                // the question whether to save over a preset of New's: its Change name
+                if let Some(Dialog::NewCanvas(n)) = self.dialog.as_mut() {
+                    if let Some(done) = n.preset_rename() {
+                        self.new_preset_done(done);
+                    }
+                    return;
+                }
                 if let Some(Dialog::SavePrompt { then, .. }) = self.dialog.take() {
                     self.proceed(e, then);
                 }
@@ -4135,6 +4175,13 @@ impl Ui {
 
     fn dialog_ok(&mut self, e: &mut Editor) {
         if self.give_back_told_over() {
+            return;
+        }
+        // New's Add to presets or a question over it: their OK
+        if let Some(Dialog::NewCanvas(n)) = self.dialog.as_mut()
+            && let Some(done) = n.preset_ok()
+        {
+            self.new_preset_done(done);
             return;
         }
         // a preset page open over the export settings: its OK; the watermark's: its OK
@@ -4643,6 +4690,12 @@ impl Ui {
 
     fn close_dialog(&mut self, e: &mut Editor) {
         if self.give_back_told_over() {
+            return;
+        }
+        // New's Add to presets or a question over it closes alone
+        if let Some(Dialog::NewCanvas(n)) = self.dialog.as_mut()
+            && n.preset_cancel()
+        {
             return;
         }
         // a preset page open over the export settings closes alone; the watermark's puts the
@@ -6033,6 +6086,12 @@ impl Ui {
                 }
             }
             ToggleId::ShowCategory => self.show_category = !self.show_category,
+            ToggleId::NewPreset(k) => {
+                if let Some(Dialog::NewCanvas(n)) = self.dialog.as_mut() {
+                    let done = n.preset_press(k);
+                    self.new_preset_done(done);
+                }
+            }
             // a pop-up slider's ">" (or a press beside its open pop-up): the pop-up opens at the
             // release point (read) or closes
             ToggleId::WidthPopup | ToggleId::GamutPopup => {

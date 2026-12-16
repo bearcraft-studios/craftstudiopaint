@@ -18,6 +18,7 @@ mod licences;
 mod menuplace1;
 mod menutext1;
 mod new1;
+mod presets1;
 mod props1;
 mod select2;
 mod select3;
@@ -8989,10 +8990,7 @@ fn the_tablet_apps_new_dialogs_template_profile_and_animation_rows_are_lit_as_me
     // (the dialog's own: its hits from its name field on; the screen behind has such parts too)
     let first = r.ui.hits.iter().position(|(_, h)| *h == Hit::Field(FieldId::DialogName)).expect("the name");
     let presses = r.ui.hits[first..].iter().filter(|(_, h)| *h == Hit::Act(Action::NotYet)).count();
-    assert_eq!(
-        presses, 5,
-        "Add to presets, Template, Color profile, the link, animation (the working profile has its list)"
-    );
+    assert_eq!(presses, 4, "Template, Color profile, the link, animation (the working profile has its list)");
     // (the dialog named as a new canvas is: `new_canvas`'s first word isn't its name)
     let before = format!("{:?}", r.ui.dialog);
     let [bx, by] = dialog::TABLET_NEW_CHECKS[1].map(|v| v / 2.5);
