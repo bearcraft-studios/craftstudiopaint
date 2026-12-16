@@ -1,9 +1,10 @@
 """Makes Craft Studio Paint's app icon for every platform from one master drawing, the bear
 (assets/icons/app/craftstudiopaint.svg, kept exactly as drawn), and a small drawing made here from
 it for 16 to 32 px (assets/icons/app/craftstudiopaint-small.svg: the head's outline thicker, the
-snout only a nose and a mouth), and from that the app's flat mark for the interface
-(assets/icons/app/craftstudiopaint-mark.svg; run tools/icons/draw_icons.py after this to draw it
-into the interface's icons). Every tile behind the bear is black. Puts in place:
+snout only a nose and a mouth), and from that the app's flat mark in one colour
+(assets/icons/app/craftstudiopaint-mark.svg). The interface's logo (AppLogo) isn't made from the
+mark: tools/icons/draw_icons.py draws it from the master, the bear in a rounded frame, so run that
+after this when the bear changes. Every tile behind the bear is black. Puts in place:
 
 - Windows: assets/icons/app/craftstudiopaint.ico, 16 to 256 px (the small drawing to 32 px), which
   desktop/build.rs puts in the .exe;
@@ -498,8 +499,8 @@ def small_svg(groups, ring, master_text):
 
 def mark_svg(ring):
     """The app's mark: the small drawing's shapes flat, in the colour they are drawn in
-    (`currentColor`), for the interface (tools/icons/draw_icons.py draws it from this as the
-    AppLogo icon)."""
+    (`currentColor`). (The interface's AppLogo icon is drawn from the master instead, by
+    tools/icons/draw_icons.py.)"""
     def d_of(contours):
         return ' '.join('M ' + ' L '.join(f'{x:.1f} {y:.1f}' for x, y in simplified(c, 0.5)) + ' Z' for c in contours)
 
@@ -508,7 +509,7 @@ def mark_svg(ring):
 
     lines = '\n'.join(f'    <path d="{polyline(p)}"/>' for p in mouth_line())
     return f'''<?xml version="1.0" encoding="UTF-8"?>
-<!-- The app's mark, flat in one colour, for the interface: the small drawing (craftstudiopaint-small.svg) without its colours, the head's outline and the snout. Made by tools/icons/app_icon.py; tools/icons/draw_icons.py draws the interface's AppLogo icon from it. Generated: change the script and run it again. -->
+<!-- The app's mark, flat in one colour, for the interface: the small drawing (craftstudiopaint-small.svg) without its colours, the head's outline and the snout. Made by tools/icons/app_icon.py (the interface's AppLogo icon is drawn from the master instead, by tools/icons/draw_icons.py). Generated: change the script and run it again. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="currentColor">
   <path id="head" fill-rule="evenodd" d="{d_of(ring)}"/>
   <path id="nose" d="{d_of([nose_outline(*NOSE)])}"/>
