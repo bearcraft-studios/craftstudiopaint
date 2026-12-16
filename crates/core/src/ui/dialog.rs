@@ -41,8 +41,9 @@ pub const DEFAULT_CANVAS: (u32, u32, u32) = (1600, 1200, 72);
 pub const NEW_UNITS: [(&str, Option<f64>); 5] =
     [("cm", Some(2.54)), ("mm", Some(25.4)), ("in", Some(1.0)), ("px", None), ("pt", Some(72.0))];
 /// The New dialog's largest width and height, pixels (read: the tablet app's library checks the
-/// size against 1 to 20000 px, 10000 in the smallest edition; captured so on the phone: "between 1
-/// and 20000"). Ours keeps a typed size within it (GUESS: the reference says the range at OK).
+/// size against 1 to 20000 px, 10000 in the smallest edition; the phone's slider goes from 1 to
+/// 20000 too; GUESS: the desktop's the same). Ours keeps a typed size within it, where the
+/// reference has a message for a size out of range.
 pub const NEW_MAX_SIDE: u32 = 20_000;
 /// Pixels' place in [`NEW_UNITS`] (the unit the dialog opens with, measured).
 pub const NEW_UNIT_PX: usize = 3;

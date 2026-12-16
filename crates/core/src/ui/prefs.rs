@@ -356,8 +356,10 @@ pub(super) const PERFORMANCE_HEIGHT: f32 = 716.0;
 /// Clipboard, the AI engine. Places as the desktop's measured page maps the same resource (x: 228
 /// px and 1.5 a unit, y: 60 px and 1.5 a unit; a group's rim from 11 px under its block's top to 10 units
 /// over the next block; a note's sign 3 px under its box's top, its lines 22 px apart about 2.5 px
-/// under the box's middle). GUESS: the warning and flicker checks ticked (each read from a setting
-/// whose default isn't read), the processing unit's name, the notes' lines (our own words).
+/// under the box's middle). The warning check ticked at first (read: it stands for two kept
+/// settings, the used memory's and the multiple canvases' notices, each taken as on when absent
+/// where the app uses them). GUESS: the flicker check ticked (read: off only when a system value is
+/// 1; its value on a device not known), the processing unit's name; the notes' lines our own words.
 pub(super) const PERFORMANCE_APP: &[P] = &[
     // Memory: the block 0-130 units, its rim to 120; the check (20, 20), the note (75, 46-94), the
     // link (75, 94-114)

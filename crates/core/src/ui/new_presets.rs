@@ -8,7 +8,9 @@
 //! settings, OK over Cancel); its first name ("Preset", numbered from 2 while taken); the ticks kept
 //! from one OK to the next (Resolution alone at first); what OK checks: an empty name, a name the
 //! app's own presets have, a name taken (asked whether to save over it, its Change name going back
-//! to the name, Cancel back to the dialog); the delete button's question. Our own: the lines'
+//! to the name, Cancel back to the dialog); the delete button's question. GUESS: which of the
+//! question's buttons gives which of its three outcomes (read: go on, back to the name, stay), and
+//! that the names refused are the app's own (read: those marked in the list). Our own: the lines'
 //! words, where the added presets stand in the list (after the app's), what a preset keeps of the
 //! items ours doesn't have (no templates, sRGB only, no animation).
 
