@@ -28,6 +28,7 @@ pub mod output_curve;
 mod palettes;
 mod prefs;
 pub mod simple;
+pub mod size_dialogs;
 pub mod theme;
 mod tips;
 pub(crate) mod tool_materials;

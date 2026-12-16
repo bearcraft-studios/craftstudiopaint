@@ -3983,7 +3983,7 @@ fn change_layer_name_opens_with_the_name_and_renames_in_one_step() {
     let was = r.e.document().layer(id).map(|l| l.name.clone()).unwrap_or_default();
     // the Layer menu's Layer Settings line, no longer greyed
     let items = menus::items(4, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
-    let settings = items.iter().find(|i| i.label == "Layer Settings").expect("Layer Settings");
+    let settings = items.iter().find(|i| i.label == "Layer Settings(P)").expect("Layer Settings");
     let line = settings.sub.iter().find(|i| i.label == "Change Layer Name...").expect("its line");
     assert!(line.enabled && line.action == Some(Action::LayerName));
     r.ui.act(&mut r.e, &mut r.t, Action::LayerName);
@@ -4039,16 +4039,16 @@ fn the_layer_menu_has_file_object_and_lines_and_tones_in_the_measured_places() {
         [
             "Layer Mask",
             "Ruler/Frame",
-            "File object",
-            "Layer Settings",
+            "File object(X)",
+            "Layer Settings(P)",
             "Selection from Layer",
             "Rasterize",
-            "Convert Layer...",
+            "Convert Layer(H)...",
             "Convert to lines and tones...",
             ""
         ]
     );
-    let file = items.iter().find(|i| i.label == "File object").expect("File object");
+    let file = items.iter().find(|i| i.label == "File object(X)").expect("File object");
     assert_eq!(file.sub.len(), 7);
     assert_eq!(file.sub.first().map(|i| i.label.as_str()), Some("Convert layer to file object..."));
     assert_eq!(file.sub.last().map(|i| i.label.as_str()), Some("Update all file objects"));
@@ -4065,15 +4065,28 @@ fn the_layer_menu_hides_the_visible_draft_layers_between_its_lines() {
     let near = |d: isize| items.get(at.wrapping_add_signed(d)).map(|i| (i.separator, i.label.as_str()));
     assert_eq!(
         (near(-2), near(-1), near(1), near(2)),
-        (Some((false, "Delete layers")), Some((true, "")), Some((true, "")), Some((false, "Layer Mask")))
+        (Some((false, "Delete layers(B)")), Some((true, "")), Some((true, "")), Some((false, "Layer Mask")))
     );
-    assert!(items.get(at).is_some_and(|i| i.enabled));
+    // measured: greyed with no draft layer (`menu_layer`, the new canvas's Layer 1 and paper)
+    let lit = |r: &Rig| {
+        menus::items(4, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default())
+            .iter()
+            .find(|i| i.label == "Hide all visible draft layers")
+            .is_some_and(|i| i.enabled)
+    };
+    assert!(!lit(&r));
     let id = r.e.layer();
     r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::Draft));
+    assert!(lit(&r), "a draft layer shows");
     r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::HideDrafts));
     assert!(r.e.document().layer(id).is_some_and(|l| l.draft && !l.visible));
+    assert!(lit(&r), "the draft it hid can come back");
     r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::HideDrafts));
     assert!(r.e.document().layer(id).is_some_and(|l| l.visible));
+    // a draft layer hidden by its eye, none hidden by the line: nothing to do
+    r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::ShowLayer));
+    assert!(r.e.document().layer(id).is_some_and(|l| l.draft && !l.visible));
+    assert!(!lit(&r), "only a hidden draft layer");
 }
 
 #[test]

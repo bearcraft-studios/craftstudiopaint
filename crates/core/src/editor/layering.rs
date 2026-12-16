@@ -312,6 +312,15 @@ impl Editor {
         })
     }
 
+    /// Whether Layer › Hide all visible draft layers would change anything: a draft layer shows, or
+    /// some it hid are still hidden to show again (measured: greyed in a document with no draft
+    /// layer).
+    pub fn can_hide_drafts(&self) -> bool {
+        let doc = &self.document;
+        doc.all().iter().any(|l| l.draft && l.visible)
+            || self.drafts_hidden.iter().any(|id| doc.layer(*id).is_some_and(|l| l.draft && !l.visible))
+    }
+
     /// Layer › Hide all visible draft layers: every draft layer shown is hidden; used again while
     /// some it hid are still hidden, it shows those again instead (draft layers hidden before stay
     /// hidden). Not an undo step, as showing and hiding aren't. False when nothing changed.

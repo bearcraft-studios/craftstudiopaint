@@ -476,14 +476,14 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             off("Sort page file names", ""),
             sep(),
             off("Page Manager(W)", ""),
-            off_sub("Page Manager Layout(Z)"),
+            off_sub("Page Manager Layout(Q)"),
             off_sub("Page Reordering(Y)"),
             sep(),
             off_sub("View"),
             off_sub("Webtoon reading direction(X)"),
             sep(),
             off("Apply layer comps(Q)...", ""),
-            off_sub("Binding process(J)"),
+            off_sub("Binding process(U)"),
             off_sub("Edit text(Z)"),
             off_sub("Group work(T)"),
         ],
@@ -509,8 +509,9 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             sep(),
             off("Audio scrubbing", ""),
         ],
+        // (measured: the lines' key letters, the layer palette's menu showing them too)
         4 => vec![
-            item("New Raster Layer", "Shift+Ctrl+N", Action::Layer(LayerAction::NewLayer), true),
+            item("New Raster Layer", "Ctrl+Shift+N", Action::Layer(LayerAction::NewLayer), true),
             sub(
                 "New Layer",
                 vec![
@@ -524,7 +525,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 ],
             ),
             sub(
-                "New Correction Layer",
+                "New Correction Layer(J)",
                 vec![
                     item("Brightness/Contrast...", "", Action::NewCorrection(AdjustKind::BrightnessContrast), true),
                     item("Hue/Saturation/Luminosity...", "", Action::NewCorrection(AdjustKind::HueSaturation), true),
@@ -539,18 +540,19 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             ),
             item("New Layer Folder", "", Action::Layer(LayerAction::NewFolder), true),
             item("Create folder and insert layer", "Ctrl+G", Action::Layer(LayerAction::Group), true),
-            item("Ungroup Layer Folder", "Ctrl+Shift+G", Action::Layer(LayerAction::Ungroup), e.can_ungroup()),
+            item("Ungroup Layer Folder(S)", "Ctrl+Shift+G", Action::Layer(LayerAction::Ungroup), e.can_ungroup()),
             item("Duplicate Layer", "", Action::Layer(LayerAction::Duplicate), layer.is_some()),
             item("Delete Layer", "", Action::Layer(LayerAction::Delete), e.can_delete_layer()),
             sub(
-                "Delete layers",
+                "Delete layers(B)",
                 vec![
                     item("Empty layers", "", Action::Layer(LayerAction::DeleteEmpty), true),
                     item("Hidden layers", "", Action::Layer(LayerAction::DeleteHidden), true),
                 ],
             ),
             sep(),
-            item("Hide all visible draft layers", "", Action::Layer(LayerAction::HideDrafts), true),
+            // measured: greyed with no draft layer in the document
+            item("Hide all visible draft layers", "", Action::Layer(LayerAction::HideDrafts), e.can_hide_drafts()),
             sep(),
             sub(
                 "Layer Mask",
@@ -601,7 +603,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             ),
             // measured: its lines (none of them ours yet)
             sub(
-                "File object",
+                "File object(X)",
                 vec![
                     off("Convert layer to file object...", ""),
                     off("Paste as file object", ""),
@@ -613,7 +615,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 ],
             ),
             sub(
-                "Layer Settings",
+                "Layer Settings(P)",
                 vec![
                     checked(
                         "Set as Reference Layer",
@@ -682,10 +684,10 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 ],
             ),
             item("Rasterize", "", Action::Layer(LayerAction::Rasterize), e.can_rasterize()),
-            item("Convert Layer...", "", Action::ConvertLayer, layer.is_some() && !folder),
+            item("Convert Layer(H)...", "", Action::ConvertLayer, layer.is_some() && !folder),
             item("Convert to lines and tones...", "", Action::LinesTones, layer.is_some() && !folder),
             sep(),
-            item("Transfer To Lower Layer", "", Action::Layer(LayerAction::TransferDown), e.can_transfer_down()),
+            item("Transfer To Lower Layer(C)", "", Action::Layer(LayerAction::TransferDown), e.can_transfer_down()),
             item("Merge with layer below", "Ctrl+E", Action::Layer(LayerAction::MergeDown), e.can_merge_down()),
             item(
                 "Merge selected layers",
@@ -694,7 +696,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 e.can_merge_selected(),
             ),
             item("Merge visible layers", "Ctrl+Shift+E", Action::Layer(LayerAction::MergeVisible), true),
-            item("Merge visible to new layer", "", Action::Layer(LayerAction::MergeVisibleNew), true),
+            item("Merge visible to new layer(X)", "", Action::Layer(LayerAction::MergeVisibleNew), true),
             item("Flatten image", "", Action::Layer(LayerAction::Flatten), true),
             sep(),
             sub(
@@ -707,7 +709,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 ],
             ),
             sub(
-                "Change Selected Layer",
+                "Change Selected Layer(I)",
                 vec![
                     item("Layer Above", "Alt+]", Action::Layer(LayerAction::ChooseAbove), true),
                     item("Layer Below", "Alt+[", Action::Layer(LayerAction::ChooseBelow), true),
@@ -1066,6 +1068,74 @@ mod tests {
         assert_eq!(labels[..4], ["Select All", "Deselect", "Reselect", "Invert selected area"]);
         assert!(select[0].enabled && !select[1].enabled && !select[2].enabled);
         assert_eq!(TITLES.len(), 10);
+    }
+
+    #[test]
+    fn the_layer_and_story_menus_show_their_measured_key_letters_and_ctrl_comes_first_in_keys() {
+        // measured (`menu_layer` at 11-29, 11-30 and 12-01, the layer palette's menu at 12-01): the
+        // Layer menu's lines with their letters, New Raster Layer on Ctrl+Shift+N; the Story menu's
+        // Page Manager Layout(Q) and Binding process(U)
+        let e = Editor::new(Document::new(100, 100, 72));
+        let layer = items(4, &e, LayoutKind::Desktop, true, &FileInfo::default());
+        let labels: Vec<&str> = layer.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "New Raster Layer",
+                "New Layer",
+                "New Correction Layer(J)",
+                "New Layer Folder",
+                "Create folder and insert layer",
+                "Ungroup Layer Folder(S)",
+                "Duplicate Layer",
+                "Delete Layer",
+                "Delete layers(B)",
+                "Hide all visible draft layers",
+                "Layer Mask",
+                "Ruler/Frame",
+                "File object(X)",
+                "Layer Settings(P)",
+                "Selection from Layer",
+                "Rasterize",
+                "Convert Layer(H)...",
+                "Convert to lines and tones...",
+                "Transfer To Lower Layer(C)",
+                "Merge with layer below",
+                "Merge selected layers",
+                "Merge visible layers",
+                "Merge visible to new layer(X)",
+                "Flatten image",
+                "Layer Order",
+                "Change Selected Layer(I)",
+            ]
+        );
+        assert_eq!(layer.first().map(|i| i.keys), Some("Ctrl+Shift+N"));
+        let story = items(2, &e, LayoutKind::Desktop, true, &FileInfo::default());
+        for line in ["Page Manager Layout(Q)", "Binding process(U)", "Edit text(Z)", "Page Reordering(Y)"] {
+            assert!(story.iter().any(|i| i.label == line), "{line}");
+        }
+        // every key written Ctrl first, then Shift, then Alt (measured: Ctrl+Shift+Alt+K)
+        fn keys(v: &[Item], out: &mut Vec<&'static str>) {
+            for i in v {
+                out.push(i.keys);
+                keys(&i.sub, out);
+            }
+        }
+        let mut all = Vec::new();
+        for m in 0..TITLES.len() {
+            keys(&items(m, &e, LayoutKind::Desktop, true, &FileInfo::default()), &mut all);
+        }
+        for k in all {
+            let at = |part: &str| k.split('+').position(|p| p == part);
+            let order = [at("Ctrl"), at("Shift"), at("Alt")];
+            let given: Vec<usize> = order.iter().flatten().copied().collect();
+            assert!(given.windows(2).all(|w| w[0] < w[1]), "{k}");
+        }
+        // the tablet's lines without the letters
+        let tablet = items(4, &e, LayoutKind::Tablet, false, &FileInfo::default());
+        for line in ["New Correction Layer", "Layer Settings", "Convert Layer...", "Change Selected Layer"] {
+            assert!(tablet.iter().any(|i| i.label == line), "{line}");
+        }
     }
 
     #[test]
