@@ -742,7 +742,12 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 sep(),
                 checked("Quick Mask", "", Action::QuickMask, true, e.quick_mask_on()),
                 item("Convert to Selection Layer", "", Action::ToSelectionLayer, selected),
-                item("Convert Selection Layer to Selection(F)", "", Action::SelectionFromLayer, e.on_selection_layer()),
+                item(
+                    "Convert Selection Layer to Selection(F)",
+                    "",
+                    Action::SelectionFromLayer,
+                    e.can_selection_layer_to_selection(),
+                ),
             ]
         }
         6 => vec![

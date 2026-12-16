@@ -539,13 +539,49 @@ impl Editor {
         true
     }
 
-    /// Select › Convert Selection Layer to Selection: the chosen selection layer's pixels' opacity
-    /// becomes the selection (nothing drawn on it: nothing selected); the layer stays. One step.
+    /// The selection layers Select › Convert Selection Layer to Selection takes (read): those picked
+    /// in the layer palette (the chosen layer and the others picked with it), else every one shown
+    /// (it and its folders shown); never the Quick Mask.
+    fn stock_layers(&self) -> Vec<LayerId> {
+        let quick = self.quick_mask.map(|(id, _)| id);
+        let stock = |id: LayerId| Some(id) != quick && self.document.layer(id).is_some_and(|l| l.selection);
+        let picked: Vec<LayerId> = self.selected_layers().into_iter().filter(|id| stock(*id)).collect();
+        if !picked.is_empty() {
+            return picked;
+        }
+        let mut shown = Vec::new();
+        let mut walk: Vec<&Layer> = self.document.layers.iter().filter(|l| l.visible).collect();
+        while let Some(l) = walk.pop() {
+            if stock(l.id) {
+                shown.push(l.id);
+            }
+            walk.extend(l.children.iter().filter(|c| c.visible));
+        }
+        shown
+    }
+
+    /// Whether Select › Convert Selection Layer to Selection can be used: a selection layer is
+    /// picked or shown (read).
+    pub fn can_selection_layer_to_selection(&self) -> bool {
+        !self.stock_layers().is_empty()
+    }
+
+    /// Select › Convert Selection Layer to Selection: the area of the selection layers it takes
+    /// ([`Self::stock_layers`]; several make one area: GUESS their pixels' greatest opacity) becomes
+    /// the selection, the one there before replaced (read); the layers stay. One step.
     pub fn selection_layer_to_selection(&mut self) -> bool {
+        let ids = self.stock_layers();
+        if ids.is_empty() {
+            return false;
+        }
         let (w, h) = self.canvas_size();
-        let Some(l) = self.document.layer(self.layer).filter(|l| l.selection) else { return false };
-        let cover: Vec<u8> =
-            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| l.pixels.pixel(x, y)[3]).collect();
+        let mut cover = vec![0u8; w as usize * h as usize];
+        for l in ids.iter().filter_map(|id| self.document.layer(*id)) {
+            let at = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+            for (c, (x, y)) in cover.iter_mut().zip(at) {
+                *c = (*c).max(l.pixels.pixel(x, y)[3]);
+            }
+        }
         self.name_step("Convert Selection Layer to Selection");
         self.change_selection(Selection::from_cover(w, h, cover))
     }
@@ -2431,9 +2467,17 @@ mod tests {
         assert!(e.selection_layer_to_selection());
         assert_eq!(selected(&e), area);
         assert!(e.document().layer(id).is_some());
-        // a plain layer has no selection to give
+        // read: with no selection layer picked, the shown ones give theirs; none shown, none
+        e.deselect();
         e.select_layer(below);
-        assert!(!e.on_selection_layer() && !e.selection_layer_to_selection());
+        assert!(!e.on_selection_layer() && e.can_selection_layer_to_selection());
+        assert!(e.selection_layer_to_selection());
+        assert_eq!(selected(&e), area);
+        let second = e.document().layers.iter().find(|l| l.name == "Selection 2").map(|l| l.id).unwrap();
+        for l in [id, second] {
+            assert!(e.set_layer_visible(l, false));
+        }
+        assert!(!e.can_selection_layer_to_selection() && !e.selection_layer_to_selection());
     }
 
     #[test]
