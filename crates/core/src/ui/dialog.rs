@@ -4938,8 +4938,9 @@ pub(super) fn colour_pick(
     };
     let marker = |out: &mut Out, within: R, mx: f32, my: f32| {
         out.clip(R::new(within.x - 6.0, within.y - 6.0, within.w + 12.0, within.h + 12.0));
-        out.ring(mx, my, 4.5, 0x000000, 2.2);
-        out.ring(mx, my, 4.5, 0xFFFFFF, 1.0);
+        // black from 4.5 units out to 6.7, white over its inner unit (as the desktop showed it)
+        out.ring(mx, my, 5.6, 0x000000, 2.2);
+        out.ring(mx, my, 5.0, 0xFFFFFF, 1.0);
         out.unclip();
     };
     // a bar's marker: a small white triangle pointing at it, its rim dark

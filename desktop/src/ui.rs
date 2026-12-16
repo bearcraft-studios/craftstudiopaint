@@ -125,6 +125,13 @@ fn fill(painter: &egui::Painter, r: Rect, radius: f32, colour: Color32, ppp: f32
     }
 }
 
+/// A circle's outline `width` thick centred on radius `rad`, as the core means it: egui strokes a
+/// circle outside its path, so the path runs half the width in (the colour wheel's marker came out
+/// 0.75 px too big all round).
+fn ring(painter: &egui::Painter, centre: Pos2, rad: f32, width: f32, colour: Color32) {
+    painter.circle_stroke(centre, (rad - width / 2.0).max(1e-3), Stroke::new(width, colour));
+}
+
 /// Paints the frame's shapes in order.
 fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     let full = ui.max_rect();
@@ -150,7 +157,7 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 painter.circle_filled(pos2(*x, *y) + o, *rad, argb(*colour));
             }
             Shape::Ring { x, y, r: rad, colour, width } => {
-                painter.circle_stroke(pos2(*x, *y) + o, *rad, Stroke::new(*width, argb(*colour)));
+                ring(&painter, pos2(*x, *y) + o, *rad, *width, argb(*colour));
             }
             Shape::Text { x, y, w, h, text, size, colour, align, scale_x } => {
                 let b = r(*x, *y, *w, *h);
@@ -891,6 +898,34 @@ mod tests {
             }
         }
         got
+    }
+
+    #[test]
+    fn a_ring_is_painted_centred_on_its_radius() {
+        // the core's ring is centred on its radius (the Android app's is): egui stroked it outside, so
+        // the colour wheel's marker, 4.5 units out and a unit wide, came out from 4.5 to 5.5 units
+        let ppp = 1.5;
+        let (c, rad, width) = (pos2(100.0, 100.0), 4.5, 1.0);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            ring(&painter, c, rad, width, Color32::RED);
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        let prims = ctx.tessellate(shapes, ppp);
+        // its strength across it, in points from the middle (the edges feathered a pixel)
+        let alpha = |d: f32| sample(&prims, c + vec2(d, 0.0)).map_or(0, |c| c.a());
+        assert_eq!(alpha(rad), 255, "its middle line");
+        assert_eq!(alpha(rad - 0.1), 255);
+        assert_eq!(alpha(rad + 0.1), 255);
+        for d in [rad - width / 2.0 - 0.4, rad + width / 2.0 + 0.4] {
+            assert_eq!(alpha(d), 0, "nothing at {d}");
+        }
+        // its edges half strength where the core puts them
+        for d in [rad - width / 2.0, rad + width / 2.0] {
+            assert!((100..=155).contains(&alpha(d)), "{d}: {}", alpha(d));
+        }
     }
 
     #[test]
