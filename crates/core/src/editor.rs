@@ -1775,7 +1775,7 @@ impl Editor {
             if self.transform_double_press(at, pen.time) {
                 return false;
             }
-            self.transform_press(at);
+            self.transform_press(at, pen.time);
             return true;
         }
         if self.tools.op().is_some() {
@@ -1862,7 +1862,7 @@ impl Editor {
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pen: PenState) {
         if self.transform_held() {
-            self.transform_drag(at);
+            self.transform_drag(at, pen.time);
             return;
         }
         if self.stroke.is_none() && self.job.is_some() {

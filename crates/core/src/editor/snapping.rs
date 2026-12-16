@@ -1,20 +1,22 @@
 //! Snapping while a transform's box is moved or a handle dragged (the transform's own switch on:
 //! Enable snapping, a row no measured list shows; Ctrl held lets it go for the moment): across
 //! and down on their own, the box's sides and middle (or the handle's point) go to the nearest
-//! line within reach: lines through the box's other handles, the sides and middles of the canvas
-//! (View › Snap › Snap to canvas edge/inner border) and of other objects in view (Snap to
-//! objects: image materials, vector lines, texts, balloons), the guides (Snap to special rulers),
-//! the grid's lines (Snap to grid, the grid shown). The layer's rulers (Snap to rulers) take the
-//! box's points, or the handle, onto them when nearer than those lines. A side handle, or a corner
-//! with the aspect kept, keeps to its line and goes where that line meets the nearest of them, or
-//! crosses a ruler. A turn snaps the box's angle to a parallel line ruler's (Snap to special
-//! rulers). While snapped, guides show the lines (Show guides when snapping), each from the moved
-//! box to the box it went to, a mark round a ruler's point, or for a turn the ruler's angle
-//! through the point turned about; the guides and the grid show none.
+//! line within reach: the sides and middles of the canvas (View › Snap › Snap to canvas
+//! edge/inner border) and of other objects in view (Snap to objects: image materials, vector
+//! lines, texts, balloons), the guides (Snap to special rulers), the grid's lines (Snap to grid,
+//! the grid shown). The layer's rulers (Snap to rulers) take the box's points, or the handle, onto
+//! them when nearer than those lines. A side handle, or a corner with the aspect kept, keeps to its
+//! line and goes where that line meets the nearest of them, or crosses a ruler. In the free modes a
+//! corner goes only to the lines through the box's other corners (Snap to objects) and onto the
+//! perspective rulers' lines through them (Snap to special rulers). A turn snaps the box's angle
+//! to a parallel line ruler's (Snap to special rulers). While snapped, guides show the lines (Show
+//! guides when snapping), each from the moved box to the box it went to, a mark round a ruler's
+//! point, or for a turn the ruler's angle through the point turned about; the guides and the grid
+//! show none.
 
 use craftstudiopaint_engine::document::{Layer, LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::rulers::Ruler;
+use craftstudiopaint_engine::rulers::{Ruler, special_curve_path};
 
 use super::Editor;
 
@@ -69,7 +71,7 @@ pub struct Guide {
 /// What the transform snaps to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Targets {
-    /// Points (the box's other handles): the lines through them both ways.
+    /// Points (a free mode's box's other corners): the lines through them both ways.
     pub points: Vec<Vec2>,
     /// Boxes (x0, y0, x1, y1): their sides and middles both ways.
     pub boxes: Vec<[f32; 4]>,
@@ -81,6 +83,12 @@ pub(crate) struct Targets {
     /// Rulers (straight, curve and figure) the box's points or a handle go onto (View › Snap ›
     /// Snap to rulers).
     pub rulers: Vec<Ruler>,
+    /// Half-lines (a start and a way) the box's points or a handle go onto after the rulers: a
+    /// free mode's corner's perspective lines ([`perspective_rays`]).
+    pub rays: Vec<(Vec2, Vec2)>,
+    /// The perspective rulers whose lines through the box's other corners a free mode's corner
+    /// goes onto (View › Snap › Snap to special rulers).
+    pub perspective: Vec<Ruler>,
 }
 
 /// A line found one way: how far to shift, the line, and the stretch the other way of what it
@@ -145,15 +153,19 @@ pub(crate) fn bounds(pts: &[Vec2]) -> [f32; 4] {
 /// Then, both ways free, a ruler nearer than what the lines gave takes it (read): the box's nine
 /// points (corners, sides' middles, middle) tried, the nearest point on a ruler to any of them
 /// strictly within the reach, or within the shift the lines found both ways when that is less (a
-/// way with none counting the reach), moves the box there, a mark round the point.
+/// way with none counting the reach), moves the box there, a mark round the point; then a
+/// half-line nearer still the same way (GUESS: the same mark).
 pub(crate) fn snap_box(t: &Targets, b: [f32; 4], reach: f32, ways: (bool, bool)) -> (Vec2, Vec<Guide>) {
     let x = if ways.0 { t.nearest(true, &[b[0], b[2], (b[0] + b[2]) / 2.0], reach) } else { None };
     let y = if ways.1 { t.nearest(false, &[b[1], b[3], (b[1] + b[3]) / 2.0], reach) } else { None };
-    if ways == (true, true) && !t.rulers.is_empty() {
+    if ways == (true, true) && !(t.rulers.is_empty() && t.rays.is_empty()) {
         let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         let pts: Vec<Vec2> =
             [b[0], mid.0, b[2]].into_iter().flat_map(|x| [b[1], mid.1, b[3]].map(|y| Vec2::new(x, y))).collect();
-        if let Some((d, q)) = onto_rulers(&t.rulers, &pts, ruler_reach(x, y, reach)) {
+        let best = ruler_reach(x, y, reach);
+        let ruled = onto_rulers(&t.rulers, &pts, best);
+        let best = ruled.map_or(best, |(d, _)| d.length());
+        if let Some((d, q)) = onto_rays(&t.rays, &pts, best).or(ruled) {
             return (d, mark(q, reach));
         }
     }
@@ -221,6 +233,70 @@ pub(crate) fn onto_rulers(rulers: &[Ruler], pts: &[Vec2], best: f32) -> Option<(
         }
     }
     found
+}
+
+/// The nearest point on any of the half-lines `rays` (each a start and a way) to any of `pts`,
+/// strictly nearer than `best` (read: a point behind a start goes to the start; each half-line in
+/// turn tried with every point, the first found on a tie): the shift to it and the point.
+pub(crate) fn onto_rays(rays: &[(Vec2, Vec2)], pts: &[Vec2], best: f32) -> Option<(Vec2, Vec2)> {
+    let mut best = best;
+    let mut found = None;
+    for &(o, way) in rays {
+        let len2 = way.dot(way);
+        for p in pts {
+            let t = (*p - o).dot(way);
+            let q = if t <= 0.0 || len2 < 1e-12 { o } else { o + way * (t / len2) };
+            let d = q.distance(*p);
+            if d < best {
+                best = d;
+                found = Some((q - *p, q));
+            }
+        }
+    }
+    found
+}
+
+/// The lines a perspective ruler `r` takes a free mode's corner onto, through another corner `c`
+/// (read): from each vanishing point whose snap is on the line from it through `c` and on, one
+/// way only; a point at infinity's own way through `c` both ways; while their switches are on,
+/// square to the eye level through `c` (one and two points) and along it (one point), both ways.
+/// Each as a start and a way.
+pub(crate) fn perspective_rays(r: &Ruler, c: Vec2) -> Vec<(Vec2, Vec2)> {
+    let Ruler::Perspective { points, flags, .. } = r else { return Vec::new() };
+    let kind = r.perspective_type();
+    let mut out = Vec::new();
+    let both = |out: &mut Vec<(Vec2, Vec2)>, d: Vec2| {
+        out.push((c, d));
+        out.push((c, d * -1.0));
+    };
+    for (k, vp) in points.iter().enumerate() {
+        let f = flags.points.get(k).copied().unwrap_or_default();
+        match f.infinite {
+            _ if !f.snap => {}
+            Some(a) => both(&mut out, Vec2::new(a.cos(), a.sin())),
+            None => out.push((*vp, c - *vp)),
+        }
+    }
+    let level = r.eye_level().map_or(Vec2::new(1.0, 0.0), |(_, u)| u);
+    if matches!(kind, 1 | 2) && flags.upright {
+        both(&mut out, Vec2::new(-level.y, level.x));
+    }
+    if kind == 1 && flags.level {
+        both(&mut out, level);
+    }
+    out
+}
+
+/// What a free mode's corner snaps to (read): the lines through the box's `others` corners
+/// across and down when Snap to objects is on (`objects`), and onto `t`'s perspective rulers'
+/// lines through them ([`perspective_rays`]); nothing else (not the canvas, the grid, the guides
+/// or the rulers).
+pub(crate) fn corner_targets(t: &Targets, others: &[Vec2], objects: bool) -> Targets {
+    Targets {
+        points: if objects { others.to_vec() } else { Vec::new() },
+        rays: t.perspective.iter().flat_map(|r| others.iter().flat_map(move |c| perspective_rays(r, *c))).collect(),
+        ..Targets::default()
+    }
 }
 
 /// Where the line through `q` along `dir` crosses any of `rulers`, the crossing nearest `q` and
@@ -413,9 +489,9 @@ impl Editor {
     }
 
     /// What a transform of layer `own` snaps to as View › Snap says: the canvas's box; the boxes
-    /// of the objects on the other layers shown (with their folders) that overlap the view (read;
-    /// see `object_boxes`); the grid's lines (its divisions too, as strokes snap: GUESS) while it
-    /// shows; the box's handles are added by the drag.
+    /// of the objects on the other layers shown (with their folders) and of the parallel and radial
+    /// curve special rulers on the layers shown that overlap the view (read; see `object_boxes`); the grid's lines (its divisions too, as strokes snap: GUESS) while it
+    /// shows; a free mode's box's corners are added by the drag.
     pub(crate) fn snap_targets(&self, own: LayerId) -> Targets {
         let mut t = Targets::default();
         let doc = &self.document;
@@ -427,6 +503,17 @@ impl Editor {
             let in_view = |b: &[f32; 4]| view.is_none_or(|v| b[0] < v[2] && b[2] > v[0] && b[1] < v[3] && b[3] > v[1]);
             let mut shown = Vec::new();
             shown_layers(&doc.layers, &mut shown);
+            for l in &shown {
+                // the curved special rulers' curves (parallel and radial curves) as boxes (read;
+                // GUESS: the transformed layer's too, as its guides are)
+                let curves = l.rulers.iter().filter_map(|r| match r {
+                    Ruler::ParallelCurve { points, curve } | Ruler::RadialCurve { points, curve, .. } => {
+                        Some(bounds(&special_curve_path(points, *curve)))
+                    }
+                    _ => None,
+                });
+                t.boxes.extend(curves.filter(|b| b.iter().all(|v| v.is_finite())).filter(in_view));
+            }
             for l in shown.into_iter().filter(|l| l.id != own) {
                 t.boxes.extend(object_boxes(l, doc.dpi).into_iter().filter(in_view));
             }
@@ -455,6 +542,13 @@ impl Editor {
             && let Some(l) = doc.layer(own)
         {
             t.rulers.extend(l.rulers.iter().filter(|r| r.snaps()).cloned());
+        }
+        // the perspective rulers a free mode's corner takes lines from (read: those that apply to
+        // the layer, Snap to special rulers on; GUESS: as the rulers, the layer's own)
+        if self.snap_special
+            && let Some(l) = doc.layer(own)
+        {
+            t.perspective.extend(l.rulers.iter().filter(|r| matches!(r, Ruler::Perspective { .. })).cloned());
         }
         t
     }
@@ -496,11 +590,12 @@ mod tests {
     }
 
     /// A drag between canvas points (pressed and let go where they show; a box is pressed off its
-    /// middle, where the reference point takes the press): the guides shown while it was held.
+    /// middle, where the reference point takes the press), held a second so that a short move
+    /// starts: the guides shown while it was held.
     fn drag(e: &mut Editor, from: (f32, f32), to: (f32, f32), time: f64) -> Vec<(Vec2, Vec2)> {
         let s = e.to_screen();
         assert!(e.stroke_begin(s.apply(Vec2::new(from.0, from.1)), PenState::new(1.0, time)));
-        e.stroke_to(s.apply(Vec2::new(to.0, to.1)), PenState::new(1.0, time + 0.1));
+        e.stroke_to(s.apply(Vec2::new(to.0, to.1)), PenState::new(1.0, time + 1.0));
         let guides = e.transform_snap_guides();
         e.stroke_end();
         assert!(e.transform_snap_guides().is_empty());
@@ -599,14 +694,109 @@ mod tests {
         e.set_snap_objects(true);
         e.document.layer_mut(9999).unwrap().visible = false;
         assert!(e.snap_targets(id).boxes.is_empty());
-        // a handle: the top right corner dragged to (350, 104), the aspect free, goes level with
-        // the top left one (a guide between them)
+        // a handle: the top right corner dragged to (350, 104), the aspect free, takes no other
+        // corner's line in Scale/Rotate (read)
         let mut e = boxed();
         e.set_snap_canvas(false);
         e.transform_set(|_, _, keep| *keep = false);
+        assert!(drag(&mut e, (300.0, 100.0), (350.0, 104.0), 1.0).is_empty());
+        assert_eq!(placed(&e), [100.0, 104.0, 350.0, 200.0]);
+    }
+
+    #[test]
+    fn a_free_corner_goes_to_the_other_corners_and_the_perspective_lines_through_them_alone() {
+        use crate::editor::transforming::TransformMode;
+        let free = || {
+            let mut e = boxed();
+            e.set_transform_mode(TransformMode::Free);
+            e
+        };
+        // the top right corner dragged to (350, 104) goes level with the top left one (Snap to
+        // objects), a guide between them
+        let mut e = free();
         let g = drag(&mut e, (300.0, 100.0), (350.0, 104.0), 1.0);
         assert_eq!(placed(&e), [100.0, 100.0, 350.0, 200.0]);
         assert!(same(&g, &[line(&e, (100.0, 100.0), (350.0, 100.0))]), "{g:?}");
+        // Snap to objects off: where it is dragged
+        let mut e = free();
+        e.set_snap_objects(false);
+        let corner = |e: &Editor, k: usize| e.transform_state().unwrap().0.corners()[k];
+        assert!(drag(&mut e, (300.0, 100.0), (350.0, 104.0), 1.0).is_empty());
+        assert!(corner(&e, 1).distance(Vec2::new(350.0, 104.0)) < 1e-3);
+        // nothing else: 3 px inside the canvas's right side it stays (a side handle there goes to it)
+        let mut e = free();
+        assert!(drag(&mut e, (300.0, 100.0), (397.0, 150.0), 1.0).is_empty());
+        assert!(corner(&e, 1).distance(Vec2::new(397.0, 150.0)) < 1e-3);
+        let mut e = free();
+        drag(&mut e, (300.0, 150.0), (397.0, 150.0), 1.0);
+        assert!((corner(&e, 1).x - 400.0).abs() < 1e-3);
+        // a one-point perspective ruler at (0, 0) on the layer (its level and upright ways off):
+        // the bottom right corner dragged to (296, 304) goes onto the line from it through the top
+        // left corner, a mark round the point (Snap to special rulers)
+        let with_ruler = |special: bool| {
+            let mut e = free();
+            e.set_snap_objects(false);
+            e.set_snap_special(special);
+            let id = e.layer();
+            let r = Ruler::new_perspective(vec![Vec2::ZERO], Vec::new()).with_extra_ways(false, false);
+            e.document.layer_mut(id).unwrap().rulers.push(r);
+            e
+        };
+        let mut e = with_ruler(true);
+        let g = drag(&mut e, (300.0, 200.0), (296.0, 304.0), 1.0);
+        assert!(corner(&e, 2).distance(Vec2::new(300.0, 300.0)) < 1e-3, "{:?}", corner(&e, 2));
+        assert_eq!(g.len(), 2);
+        // Snap to special rulers off: where it is dragged
+        let mut e = with_ruler(false);
+        assert!(drag(&mut e, (300.0, 200.0), (296.0, 304.0), 1.0).is_empty());
+        assert!(corner(&e, 2).distance(Vec2::new(296.0, 304.0)) < 1e-3);
+    }
+
+    #[test]
+    fn snap_to_objects_takes_the_curved_special_rulers_boxes() {
+        let mut e = boxed();
+        e.set_snap_canvas(false);
+        let id = e.layer();
+        let curve = vec![Vec2::new(20.0, 30.0), Vec2::new(60.0, 50.0), Vec2::new(90.0, 40.0)];
+        let rulers = &mut e.document.layer_mut(id).unwrap().rulers;
+        rulers.push(Ruler::ParallelCurve { points: curve.clone(), curve: 0 });
+        rulers.push(Ruler::RadialCurve { centre: Vec2::new(200.0, 150.0), points: curve, curve: 0 });
+        rulers.push(Ruler::Parallel { a: Vec2::ZERO, b: Vec2::new(10.0, 10.0) });
+        assert_eq!(e.snap_targets(id).boxes, [[20.0, 30.0, 90.0, 50.0]; 2]);
+        // a moved box's left side 3 px from the curves' right: there
+        drag(&mut e, (150.0, 130.0), (143.0, 130.0), 1.0);
+        assert_eq!(placed(&e), [90.0, 100.0, 290.0, 200.0]);
+        e.set_snap_objects(false);
+        assert!(e.snap_targets(id).boxes.is_empty());
+    }
+
+    #[test]
+    fn a_perspective_rulers_lines_run_from_its_points_and_square_to_and_along_its_eye_level() {
+        let c = Vec2::new(100.0, 100.0);
+        let one = Ruler::new_perspective(vec![Vec2::new(200.0, 50.0)], Vec::new());
+        let rays = perspective_rays(&one, c);
+        // from the point through c and on; then square to the eye level and along it, both ways
+        assert_eq!(rays[0], (Vec2::new(200.0, 50.0), Vec2::new(-100.0, 50.0)));
+        let ways: Vec<(f32, f32)> = rays[1..].iter().map(|(o, d)| (o.distance(c), d.x.abs() + d.y.abs())).collect();
+        assert_eq!(ways, [(0.0, 1.0); 4]);
+        assert!(rays[1].1.x.abs() < 1e-6 && rays[1].1.y == 1.0 && rays[2].1.y == -1.0);
+        assert!(rays[3].1 == Vec2::new(1.0, 0.0) && rays[4].1 == Vec2::new(-1.0, 0.0));
+        // their switches off, a point's snap off: none; a point at infinity: its way both ways
+        let off = one.with_extra_ways(false, false);
+        assert_eq!(perspective_rays(&off, c).len(), 1);
+        let off = off.with_point_flags(0, |f| f.snap = false);
+        assert!(perspective_rays(&off, c).is_empty());
+        let far = one.with_extra_ways(false, false).with_point_flags(0, |f| f.infinite = Some(0.0));
+        assert_eq!(perspective_rays(&far, c), [(c, Vec2::new(1.0, 0.0)), (c, Vec2::new(-1.0, 0.0))]);
+        // three points: one from each, nothing square to or along the level
+        let three =
+            Ruler::new_perspective(vec![Vec2::ZERO, Vec2::new(400.0, 0.0), Vec2::new(200.0, 900.0)], Vec::new());
+        assert_eq!(perspective_rays(&three, c).len(), 3);
+        // a half-line: a point behind its start goes to the start
+        let ray = [(Vec2::ZERO, Vec2::new(1.0, 1.0))];
+        assert_eq!(onto_rays(&ray, &[Vec2::new(-3.0, -4.0)], 7.0), Some((Vec2::new(3.0, 4.0), Vec2::ZERO)));
+        assert_eq!(onto_rays(&ray, &[Vec2::new(4.0, 2.0)], 7.0), Some((Vec2::new(-1.0, 1.0), Vec2::new(3.0, 3.0))));
+        assert_eq!(onto_rays(&ray, &[Vec2::new(-3.0, -4.0)], 5.0), None);
     }
 
     #[test]

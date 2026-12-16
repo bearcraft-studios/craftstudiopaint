@@ -295,6 +295,11 @@ pub(crate) struct Transforming {
     /// What the drag under way snaps to, gathered at its first move (read: gathered again only
     /// when the view changes).
     snap_cache: Option<snapping::Targets>,
+    /// Where and when the press being held went down (screen point, seconds), and whether a press
+    /// inside has begun its move (it waits until the pointer has gone far enough or been held
+    /// long enough).
+    held_from: Option<(Vec2, f64)>,
+    moving: bool,
 }
 
 /// Where a transform stood: its placement, its mesh and its reference point.
@@ -457,6 +462,8 @@ impl Editor {
             guides: Vec::new(),
             angle_guide: None,
             snap_cache: None,
+            held_from: None,
+            moving: false,
         });
         self.show_transform();
         true
@@ -1004,15 +1011,19 @@ impl Editor {
         Some(bottom + side * (TURN_HANDLE * self.viewport().density / len))
     }
 
-    /// A press at screen point `at` while transforming: what it takes to drag (`transform_grab`);
-    /// one that takes nothing (a choice changed, a pin deleted) is a change at once.
-    pub(super) fn transform_press(&mut self, at: Vec2) {
+    /// A press at screen point `at` at `time` (seconds) while transforming: what it takes to drag
+    /// (`transform_grab`); one that takes nothing (a choice changed, a pin deleted) is a change at
+    /// once.
+    pub(super) fn transform_press(&mut self, at: Vec2, time: f64) {
         self.transform_grab(at);
-        if let Some(t) = self.transform.as_mut()
-            && t.grab.is_none()
-            && let Some(was) = t.pressed.take()
-        {
-            t.record(was);
+        if let Some(t) = self.transform.as_mut() {
+            t.held_from = Some((at, time));
+            t.moving = false;
+            if t.grab.is_none()
+                && let Some(was) = t.pressed.take()
+            {
+                t.record(was);
+            }
         }
     }
 
@@ -1202,14 +1213,18 @@ impl Editor {
         false
     }
 
-    /// The pointer moves on to screen point `at` while a transform's press is held.
-    pub(super) fn transform_drag(&mut self, at: Vec2) {
+    /// The pointer moves on to screen point `at` at `time` (seconds) while a transform's press is
+    /// held.
+    pub(super) fn transform_drag(&mut self, at: Vec2, time: f64) {
         // a press dragged away isn't the first of a double press
         let reach = DOUBLE_REACH * self.viewport.density.max(0.1);
         if let Some(t) = self.transform.as_mut()
             && t.last_press.is_some_and(|(_, from)| from.distance(at) > reach)
         {
             t.last_press = None;
+        }
+        if !self.transform_drag_starts(at, time) {
+            return;
         }
         let Some(p) = self.screen_to_canvas(at) else { return };
         let shift = self.held.0;
@@ -1234,6 +1249,7 @@ impl Editor {
         };
         // the angle a turn snaps to (a parallel ruler's), unless Ctrl lets it go (read)
         let turn_ref = self.transform.as_ref().and_then(|t| self.turn_reference(t.layer));
+        let objects = self.snapping.objects;
         let view = self.to_screen();
         let Some(t) = self.transform.as_mut() else { return };
         if let Some((targets, _)) = &snap {
@@ -1263,15 +1279,26 @@ impl Editor {
         let frame = t.pressed.as_ref().and_then(|s| s.frame);
         t.guides.clear();
         t.angle_guide = None;
-        // a handle's point goes to the nearest line within reach: through the box's other corners
-        // as the press found them (read: four of its handles; GUESS: the corners), or a target's;
-        // a side handle, or a corner with the aspect kept, keeps to the line it moves along and
-        // goes where that line meets one (read)
+        // a handle's point goes to the nearest line within reach (the box's other corners are no
+        // target here: read); a side handle, or a corner with the aspect kept, keeps to the line it
+        // moves along and goes where that line meets one (read). In the free modes a corner goes
+        // only to the lines through the box's other three corners as the press found them and onto
+        // the perspective rulers' lines through them, a side as the other modes' handles do, both
+        // as points (read)
         let p = match (grab, &snap) {
-            (Grab::Handle(i, was, _), Some((targets, reach))) if !mode.free() => {
-                let corners = frame.unwrap_or_else(|| was.corners());
-                let mut targets = targets.clone();
-                targets.points.extend(corners.iter().enumerate().filter(|(k, _)| k * 2 != i).map(|(_, c)| *c));
+            (Grab::Handle(i, was, _), Some((targets, reach))) if mode.free() => {
+                let targets = if i % 2 == 0 {
+                    let q = was.quad.unwrap_or_else(|| was.corners());
+                    let others: Vec<Vec2> = q.iter().enumerate().filter(|(k, _)| k * 2 != i).map(|(_, c)| *c).collect();
+                    snapping::corner_targets(targets, &others, objects)
+                } else {
+                    targets.clone()
+                };
+                let (d, guides) = snapping::snap_box(&targets, [p.x, p.y, p.x, p.y], *reach, (true, true));
+                t.guides = guides;
+                p + d
+            }
+            (Grab::Handle(i, was, _), Some((targets, reach))) => {
                 // where the box's corners go with the handle dragged to `q` (as below)
                 let placed = |q: Vec2| match (frame, was.quad) {
                     (Some(f), _) => scaled_in_frame(f, was.corners(), i, q, keep, alt.then_some(about)).map(|r| r.0),
@@ -1290,10 +1317,10 @@ impl Editor {
                 });
                 let (d, guides) = match along {
                     Some((q, dir)) => {
-                        let (d, guides) = snapping::snap_along(&targets, q, dir, *reach);
+                        let (d, guides) = snapping::snap_along(targets, q, dir, *reach);
                         (if d == Vec2::ZERO { Vec2::ZERO } else { q + d - p }, guides)
                     }
-                    None => snapping::snap_box(&targets, [p.x, p.y, p.x, p.y], *reach, (true, true)),
+                    None => snapping::snap_box(targets, [p.x, p.y, p.x, p.y], *reach, (true, true)),
                 };
                 t.guides = guides;
                 p + d
@@ -1561,6 +1588,8 @@ impl Editor {
                 }
             }
             t.grab = None;
+            t.held_from = None;
+            t.moving = false;
             t.guides.clear();
             t.angle_guide = None;
             t.snap_cache = None;
@@ -1572,6 +1601,29 @@ impl Editor {
         if bent {
             self.show_transform();
         }
+    }
+
+    /// Whether the pointer at screen point `at` at `time` (seconds) drags what the press held
+    /// took (read): nothing within 1 screen pixel of the press (across and down added), unless a
+    /// move inside is snapping; a press inside or on a side's band without Alt (the move by whole
+    /// pixels) waits as the watermark's frame does ([`export_watermark::drag_starts`]) and then
+    /// drags from the press. A mesh's and Puppet warp's drags go as they were (ours).
+    fn transform_drag_starts(&mut self, at: Vec2, time: f64) -> bool {
+        let unit = 1.0 / self.viewport.density.max(0.1);
+        let snapping = self.snapping_now();
+        let Some(t) = self.transform.as_mut() else { return true };
+        let (Some(grab), Some((from, when)), None, None) = (t.grab, t.held_from, &t.mesh, &t.puppet) else {
+            return true;
+        };
+        let whole = matches!(grab, Grab::Move { whole: true, .. });
+        if whole && !t.moving {
+            if !export_watermark::drag_starts((from.x * unit, from.y * unit), (at.x * unit, at.y * unit), time - when) {
+                return false;
+            }
+            t.moving = true;
+        }
+        let d = (at.x - from.x).abs() + (at.y - from.y).abs();
+        d >= 1.0 || (whole && snapping)
     }
 
     /// Whether a transform's press is held.
@@ -2719,11 +2771,13 @@ mod tests {
         assert!(press(&mut e, 200.0, 2.0) && press(&mut e, 200.0, 2.6));
         assert!(press(&mut e, 260.0, 2.8));
         assert!(e.transforming());
-        // a press dragged away and back isn't the first of one
+        // a press dragged away and back isn't the first of one (back within a pixel of the press
+        // the box stays where the drag took it: the drag is taken back with Ctrl+Z)
         assert!(e.stroke_begin(Vec2::new(200.0, 150.0), PenState::new(1.0, 3.0)));
         e.stroke_to(Vec2::new(240.0, 150.0), PenState::new(1.0, 3.1));
         e.stroke_to(Vec2::new(200.0, 150.0), PenState::new(1.0, 3.2));
         e.stroke_end();
+        assert!(e.transform_undo());
         assert!(press(&mut e, 200.0, 3.3));
         assert!(e.transforming());
         // a double press: kept, one step, and the second press draws nothing
@@ -2800,7 +2854,7 @@ mod tests {
 
     /// What a press at screen point `at` takes, let go at once.
     fn took(e: &mut Editor, at: Vec2) -> String {
-        e.transform_press(at);
+        e.transform_press(at, 0.0);
         let g = e.transform.as_ref().and_then(|t| t.grab);
         e.transform_release();
         match g {
@@ -2908,6 +2962,75 @@ mod tests {
         drag(&mut e, 20.0);
         let d = off(&e) - was;
         assert!((d.x - (pb.x - pa.x)).abs() < 1e-3 && (d.y - (pb.y - pa.y)).abs() < 1e-3, "{d:?}");
+    }
+
+    #[test]
+    fn a_press_inside_moves_once_far_enough_or_held_long_enough_and_the_rest_after_a_pixel() {
+        use crate::editor::{PenState, Viewport};
+        let mut e = boxed();
+        // two screen pixels a unit: the drag starts at 1 and 3 units (read: 1 and 3 times the
+        // display's scale)
+        e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 2.0, insets: [0.0; 4] });
+        assert!(e.transform_begin((false, false)));
+        e.set_ctrl(true);
+        let (c, _) = e.transform_frame().unwrap();
+        // inside, away from the reference point
+        let mid = (c[0] + c[2]) * 0.5 + Vec2::new(60.0, 13.0);
+        let off = |e: &Editor| e.transform_state().unwrap().0.offset;
+        let whole = |e: &Editor, a: Vec2, b: Vec2| {
+            let (pa, pb) = (e.screen_to_canvas(a).unwrap(), e.screen_to_canvas(b).unwrap());
+            Vec2::new(pb.x.round() - pa.x.round(), pb.y.round() - pa.y.round())
+        };
+        let x = |px: f32| Vec2::new(px, 0.0);
+        // 2 units at once: not yet; held 50 ms there (2 x 50 x 0.006 = 0.6): not yet
+        let was = off(&e);
+        assert!(e.stroke_begin(mid, PenState::new(1.0, 1.0)));
+        e.stroke_to(mid + x(4.0), PenState::new(1.0, 1.05));
+        assert_eq!(off(&e), was);
+        // held 300 ms (3.6): it moves, by whole pixels from the press
+        e.stroke_to(mid + x(4.0), PenState::new(1.0, 1.3));
+        let d = whole(&e, mid, mid + x(4.0));
+        assert!(d.x >= 1.0);
+        assert_eq!(off(&e), was + d);
+        // and goes on from there at once
+        e.stroke_to(mid + x(5.0), PenState::new(1.0, 1.31));
+        assert_eq!(off(&e), was + whole(&e, mid, mid + x(5.0)));
+        e.stroke_end();
+        // 2.5 units held 100 ms (1.5): not yet; 3.5 units: at once
+        let was = off(&e);
+        assert!(e.stroke_begin(mid, PenState::new(1.0, 5.0)));
+        e.stroke_to(mid + x(5.0), PenState::new(1.0, 5.1));
+        assert_eq!(off(&e), was);
+        e.stroke_to(mid + x(7.0), PenState::new(1.0, 5.11));
+        assert_eq!(off(&e), was + whole(&e, mid, mid + x(7.0)));
+        e.stroke_end();
+        // under a unit, held however long: never
+        let was = off(&e);
+        assert!(e.stroke_begin(mid, PenState::new(1.0, 9.0)));
+        e.stroke_to(mid + Vec2::new(1.0, 0.9), PenState::new(1.0, 19.0));
+        assert_eq!(off(&e), was);
+        e.stroke_end();
+        // with Alt the frame's own move: from a screen pixel at once, by the pointer's way
+        e.set_held(false, true);
+        let was = off(&e);
+        assert!(e.stroke_begin(mid, PenState::new(1.0, 20.0)));
+        e.stroke_to(mid + x(0.8), PenState::new(1.0, 20.0));
+        assert_eq!(off(&e), was);
+        e.stroke_to(mid + x(2.0), PenState::new(1.0, 20.0));
+        let (pa, pb) = (e.screen_to_canvas(mid).unwrap(), e.screen_to_canvas(mid + x(2.0)).unwrap());
+        assert!((off(&e) - was - (pb - pa)).length() < 1e-3, "{:?}", off(&e) - was);
+        e.stroke_end();
+        e.set_held(false, false);
+        // a handle: nothing within a screen pixel of the press, then it scales
+        let (c, _) = e.transform_frame().unwrap();
+        let scale = |e: &Editor| e.transform_state().unwrap().0.scale;
+        let was = scale(&e);
+        assert!(e.stroke_begin(c[2], PenState::new(1.0, 30.0)));
+        e.stroke_to(c[2] + Vec2::new(0.5, 0.4), PenState::new(1.0, 30.0));
+        assert_eq!(scale(&e), was);
+        e.stroke_to(c[2] + x(6.0), PenState::new(1.0, 30.0));
+        assert!(scale(&e).0 > was.0);
+        e.stroke_end();
     }
 
     #[test]
