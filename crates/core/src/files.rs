@@ -1517,6 +1517,14 @@ impl ExpressionColour {
     }
 }
 
+/// The longest side an export may have, pixels (read: the width and height boxes' most; the
+/// longer side kept within it, the scale ratio's most cut down to a whole per cent with it).
+pub const MAX_SIDE: u32 = 20_000;
+
+/// The resolution box's range, dots per inch (measured: the slider's ends on a 72 dpi canvas; the
+/// button's own record holds 1 to 1000. GUESS: 72 is fixed, not the canvas's own resolution).
+pub const OUTPUT_DPI: (u32, u32) = (72, 1200);
+
 /// An export's size (measured: a scale from the document, a size in pixels, or a resolution).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OutputSize {
@@ -1537,6 +1545,9 @@ pub struct ExportOptions {
     pub icc: bool,
     pub transparency: bool,
     pub size: OutputSize,
+    /// The unit the output size's width and height read in: a place in the New dialog's unit
+    /// list (cm, mm, in, px, pt; px at first). How the boxes read, not what goes out.
+    pub unit: usize,
     /// Scaled for comics (else for illustrations).
     pub comic: bool,
     /// JPEG's quality, 1..100.
@@ -1573,6 +1584,7 @@ impl Default for ExportOptions {
             icc: true,
             transparency: true,
             size: OutputSize::Scale(100.0),
+            unit: crate::ui::dialog::NEW_UNIT_PX,
             comic: false,
             quality: 100,
             small_webp: false,
@@ -1589,16 +1601,26 @@ impl Default for ExportOptions {
 }
 
 impl ExportOptions {
-    /// The size the picture comes out at from a `w` x `h` document at `dpi`.
+    /// The size the picture comes out at from a `w` x `h` document at `dpi`, its longer side
+    /// within [`MAX_SIDE`] (a scale or resolution past it shrinks the whole picture to it: ours).
     pub fn out_size(&self, w: u32, h: u32, dpi: u32) -> (u32, u32) {
         let scaled = |k: f32| {
             let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };
-            (((w as f32 * k).round() as u32).clamp(1, 30_000), ((h as f32 * k).round() as u32).clamp(1, 30_000))
+            let k = k.min(MAX_SIDE as f32 / w.max(h).max(1) as f32);
+            (((w as f32 * k).round() as u32).clamp(1, MAX_SIDE), ((h as f32 * k).round() as u32).clamp(1, MAX_SIDE))
         };
         match self.size {
             OutputSize::Scale(p) => scaled(p / 100.0),
-            OutputSize::Pixels(a, b) => (a.clamp(1, 30_000), b.clamp(1, 30_000)),
-            OutputSize::Dpi(d) => scaled(d as f32 / dpi.max(1) as f32),
+            OutputSize::Pixels(a, b) => (a.clamp(1, MAX_SIDE), b.clamp(1, MAX_SIDE)),
+            OutputSize::Dpi(_) => scaled(self.out_dpi(dpi) as f32 / dpi.max(1) as f32),
+        }
+    }
+
+    /// The resolution the picture comes out at from a document at `dpi`.
+    pub fn out_dpi(&self, dpi: u32) -> u32 {
+        match self.size {
+            OutputSize::Dpi(v) => v.clamp(OUTPUT_DPI.0, OUTPUT_DPI.1),
+            _ => dpi,
         }
     }
 }
@@ -1609,10 +1631,7 @@ impl ExportOptions {
 pub fn export_document(doc: &Document, o: &ExportOptions) -> Document {
     let mut d = doc.clone();
     let (w, h) = o.out_size(d.width, d.height, d.dpi);
-    let dpi = match o.size {
-        OutputSize::Dpi(v) => v.clamp(1, 10_000),
-        _ => d.dpi,
-    };
+    let dpi = o.out_dpi(d.dpi);
     // the layers' tones as the advanced colour settings say: left out, or scaled with the picture
     // (a cell as many pixels as the canvas's took, times the scale; ours)
     let tone_k = (dpi as f32 / d.dpi.max(1) as f32) / (w as f32 / d.width.max(1) as f32);
@@ -1704,10 +1723,7 @@ fn picture_document(picture: Raster, dpi: u32) -> Document {
 /// The export of `kind`'s file with `o` (the picture formats; PSD and PSB keep their layers).
 pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions) -> Result<Vec<u8>, String> {
     use crate::ui::FileKind;
-    let dpi = match o.size {
-        OutputSize::Dpi(v) => v.clamp(1, 10_000),
-        _ => doc.dpi,
-    };
+    let dpi = o.out_dpi(doc.dpi);
     match kind {
         FileKind::Psd | FileKind::Psb => {
             let d = if o.background { picture_document(export_picture(doc, o), dpi) } else { export_document(doc, o) };

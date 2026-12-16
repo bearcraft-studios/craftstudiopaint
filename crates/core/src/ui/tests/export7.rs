@@ -122,32 +122,34 @@ fn the_output_sizes_boxes_have_buttons_greyed_with_them_stepping_by_their_own_st
     }
     assert!(texts(&mut r).iter().any(|t| t == "110.00"), "the box follows");
     r.click(Hit::Toggle(ToggleId::Export(CLOSE)));
-    // the width and height in pixels by 100 and 1, the other side kept
+    // the width and height in pixels by 100 and 1, from the size the scale gave (110 %), the
+    // other side following in the canvas's shape
     r.click(Hit::Toggle(ToggleId::Export(EXPORT_PIXELS)));
     assert!(r.find(button(SCALE)).is_none(), "the scale ratio greyed now");
     r.click(button(WIDTH));
-    for (k, want) in [(0u8, 1700), (1, 1701), (3, 1700), (2, 1699), (3, 1600)] {
+    for (k, want) in [(0u8, 1800), (1, 1801), (3, 1800), (2, 1799), (3, 1700)] {
         step(&mut r, k);
-        assert_eq!(now(&r).1.size, OutputSize::Pixels(want, 1200), "step {k}");
+        assert_eq!(now(&r).1.size, OutputSize::Pixels(want, (want as f32 * 0.75).round() as u32), "step {k}");
     }
     r.click(Hit::Toggle(ToggleId::Export(CLOSE)));
     r.click(button(HEIGHT));
     step(&mut r, 0);
-    assert_eq!(now(&r).1.size, OutputSize::Pixels(1600, 1300));
+    assert_eq!(now(&r).1.size, OutputSize::Pixels(1733, 1300));
     // the slider's ends: the least at its foot, the most at its top, within the box's range
+    // (1 % to 1000 % of the canvas's side)
     let track = r.rect(Hit::Slider(SliderId::ExportPopup));
     let x = track.x + track.w / 2.0;
     r.drag((x, track.y + 1.0), (x, track.bottom() + 20.0));
-    assert_eq!(now(&r).1.size, OutputSize::Pixels(1600, 1));
+    assert_eq!(now(&r).1.size, OutputSize::Pixels(16, 12));
     r.drag((x, track.bottom() - 1.0), (x, track.y - 20.0));
-    assert_eq!(now(&r).1.size, OutputSize::Pixels(1600, 30_000));
+    assert_eq!(now(&r).1.size, OutputSize::Pixels(16_000, 12_000));
     r.click(Hit::Toggle(ToggleId::Export(CLOSE)));
     // the resolution by 100 and 10
     r.click(Hit::Toggle(ToggleId::Export(EXPORT_DPI)));
     let dpi = r.rect(Hit::Field(FieldId::DialogDpi));
     assert_eq!(unit_at(&mut r, "dpi", dpi), Some(dpi.right() + 40.0), "the unit");
     r.click(button(DPI));
-    for (k, want) in [(0u8, 100), (1, 110), (2, 100), (3, 1), (1, 10)] {
+    for (k, want) in [(0u8, 100), (1, 110), (2, 100), (3, 72), (1, 80)] {
         step(&mut r, k);
         assert_eq!(now(&r).1.size, OutputSize::Dpi(want), "step {k}");
     }

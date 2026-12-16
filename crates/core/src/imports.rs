@@ -1275,8 +1275,11 @@ struct Record {
     name: String,
     rect: (i32, i32, i32, i32),
     channels: Vec<(i16, usize)>,
-    /// The layer mask's place, its colour outside it and its flags.
+    /// The layer mask's place, its colour outside it and its flags (with a vector mask too: the
+    /// vector mask drawn as pixels).
     mask: Option<MaskPlace>,
+    /// With a vector mask too, the user's own mask's ("real": channel -3).
+    real: Option<MaskPlace>,
     blend: LayerBlend,
     opacity: u8,
     clip: bool,
@@ -1452,9 +1455,25 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
     let mut ex = Rd { b: extra, at: 0 };
     let mask_len = ex.u32()? as usize;
     let mut m = Rd { b: ex.take(mask_len)?, at: 0 };
-    let mask = (|| {
+    let place = |m: &mut Rd| {
         let (top, left, bottom, right) = (m.i32()?, m.i32()?, m.i32()?, m.i32()?);
-        Some(((left, top, right, bottom), m.u8()?, m.u8()?))
+        Some((left, top, right, bottom))
+    };
+    let mask = (|| Some((place(&mut m)?, m.u8()?, m.u8()?)))();
+    // the public format's: the flags' fifth bit puts the masks' parameters next (a byte saying
+    // which, then each density a byte, each feather 8); a block of 36 or more then has the user's
+    // own mask's flags, colour outside it and place
+    let real = (|| {
+        let (_, _, flags) = mask?;
+        if flags & 0x10 != 0 {
+            let which = m.u8()?;
+            m.skip([(1, 1), (2, 8), (4, 1), (8, 8)].iter().filter(|(bit, _)| which & bit != 0).map(|b| b.1).sum())?;
+        }
+        if m.b.len() < m.at + 18 {
+            return None;
+        }
+        let (flags, outside) = (m.u8()?, m.u8()?);
+        Some((place(&mut m)?, outside, flags))
     })();
     let ranges = ex.u32()? as usize;
     ex.skip(ranges)?;
@@ -1507,6 +1526,7 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
         rect: (left, top, right, bottom),
         channels,
         mask,
+        real,
         blend,
         opacity,
         clip,
@@ -1626,14 +1646,18 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
             let (left, top, right, bottom) = rec.rect;
             let (lw, lh) = ((right - left).max(0) as usize, (bottom - top).max(0) as usize);
             let mut planes: Vec<(i16, Option<Vec<u8>>)> = Vec::new();
-            let mut mask = None;
+            let (mut mask, mut real) = (None, None);
             for &(id, len) in &rec.channels {
                 let data = ir.take(len).unwrap_or_default();
-                if id == -2 {
+                let read = |m: Option<MaskPlace>| {
+                    m.and_then(|(rect, outside, flags)| layer_mask(data, rect, outside, flags, (w, h), kept))
+                };
+                match id {
                     // the layer mask: its own place
-                    mask = rec
-                        .mask
-                        .and_then(|(rect, outside, flags)| layer_mask(data, rect, outside, flags, (w, h), kept));
+                    -2 => mask = read(rec.mask),
+                    // with a vector mask too, the user's own mask in its own place
+                    -3 => real = read(rec.real),
+                    _ => {}
                 }
                 planes.push((id, if id >= -1 && lw * lh > 0 { plane(data, lw, lh, id >= 0, kept) } else { None }));
             }
@@ -1660,6 +1684,10 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
                 }
                 pic = raster_from_straight(w, h, &rgba);
             }
+            let mask = match (mask, real) {
+                (Some(vector), Some(user)) => Some(both_masks(&vector, user)),
+                (vector, user) => user.or(vector),
+            };
             list.push((rec, pic, mask));
         }
     }
@@ -1760,6 +1788,24 @@ fn layer_mask(
         }
     }
     Some(Mask { hidden: raster_from_straight(w, h, &rgba), enabled: flags & 2 == 0, linked: true })
+}
+
+/// A layer's own mask and its vector mask drawn as pixels as one mask (ours: a layer of ours has
+/// one): what either hides is hidden, only the ones on counting; off when both are.
+fn both_masks(vector: &Mask, user: Mask) -> Mask {
+    match (vector.enabled, user.enabled) {
+        (false, true) => return user,
+        (true, false) => return vector.clone(),
+        _ => {}
+    }
+    let (w, h) = (user.hidden.width(), user.hidden.height());
+    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+    for (k, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((k % w.max(1) as usize) as u32, (k / w.max(1) as usize) as u32);
+        let shown = |m: &Mask| 255 - u32::from(m.hidden.pixel(x, y)[3]);
+        px[3] = (255 - (shown(vector) * shown(&user) + 127) / 255) as u8;
+    }
+    Mask { hidden: raster_from_straight(w, h, &rgba), enabled: user.enabled, linked: true }
 }
 
 /// The flattened picture at the end of a PSD (or PSB): its colour channels, then an alpha when

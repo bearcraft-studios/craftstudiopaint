@@ -16,6 +16,7 @@ pub mod edge;
 pub(crate) mod export_colour;
 pub(crate) mod export_popup;
 pub(crate) mod export_presets;
+pub(crate) mod export_size;
 pub(crate) mod export_watermark;
 pub mod hits;
 mod icon_data;
@@ -3099,10 +3100,7 @@ impl Ui {
                     // measured: 100 % and the third fit both show a 72 dpi picture at 100 % (other
                     // resolutions not measured); the second fits it whole; the first turns on lit,
                     // fitting it, and off keeping the zoom
-                    let dpi = match p.settings.options.size {
-                        crate::files::OutputSize::Dpi(d) => d,
-                        _ => doc.dpi,
-                    };
+                    let dpi = p.settings.options.out_dpi(doc.dpi);
                     let steps = &e.prefs().zoom_steps;
                     p.zoom = match k {
                         0 => Some(batch::preview_step(steps, now, false)),

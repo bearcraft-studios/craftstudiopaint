@@ -1268,6 +1268,10 @@ pub const EXPORT_PIXELS: u8 = 11;
 pub const EXPORT_DPI: u8 = 12;
 pub const EXPORT_WEBP_QUALITY: u8 = 20;
 pub const EXPORT_WEBP_SIZE: u8 = 21;
+/// The export settings' boxes' and lists' height, units (read: every control 25 high in the
+/// output size's and the qualities' layout records; GUESS: the other lists the same), each centred
+/// where it stood.
+pub const EXPORT_CONTROL_H: f32 = 25.0;
 /// Its two lists (the expression colour, the process when scaling).
 const EXPORT_COLOUR_LIST: u8 = 100;
 const EXPORT_PROCESS_LIST: u8 = 101;
@@ -2189,9 +2193,11 @@ impl Dialog {
             {
                 super::export_watermark::press(x, k);
             }
+            (Dialog::ExportSettings(x), ToggleId::Export(k @ EXPORT_SCALE..=EXPORT_DPI)) => {
+                super::export_size::choose(x, k - EXPORT_SCALE);
+            }
             (Dialog::ExportSettings(x), ToggleId::Export(k)) => {
                 let o = &mut x.options;
-                let (w, h, dpi) = x.doc;
                 match k {
                     EXPORT_PREVIEW => o.preview = !o.preview,
                     EXPORT_DRAFT => o.draft = !o.draft,
@@ -2199,9 +2205,6 @@ impl Dialog {
                     EXPORT_ICC => o.icc = !o.icc,
                     EXPORT_TRANSPARENCY => o.transparency = !o.transparency,
                     EXPORT_BACKGROUND => o.background = !o.background,
-                    EXPORT_SCALE => o.size = OutputSize::Scale(100.0),
-                    EXPORT_PIXELS => o.size = OutputSize::Pixels(w, h),
-                    EXPORT_DPI => o.size = OutputSize::Dpi(dpi),
                     EXPORT_WEBP_QUALITY => o.small_webp = false,
                     EXPORT_WEBP_SIZE => o.small_webp = true,
                     _ => {}
@@ -2294,6 +2297,9 @@ impl Dialog {
                 ExpressionColour::ALL.iter().map(|c| c.name().to_owned()).collect(),
                 ExpressionColour::ALL.iter().position(|c| *c == x.options.colour),
             ),
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_size::UNIT_LIST)) => {
+                super::export_size::choices(x)
+            }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => {
                 (vec!["For illustration".to_owned(), "For comic".to_owned()], Some(usize::from(x.options.comic)))
             }
@@ -2373,6 +2379,9 @@ impl Dialog {
                 x.options.colour = ExpressionColour::ALL.get(i).copied().unwrap_or_default();
             }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => x.options.comic = i == 1,
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_size::UNIT_LIST)) => {
+                super::export_size::choose_unit(x, i);
+            }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(l)) if super::export_watermark::is_list(l) => {
                 super::export_watermark::choose(&mut x.options.watermark, l, i);
             }
@@ -4040,44 +4049,26 @@ fn colour_sets(out: &mut Out, r: R, d: &ColourSets, th: &Theme, field: Option<Fi
 
 /// An export settings field's text.
 fn export_field(x: &ExportSettings, id: FieldId) -> String {
-    let (w, h) = x.options.out_size(x.doc.0, x.doc.1, x.doc.2);
-    match (id, x.options.size) {
-        (FieldId::DialogAmount, OutputSize::Scale(p)) => format!("{p:.2}"),
-        (FieldId::DialogAmount, _) => "100.00".to_owned(),
-        (FieldId::DialogWidth, _) => w.to_string(),
-        (FieldId::DialogHeight, _) => h.to_string(),
-        (FieldId::DialogDpi, OutputSize::Dpi(d)) => d.to_string(),
-        (FieldId::DialogDpi, _) => x.doc.2.to_string(),
-        (FieldId::Adjust(0), _) if x.kind == FileKind::Webp => x.options.webp_quality.to_string(),
-        (FieldId::Adjust(0), _) => x.options.quality.to_string(),
+    if let Some(text) = super::export_size::field(x, id) {
+        return text;
+    }
+    match id {
+        FieldId::Adjust(0) if x.kind == FileKind::Webp => x.options.webp_quality.to_string(),
+        FieldId::Adjust(0) => x.options.quality.to_string(),
         _ => String::new(),
     }
 }
 
 /// An export settings field typed in.
 pub(super) fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
-    let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0) else {
+    let Some(v) = text.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0) else {
         return;
     };
+    if super::export_size::set_field(x, id, v) {
+        return;
+    }
     let o = &mut x.options;
-    let whole = |v: f32| (v.round() as u32).clamp(1, 30_000);
     match id {
-        FieldId::DialogAmount => o.size = OutputSize::Scale(v.clamp(1.0, 1000.0)),
-        FieldId::DialogWidth => {
-            let h = match o.size {
-                OutputSize::Pixels(_, h) => h,
-                _ => x.doc.1,
-            };
-            o.size = OutputSize::Pixels(whole(v), h);
-        }
-        FieldId::DialogHeight => {
-            let w = match o.size {
-                OutputSize::Pixels(w, _) => w,
-                _ => x.doc.0,
-            };
-            o.size = OutputSize::Pixels(w, whole(v));
-        }
-        FieldId::DialogDpi => o.size = OutputSize::Dpi((v.round() as u32).clamp(1, 9_999)),
         FieldId::Adjust(0) if x.kind == FileKind::Webp => o.webp_quality = (v.round() as u32).clamp(1, 100) as u8,
         FieldId::Adjust(0) => o.quality = (v.round() as u32).clamp(1, 100) as u8,
         _ => {}
@@ -5137,6 +5128,8 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.clip(r);
     let o = &x.options;
     let (x0, top) = (r.x + 21.0, r.y);
+    // a box or list from `cx`, `w` across, its middle `mid` down the dialog
+    let ctl = |cx: f32, mid: f32, w: f32| R::new(cx, top + mid - EXPORT_CONTROL_H / 2.0, w, EXPORT_CONTROL_H);
     let button = |out: &mut Out, b: R, label: &str, action: Option<Action>, chosen: bool| {
         out.round(b, if chosen { th.chosen } else { th.field }, 2.0);
         out.text(b, label, TEXT, if action.is_some() { th.text } else { th.text_disabled }, Align::Centre);
@@ -5211,7 +5204,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.text(R::new(r.x + 25.0, top + 41.0, 60.0, 18.0), "Preset:", TEXT, th.text, Align::Left);
     let shown = x.preset_shown().and_then(|i| x.presets.get(i)).map_or("Custom", |p| p.name.as_str());
     let list = ChoiceId::AdjustList(super::export_presets::PRESET_LIST);
-    dropdown(out, R::new(r.x + 89.0, top + 40.0, 235.0, 20.0), shown, Some(list));
+    dropdown(out, ctl(r.x + 89.0, 50.0, 235.0), shown, Some(list));
     // Add to presets and Edit preset (their names read; the icons and places ours)
     for (bx, icon, k) in [
         (330.0, super::icons::Icon::DownloadTray, super::export_presets::ADD),
@@ -5237,7 +5230,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
             // in the group (measured on the comparison sheet: the label ending 97 units in, the
             // field from 108 to 173, its pop-up slider's button beside it)
             out.text(R::new(r.x + 37.0, top + y + 46.0, 60.0, 18.0), "Quality:", TEXT, th.text, Align::Right);
-            let quality = R::new(r.x + 108.0, top + y + 45.0, 65.0, 20.0);
+            let quality = ctl(r.x + 108.0, y + 55.0, 65.0);
             number(out, quality, FieldId::Adjust(0), true);
             more(out, quality, super::export_popup::QUALITY);
         }
@@ -5253,7 +5246,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
             let colour = if o.small_webp { th.text } else { th.text_disabled };
             // (read: the label 60 units, its box 10 after it and 65 across, the button beside it)
             out.text(R::new(r.x + 200.0, top + y + 69.0, 60.0, 18.0), "Quality:", TEXT, colour, Align::Right);
-            let quality = R::new(r.x + 270.0, top + y + 68.0, 65.0, 20.0);
+            let quality = ctl(r.x + 270.0, y + 78.0, 65.0);
             number(out, quality, FieldId::Adjust(0), o.small_webp);
             more(out, quality, super::export_popup::QUALITY);
         }
@@ -5272,16 +5265,11 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     check(out, x0, y + 92.0, false, "Camera path", None);
     check(out, c2, y + 92.0, false, "Safety margin", None);
     out.text(R::new(x0, top + y + 107.0, 90.0, 18.0), "Export range:", TEXT, th.text, Align::Right);
-    dropdown(out, R::new(r.x + 120.0, top + y + 106.0, 280.0, 20.0), "All pages", None);
+    dropdown(out, ctl(r.x + 120.0, y + 116.0, 280.0), "All pages", None);
     // the colours
     header(out, y + 141.0, "Color");
     out.text(R::new(x0, top + y + 160.0, 128.0, 18.0), "Expression color:", TEXT, th.text, Align::Right);
-    dropdown(
-        out,
-        R::new(r.x + 154.0, top + y + 159.0, 288.0, 20.0),
-        o.colour.name(),
-        Some(ChoiceId::AdjustList(EXPORT_COLOUR_LIST)),
-    );
+    dropdown(out, ctl(r.x + 154.0, y + 169.0, 288.0), o.colour.name(), Some(ChoiceId::AdjustList(EXPORT_COLOUR_LIST)));
     let advanced = R::new(r.x + 257.0, top + y + 188.0, 170.0, 20.0);
     button(out, advanced, "", None, false);
     out.text(advanced, "Advanced color settings", TEXT, th.text, Align::Centre);
@@ -5306,24 +5294,28 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     // the boxes 65 units across, each with its pop-up slider's button 10 after it and its unit 35
     // after the box (read: the rows' layout records; the boxes' left edges measured)
     radio(out, x0, y + 312.0, mode == 0, "Scale ratio from original data", EXPORT_SCALE);
-    let scale = R::new(r.x + 245.0, top + y + 302.0, 65.0, 20.0);
+    let scale = ctl(r.x + 245.0, y + 312.0, 65.0);
     number(out, scale, FieldId::DialogAmount, mode == 0);
     more(out, scale, super::export_popup::SCALE);
     out.text(R::new(scale.right() + 40.0, top + y + 303.0, 20.0, 18.0), "%", TEXT, th.text, Align::Left);
     radio(out, x0, y + 341.0, mode == 1, "Specify output size", EXPORT_PIXELS);
-    out.text(R::new(r.x + 190.0, top + y + 332.0, 50.0, 18.0), "Width:", TEXT, th.text_dim, Align::Right);
-    let width = R::new(r.x + 245.0, top + y + 331.0, 65.0, 20.0);
+    // the labels greyed with their boxes (measured)
+    let label = if mode == 1 { th.text } else { th.text_disabled };
+    out.text(R::new(r.x + 190.0, top + y + 332.0, 50.0, 18.0), "Width:", TEXT, label, Align::Right);
+    let width = ctl(r.x + 245.0, y + 341.0, 65.0);
     number(out, width, FieldId::DialogWidth, mode == 1);
     more(out, width, super::export_popup::WIDTH);
-    out.text(R::new(r.x + 190.0, top + y + 362.0, 50.0, 18.0), "Height:", TEXT, th.text_dim, Align::Right);
-    let height = R::new(r.x + 245.0, top + y + 361.0, 65.0, 20.0);
+    out.text(R::new(r.x + 190.0, top + y + 362.0, 50.0, 18.0), "Height:", TEXT, label, Align::Right);
+    let height = ctl(r.x + 245.0, y + 371.0, 65.0);
     number(out, height, FieldId::DialogHeight, mode == 1);
     more(out, height, super::export_popup::HEIGHT);
-    // the unit's list in its place between the two rows (read: 65 across, 105 after the boxes'
-    // left; ours shows pixels only)
-    out.text(R::new(width.x + 105.0, top + y + 346.0, 65.0, 18.0), "px", TEXT, th.text_dim, Align::Centre);
+    // the unit list in its place between the two rows (read: 65 across, 105 after the boxes'
+    // left), live with the boxes (measured: cm, mm, in, px, pt)
+    let unit = NEW_UNITS.get(super::export_size::shown_unit(x)).map_or("px", |u| u.0);
+    let units = (mode == 1).then_some(ChoiceId::AdjustList(super::export_size::UNIT_LIST));
+    dropdown(out, ctl(width.x + 105.0, y + 356.0, 65.0), unit, units);
     radio(out, x0, y + 401.0, mode == 2, "Specify resolution", EXPORT_DPI);
-    let dpi = R::new(r.x + 245.0, top + y + 391.0, 65.0, 20.0);
+    let dpi = ctl(r.x + 245.0, y + 401.0, 65.0);
     number(out, dpi, FieldId::DialogDpi, mode == 2);
     more(out, dpi, super::export_popup::DPI);
     out.text(R::new(dpi.right() + 40.0, top + y + 392.0, 30.0, 18.0), "dpi", TEXT, th.text_dim, Align::Left);
@@ -5332,7 +5324,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.text(R::new(x0, top + y + 445.0, 128.0, 18.0), "Process:", TEXT, th.text, Align::Right);
     dropdown(
         out,
-        R::new(r.x + 154.0, top + y + 444.0, 288.0, 20.0),
+        ctl(r.x + 154.0, y + 454.0, 288.0),
         if o.comic { "For comic" } else { "For illustration" },
         Some(ChoiceId::AdjustList(EXPORT_PROCESS_LIST)),
     );
@@ -5344,7 +5336,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
         Align::Left,
     );
     out.text(R::new(x0, top + y + 531.0, 128.0, 18.0), "Rasterize:", TEXT, th.text, Align::Right);
-    dropdown(out, R::new(r.x + 154.0, top + y + 530.0, 288.0, 20.0), "Prefer quality", None);
+    dropdown(out, ctl(r.x + 154.0, y + 540.0, 288.0), "Prefer quality", None);
     // the watermark: its check, the noise pattern's and the watermark's settings
     header(out, y + 569.0, "Watermark");
     check(out, x0, y + 596.0, o.watermark.on, "Watermark", Some(super::export_watermark::ON));

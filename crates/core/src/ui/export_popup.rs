@@ -7,7 +7,7 @@ use super::FileKind;
 use super::dialog::{ExportSettings, set_export_field};
 use super::draw::{Out, R};
 use super::hits::{FieldId, Hit, SliderId, ToggleId};
-use crate::files::OutputSize;
+use crate::files::{OUTPUT_DPI, OutputSize};
 
 /// The pop-up buttons (`ToggleId::Export`): `OPEN + n` opens box n's (`QUALITY`..`DPI`), `CLOSE`
 /// is a press beside the open pop-up, `STEP + k` its step buttons (0 up by the big step, 1 up by
@@ -39,35 +39,42 @@ pub struct Slider {
 }
 
 /// Box `n`'s pop-up slider, none while the box is greyed (read: the quality 10 and 1; the scale
-/// ratio in hundredths, 1000 and 100, i.e. 10 % and 1 %; the width and height in pixels 100 and 1;
-/// the resolution 100 and 10. The ranges the boxes' own: 1 to 100, 1 to 1000 %, the width and
-/// height 1 to 30,000 px (ours: read 20,000, or 10,000 in a state not read), 1 to 9,999 dpi
-/// (ours: the button's own record holds 1 to 1000)).
+/// ratio in hundredths, 1000 and 100, i.e. 10 % and 1 %; the width and height in pixels 100 and 1,
+/// in another unit in hundredths 100 and 10, i.e. 1.00 and 0.10; the resolution 100 and 10. The
+/// ranges the boxes' own (measured): 1 to 100, 1 % to the scale's most, the width and height
+/// within it, 72 to 1200 dpi).
 pub fn slider(x: &ExportSettings, n: u8) -> Option<Slider> {
+    use super::export_size as es;
     let o = &x.options;
     let s = |per_unit, lo, hi, big, small| Some(Slider { per_unit, lo, hi, big, small });
     match (n, o.size) {
         (QUALITY, _) if x.kind == FileKind::Jpeg || (x.kind == FileKind::Webp && o.small_webp) => s(1, 1, 100, 10, 1),
-        (SCALE, OutputSize::Scale(_)) => s(100, 100, 100_000, 1000, 100),
-        (WIDTH | HEIGHT, OutputSize::Pixels(..)) => s(1, 1, 30_000, 100, 1),
-        (DPI, OutputSize::Dpi(_)) => s(1, 1, 9_999, 100, 10),
+        (SCALE, OutputSize::Scale(_)) => s(100, 100, i64::from(es::max_scale(x.doc)) * 100, 1000, 100),
+        (WIDTH | HEIGHT, OutputSize::Pixels(..)) => {
+            let (lo, hi) = es::side_range(x.doc, n == HEIGHT);
+            let unit = es::shown_unit(x);
+            if es::is_px(unit) {
+                s(1, i64::from(lo), i64::from(hi), 100, 1)
+            } else {
+                let at = |px: u32| es::in_unit(f64::from(px), unit, x.doc.2) * 100.0;
+                s(100, at(lo).ceil() as i64, at(hi).floor() as i64, 100, 10)
+            }
+        }
+        (DPI, OutputSize::Dpi(_)) => s(1, i64::from(OUTPUT_DPI.0), i64::from(OUTPUT_DPI.1), 100, 10),
         _ => None,
     }
 }
 
 /// Box `n`'s number, in the box's units.
 pub fn value(x: &ExportSettings, n: u8) -> f32 {
+    use super::export_size as es;
     let o = &x.options;
-    let (w, h) = x.out_size();
-    match (n, o.size) {
-        (QUALITY, _) if x.kind == FileKind::Webp => f32::from(o.webp_quality),
-        (QUALITY, _) => f32::from(o.quality),
-        (SCALE, OutputSize::Scale(p)) => p,
-        (WIDTH, _) => w as f32,
-        (HEIGHT, _) => h as f32,
-        (DPI, OutputSize::Dpi(d)) => d as f32,
-        (DPI, _) => x.doc.2 as f32,
-        _ => 100.0,
+    match n {
+        QUALITY if x.kind == FileKind::Webp => f32::from(o.webp_quality),
+        QUALITY => f32::from(o.quality),
+        SCALE => es::shown_scale(x) as f32,
+        WIDTH | HEIGHT => es::side(x, n == HEIGHT) as f32,
+        _ => o.out_dpi(x.doc.2) as f32,
     }
 }
 
@@ -118,14 +125,22 @@ pub fn slide(x: &mut ExportSettings, t: f32) {
 }
 
 /// The open pop-up's step button `k`: the next whole step above or below (read: 137 by 10 goes to
-/// 140 or 130), within the range.
+/// 140 or 130), within the range. A length in another unit is kept in whole pixels: a step that
+/// comes back to the same pixel goes on to the next (ours).
 pub fn step(x: &mut ExportSettings, k: u8) {
     let Some((n, _)) = x.popup else { return };
     let Some(s) = slider(x, n) else { return };
     let by = if k == 0 || k == 3 { s.big } else { s.small }.max(1);
-    let v = (value(x, n) * s.per_unit as f32).round() as i64;
-    let to = if k < 2 { (v.div_euclid(by) + 1) * by } else { (v + by - 1).div_euclid(by) * by - by };
-    set(x, n, to, s);
+    let at = |x: &ExportSettings| (value(x, n) * s.per_unit as f32).round() as i64;
+    let (was, mut v) = (at(x), at(x));
+    for _ in 0..1000 {
+        let to = if k < 2 { (v.div_euclid(by) + 1) * by } else { (v + by - 1).div_euclid(by) * by - by };
+        set(x, n, to, s);
+        if at(x) != was || to <= s.lo || to >= s.hi {
+            break;
+        }
+        v = to;
+    }
 }
 
 /// A press on the pop-up's buttons or beside it (`ToggleId::Export(CLOSE..=LAST)`).

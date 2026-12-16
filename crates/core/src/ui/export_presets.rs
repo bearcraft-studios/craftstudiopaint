@@ -10,7 +10,7 @@ use super::hits::{FieldId, Hit, ToggleId};
 use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
-use crate::files::{ExportOptions, ExpressionColour, OutputSize};
+use crate::files::{ExportOptions, ExpressionColour, MAX_SIDE, OUTPUT_DPI, OutputSize};
 
 /// The groups a preset can hold, in the order Add to presets lists them: what goes out, the
 /// colours, the size, scaling, the watermark (with its noise pattern), the format's own block.
@@ -95,11 +95,12 @@ impl ExportPreset {
                 OutputSize::Pixels(w, h)
                     if doc.0 > 0 && doc.1 > 0 && u64::from(w) * u64::from(doc.1) != u64::from(h) * u64::from(doc.0) =>
                 {
-                    let fitted = (w as f32 * doc.1 as f32 / doc.0 as f32).round().clamp(1.0, 30_000.0) as u32;
+                    let fitted = (w as f32 * doc.1 as f32 / doc.0 as f32).round().clamp(1.0, MAX_SIDE as f32) as u32;
                     OutputSize::Pixels(w, fitted)
                 }
                 s => s,
             };
+            out.unit = p.unit;
         }
         if held(G_SCALING) {
             out.comic = p.comic;
@@ -367,6 +368,7 @@ pub fn preset_json(p: &ExportPreset) -> Value {
         "icc": o.icc, "transparency": o.transparency,
         "layerTone": o.layer_tone, "toneByScale": o.tone_by_scale,
         "size": size,
+        "unit": o.unit,
         "comic": o.comic,
         "quality": o.quality, "background": o.background,
         "smallWebp": o.small_webp, "webpQuality": o.webp_quality,
@@ -398,9 +400,9 @@ pub fn preset_of_with(
     let size = v.get("size").and_then(|s| {
         let n = |k: &str| s.get(k).and_then(Value::as_f64);
         if let (Some(w), Some(h)) = (n("width"), n("height")) {
-            Some(OutputSize::Pixels((w as u32).clamp(1, 30_000), (h as u32).clamp(1, 30_000)))
+            Some(OutputSize::Pixels((w as u32).clamp(1, MAX_SIDE), (h as u32).clamp(1, MAX_SIDE)))
         } else if let Some(dpi) = n("dpi") {
-            Some(OutputSize::Dpi((dpi as u32).clamp(1, 9_999)))
+            Some(OutputSize::Dpi((dpi as u32).clamp(OUTPUT_DPI.0, OUTPUT_DPI.1)))
         } else {
             n("scale").map(|p| OutputSize::Scale((p as f32).clamp(1.0, 1000.0)))
         }
@@ -415,6 +417,10 @@ pub fn preset_of_with(
         layer_tone: flag("layerTone", d.layer_tone),
         tone_by_scale: flag("toneByScale", d.tone_by_scale),
         size: size.unwrap_or(d.size),
+        unit: v
+            .get("unit")
+            .and_then(Value::as_u64)
+            .map_or(d.unit, |u| (u as usize).min(super::dialog::NEW_UNITS.len() - 1)),
         comic: flag("comic", d.comic),
         quality: byte("quality", d.quality),
         background: flag("background", d.background),

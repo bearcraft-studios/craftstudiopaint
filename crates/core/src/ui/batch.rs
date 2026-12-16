@@ -146,10 +146,7 @@ pub fn preview_title(p: &PreviewDialog, picture: (u32, u32), zoom: f32) -> Strin
     let o = &p.settings.options;
     match o.size {
         crate::files::OutputSize::Pixels(..) | crate::files::OutputSize::Dpi(_) => {
-            let dpi = match o.size {
-                crate::files::OutputSize::Dpi(d) => d,
-                _ => p.settings.doc.2,
-            };
+            let dpi = o.out_dpi(p.settings.doc.2);
             format!("Export preview({} x {}px {}dpi {:.1}%)", picture.0, picture.1, dpi, zoom * 100.0)
         }
         crate::files::OutputSize::Scale(_) => format!("Export preview({:.1}%)", zoom * 100.0),
