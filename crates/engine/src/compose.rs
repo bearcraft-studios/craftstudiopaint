@@ -211,16 +211,29 @@ fn to_bytes(p: Px) -> [u8; 4] {
 
 /// A tile's pixels as worked out from the document: the paper, then the layers.
 pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
-    compose_tile_by(doc, tx, ty, true)
+    compose_tile_by(doc, tx, ty, true, true)
 }
 
 /// [`compose_tile`] the long way: every layer's pixels copied out and put on by the general sums,
 /// with none of the short cuts. What the short cuts are checked against.
 pub fn compose_tile_long(doc: &Document, tx: u32, ty: u32) -> Buf {
-    compose_tile_by(doc, tx, ty, false)
+    compose_tile_by(doc, tx, ty, false, true)
 }
 
-fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool) -> Buf {
+/// Whether a selection layer shows (it and its folders shown): the picture then has them laid
+/// over it.
+pub fn shows_selection_layers(doc: &Document) -> bool {
+    !shown_selection_layers(&doc.layers).is_empty()
+}
+
+/// The pixel at (`x`, `y`) as the picture's readers see it (read: the eyedropper's render has no
+/// pass laying the selection layers over the picture), as premultiplied bytes.
+pub fn pixel_without_selection_layers(doc: &Document, x: u32, y: u32) -> [u8; 4] {
+    let buf = compose_tile_by(doc, x / TILE, y / TILE, true, false);
+    to_bytes(buf.get(((y % TILE) * TILE + x % TILE) as usize).copied().unwrap_or([0.0; 4]))
+}
+
+fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool) -> Buf {
     let paper = if doc.paper.shows() {
         let c = doc.paper.colour;
         [c.r, c.g, c.b, 1.0].map(|v| v.clamp(0.0, 1.0))
@@ -231,7 +244,7 @@ fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool) -> Buf {
     compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick);
     // selection layers are never worked into the picture: each shown one is laid over it, by its
     // own opacity and mode, bottom to top (read)
-    for l in shown_selection_layers(&doc.layers) {
+    for l in shown_selection_layers(&doc.layers).into_iter().filter(|_| overlay) {
         let own = content(l, tx, ty, doc.dpi, quick);
         place(l, &own, &mut buf, tx, ty);
     }

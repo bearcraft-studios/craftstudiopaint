@@ -2481,6 +2481,20 @@ mod tests {
     }
 
     #[test]
+    fn the_eyedropper_takes_the_picture_without_the_selection_layers() {
+        // read: the eyedropper's render lays no selection layer over the picture; the canvas does
+        let mut e = editor();
+        e.select_all();
+        assert!(e.to_selection_layer());
+        let id = e.layer();
+        let at = e.to_screen().apply(Vec2::new(10.0, 10.0));
+        let (seen, shown) = (e.colour_under(at), e.colour_shown(at, 0x000000));
+        assert!(e.set_layer_visible(id, false));
+        assert_eq!(e.colour_under(at), seen, "the same with it hidden");
+        assert_ne!(e.colour_shown(at, 0x000000), shown, "the canvas shows it");
+    }
+
+    #[test]
     fn vector_lines_are_picked_by_the_selection_they_overlap_or_lie_in() {
         let mut e = editor();
         e.add_vector_layer();

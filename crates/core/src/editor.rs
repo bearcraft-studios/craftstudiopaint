@@ -922,7 +922,8 @@ impl Editor {
     }
 
     /// The canvas's colour (`0xRRGGBB`) under screen point `at`, as the layers show it over the
-    /// paper; none off the canvas or where nothing shows.
+    /// paper, the selection layers left out (read: the eyedropper's render lays none over the
+    /// picture); none off the canvas or where nothing shows.
     pub fn colour_under(&mut self, at: Vec2) -> Option<u32> {
         let p = self.screen_to_canvas(at)?;
         let (w, h) = self.canvas_size();
@@ -930,7 +931,12 @@ impl Editor {
             return None;
         }
         self.flush();
-        let [r, g, b, a] = self.composite.picture().pixel(p.x as u32, p.y as u32);
+        let (x, y) = (p.x as u32, p.y as u32);
+        let [r, g, b, a] = if craftstudiopaint_engine::compose::shows_selection_layers(&self.document) {
+            craftstudiopaint_engine::compose::pixel_without_selection_layers(&self.document, x, y)
+        } else {
+            self.composite.picture().pixel(x, y)
+        };
         if a == 0 {
             return None;
         }
