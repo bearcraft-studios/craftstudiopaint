@@ -877,9 +877,8 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             vec![
                 off_sub("Canvas"),
                 sep(),
-                sub(
-                    "Workspace",
-                    vec![
+                sub("Workspace", {
+                    let mut v = vec![
                         item("Reset to Default", "", Action::ResetLayout, true),
                         sep(),
                         checked(
@@ -896,8 +895,13 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                             true,
                             kind == LayoutKind::Tablet,
                         ),
-                    ],
-                ),
+                    ];
+                    // the tablet app's switch is in its logo menu and floats at the canvas's corner
+                    if desktop {
+                        v.extend([sep(), item("Switch to Simple Mode", "", Action::SimpleMode(true), true)]);
+                    }
+                    v
+                }),
                 sep(),
                 checked("Command Bar", "", Action::CommandBar, true, files.command_bar),
                 off("Quick Access", ""),

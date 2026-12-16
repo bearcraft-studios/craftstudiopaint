@@ -1145,10 +1145,19 @@ impl Ui {
         R::new(i[0] / d, i[1] / d, ((w - i[0] - i[2]) / d).max(1.0), ((h - i[1] - i[3]) / d).max(1.0))
     }
 
+    /// Simple Mode's title bar where the window draws its own (the desktop's, ours): over the canvas,
+    /// its controls and cards under it.
+    pub(crate) fn simple_title(&self) -> Option<R> {
+        (self.simple && self.own_title_bar).then(|| self.whole_area().split_top(layout::TITLE_BAR).0)
+    }
+
     /// The area the interface is laid out in: the whole area, less the edge keyboard's key column
-    /// while it shows (measured: the interface is laid out again beside it).
+    /// while it shows (measured: the interface is laid out again beside it) and Simple Mode's title bar.
     fn interface_area(&self) -> R {
         let a = self.whole_area();
+        if let Some(title) = self.simple_title() {
+            return a.split_top(title.h).1;
+        }
         if self.edge_shown() && self.edge.open { R::new(a.x, a.y, (a.w - edge::CELL).max(1.0), a.h) } else { a }
     }
 
@@ -1483,6 +1492,7 @@ impl Ui {
     /// maximised (its edges then don't resize it).
     pub fn set_own_title_bar(&mut self, e: &mut Editor, own: bool) {
         self.own_title_bar = own;
+        self.area = self.interface_area();
         e.set_viewport_keeping_view(self.viewport());
     }
 

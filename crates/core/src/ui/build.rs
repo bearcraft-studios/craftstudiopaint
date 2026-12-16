@@ -208,6 +208,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     // the window under everything: the canvas shows through the canvas window
     let a = ui.area;
     if ui.simple {
+        if let Some(bar) = ui.simple_title() {
+            title_bar(&mut out, ui, e, bar, th);
+        }
         super::simple::draw(&mut out, ui, e);
     } else {
         out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
@@ -461,6 +464,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     if ui.own_title_bar && !ui.window_maximised {
         use super::hits::WindowEdge as E;
         let (t, c) = (4.0 / 1.5, 8.0 / 1.5);
+        let a = ui.edge_area();
         for (r, edge) in [
             (R::new(a.x, a.y, a.w, t), E::North),
             (R::new(a.x, a.bottom() - t, a.w, t), E::South),

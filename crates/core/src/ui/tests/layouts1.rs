@@ -655,3 +655,41 @@ fn every_menus_submenu_opens_with_a_tap_alone_in_the_desktop_layout() {
     }
     assert!(opened > 10, "{opened}");
 }
+
+// ---- Simple Mode on the desktop ----
+
+#[test]
+fn the_desktop_switches_to_simple_mode_and_back_under_its_own_title_bar() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_own_title_bar(&mut r.e, true);
+    assert!(!r.ui.simple, "Studio Mode at first");
+    r.ui.hide_palette(&mut r.e, Palette::History);
+    r.e.add_layer();
+    let (mine, edits) = (r.ui.workspace().clone(), r.e.edits());
+    // Window > Workspace > Switch to Simple Mode (the tablet has its own switch)
+    let line = |desktop: bool, e: &Editor| {
+        let files = menus::FileInfo::default();
+        let window = menus::items(8, e, LayoutKind::Desktop, desktop, &files);
+        let workspace = window.into_iter().find(|i| i.label == "Workspace").expect("Workspace");
+        workspace.sub.into_iter().find(|i| i.action == Some(Action::SimpleMode(true)))
+    };
+    assert!(line(true, &r.e).is_some_and(|i| i.enabled) && line(false, &r.e).is_none());
+    r.ui.act(&mut r.e, &mut r.t, Action::SimpleMode(true));
+    // the window can still be moved and closed, its title bar over Simple Mode's controls and canvas
+    let title = r.rect(Hit::TitleBar);
+    assert_eq!((title.x, title.y, title.h), (0.0, 0.0, layout::TITLE_BAR));
+    assert!(r.find(Hit::Act(Action::WindowClose)).is_some_and(|(_, y)| y < title.bottom()));
+    let logo = r.rect(Hit::Act(Action::SimpleStart));
+    assert!(logo.y >= title.bottom(), "{logo:?}");
+    let f = r.frame();
+    assert_eq!((f.canvas_y, f.canvas_h), (title.bottom(), 1019.0 - title.bottom()));
+    let top = r.rect(Hit::WindowEdge(WindowEdge::North));
+    assert_eq!(top.y, 0.0, "resized from the window's edge, not under the title bar");
+    // back, without its question once told: the studio's palettes and the picture as they were
+    r.ui.simple_switch_asks = false;
+    r.click(Hit::Act(Action::SimpleSwitch));
+    r.frame();
+    assert!(!r.ui.simple);
+    assert_eq!((r.ui.workspace(), r.e.edits()), (&mine, edits));
+    assert_eq!(r.rect(Hit::TitleBar).h, layout::TITLE_BAR);
+}
