@@ -4223,58 +4223,54 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         out.hline(r.x + px(x0), r.x + px(x1), r.y + px(y) + dy - lift.get(), th.separator)
     };
     // the project kinds: the illustration chosen (the others: pages and animation aren't built)
-    // (the project row and OK and Cancel stand where the desktop's do, under either title bar;
-    // Canvas Properties' label and list 10 units further right, the list narrower: see
-    // [`PROPERTIES_KINDS`])
-    let kinds_in = if props { PROPERTIES_KINDS_IN } else { 0.0 };
-    label(out, 127.0 + kinds_in * 1.5, 90.0 - dy * 1.5, "Project:", true);
-    let (kind, chevron, chosen) = if tablet {
-        let [x, y, w, h] = TABLET_KINDS;
-        (R::new(r.x + x + kinds_in, r.y + y, w, h), TABLET_KINDS_CHEVRON, th.segment_chosen)
-    } else {
-        (head(150.0 + kinds_in * 1.5, 52.0, 64.0, 74.0), px(21.0), th.default_button)
-    };
-    let kinds: Vec<Icon> = NEW_KINDS
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| !props || PROPERTIES_KINDS.contains(k))
-        .map(|(_, icon)| *icon)
-        .collect();
-    let across = kinds.len() as f32 * kind.w;
-    let line = if tablet { rim } else { 0.0 };
-    let strip = R::new(kind.x - line, kind.y - line, across + chevron + 2.0 * line, kind.h + 2.0 * line);
-    if tablet {
-        // the chosen kind's blue reaches under the strip's rim to its outer edge, and the rim's inside
-        // corners show the blue, not the strip's grey (measured: the corner pixel #6B7280, its
-        // neighbours #8F939D, the pixel inside them #8591AA, 60 % blue and 40 % rim; a rim over the
-        // grey gives #626262): the blue under the rim, then the rimmed strip filled blue up to the
-        // chosen kind's right edge and grey after it, each drawn whole and clipped at that edge (a
-        // grey drawn over the blue left a blue tint in the right end's inside corners, #747883
-        // where the reference has #7A7A7A)
-        out.round(R::new(strip.x, strip.y, kind.w + line, strip.h), chosen, TABLET_KIND_UNDER * line);
-        let split = kind.x + kind.w;
-        out.clip(R::new(strip.x, strip.y, split - strip.x, strip.h));
-        tablet_rimmed(out, strip, rim_of(th.field), chosen);
-        out.unclip();
-        out.clip(R::new(split, strip.y, strip.right() - split, strip.h));
-        tablet_rimmed(out, strip, rim_of(th.field), th.field);
-        out.unclip();
-    } else {
-        boxed(out, strip, th.field);
-    }
-    for (k, icon) in kinds.iter().enumerate() {
-        let b = R::new(kind.x + kind.w * k as f32, kind.y, kind.w, kind.h);
-        if k == 0 && !tablet {
-            out.rect(b, chosen);
+    // (the project row and OK and Cancel stand where the desktop's do, under either title bar).
+    // Canvas Properties hides the row (read: the dialog's builder hides the kinds list and its
+    // label when a canvas's properties are changed), its room left empty
+    if !props {
+        label(out, 127.0, 90.0 - dy * 1.5, "Project:", true);
+        let (kind, chevron, chosen) = if tablet {
+            let [x, y, w, h] = TABLET_KINDS;
+            (R::new(r.x + x, r.y + y, w, h), TABLET_KINDS_CHEVRON, th.segment_chosen)
+        } else {
+            (head(150.0, 52.0, 64.0, 74.0), px(21.0), th.default_button)
+        };
+        let kinds = NEW_KINDS;
+        let across = kinds.len() as f32 * kind.w;
+        let line = if tablet { rim } else { 0.0 };
+        let strip = R::new(kind.x - line, kind.y - line, across + chevron + 2.0 * line, kind.h + 2.0 * line);
+        if tablet {
+            // the chosen kind's blue reaches under the strip's rim to its outer edge, and the rim's inside
+            // corners show the blue, not the strip's grey (measured: the corner pixel #6B7280, its
+            // neighbours #8F939D, the pixel inside them #8591AA, 60 % blue and 40 % rim; a rim over the
+            // grey gives #626262): the blue under the rim, then the rimmed strip filled blue up to the
+            // chosen kind's right edge and grey after it, each drawn whole and clipped at that edge (a
+            // grey drawn over the blue left a blue tint in the right end's inside corners, #747883
+            // where the reference has #7A7A7A)
+            out.round(R::new(strip.x, strip.y, kind.w + line, strip.h), chosen, TABLET_KIND_UNDER * line);
+            let split = kind.x + kind.w;
+            out.clip(R::new(strip.x, strip.y, split - strip.x, strip.h));
+            tablet_rimmed(out, strip, rim_of(th.field), chosen);
+            out.unclip();
+            out.clip(R::new(split, strip.y, strip.right() - split, strip.h));
+            tablet_rimmed(out, strip, rim_of(th.field), th.field);
+            out.unclip();
+        } else {
+            boxed(out, strip, th.field);
         }
-        out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
-    }
-    if tablet {
-        let (ink, inset) = TABLET_KINDS_MARK;
-        super::bar_settings::list_chevron(out, strip.right() - inset / 2.5, strip.y + strip.h / 2.0, 1.0, ink);
-    } else {
-        let more = R::new(kind.x + across, kind.y, chevron, kind.h);
-        out.icon(more, Icon::ChevronDown, 11.0, th.icon_disabled);
+        for (k, icon) in kinds.iter().enumerate() {
+            let b = R::new(kind.x + kind.w * k as f32, kind.y, kind.w, kind.h);
+            if k == 0 && !tablet {
+                out.rect(b, chosen);
+            }
+            out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
+        }
+        if tablet {
+            let (ink, inset) = TABLET_KINDS_MARK;
+            super::bar_settings::list_chevron(out, strip.right() - inset / 2.5, strip.y + strip.h / 2.0, 1.0, ink);
+        } else {
+            let more = R::new(kind.x + across, kind.y, chevron, kind.h);
+            out.icon(more, Icon::ChevronDown, 11.0, th.icon_disabled);
+        }
     }
     // OK and Cancel (the tablet's on whole pixels as measured, see [`TABLET_NEW_BUTTONS`])
     let (ok_r, cancel_r) = if tablet {
@@ -4554,12 +4550,6 @@ const NEW_TRACK: f32 = 5.2;
 /// Illustration, 2 Comic, 3 Printing of fanzine, 4 Show all comic settings, 5 Animation, 6 Webtoon).
 pub const NEW_KINDS: [Icon; 6] =
     [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
-/// Canvas Properties' kinds (places in [`NEW_KINDS`]). Read: its layout's kinds list is 230 units
-/// wide from 100 against New's 280 from 90, its label 90 units wide against 80; GUESS: five kinds
-/// fit it at the tablet's kind width, the fanzine's (set up when a fanzine is made) left out.
-pub const PROPERTIES_KINDS: [usize; 5] = [0, 1, 3, 4, 5];
-/// How much further right Canvas Properties' kinds label and list stand (read, units).
-const PROPERTIES_KINDS_IN: f32 = 10.0;
 /// How much higher than New's Canvas Properties' unit row and its canvas block start (read from
 /// the tablet app's interface resource, units: the unit row from 70 against 125, the block's frame
 /// from 105 against 155 down to the same 635; Record timelapse where New's is).

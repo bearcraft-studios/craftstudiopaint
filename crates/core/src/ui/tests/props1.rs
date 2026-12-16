@@ -37,9 +37,9 @@ fn canvas_properties_is_the_new_dialogs_change_layout_with_the_canvas_values() {
     // read (the project settings dialog, resource 227: New's layout 1, the change layout 34): the
     // change layout has no file name, save-to or preset rows; its unit row 55 units higher (70
     // against 125), its canvas block from 50 higher (105 against 155) to the same foot, Record
-    // timelapse where New's is; the kinds' label 10 units wider, their list from 10 further right.
-    // The canvas panel hides the template's row when a project is changed (its "Delete border
-    // lines for printing" only for the comic settings). GUESS: five kinds, the fanzine's left out
+    // timelapse where New's is. The builder hides the project kinds' list and its label for Canvas
+    // Properties (the phone's capture shows none either). The canvas panel hides the template's row
+    // when a project is changed (its "Delete border lines for printing" only for the comic settings)
     let p = super::super::layout::DEVICE_LINE;
     for tablet in [true, false] {
         let mut r = if tablet { Rig::tablet(640.0, 984.8) } else { Rig::new(LayoutKind::Desktop) };
@@ -74,13 +74,19 @@ fn canvas_properties_is_the_new_dialogs_change_layout_with_the_canvas_values() {
         for gone in ["New", "File name:", "Preset:", "Template"] {
             assert!(!words.iter().any(|w| w == gone), "{tablet}: {gone} drawn");
         }
-        for shown in ["Canvas Properties", "Project:", "Unit:", "Width:", "Paper color", "Record timelapse:"] {
+        for shown in ["Canvas Properties", "Unit:", "Width:", "Paper color", "Record timelapse:"] {
             assert!(words.iter().any(|w| w == shown), "{tablet}: {shown} missing");
         }
-        assert!(!icons.contains(&Icon::FrameDivide), "{tablet}: the fanzine's kind left out");
-        for kind in [Icon::New, Icon::FramePanels, Icon::Open, Icon::LauncherSettings, Icon::Flash] {
-            assert!(icons.contains(&kind), "{tablet}: {kind:?}");
-        }
+        assert!(!words.iter().any(|w| w == "Project:"), "{tablet}: the project row hidden");
+        assert!(!icons.contains(&Icon::FrameDivide), "{tablet}: no kinds");
+        // no kind's picture in the dialog over its unit row
+        let d = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), tablet)).expect("open");
+        let unit_top = r.rect(Hit::Choice(ChoiceId::NewUnit)).y;
+        let kinds = r.frame().shapes.into_iter().filter(|s| {
+            matches!(s, Shape::Glyph { icon, x, y, .. }
+                if dialog::NEW_KINDS.contains(icon) && *x > d.x && *x < d.right() && *y > d.y && *y < unit_top)
+        });
+        assert_eq!(kinds.count(), 0, "{tablet}");
         assert!(
             r.find(Hit::Field(FieldId::DialogName)).is_none() && r.find(Hit::Choice(ChoiceId::NewPreset)).is_none()
         );
