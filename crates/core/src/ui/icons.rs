@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn the_command_bars_own_icons_are_thin_outlines_of_the_measured_size() {
         // measured: the command bar's icons drawn like the tool palette's (about 27 px of ink in
-        // 1.5 px lines at 150 %, 17.8 units); ours: touch gestures a pointing hand,
+        // 1.5 px lines at 150 %, 17.8 units); ours: touch gestures a finger drawing on a screen,
         // clear a burst of dashes, the phone with a grid of keys, support a balloon's outline with
         // a question mark, the bar's settings a window with a wrench
         for icon in [Icon::Touch, Icon::Clear, Icon::Phone, Icon::Support, Icon::BarSettings] {
