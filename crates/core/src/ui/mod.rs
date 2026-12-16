@@ -386,8 +386,6 @@ const NO_WINDOW: (f32, f32) = (1.0, 1.0);
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
-/// Blur border's first width, pixels (GUESS: as the Expand dialog's first, 1; not read).
-const BLUR_FIRST: f32 = 1.0;
 
 /// The tool palette's slot holding the operation tool.
 pub fn operation_slot() -> usize {
@@ -575,8 +573,12 @@ pub struct Ui {
     gamut: dialog::ColourGamut,
     /// Outline Selection's settings as its last OK left them (the dialog keeps all five).
     outline: crate::editor::Outline,
-    /// Blur border's width as its last OK left it (the dialog keeps it: read).
-    blur: f32,
+    /// Blur border's width as its last OK left it, in the unit it was shown in (the dialog keeps
+    /// it: read; none before the first OK).
+    blur: Option<(f32, crate::prefs::LengthUnit)>,
+    /// Expand's and Shrink's values as their last OK left them (read: kept; none before the first).
+    expand: Option<dialog::SelectionChange>,
+    shrink: Option<dialog::SelectionChange>,
     /// Convert to lines and tones' settings as the last OK left them.
     line_tone: craftstudiopaint_engine::linetone::LineTone,
     /// The settings its Preview shows on the canvas (none: no preview shown).
@@ -752,7 +754,9 @@ impl Ui {
             adjust_at: HashMap::new(),
             gamut: dialog::ColourGamut::default(),
             outline: crate::editor::Outline::default(),
-            blur: BLUR_FIRST,
+            blur: None,
+            expand: None,
+            shrink: None,
             line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
             line_tone_shown: None,
             line_tone_presets: linetone::stock_presets(),
@@ -1344,6 +1348,27 @@ impl Ui {
             return self.area;
         }
         self.layout_frame().canvas
+    }
+
+    /// Expand's or Shrink's values as its dialog opens (read): those its last OK left, a width kept
+    /// in another unit shown in the preferences' unit for the canvas's resolution; else the first
+    /// ones (1 px or 0.5 mm, square corners, Shrink at edge of canvas on).
+    fn selection_dialog(&self, e: &Editor, shrink: bool) -> dialog::SelectionChange {
+        let unit = e.prefs().length_unit;
+        let kept = if shrink { self.shrink } else { self.expand };
+        match kept {
+            Some(c) => {
+                let width = dialog::kept_selection_width(c.width, c.unit, unit, false, e.document().dpi as f32);
+                dialog::SelectionChange { width, unit, ..c }
+            }
+            None => dialog::SelectionChange {
+                shrink,
+                width: dialog::first_selection_width(unit),
+                unit,
+                round: false,
+                at_edge: true,
+            },
+        }
     }
 
     /// How far dialogs stand above the middle of the area: the desktop's half its window's title bar,
@@ -3372,7 +3397,7 @@ impl Ui {
             }
             Action::ExpandSelection => {
                 if e.selection().is_some() {
-                    self.dialog = Some(Dialog::selection_change(false));
+                    self.dialog = Some(Dialog::Selection(self.selection_dialog(e, false)));
                 }
             }
             Action::LinesTones => {
@@ -3388,7 +3413,7 @@ impl Ui {
             }
             Action::ShrinkSelection => {
                 if e.selection().is_some() {
-                    self.dialog = Some(Dialog::selection_change(true));
+                    self.dialog = Some(Dialog::Selection(self.selection_dialog(e, true)));
                 }
             }
             Action::OutlineSelection => {
@@ -3398,7 +3423,13 @@ impl Ui {
             }
             Action::BlurBorder => {
                 if e.selection().is_some() {
-                    self.dialog = Some(Dialog::BlurBorder(self.blur));
+                    // read: the kept width shown in the preferences' unit, else the first
+                    let unit = e.prefs().length_unit;
+                    let dpi = e.document().dpi as f32;
+                    let w = self.blur.map_or(dialog::first_selection_width(unit), |(w, kept)| {
+                        dialog::kept_selection_width(w, kept, unit, true, dpi)
+                    });
+                    self.dialog = Some(Dialog::BlurBorder(w, unit));
                 }
             }
             Action::OutputCurve => {
@@ -4307,9 +4338,9 @@ impl Ui {
                 e.outline_selection(&o);
             }
             // the width is kept for next time
-            Dialog::BlurBorder(w) => {
-                self.blur = w;
-                e.blur_selection(w);
+            Dialog::BlurBorder(w, unit) => {
+                self.blur = Some((w, unit));
+                e.blur_selection(unit.to_px(w, e.document().dpi as f32));
             }
             // the sub tool in hand takes the curve (a change to its settings)
             Dialog::OutputCurve(c) => {
@@ -4319,10 +4350,14 @@ impl Ui {
                 }
             }
             Dialog::Selection(c) => {
+                // read: px = mm x dpi / 25.4
+                let px = c.unit.to_px(c.width, e.document().dpi as f32);
                 if c.shrink {
-                    e.shrink_selection(c.width, c.round, c.at_edge);
+                    self.shrink = Some(c);
+                    e.shrink_selection(px, c.round, c.at_edge);
                 } else {
-                    e.expand_selection(c.width, c.round);
+                    self.expand = Some(c);
+                    e.expand_selection(px, c.round);
                 }
             }
             // Edit gradient: the tool takes the nodes as set

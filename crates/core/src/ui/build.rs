@@ -774,16 +774,22 @@ fn settings_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     if ui.desktop { v } else { menus::tablet_lines(v) }
 }
 
-/// The layer palette's menu (measured): the Layer menu's lines without their keys, then the
-/// thumbnails' size and display, the bars, and the palettes to show or hide.
+/// The layer palette's menu (measured, `l_pal_menu`): the Layer menu's lines down to Flatten image
+/// without their keys (their letters kept; no Layer Order or Change Selected Layer), then the
+/// thumbnails' size and display, the bars, and the palettes to show or hide, some lines with
+/// letters of their own (the tablet's without letters, as its Layer menu).
 fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     fn keyless(items: Vec<Item>) -> Vec<Item> {
         items.into_iter().map(|i| Item { keys: "", sub: keyless(i.sub), ..i }).collect()
     }
     let layer = menus::TITLES.iter().position(|t| *t == "Layer").unwrap_or(4);
     let mut v = keyless(menus::items(layer, e, ui.work.kind, ui.desktop, &file_info(ui)));
+    if let Some(flatten) = v.iter().position(|i| i.action == Some(Action::Layer(LayerAction::Flatten))) {
+        v.truncate(flatten + 1);
+    }
+    let words = |label: &str| if ui.desktop { label.to_owned() } else { menus::tablet_words(label) };
     let line = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
-        label: label.to_owned(),
+        label: words(label),
         keys: "",
         action,
         enabled,
@@ -818,18 +824,18 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         view("Display transparent area", L::Transparent),
     ];
     v.push(Item { sub: display, ..line("Thumbnail display settings", None, true, false) });
-    v.push(view("Show properties bar", L::PropertyBar));
+    v.push(view("Show properties bar(K)", L::PropertyBar));
     v.push(view("Show command bar", L::CommandBar));
-    v.push(view("Set command bar below list", L::CommandBelow));
+    v.push(view("Set command bar below list(Q)", L::CommandBelow));
     v.push(sep());
     v.push(line("Hide Layer palette", Some(Action::HidePalette(Palette::Layer)), true, false));
     v.push(line("Show Layer Properties palette", Some(Action::ShowPalette(Palette::LayerProperty)), true, false));
     v.push(line("Show History palette", Some(Action::ShowPalette(Palette::History)), true, false));
     for name in [
-        "Show Search Layer palette",
+        "Show Search Layer palette(F)",
         "Show Animation cels palette",
-        "Show Align/Distribute palette",
-        "Show Layer Comps palette",
+        "Show Align/Distribute palette(1)",
+        "Show Layer Comps palette(2)",
         "Show Auto Action palette",
     ] {
         v.push(line(name, None, false, false));

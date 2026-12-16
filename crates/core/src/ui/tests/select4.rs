@@ -30,9 +30,9 @@ fn the_layer_palettes_display_lines_are_live_with_their_read_ticks() {
         ("Show whole canvas", L::WholeCanvas),
         ("Show only layer area", L::LayerArea),
         ("Display transparent area", L::Transparent),
-        ("Show properties bar", L::PropertyBar),
+        ("Show properties bar(K)", L::PropertyBar),
         ("Show command bar", L::CommandBar),
-        ("Set command bar below list", L::CommandBelow),
+        ("Set command bar below list(Q)", L::CommandBelow),
     ];
     for ((label, lit, _, action), (name, line)) in lines.iter().zip(want) {
         assert_eq!((label.as_str(), *lit, *action), (name, true, Some(Action::LayerView(line))));

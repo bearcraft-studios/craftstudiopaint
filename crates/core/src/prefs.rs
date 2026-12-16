@@ -93,6 +93,51 @@ impl PngLevel {
     }
 }
 
+/// Ruler/Unit › Length unit: the unit the selection dialogs' widths are shown and typed in (read:
+/// px or mm, px at first).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LengthUnit {
+    #[default]
+    Px,
+    Mm,
+}
+
+/// The length units as the list names them, in its order (read).
+pub const LENGTH_UNITS: [&str; 2] = ["px", "mm"];
+
+impl LengthUnit {
+    /// The unit in the list's row `i` (the last row past the end).
+    pub fn from_index(i: usize) -> LengthUnit {
+        if i == 0 { LengthUnit::Px } else { LengthUnit::Mm }
+    }
+
+    /// The unit's row in the list.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The unit's name as the list and the dialogs show it.
+    pub fn name(self) -> &'static str {
+        LENGTH_UNITS[self.index()]
+    }
+
+    /// `v` in this unit as pixels at `dpi` dots per inch (read: px = mm x dpi / 25.4).
+    pub fn to_px(self, v: f32, dpi: f32) -> f32 {
+        match self {
+            LengthUnit::Px => v,
+            LengthUnit::Mm => v * dpi / 25.4,
+        }
+    }
+
+    /// `px` pixels in this unit at `dpi` dots per inch.
+    pub fn from_px(self, px: f32, dpi: f32) -> f32 {
+        match self {
+            LengthUnit::Px => px,
+            LengthUnit::Mm => px * 25.4 / dpi.max(1.0),
+        }
+    }
+}
+
 /// The preferences, as the app uses them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -152,6 +197,8 @@ pub struct Prefs {
     pub sub_tool_checks: bool,
     /// Modifier Key Settings: what keys held make of a press.
     pub modifier_keys: crate::modkeys::ModifierKeys,
+    /// Ruler/Unit › Length unit (read: px at first).
+    pub length_unit: LengthUnit,
 }
 
 impl Default for Prefs {
@@ -180,6 +227,7 @@ impl Default for Prefs {
             selection_launcher: None,
             sub_tool_checks: false,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
+            length_unit: LengthUnit::Px,
         }
     }
 }
@@ -281,6 +329,7 @@ impl Prefs {
             "commandBar": self.command_bar,
             "selectionLauncher": self.selection_launcher,
             "subToolChecks": self.sub_tool_checks,
+            "lengthUnit": self.length_unit.index(),
         });
         // the modifier keys only once changed
         if let (Some(m), Some(keys)) = (v.as_object_mut(), self.modifier_keys.to_json()) {
@@ -366,6 +415,9 @@ impl Prefs {
         }
         if let Some(keys) = m.get("modifierKeys") {
             p.modifier_keys = crate::modkeys::ModifierKeys::from_json(keys);
+        }
+        if let Some(i) = m.get("lengthUnit").and_then(Value::as_u64).filter(|i| *i < LENGTH_UNITS.len() as u64) {
+            p.length_unit = LengthUnit::from_index(i as usize);
         }
         p
     }
@@ -474,6 +526,7 @@ mod tests {
             selection_launcher: Some(vec![vec!["crop".into()]]),
             sub_tool_checks: true,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
+            length_unit: LengthUnit::Mm,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };
@@ -494,6 +547,9 @@ mod tests {
         let m = Prefs::from_json(&json!({ "maskColour": 0x1_000000, "maskOpacity": 400 }));
         assert_eq!((m.mask_colour, m.mask_opacity), (0x0000FF, 100));
         assert_eq!(Prefs::from_json(&json!({ "copyNaming": 9 })).copy_naming, CopyNaming::Copy);
+        assert_eq!(Prefs::from_json(&json!({ "lengthUnit": 5 })).length_unit, LengthUnit::Px);
+        let (px, mm) = (LengthUnit::Mm.to_px(25.4, 350.0), LengthUnit::Mm.from_px(350.0, 350.0));
+        assert!((px - 350.0).abs() < 1e-3 && (mm - 25.4).abs() < 1e-4, "{px} {mm}");
         assert_eq!(Prefs::from_json(&json!({ "toolHoldMs": 99_999 })).tool_hold_ms, 5000);
     }
 

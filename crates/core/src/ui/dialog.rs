@@ -12,6 +12,7 @@ use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
 use crate::editor::grid::{Grid, GridOrigin, MOST_DIVISIONS, MOST_GAP};
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
+use crate::prefs::LengthUnit;
 use crate::spaces::{lab, lab_hex};
 
 /// The New dialog's size list: name, width and height in millimetres (none: Custom).
@@ -278,12 +279,14 @@ impl NewCanvas {
 }
 
 /// The Expand / Shrink selected area dialog's values.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectionChange {
     /// Shrinking (else expanding).
     pub shrink: bool,
-    /// Pixels.
+    /// The width as its box shows it, in `unit`.
     pub width: f32,
+    /// The preferences' length unit the width is shown and typed in (read).
+    pub unit: LengthUnit,
     /// Round corners (else square).
     pub round: bool,
     /// Shrinks from the canvas's edge too.
@@ -387,6 +390,37 @@ pub const MAX_SELECTION_CHANGE: f32 = 1000.0;
 pub const SELECTION_CHANGE: (f32, f32) = (1.0, 500.0);
 /// Blur border's strengths, pixels (read: 1 to 200, two decimals; 1 at first).
 pub const BLUR: (f32, f32) = (1.0, 200.0);
+/// The widths in millimetres (read, two decimals): Expand and Shrink, Blur border.
+pub const SELECTION_CHANGE_MM: (f32, f32) = (0.01, 10.0);
+pub const BLUR_MM: (f32, f32) = (0.1, 10.0);
+
+/// The three selection dialogs' first width in `unit` (read: 1 px, or 0.5 mm).
+pub fn first_selection_width(unit: LengthUnit) -> f32 {
+    match unit {
+        LengthUnit::Px => 1.0,
+        LengthUnit::Mm => 0.5,
+    }
+}
+
+/// A typed or kept width as a selection dialog (Blur border's or else Expand's and Shrink's) keeps
+/// it in `unit` (read): within its range, then whole pixels for Expand and Shrink in px, else
+/// hundredths, rounded half away.
+pub fn selection_width(v: f32, blur: bool, unit: LengthUnit) -> f32 {
+    let (lo, hi) = match (blur, unit) {
+        (true, LengthUnit::Px) => BLUR,
+        (true, LengthUnit::Mm) => BLUR_MM,
+        (false, LengthUnit::Px) => SELECTION_CHANGE,
+        (false, LengthUnit::Mm) => SELECTION_CHANGE_MM,
+    };
+    let v = v.clamp(lo, hi);
+    if !blur && unit == LengthUnit::Px { v.round() } else { ((v * 100.0).round() / 100.0).clamp(lo, hi) }
+}
+
+/// A width kept in `from` as a selection dialog shows it in `to`, for a canvas of `dpi` dots per
+/// inch (read: a kept width is shown in the preferences' unit).
+pub fn kept_selection_width(v: f32, from: LengthUnit, to: LengthUnit, blur: bool, dpi: f32) -> f32 {
+    if from == to { v } else { selection_width(to.from_px(from.to_px(v, dpi), dpi), blur, to) }
+}
 /// Blur border's window and its controls, units from its corner (read: its resource's client
 /// 335 x 75 at 3 across and 24 down; the label, the number's box, the slider's button, the unit,
 /// OK and Cancel).
@@ -398,8 +432,50 @@ pub const BLUR_UNIT: [f32; 4] = [213.0, 38.0, 30.0, 16.0];
 pub const BLUR_OK: [f32; 4] = [248.0, 34.0, 80.0, 25.0];
 pub const BLUR_CANCEL: [f32; 4] = [248.0, 64.0, 80.0, 25.0];
 
+/// Expand's and Shrink's controls, units from the window's corner (read: their resources'
+/// rectangles at 3 across and 24 down; measured so on Expand's dialog, its window 364 x 136).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectionLayout {
+    /// The width's label, its box, the slider's button and the unit.
+    pub label: [f32; 4],
+    pub field: [f32; 4],
+    pub popup: [f32; 4],
+    pub unit: [f32; 4],
+    /// The type's label and its square and round corners' buttons.
+    pub kind: [f32; 4],
+    pub corners: [[f32; 4]; 2],
+    pub ok: [f32; 4],
+    pub cancel: [f32; 4],
+    /// Shrink at edge of canvas (Shrink's only): its box and words.
+    pub edge: Option<[f32; 4]>,
+}
+
+pub const EXPAND_LAYOUT: SelectionLayout = SelectionLayout {
+    label: [13.0, 39.0, 105.0, 16.0],
+    field: [128.0, 34.0, 65.0, 25.0],
+    popup: [203.0, 34.0, 25.0, 25.0],
+    unit: [233.0, 39.0, 30.0, 16.0],
+    kind: [13.0, 74.0, 105.0, 16.0],
+    corners: [[133.0, 74.0, 40.0, 40.0], [183.0, 74.0, 40.0, 40.0]],
+    ok: [263.0, 34.0, 80.0, 25.0],
+    cancel: [263.0, 64.0, 80.0, 25.0],
+    edge: None,
+};
+
+pub const SHRINK_LAYOUT: SelectionLayout = SelectionLayout {
+    label: [13.0, 39.0, 95.0, 16.0],
+    field: [118.0, 34.0, 65.0, 25.0],
+    popup: [193.0, 34.0, 25.0, 25.0],
+    unit: [223.0, 39.0, 30.0, 16.0],
+    kind: [13.0, 74.0, 95.0, 16.0],
+    corners: [[123.0, 74.0, 40.0, 40.0], [173.0, 74.0, 40.0, 40.0]],
+    ok: [258.0, 34.0, 80.0, 25.0],
+    cancel: [258.0, 64.0, 80.0, 25.0],
+    edge: Some([13.0, 129.0, 160.0, 16.0]),
+};
+
 /// Blur border's strength as its box shows it: two decimals at most (read), no trailing zeros
-/// (ours).
+/// (ours); Expand's and Shrink's widths alike.
 pub fn blur_text(w: f32) -> String {
     let t = format!("{:.2}", (w * 100.0).round() / 100.0);
     t.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -496,8 +572,9 @@ pub enum Dialog {
     Outline(crate::editor::Outline),
     /// The freeform gradient's Output Settings (`ui::output_curve`).
     OutputCurve(super::output_curve::OutputCurve),
-    /// Select › Blur border: its width, pixels (fractional).
-    BlurBorder(f32),
+    /// Select › Blur border: its width as its box shows it (fractional), in the preferences' length
+    /// unit (read).
+    BlurBorder(f32, LengthUnit),
     /// A colour correction or filter (drawn and run by `adjust`).
     Adjust(Box<AdjustDialog>),
     About,
@@ -1400,7 +1477,7 @@ impl Dialog {
     /// Expand (or `shrink`) selected area, as it starts (measured: 1 px, square corners, the
     /// canvas's edge shrinking too).
     pub fn selection_change(shrink: bool) -> Dialog {
-        Dialog::Selection(SelectionChange { shrink, width: 1.0, round: false, at_edge: true })
+        Dialog::Selection(SelectionChange { shrink, width: 1.0, unit: LengthUnit::Px, round: false, at_edge: true })
     }
 
     pub fn about() -> Dialog {
@@ -1430,9 +1507,9 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.shown(0),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.shown(1),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
-            (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
+            (Dialog::Selection(c), FieldId::DialogAmount) => blur_text(c.width),
             (Dialog::Outline(o), FieldId::DialogAmount) => format!("{}", o.width),
-            (Dialog::BlurBorder(w), FieldId::DialogAmount) => blur_text(*w),
+            (Dialog::BlurBorder(w, _), FieldId::DialogAmount) => blur_text(*w),
             (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
             (Dialog::DisplayResolution(d), FieldId::DialogDpi) => format!("{:.1}", d.dpi),
             (Dialog::LinesTones(d), FieldId::LineTone(i)) => d.field(i),
@@ -1743,16 +1820,16 @@ impl Dialog {
             return;
         }
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
-            // read: whole pixels, 1 to 500
+            // read: whole pixels, 1 to 500, or 0.01 to 10 mm in hundredths
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
-                c.width = v.round().clamp(SELECTION_CHANGE.0, SELECTION_CHANGE.1);
+                c.width = selection_width(v, false, c.unit);
             }
             return;
         }
-        if let (Dialog::BlurBorder(w), FieldId::DialogAmount) = (&mut *self, id) {
-            // read: 1 to 200, to hundredths (rounded half away), kept fractional
+        if let (Dialog::BlurBorder(w, unit), FieldId::DialogAmount) = (&mut *self, id) {
+            // read: 1 to 200 px or 0.1 to 10 mm, to hundredths (rounded half away), kept fractional
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
-                *w = (v.clamp(BLUR.0, BLUR.1) * 100.0).round() / 100.0;
+                *w = selection_width(v, true, *unit);
             }
             return;
         }
@@ -1972,6 +2049,10 @@ impl Dialog {
                 crate::prefs::COPY_NAMINGS.iter().map(|s| (*s).to_owned()).collect(),
                 Some(crate::prefs::copy_naming_index(live.prefs.copy_naming)),
             ),
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_LENGTH_UNIT)) => (
+                crate::prefs::LENGTH_UNITS.iter().map(|s| (*s).to_owned()).collect(),
+                Some(live.prefs.length_unit.index()),
+            ),
             (Dialog::Adjust(a), id) => a.choices(id),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => {
                 (CONVERT_KINDS.iter().map(|s| (*s).to_owned()).collect(), Some(c.kind))
@@ -2115,6 +2196,9 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_COPY_NAMING)) => {
                 live.prefs.copy_naming = crate::prefs::copy_naming(i);
             }
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_LENGTH_UNIT)) => {
+                live.prefs.length_unit = LengthUnit::from_index(i);
+            }
             (Dialog::Adjust(a), id) => a.choose(id, i),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.choose_type(i),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::FREQUENCY_LIST)) => d.choose_frequency(i),
@@ -2161,7 +2245,7 @@ impl Dialog {
             Dialog::Selection(_) => "Expand selected area",
             Dialog::Outline(_) => "Outline Selection",
             Dialog::OutputCurve(_) => "Output Settings",
-            Dialog::BlurBorder(_) => "Blur border",
+            Dialog::BlurBorder(..) => "Blur border",
             Dialog::Adjust(a) => a.title(),
             Dialog::About => "About",
             Dialog::Licences => "Licenses",
@@ -2271,7 +2355,7 @@ impl Dialog {
             // GUESS (not measured): the Expand dialog's width, a row more for each setting
             Dialog::Outline(_) => (420.0, 256.0),
             Dialog::OutputCurve(_) => super::output_curve::SIZE,
-            Dialog::BlurBorder(_) => BLUR_SIZE,
+            Dialog::BlurBorder(..) => BLUR_SIZE,
             Dialog::Adjust(a) => a.kind.size(),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
             Dialog::Licences => super::licences_dialog::SIZE,
@@ -2535,7 +2619,7 @@ impl Dialog {
         };
         let label = |out: &mut Out, r: R, text: &str| out.text(r, text, TEXT, th.text, Align::Right);
         match self {
-            Dialog::BlurBorder(w) => {
+            Dialog::BlurBorder(w, unit) => {
                 // read: its resource's rectangles (the label's alignment ours)
                 let at = |q: [f32; 4]| R::new(r.x + q[0], r.y + q[1], q[2], q[3]);
                 button(out, at(BLUR_OK), "OK", Action::DialogOk, true);
@@ -2546,48 +2630,42 @@ impl Dialog {
                 let pop = at(BLUR_POPUP);
                 out.rect(pop, th.field);
                 out.icon(pop, super::icons::Icon::ChevronRight, 12.0, th.icon_disabled);
-                out.text(at(BLUR_UNIT), "px", TEXT, th.text, Align::Left);
+                out.text(at(BLUR_UNIT), unit.name(), TEXT, th.text, Align::Left);
             }
             // drawn as a popup before the frame (see `draw`)
             Dialog::OutputCurve(_) => {}
             Dialog::Selection(c) => {
-                let (buttons, form) = body.split_right(96.0);
-                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
-                button(
-                    out,
-                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
-                    "Cancel",
-                    Action::DialogCancel,
-                    false,
-                );
+                // read: their resources' rectangles (measured so on Expand's dialog)
+                let l = if c.shrink { SHRINK_LAYOUT } else { EXPAND_LAYOUT };
+                let at = |q: [f32; 4]| R::new(r.x + q[0], r.y + q[1], q[2], q[3]);
+                button(out, at(l.ok), "OK", Action::DialogOk, true);
+                button(out, at(l.cancel), "Cancel", Action::DialogCancel, false);
                 let (width, kind) = if c.shrink {
                     ("Shrinking width:", "Shrinking type:")
                 } else {
                     ("Expansion width:", "Expansion type:")
                 };
-                label(out, R::new(form.x, form.y, 116.0, 24.0), width);
-                value_box(
-                    out,
-                    R::new(form.x + 124.0, form.y, 64.0, 24.0),
-                    format!("{}", c.width),
-                    FieldId::DialogAmount,
-                );
-                out.text(R::new(form.x + 210.0, form.y, 30.0, 24.0), "px", TEXT, th.text, Align::Left);
-                label(out, R::new(form.x, form.y + 40.0, 116.0, 24.0), kind);
-                for (i, (icon, round)) in
-                    [(super::icons::Icon::CornerSquare, false), (super::icons::Icon::CornerRound, true)]
-                        .into_iter()
-                        .enumerate()
+                label(out, at(l.label), width);
+                value_box(out, at(l.field), blur_text(c.width), FieldId::DialogAmount);
+                // the slider's button (its popup not built)
+                out.icon(at(l.popup), super::icons::Icon::ChevronRight, 12.0, th.icon_disabled);
+                out.text(at(l.unit), c.unit.name(), TEXT, th.text, Align::Left);
+                label(out, at(l.kind), kind);
+                for (q, (icon, round)) in l
+                    .corners
+                    .into_iter()
+                    .zip([(super::icons::Icon::CornerSquare, false), (super::icons::Icon::CornerRound, true)])
                 {
-                    let b = R::new(form.x + 124.0 + i as f32 * 48.0, form.y + 32.0, 40.0, 40.0);
+                    let b = at(q);
                     if c.round == round {
                         out.rect(b, th.chosen);
                     }
                     out.icon(b, icon, 22.0, th.icon);
                     out.hit(b, Hit::Toggle(ToggleId::DialogRound(round)));
                 }
-                if c.shrink {
-                    checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
+                if let Some(q) = l.edge {
+                    let b = at(q);
+                    checkbox(out, b.x, b.y, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
             }
             Dialog::Outline(o) => {
@@ -4335,6 +4413,10 @@ pub const FILE_PAGE: u8 = 11;
 pub const PREF_PNG_LEVEL: u8 = 0;
 /// The Preferences' lists: Layer/Frame › copy naming.
 pub const PREF_COPY_NAMING: u8 = 1;
+/// The Preferences' lists: Ruler/Unit › Length unit.
+pub const PREF_LENGTH_UNIT: u8 = 2;
+/// The page of the Preferences list that holds the rulers' and units' settings.
+pub const RULER_PAGE: u8 = 9;
 /// The page of the Preferences list that holds the layers' and frames' settings.
 pub const LAYER_PAGE: u8 = 7;
 /// The Preferences' checks: Layer/Frame › new layer folders in Through.
@@ -4580,6 +4662,12 @@ pub(super) fn preferences(
             label(out, 497.0, cy - offset, name, true);
             pref_box(out, at(528.0, y - offset, 98.0, h), format!("{value:.2}"), FieldId::Pref(id), field, th);
         }
+    }
+    if page == RULER_PAGE {
+        // the length unit's list (measured place; read: px and mm)
+        label(out, 436.0, 454.0 - offset, "Length unit:", true);
+        let b = at(468.0, 435.0 - offset, 98.0, 38.0);
+        dropdown(out, b, live.prefs.length_unit.name(), Some(ChoiceId::Pref(PREF_LENGTH_UNIT)));
     }
     if page == FILE_PAGE {
         // the PNG group's list (the page scrolled)
@@ -5647,7 +5735,16 @@ mod tests {
         d.toggle(ToggleId::DialogRound(true));
         d.toggle(ToggleId::DialogEdge);
         // read: whole pixels, rounded half away from zero
-        assert_eq!(d, Dialog::Selection(SelectionChange { shrink: true, width: 13.0, round: true, at_edge: false }));
+        assert_eq!(
+            d,
+            Dialog::Selection(SelectionChange {
+                shrink: true,
+                width: 13.0,
+                unit: LengthUnit::Px,
+                round: true,
+                at_edge: false,
+            })
+        );
         d.set_field(FieldId::DialogAmount, "-4");
         assert_eq!(d.field(FieldId::DialogAmount), "1");
     }

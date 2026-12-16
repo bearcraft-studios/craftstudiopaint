@@ -4,7 +4,7 @@
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
 //! page's rotate step and scale list, the undo levels, the temporary tool switch, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
-//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press) are drawn by the dialog itself.
+//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press, the length unit) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -519,8 +519,7 @@ pub(super) const RULER: &[P] = &[
         "With a perspective ruler, going back to the start point resets the drawing direction",
     ),
     P::Group(228.0, 401.0, 947.0, 494.0, "Unit"),
-    P::Label(436.0, 454.0, "Length unit:"),
-    P::Drop(468.0, 435.0, 98.0, 38.0, "px"),
+    // its length unit's list drawn live by the dialog
     P::Label(744.0, 454.0, "Text unit:"),
     P::Drop(776.0, 435.0, 97.0, 38.0, "pt"),
 ];
