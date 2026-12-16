@@ -238,7 +238,7 @@ pub fn set_log_folder(dir: String) -> bool {
             f.line(&format!(
                 "{} {} log, {} {} UTC, on {}",
                 crate::APP_NAME,
-                crate::core_version(),
+                crate::build_name(),
                 date(now),
                 clock(now),
                 native::system_said()
@@ -335,7 +335,7 @@ pub fn shared_log(dir: &Path, home: Option<&str>, now_ms: i64) -> String {
         crate::APP_NAME,
         date(now_ms),
         clock(now_ms),
-        crate::core_version()
+        crate::build_name()
     );
     for (file, title) in [(LOG_FILE, "this run"), (PREVIOUS_LOG_FILE, "the run before")] {
         text.push_str(&format!("\n== {title} ==\n"));
@@ -420,12 +420,23 @@ mod tests {
         let head = format!(
             "{}'s log, shared 1970-01-02 01:00:00.000 UTC (version {})\n",
             crate::APP_NAME,
-            crate::core_version()
+            crate::build_name()
         );
         assert_eq!(text, format!("{head}\n== this run ==\nnow: ~\\x\n\n== the run before ==\nbefore: ~/AppData\n"));
         std::fs::remove_file(dir.join(PREVIOUS_LOG_FILE)).unwrap();
         assert!(shared_log(&dir, None, 0).ends_with("== the run before ==\n(none)\n"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_is_named_by_its_version_and_commit_in_one_word() {
+        let name = crate::named_build("0.0.1", Some("137118c12aabbccddeeff00112233445566778899"));
+        assert_eq!(name, "0.0.1+137118c12");
+        assert!(!name.contains(char::is_whitespace));
+        for unknown in [None, Some(""), Some("137118c"), Some("not a commit at all")] {
+            assert_eq!(crate::named_build("0.0.1", unknown), "0.0.1", "{unknown:?}");
+        }
+        assert!(crate::build_name().starts_with(&crate::core_version()));
     }
 
     #[test]

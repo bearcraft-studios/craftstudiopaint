@@ -1405,6 +1405,21 @@ pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
+/// This build, as the log and the graphics start's record name it: the version, and the commit for
+/// one made by the Release workflow (`0.0.1+137118c12`), as test builds share a version.
+pub(crate) fn build_name() -> String {
+    named_build(&core_version(), option_env!("GITHUB_SHA"))
+}
+
+/// `version` with the commit's first nine digits behind it, in one word (the start's record keeps
+/// its words apart by spaces); the version alone when the commit isn't known.
+pub(crate) fn named_build(version: &str, commit: Option<&str>) -> String {
+    match commit.and_then(|c| c.get(..9)).filter(|c| c.bytes().all(|b| b.is_ascii_hexdigit())) {
+        Some(short) => format!("{version}+{short}"),
+        None => version.to_owned(),
+    }
+}
+
 /// The app's name (see [`APP_NAME`]).
 #[uniffi::export]
 pub fn app_name() -> String {

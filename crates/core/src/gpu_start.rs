@@ -158,7 +158,7 @@ pub fn start<T>(mut make: impl FnMut(wgpu::Backends) -> Result<T, String>) -> Re
         log::info!(target: "gpu", "the backends are named by hand (WGPU_BACKEND): no record of the start is kept");
         return make(by_hand);
     }
-    START.start_in(crate::applog::log_folder().as_deref(), ORDER, &crate::core_version(), make)
+    START.start_in(crate::applog::log_folder().as_deref(), ORDER, &crate::build_name(), make)
 }
 
 /// The window's frame showed. Call it after every frame: once the backend is kept it costs one
@@ -292,6 +292,14 @@ mod tests {
         bare.left();
         assert_eq!(record(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_test_build_of_the_same_version_tries_the_first_backend_again() {
+        let [old, new] = ["137118c12aabb", "56e4644ffccdd"].map(|c| crate::named_build("0.0.1", Some(c)));
+        let record = format!("first trying {old}\n");
+        assert_eq!(begin_from(Some(&record), &["first", "second"], &old), 1);
+        assert_eq!(begin_from(Some(&record), &["first", "second"], &new), 0);
     }
 
     #[test]
