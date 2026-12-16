@@ -90,14 +90,33 @@ fn the_new_dialogs_unit_list_shows_the_size_in_each_unit_it_lists_and_keeps_the_
         assert_eq!(sides(&r), ("210.00".into(), "297.00".into(), 2894, 4093), "A4 at 350 dpi");
         // a typed length past the canvas's limit shows the limit's
         type_in(&mut r, FieldId::DialogHeight, "5000");
-        let limit = craftstudiopaint_engine::document::MAX_SIDE;
-        assert_eq!(sides(&r), ("210.00".into(), "2177.14".into(), 2894, limit));
+        assert_eq!(dialog::NEW_MAX_SIDE, 20_000);
+        assert_eq!(sides(&r), ("210.00".into(), "1451.43".into(), 2894, 20_000));
         type_in(&mut r, FieldId::DialogHeight, "297");
         // OK: the canvas in pixels, the unit kept for the next New
         r.click(Hit::Act(Action::DialogOk));
         assert_eq!((r.e.canvas_size(), r.e.document().dpi), ((2894, 4093), 350));
         r.ui.act(&mut r.e, &mut r.t, Action::New);
         assert_eq!(sides(&r), ("210.00".into(), "297.00".into(), 2894, 4093), "the next New in mm");
+    }
+}
+
+#[test]
+fn the_new_dialogs_width_and_height_go_from_1_to_20000_px() {
+    // read (the tablet app's library: New's check of the size, 1 to 20000 px outside the smallest
+    // edition) and captured on the phone; the same dialog on the desktop (GUESS: the same check)
+    for tablet in [true, false] {
+        let mut r = if tablet { Rig::tablet(640.0, 984.8) } else { Rig::new(LayoutKind::Desktop) };
+        r.ui.act(&mut r.e, &mut r.t, Action::New);
+        type_in(&mut r, FieldId::DialogWidth, "25000");
+        type_in(&mut r, FieldId::DialogHeight, "1");
+        assert_eq!(sides(&r), ("20000".into(), "1".into(), 20_000, 1), "{tablet}");
+        type_in(&mut r, FieldId::DialogHeight, "20000");
+        assert_eq!(sides(&r), ("20000".into(), "20000".into(), 20_000, 20_000));
+        // a named size at a high resolution: within it too (A4 at 2000 dpi: 16535 x 23386 px)
+        pick(&mut r, ChoiceId::DialogSize, 3);
+        type_in(&mut r, FieldId::DialogDpi, "2000");
+        assert_eq!(sides(&r), ("16535".into(), "20000".into(), 16_535, 20_000), "{tablet}");
     }
 }
 

@@ -40,6 +40,10 @@ pub const DEFAULT_CANVAS: (u32, u32, u32) = (1600, 1200, 72);
 /// 5.1.4 and 5.2.1) and the length units' table (cm 2.54, mm 25.4, inch 1, point 72).
 pub const NEW_UNITS: [(&str, Option<f64>); 5] =
     [("cm", Some(2.54)), ("mm", Some(25.4)), ("in", Some(1.0)), ("px", None), ("pt", Some(72.0))];
+/// The New dialog's largest width and height, pixels (read: the tablet app's library checks the
+/// size against 1 to 20000 px, 10000 in the smallest edition; captured so on the phone: "between 1
+/// and 20000"). Ours keeps a typed size within it (GUESS: the reference says the range at OK).
+pub const NEW_MAX_SIDE: u32 = 20_000;
 /// Pixels' place in [`NEW_UNITS`] (the unit the dialog opens with, measured).
 pub const NEW_UNIT_PX: usize = 3;
 /// The Record timelapse list (read from the same strings): only Off is ours (no recording yet).
@@ -165,12 +169,12 @@ impl NewCanvas {
 
     /// Preset `i`'s pixels (a length in its unit at its resolution, rounded) and resolution.
     fn preset_pixels(&self, i: usize) -> Option<(u32, u32, u32)> {
-        use craftstudiopaint_engine::document::{MAX_SIDE, MIN_SIDE};
+        use craftstudiopaint_engine::document::MIN_SIDE;
         let (_, _, unit, dpi) = NEW_PRESETS.get(i)?;
         let (w, h) = self.preset_size(i)?;
         let per_inch = NEW_UNITS.get(*unit).and_then(|u| u.1);
         let px = |v: f64| {
-            per_inch.map_or(v, |p| v * f64::from(*dpi) / p).round().clamp(f64::from(MIN_SIDE), f64::from(MAX_SIDE))
+            per_inch.map_or(v, |p| v * f64::from(*dpi) / p).round().clamp(f64::from(MIN_SIDE), f64::from(NEW_MAX_SIDE))
                 as u32
         };
         Some((px(w), px(h), *dpi))
@@ -236,8 +240,8 @@ impl NewCanvas {
 
     /// [`Self::raw_pixels`] within the canvas's limits.
     fn pixels(&self, length: f64) -> u32 {
-        use craftstudiopaint_engine::document::{MAX_SIDE, MIN_SIDE};
-        self.raw_pixels(length).clamp(f64::from(MIN_SIDE), f64::from(MAX_SIDE)) as u32
+        use craftstudiopaint_engine::document::MIN_SIDE;
+        self.raw_pixels(length).clamp(f64::from(MIN_SIDE), f64::from(NEW_MAX_SIDE)) as u32
     }
 
     /// Side `k` typed as `v` in the chosen unit: kept as typed (to hundredths) and the pixels
@@ -294,7 +298,7 @@ impl NewCanvas {
         self.dpi = dpi.clamp(1, 9_999);
         if let Some((_, Some((w, h)))) = SIZES.get(self.size) {
             let dpi = self.dpi as f32;
-            let px = |mm: f32| ((mm / 25.4 * dpi).round() as u32).max(1);
+            let px = |mm: f32| ((mm / 25.4 * dpi).round() as u32).clamp(1, NEW_MAX_SIDE);
             (self.width, self.height) = (px(*w), px(*h));
         } else if let (Some(l), Some(_)) = (self.lengths, self.per_inch()) {
             (self.width, self.height) = (self.pixels(l[0]), self.pixels(l[1]));
@@ -2048,8 +2052,7 @@ impl Dialog {
         let number = text.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as u32);
         // a width or height in another unit than px: hundredths (read: its range given so)
         let length = text.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
-        let side =
-            |v: u32| v.clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE);
+        let side = |v: u32| v.clamp(craftstudiopaint_engine::document::MIN_SIDE, NEW_MAX_SIDE);
         match id {
             // (Add to presets open: its name, as typed)
             FieldId::DialogName if n.user.add.is_some() => {
