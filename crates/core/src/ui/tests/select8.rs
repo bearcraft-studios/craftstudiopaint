@@ -1,5 +1,5 @@
 //! Minimum drag distance on the Tools page, the selection layers' rows and the Quick Mask's mark,
-//! the selection dialogs' boxes in two decimals.
+//! the selection dialogs' boxes in two decimals, the Ruler/Unit page's colours on the grid and rulers.
 
 use super::*;
 
@@ -148,4 +148,81 @@ fn expand_shows_whole_pixels_and_millimetres_in_two_decimals() {
     r.click(Hit::Act(Action::DialogCancel));
     r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
     assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(FieldId::DialogAmount)).as_deref(), Some("0.50"));
+}
+
+#[test]
+fn the_ruler_pages_six_colours_and_opacity_are_live_and_kept() {
+    // read: colour buttons as the mask's area colour, #8000FF, #008000, #808080, #C0C0C0, the crop
+    // marks' (measured #000080) and #00B43C, at 40 %; measured places
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(dialog::RULER_PAGE)));
+    let d = r.ui.dialog.as_ref().map(|x| x.rect_on(r.ui.area, r.ui.dialog_lift(), false)).expect("open");
+    let f = r.frame();
+    for (k, (x, y, h, ..)) in dialog::RULER_WELLS.into_iter().enumerate() {
+        let well = r.rect(Hit::Act(Action::PrefRulerColour(k as u8)));
+        let got = [(well.x - d.x) * 1.5, (well.y - d.y) * 1.5, well.w * 1.5, well.h * 1.5];
+        assert!(got.iter().zip([x, y, 80.0, h]).all(|(a, b)| (a - b).abs() < 0.01), "{k}: {got:?}");
+        let shown = f.shapes.iter().rev().find_map(|s| match s {
+            Shape::Rect { x, y, w, colour, .. }
+                if ((x - well.x) * 1.5 - 7.0).abs() < 0.01
+                    && ((y - well.y) * 1.5 - 7.0).abs() < 0.01
+                    && (w * 1.5 - 66.0).abs() < 0.01 =>
+            {
+                Some(*colour & 0xFF_FFFF)
+            }
+            _ => None,
+        });
+        assert_eq!(shown, Some(crate::prefs::RULER_COLOURS[k]), "{k}");
+    }
+    let id = FieldId::Pref(dialog::PREF_RULER_OPACITY);
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(id)).as_deref(), Some("40"));
+    // a well opens the colour settings dialog; OK keeps the colour, Cancel not
+    r.click(Hit::Act(Action::PrefRulerColour(2)));
+    match &mut r.ui.dialog {
+        Some(Dialog::ColourPick(c)) => {
+            assert_eq!((c.target, c.colour), (crate::ui::ColourTarget::RulerColour(2), 0x808080));
+            c.colour = 0x336699;
+        }
+        other => panic!("{other:?}"),
+    }
+    r.click(Hit::Act(Action::DialogOk));
+    r.click(Hit::Act(Action::PrefRulerColour(0)));
+    r.click(Hit::Act(Action::DialogCancel));
+    typed(&mut r, id, "75 %");
+    r.click(Hit::Act(Action::DialogOk));
+    let p = r.e.prefs();
+    assert_eq!((p.ruler_colours[0], p.ruler_colours[2], p.ruler_opacity), (0x8000FF, 0x336699, 75));
+}
+
+#[test]
+fn the_grid_and_the_rulers_are_drawn_in_the_ruler_pages_colours() {
+    // measured: the grid's lines and divisions in its colours at 40 %; read: the rulers in the
+    // snapping ruler's colour, the ruler's not snapping with snapping off (GUESS: View › Snap to
+    // rulers for a linear ruler)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let lines = |r: &mut Rig, colour: u32| {
+        let f = r.frame();
+        f.shapes.iter().filter(|s| matches!(s, Shape::Line { colour: c, .. } if *c == colour)).count()
+    };
+    r.ui.act(&mut r.e, &mut r.t, Action::Grid);
+    assert!(lines(&mut r, 0x6680_8080) > 0);
+    let mut p = r.e.prefs().clone();
+    p.ruler_colours[2] = 0x123456;
+    p.ruler_opacity = 100;
+    r.e.set_prefs(p);
+    assert!(lines(&mut r, 0xFF12_3456) > 0 && lines(&mut r, 0x6680_8080) == 0);
+    r.ui.act(&mut r.e, &mut r.t, Action::Grid);
+    // a linear ruler: the snapping colour, then the other with snapping off
+    r.e.set_prefs(crate::prefs::Prefs { ruler_opacity: 40, ..r.e.prefs().clone() });
+    let slot = palettes::SLOTS.iter().position(|s| s.name == "Ruler").unwrap() as u8;
+    r.click(Hit::Tool(slot));
+    r.click(Hit::SubTool(0));
+    assert_eq!(r.t.mode, ToolMode::Ruler(0));
+    let c = r.ui.canvas_rect();
+    r.drag((c.x + 200.0, c.y + 150.0), (c.x + 500.0, c.y + 150.0));
+    assert_eq!(r.e.rulers_shown().len(), 1);
+    assert!(lines(&mut r, 0x6680_00FF) > 0 && lines(&mut r, 0x6600_8000) == 0);
+    r.ui.act(&mut r.e, &mut r.t, Action::SnapRulers);
+    assert!(lines(&mut r, 0x6600_8000) > 0 && lines(&mut r, 0x6680_00FF) == 0);
 }

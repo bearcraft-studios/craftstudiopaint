@@ -4,7 +4,7 @@
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
 //! page's rotate step and scale list, the undo levels, the tablet app's clipboard check, the temporary tool switch, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
-//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press, the length and text units, the transparency colours, the minimum drag distance) are drawn by the dialog itself.
+//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press, the length and text units, the transparency colours, the minimum drag distance, the rulers' colours and opacity) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -551,20 +551,7 @@ pub(super) const ANIMATION_HEIGHT: f32 = 1397.0;
 /// Ruler/Unit.
 pub(super) const RULER: &[P] = &[
     P::Group(228.0, 71.0, 947.0, 374.0, "Rulers, grid and crop marks"),
-    P::Label(481.0, 124.0, "Snapping ruler color:"),
-    P::Well(498.0, 105.0, 80.0, 38.0, 0x8000FF),
-    P::Label(818.0, 124.0, "Non-snapping ruler color:"),
-    P::Well(843.0, 105.0, 80.0, 38.0, 0x008000),
-    P::Label(481.0, 176.0, "Grid line color:"),
-    P::Well(498.0, 158.0, 80.0, 37.0, 0x808080),
-    P::Label(826.0, 176.0, "Grid division color:"),
-    P::Well(843.0, 158.0, 80.0, 37.0, 0xC0C0C0),
-    P::Label(481.0, 229.0, "Crop mark / inner border color:"),
-    P::Well(498.0, 210.0, 80.0, 38.0, 0x000080),
-    P::Label(826.0, 229.0, "Safe area color:"),
-    P::Well(843.0, 210.0, 80.0, 38.0, 0x00B43C),
-    P::Label(586.0, 281.0, "Ruler, grid and crop mark opacity:"),
-    P::Field(618.0, 263.0, 60.0, 37.0, "40"),
+    // its six colours' labels and wells and its opacity's label and box drawn live by the dialog
     P::Text(701.0, 281.0, ">"),
     P::Check(
         233.0,

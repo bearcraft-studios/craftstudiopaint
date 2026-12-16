@@ -3692,19 +3692,21 @@ fn mesh_chosen(out: &mut Out, d: f32, pts: &[Vec2], chosen: &[bool], rect: Optio
     out.unclip();
 }
 
-/// A ruler's colour (measured), and a perspective ruler's eye level's.
-const RULER: u32 = 0xCD9AFF;
+/// A perspective ruler's eye level's colour (measured; its rulers' others in Ruler/Unit's colours).
 const EYE_LEVEL: u32 = 0x9ACDFF;
 /// A perspective ruler's handles (measured blue).
 const PERSPECTIVE_HANDLE: u32 = 0x3C9BE0;
 /// A ruler being made: thin black (measured).
 const RULER_SKETCH: u32 = 0x000000;
-/// The grid's lines and divisions (Preferences › Ruler/Unit's colours at its 40 % opacity,
-/// measured), and the closest they come on screen before the divisions halve and then the gap
-/// doubles (4 px).
-const GRID_LINE: u32 = 0x6680_8080;
-const GRID_DIVISION: u32 = 0x66C0_C0C0;
+/// The closest the grid's lines come on screen before the divisions halve and then the gap doubles
+/// (4 px).
 const GRID_MIN_GAP: f32 = 4.0;
+
+/// Ruler/Unit's colour `rgb` at its opacity `percent`, `0xAARRGGBB` (measured: the grid's lines
+/// and divisions and the rulers in its colours at 40 %; a ruler showed #CD9AFF over white).
+pub(crate) fn ruler_colour(rgb: u32, percent: u32) -> u32 {
+    (((percent.min(100) * 255 + 50) / 100) << 24) | (rgb & 0xFF_FFFF)
+}
 /// A frame being made: a thin dark grey outline, its corners 11 px squares (measured at 150 %).
 const FRAME_SKETCH: u32 = 0x555555;
 const FRAME_CORNER: f32 = 11.0 / 1.5;
@@ -3835,6 +3837,8 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     // View › Grid under the rulers: the divisions, then the main lines over them
     let scale = (m.a * m.a + m.b * m.b).sqrt().max(1e-6);
     let grid = e.grid_lines(GRID_MIN_GAP * d / scale);
+    let p = e.prefs();
+    let [snapping, not_snapping, line, division, ..] = p.ruler_colours.map(|c| ruler_colour(c, p.ruler_opacity));
     if !grid.is_empty() {
         let (w, h) = e.canvas_size();
         let (w, h) = (w as f32, h as f32);
@@ -3846,17 +3850,26 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                     (Vec2::new(0.0, g.at), Vec2::new(w, g.at))
                 };
                 let (pa, pb) = (at(a), at(b));
-                out.line_a(pa.0, pa.1, pb.0, pb.1, if main { GRID_LINE } else { GRID_DIVISION }, 1.0);
+                out.line_a(pa.0, pa.1, pb.0, pb.1, if main { line } else { division }, 1.0);
             }
         }
     }
-    // the chosen layer's rulers: thin lilac lines (measured), a symmetry ruler across the whole
-    // canvas window with a small cross at its first point
+    // the chosen layer's rulers: thin lines (measured) in the snapping ruler's colour while View ›
+    // Snap to rulers is on (Snap to special rulers for the special and perspective rulers and the
+    // guides), else the ruler's not snapping (read: Ruler/Unit's colours at its opacity; GUESS:
+    // which switch each ruler follows), a symmetry ruler across the whole canvas window with a
+    // small cross at its first point
+    let ruler_ink = |r: &craftstudiopaint_engine::rulers::Ruler| {
+        let ordinary = r.snaps() || matches!(r, craftstudiopaint_engine::rulers::Ruler::Symmetry { .. });
+        let on = if ordinary { e.snap_rulers() } else { e.snap_special() };
+        if on { snapping } else { not_snapping }
+    };
     for r in e.rulers_shown() {
+        let ink = ruler_ink(&r);
         let (a, b) = r.ends();
         let (pa, pb) = (at(a), at(b));
         match &r {
-            craftstudiopaint_engine::rulers::Ruler::Line { .. } => out.line(pa.0, pa.1, pb.0, pb.1, RULER, 1.0),
+            craftstudiopaint_engine::rulers::Ruler::Line { .. } => out.line_a(pa.0, pa.1, pb.0, pb.1, ink, 1.0),
             craftstudiopaint_engine::rulers::Ruler::Perspective { points, guides, flags } => {
                 // measured: the eye level light blue across, each guide lilac from its point on
                 // past the window, the upright line, a small lilac cross on each point
@@ -3866,36 +3879,36 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                     let len = (dx * dx + dy * dy).sqrt();
                     if len > 1e-3 {
                         let k = far * 2.0 / len;
-                        out.line(p.0 - dx * k, p.1 - dy * k, p.0 + dx * k, p.1 + dy * k, colour, 1.0);
+                        out.line_a(p.0 - dx * k, p.1 - dy * k, p.0 + dx * k, p.1 + dy * k, colour, 1.0);
                     }
                 };
                 if let Some((o, way)) = r.eye_level() {
-                    endless(out, at(o), at(o + way * 100.0), EYE_LEVEL);
+                    endless(out, at(o), at(o + way * 100.0), 0xFF00_0000 | EYE_LEVEL);
                 }
                 if let Some((o, way)) = r.upright() {
-                    endless(out, at(o), at(o + way * 100.0), RULER);
+                    endless(out, at(o), at(o + way * 100.0), ink);
                 }
                 // a point at infinity: its guides run its way through their handles, no cross
                 let infinite = |k: usize| flags.points.get(k).and_then(|f| f.infinite);
                 for (k, g) in guides {
                     let Some(vp) = points.get(usize::from(*k)) else { continue };
                     if let Some(a) = infinite(usize::from(*k)) {
-                        endless(out, at(*g), at(*g + Vec2::new(a.cos(), a.sin()) * 100.0), RULER);
+                        endless(out, at(*g), at(*g + Vec2::new(a.cos(), a.sin()) * 100.0), ink);
                         continue;
                     }
                     let (p, q) = (at(*vp), at(*g));
                     let (dx, dy) = (q.0 - p.0, q.1 - p.1);
                     let len = (dx * dx + dy * dy).sqrt().max(1e-3);
                     let k = far * 2.0 / len;
-                    out.line(p.0, p.1, p.0 + dx * k, p.1 + dy * k, RULER, 1.0);
+                    out.line_a(p.0, p.1, p.0 + dx * k, p.1 + dy * k, ink, 1.0);
                 }
                 for (k, vp) in points.iter().enumerate() {
                     if infinite(k).is_some() {
                         continue;
                     }
                     let (x, y) = at(*vp);
-                    out.line(x - 5.0, y, x + 5.0, y, RULER, 2.0);
-                    out.line(x, y - 5.0, x, y + 5.0, RULER, 2.0);
+                    out.line_a(x - 5.0, y, x + 5.0, y, ink, 2.0);
+                    out.line_a(x, y - 5.0, x, y + 5.0, ink, 2.0);
                 }
             }
             // a parallel line ruler and a guide: their line across the whole canvas window (ours)
@@ -3904,7 +3917,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
                 let len = (dx * dx + dy * dy).sqrt().max(1e-3);
                 let far = (canvas.w + canvas.h) * 2.0 / len;
-                out.line(pa.0 - dx * far, pa.1 - dy * far, pa.0 + dx * far, pa.1 + dy * far, RULER, 1.0);
+                out.line_a(pa.0 - dx * far, pa.1 - dy * far, pa.0 + dx * far, pa.1 + dy * far, ink, 1.0);
             }
             // a radial line ruler: rays every 30° from its centre out past the window, a cross on
             // the centre (ours)
@@ -3912,24 +3925,24 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 let far = (canvas.w + canvas.h) * 2.0;
                 for k in 0..12 {
                     let (s, c) = (k as f32 * std::f32::consts::PI / 6.0).sin_cos();
-                    out.line(pa.0 + c * 8.0, pa.1 + s * 8.0, pa.0 + c * far, pa.1 + s * far, RULER, 1.0);
+                    out.line_a(pa.0 + c * 8.0, pa.1 + s * 8.0, pa.0 + c * far, pa.1 + s * far, ink, 1.0);
                 }
-                out.line(pa.0 - 5.0, pa.1, pa.0 + 5.0, pa.1, RULER, 1.0);
-                out.line(pa.0, pa.1 - 5.0, pa.0, pa.1 + 5.0, RULER, 1.0);
+                out.line_a(pa.0 - 5.0, pa.1, pa.0 + 5.0, pa.1, ink, 1.0);
+                out.line_a(pa.0, pa.1 - 5.0, pa.0, pa.1 + 5.0, ink, 1.0);
             }
             craftstudiopaint_engine::rulers::Ruler::Symmetry { .. } => {
                 let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
                 let len = (dx * dx + dy * dy).sqrt().max(1e-3);
                 let far = (canvas.w + canvas.h) * 2.0 / len;
-                out.line(pa.0 - dx * far, pa.1 - dy * far, pa.0 + dx * far, pa.1 + dy * far, RULER, 1.0);
-                out.line(pa.0 - 5.0, pa.1, pa.0 + 5.0, pa.1, RULER, 1.0);
-                out.line(pa.0, pa.1 - 5.0, pa.0, pa.1 + 5.0, RULER, 1.0);
+                out.line_a(pa.0 - dx * far, pa.1 - dy * far, pa.0 + dx * far, pa.1 + dy * far, ink, 1.0);
+                out.line_a(pa.0 - 5.0, pa.1, pa.0 + 5.0, pa.1, ink, 1.0);
+                out.line_a(pa.0, pa.1 - 5.0, pa.0, pa.1 + 5.0, ink, 1.0);
             }
             _ => {
                 for w in r.path().windows(2) {
                     if let [p, q] = w {
                         let (p, q) = (at(*p), at(*q));
-                        out.line(p.0, p.1, q.0, q.1, RULER, 1.0);
+                        out.line_a(p.0, p.1, q.0, q.1, ink, 1.0);
                     }
                 }
                 // a radial curve's and a concentric circle's centre: a small cross (ours)
@@ -3937,8 +3950,8 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 | craftstudiopaint_engine::rulers::Ruler::Concentric { centre, .. } = &r
                 {
                     let (x, y) = at(*centre);
-                    out.line(x - 5.0, y, x + 5.0, y, RULER, 1.0);
-                    out.line(x, y - 5.0, x, y + 5.0, RULER, 1.0);
+                    out.line_a(x - 5.0, y, x + 5.0, y, ink, 1.0);
+                    out.line_a(x, y - 5.0, x, y + 5.0, ink, 1.0);
                 }
             }
         }

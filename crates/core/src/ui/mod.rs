@@ -4098,6 +4098,18 @@ impl Ui {
                     ))));
                 }
             }
+            Action::PrefRulerColour(k) => {
+                // a well opens the colour settings dialog, Preferences shown again when it closes
+                if let Some(Dialog::Preferences { live, .. }) = &self.dialog {
+                    let start = live.prefs.ruler_colours.get(usize::from(k)).copied().unwrap_or(0);
+                    let back = self.dialog.take().map(Box::new);
+                    self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
+                        start,
+                        ColourTarget::RulerColour(k),
+                        back,
+                    ))));
+                }
+            }
             Action::PrefMaskColour => {
                 // the tile opens the colour settings dialog, Preferences shown again when it closes
                 if let Some(Dialog::Preferences { live, .. }) = &self.dialog {
@@ -4252,6 +4264,15 @@ impl Ui {
                     let mut back = *back;
                     if let Dialog::Preferences { live, .. } = &mut back {
                         live.prefs.mask_colour = c.colour & 0xFF_FFFF;
+                    }
+                    self.dialog = Some(back);
+                }
+                (ColourTarget::RulerColour(k), Some(back)) => {
+                    let mut back = *back;
+                    if let Dialog::Preferences { live, .. } = &mut back
+                        && let Some(slot) = live.prefs.ruler_colours.get_mut(usize::from(k))
+                    {
+                        *slot = c.colour & 0xFF_FFFF;
                     }
                     self.dialog = Some(back);
                 }

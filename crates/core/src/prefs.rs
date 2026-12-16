@@ -202,6 +202,22 @@ impl TextUnit {
 /// `#CCCCCC` (read).
 pub const CHECKER: [u32; 2] = [0xFF_FFFF, 0xCC_CCCC];
 
+/// Ruler/Unit's six colours at first, `0xRRGGBB`: the snapping ruler's, the ruler's not snapping,
+/// the grid's lines, the grid's divisions, the crop marks' and inner border's, the safe area's
+/// (read: kept as ShowSnapColor, ShowNotSnapColor, GridLineColor, GridDivideLineColor,
+/// CropFrameColor and SafeFrameColor, #8000FF, #008000, #808080, #C0C0C0, #0000FF and #00B43C when
+/// none is kept; measured: the crop marks' well #000080, taken here).
+pub const RULER_COLOURS: [u32; 6] = [0x80_00FF, 0x00_8000, 0x80_8080, 0xC0_C0C0, 0x00_0080, 0x00_B43C];
+/// Ruler/Unit's opacity of the rulers, grid and crop marks at first, percent (read: OfAlpha 40),
+/// and its range (GUESS: the field's own isn't read).
+pub const RULER_OPACITY: u32 = 40;
+pub const RULER_OPACITY_RANGE: (u32, u32) = (0, 100);
+
+/// The rulers', grid's and crop marks' opacity kept in its range.
+pub fn ruler_opacity(percent: u64) -> u32 {
+    percent.clamp(u64::from(RULER_OPACITY_RANGE.0), u64::from(RULER_OPACITY_RANGE.1)) as u32
+}
+
 /// The preferences, as the app uses them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -276,6 +292,9 @@ pub struct Prefs {
     /// Canvas › Transparency's Color 1 and Color 2, `0xRRGGBB`: the checker's squares under clear
     /// parts of the canvas and the layer thumbnails (read).
     pub checker: [u32; 2],
+    /// Ruler/Unit's colours (see [`RULER_COLOURS`]) and the opacity they are drawn at, percent.
+    pub ruler_colours: [u32; 6],
+    pub ruler_opacity: u32,
 }
 
 impl Default for Prefs {
@@ -309,6 +328,8 @@ impl Default for Prefs {
             length_unit: LengthUnit::Px,
             text_unit: TextUnit::Pt,
             checker: CHECKER,
+            ruler_colours: RULER_COLOURS,
+            ruler_opacity: RULER_OPACITY,
         }
     }
 }
@@ -420,6 +441,8 @@ impl Prefs {
             "lengthUnit": self.length_unit.index(),
             "textUnit": self.text_unit.index(),
             "checkerColours": self.checker,
+            "rulerColours": self.ruler_colours,
+            "rulerOpacity": self.ruler_opacity,
         });
         // the modifier keys only once changed
         if let (Some(m), Some(keys)) = (v.as_object_mut(), self.modifier_keys.to_json()) {
@@ -518,6 +541,16 @@ impl Prefs {
         if let Some(i) = m.get("textUnit").and_then(Value::as_u64).filter(|i| *i < TEXT_UNITS.len() as u64) {
             p.text_unit = TextUnit::from_index(i as usize);
         }
+        if let Some(c) = m.get("rulerColours").and_then(Value::as_array) {
+            for (k, v) in c.iter().take(6).enumerate() {
+                if let (Some(slot), Some(v)) = (p.ruler_colours.get_mut(k), v.as_u64().filter(|v| *v <= 0xFF_FFFF)) {
+                    *slot = v as u32;
+                }
+            }
+        }
+        if let Some(n) = m.get("rulerOpacity").and_then(Value::as_u64) {
+            p.ruler_opacity = ruler_opacity(n);
+        }
         if let Some(c) = m.get("checkerColours").and_then(Value::as_array) {
             for (k, v) in c.iter().take(2).enumerate() {
                 if let (Some(slot), Some(v)) = (p.checker.get_mut(k), v.as_u64().filter(|v| *v <= 0xFF_FFFF)) {
@@ -609,6 +642,17 @@ mod tests {
     }
 
     #[test]
+    fn the_rulers_colours_and_opacity_are_read_ones_at_first_and_kept_leniently() {
+        // read: #8000FF, #008000, #808080, #C0C0C0, the crop marks' (measured #000080), #00B43C, 40 %
+        let p = Prefs::default();
+        assert_eq!(p.ruler_colours, [0x8000FF, 0x008000, 0x808080, 0xC0C0C0, 0x000080, 0x00B43C]);
+        assert_eq!(p.ruler_opacity, 40);
+        let odd = Prefs::from_json(&json!({ "rulerColours": [0x123456, "x", 0x1_000000], "rulerOpacity": 500 }));
+        assert_eq!(odd.ruler_colours[..3], [0x123456, 0x008000, 0x808080]);
+        assert_eq!(odd.ruler_opacity, 100);
+    }
+
+    #[test]
     fn minimum_drag_distance_is_3_at_first_and_kept_from_1_to_10() {
         // measured: 3 at first, 1 to 10, whole numbers
         assert_eq!(Prefs::default().min_drag, 3);
@@ -649,6 +693,8 @@ mod tests {
             length_unit: LengthUnit::Mm,
             text_unit: TextUnit::Q,
             checker: [0x102030, 0xA0B0C0],
+            ruler_colours: [1, 2, 3, 4, 5, 0xFF_FFFF],
+            ruler_opacity: 0,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };

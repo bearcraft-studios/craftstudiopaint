@@ -788,6 +788,8 @@ pub enum ColourTarget {
     MaskArea,
     /// Preferences › Canvas › Transparency's Color 1 (0) or Color 2 (1).
     Checker(u8),
+    /// Preferences › Ruler/Unit's colour `k` (see [`crate::prefs::RULER_COLOURS`]).
+    RulerColour(u8),
     /// The gradient map's (or Edit gradient's) node worked on: its Specified color.
     GradientNode,
 }
@@ -1741,6 +1743,9 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_TOOL_HOLD_MS)) => live.prefs.tool_hold_ms.to_string(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_MIN_DRAG)) => live.prefs.min_drag.to_string(),
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_RULER_OPACITY)) => {
+                live.prefs.ruler_opacity.to_string()
+            }
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_VERTICAL_GUTTER)) => {
                 format!("{:.2}", live.prefs.vertical_gutter)
             }
@@ -2047,6 +2052,13 @@ impl Dialog {
                         && n.is_finite()
                     {
                         live.prefs.min_drag = crate::prefs::min_drag(n.round().max(0.0) as u64);
+                    }
+                }
+                PREF_RULER_OPACITY => {
+                    if let Ok(n) = text.trim().trim_end_matches('%').trim().parse::<f64>()
+                        && n.is_finite()
+                    {
+                        live.prefs.ruler_opacity = crate::prefs::ruler_opacity(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_VERTICAL_GUTTER | PREF_HORIZONTAL_GUTTER => {
@@ -4796,6 +4808,18 @@ pub const PREF_TOOL_HOLD: u8 = 4;
 pub const PREF_TOOL_HOLD_MS: u8 = 6;
 /// The Preferences' Minimum drag distance (Tools › Options).
 pub const PREF_MIN_DRAG: u8 = 7;
+/// The Preferences' rulers', grid's and crop marks' opacity (Ruler/Unit).
+pub const PREF_RULER_OPACITY: u8 = 8;
+/// Ruler/Unit's colour wells (measured places, dialog pixels at 150 %: left, top, height) and
+/// their labels (their right end and middle), in [`crate::prefs::RULER_COLOURS`]' order.
+pub const RULER_WELLS: [(f32, f32, f32, f32, f32, &str); 6] = [
+    (498.0, 105.0, 38.0, 481.0, 124.0, "Snapping ruler color:"),
+    (843.0, 105.0, 38.0, 818.0, 124.0, "Non-snapping ruler color:"),
+    (498.0, 158.0, 37.0, 481.0, 176.0, "Grid line color:"),
+    (843.0, 158.0, 37.0, 826.0, 176.0, "Grid division color:"),
+    (498.0, 210.0, 38.0, 481.0, 229.0, "Crop mark / inner border color:"),
+    (843.0, 210.0, 38.0, 826.0, 229.0, "Safe area color:"),
+];
 /// The Preferences' checks: Tools › Color › the clear colour paints white on locked layers.
 pub const PREF_TRANSPARENT_WHITE: u8 = 20;
 
@@ -5041,6 +5065,21 @@ pub(super) fn preferences(
         }
     }
     if page == RULER_PAGE {
+        // the six colours: wells as the mask's area colour's (the same kind of button, read), each
+        // opening the colour settings dialog; the opacity they are drawn at (measured places)
+        for (k, (x, y, h, right, cy, words)) in RULER_WELLS.into_iter().enumerate() {
+            label(out, right, cy - offset, words, true);
+            let well = at(x, y - offset, 80.0, h);
+            out.rect(well, th.pref_box);
+            out.outline(well, th.pref_box_rim, 1.0 / 1.5, 0.0);
+            out.rect(at(x + 6.0, y + 6.0 - offset, 68.0, h - 12.0), th.list);
+            let colour = live.prefs.ruler_colours.get(k).copied().unwrap_or(0);
+            out.rect(at(x + 7.0, y + 7.0 - offset, 66.0, h - 14.0), colour);
+            out.hit(well, Hit::Act(Action::PrefRulerColour(k as u8)));
+        }
+        label(out, 586.0, 281.0 - offset, "Ruler, grid and crop mark opacity:", true);
+        let b = at(618.0, 263.0 - offset, 60.0, 37.0);
+        pref_box(out, b, live.prefs.ruler_opacity.to_string(), FieldId::Pref(PREF_RULER_OPACITY), field, th);
         // the length unit's list (measured place; read: px and mm)
         label(out, 436.0, 454.0 - offset, "Length unit:", true);
         let b = at(468.0, 435.0 - offset, 98.0, 38.0);
