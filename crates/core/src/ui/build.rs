@@ -71,11 +71,52 @@ fn menu_text_width() -> f32 {
     if craftstudiopaint_engine::text::interface_face_is_built_in() { 0.93 } else { 1.0 }
 }
 const KEYS_GAP: f32 = 32.0 / 1.5;
-/// A menu's lines: their height, a separator's, where the label and keys sit.
-const SEPARATOR: f32 = 5.0;
+/// A menu's lines: their height, a separator's, where the label and keys sit (measured at 150 %, the
+/// menu bar's ten menus: a separator 8 px, so that every line stands on whole pixels).
+const SEPARATOR: f32 = 8.0 / 1.5;
 const LABEL_X: f32 = 39.0;
 const KEYS_RIGHT: f32 = 40.0;
+/// The room inside the lists' and pop-ups' rims.
 const MENU_PAD: f32 = 2.0;
+/// The room over a menu's first line and under its last, each rim's pixel counted (measured at
+/// 150 %: 4 px in all ten of the menu bar's menus and the Filter menu's Sharpen submenu).
+pub(crate) const MENU_ROOM: f32 = 4.0 / 1.5;
+/// A menu's separator line, a pixel thick: how far in from the panel's left it starts, how far short
+/// of its right it ends and how far down the separator's room it runs (measured at 150 %: from 54 px
+/// in to 3 px short, 3 px down the 8).
+pub(crate) const MENU_SEPARATOR_LINE: [f32; 3] = [54.0 / 1.5, 3.0 / 1.5, 3.0 / 1.5];
+/// How far in from the panel's sides a lit line's box stands (measured at 150 %: Sharpen lit 4 px in
+/// from both rims' outer pixels, the line's full height).
+pub(crate) const MENU_LIT_IN: f32 = 4.0 / 1.5;
+/// The submenu's chevron's and the tick's pictures: their square's side, how far its left stands in
+/// from the panel's right edge (the chevron) or its left (the tick), and how far down the line (one
+/// grid unit of the pictures a pixel at 150 %, as measured: see `Icon::MenuArrow`, `Icon::MenuTick`).
+pub(crate) const MENU_MARK_SIDE: f32 = 24.0 / 1.5;
+pub(crate) const MENU_ARROW_IN: f32 = 28.0 / 1.5;
+pub(crate) const MENU_TICK_IN: f32 = 12.0 / 1.5;
+pub(crate) const MENU_MARK_DOWN: f32 = 4.0 / 1.5;
+/// How far a submenu's panel reaches over its parent's edge (measured at 150 %: the Sharpen
+/// submenu's left rim 3 px inside the Filter menu's right one, 771 for 774).
+pub(crate) const SUBMENU_OVER: f32 = 4.0 / 1.5;
+/// The menus' shadow (measured at 150 % under and beside the Filter menu's Sharpen submenu, over
+/// #2D2D2D and #4E4E4E alike): the panel's rectangle 5 px down and right, its edges fading in over
+/// 5 px, each pixel as dark as its nearer edge makes it, the ground kept to 0.98, 0.95, 0.83, 0.67
+/// and 0.55 from outside in: the black's alpha in each of those rings.
+pub(crate) const MENU_SHADOW: [u8; 5] = [4, 12, 43, 85, 114];
+
+/// Where the desktop menus' words stand against their line's box, units across for the labels and
+/// the keys and down for both (measured at 150 % against the reference's ink in the system's face:
+/// the labels 2 px left of where the box sets them, the keys 2 px right, both 2 px higher). The
+/// built-in face sets its words 2 px higher and 1 px further left than the system's in the same box
+/// (the menu bar's titles, measured), so moves its labels that much less.
+fn menu_words_shift() -> (f32, f32, f32) {
+    let px = 1.0 / 1.5;
+    if craftstudiopaint_engine::text::interface_face_is_built_in() {
+        (-px, 2.0 * px, 0.0)
+    } else {
+        (-2.0 * px, 2.0 * px, -2.0 * px)
+    }
+}
 
 /// A menu's measures in this app.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,8 +165,8 @@ pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
             separator: SEPARATOR,
             label_x: LABEL_X,
             right: KEYS_RIGHT,
-            pad: MENU_PAD,
-            foot: MENU_PAD,
+            pad: MENU_ROOM,
+            foot: MENU_ROOM,
             text: layout::TEXT,
             top: MENU_TOP,
             title_lit: TITLE_LIT,
@@ -1417,18 +1458,23 @@ pub(crate) fn menu_scroll_most(ui: &Ui, e: &Editor, m: &OpenMenu) -> u8 {
 /// The tablet's (measured): either way 4 px over the parent's edge (to the right its left rim 3 px
 /// inside the parent's right rim: 763 px for 766; to the left its right rim at 1035 for 1032), its
 /// top rim at the lit line's top (the line's top 1.5 px down on a whole pixel: Workspace's 214 px,
-/// the tool group menu's View 1174 and Change Order 1315).
+/// the tool group menu's View 1174 and Change Order 1315). The desktop's the same way (measured at
+/// 150 %: the Sharpen submenu's top rim on the lit line's top, 312 px, its left rim at 771 for its
+/// parent's right one at 774; to the left as the tablet's, not measured).
 fn submenu_place(ui: &Ui, parent: R, row: f32, width: f32) -> (f32, f32) {
     let look = menu_look(ui);
     let l = layout::DEVICE_LINE;
-    let y = if ui.work.app { ((row + TABLET_MENU_LIT[1] * l) / l + 0.5 + 1e-3).floor() * l } else { row - look.pad };
-    let right = if ui.work.app { parent.right() - TABLET_SUBMENU_OVER * l } else { parent.right() - 2.0 };
-    if right + width <= ui.area.right() + 0.01 {
-        (right, y)
+    let room = if ui.desktop { 0.0 } else { look.pad };
+    let y = if ui.work.app { ((row + TABLET_MENU_LIT[1] * l) / l + 0.5 + 1e-3).floor() * l } else { row - room };
+    let over = if ui.work.app {
+        TABLET_SUBMENU_OVER * l
+    } else if ui.desktop {
+        SUBMENU_OVER
     } else {
-        let over = if ui.work.app { TABLET_SUBMENU_OVER * layout::DEVICE_LINE } else { 2.0 };
-        ((parent.x + over - width).max(ui.area.x), y)
-    }
+        2.0
+    };
+    let right = parent.right() - over;
+    if right + width <= ui.area.right() + 0.01 { (right, y) } else { ((parent.x + over - width).max(ui.area.x), y) }
 }
 
 /// The tablet app's submenu opened to the left: how far its right edge reaches over the parent's
@@ -1481,11 +1527,23 @@ fn menu_panel(
     };
     let x = x.min(a.right() - width).max(a.x);
     let y = if scroll.is_some() { a.y } else { y.min(a.bottom() - height).max(a.y) };
+    // the desktop's panel on whole pixels, as the measured ones stand (egui sets a rectangle's edges
+    // on the nearest, a half down and right): its rims, lines, rules, pictures and shadow, and a
+    // submenu beside it, then land on the screen's pixels
+    let d = ui.density.max(1e-3);
+    let whole = |v: f32| (v * d + 1e-3).round() / d;
+    let (x, y, width, height) = if ui.desktop {
+        (whole(x), whole(y), whole(x + width) - whole(x), whole(y + height) - whole(y))
+    } else {
+        (x, y, width, height)
+    };
     let panel = R::new(x, y, width, height);
     // the tablet app's: a soft shadow all round and lines a device pixel (measured)
     let hair = if ui.work.app { layout::DEVICE_LINE } else { HAIR };
     if ui.work.app {
         tablet_menu_shadow(out, panel);
+    } else if ui.desktop {
+        menu_shadow(out, panel, 1.0 / d);
     } else {
         out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
     }
@@ -1509,6 +1567,7 @@ fn menu_panel(
         out.clip(R::new(x, y + row, width, height - 2.0 * row));
     }
     let open_sub = ui.menu.and_then(|m| m.sub);
+    let (words_x, keys_x, words_y) = if ui.desktop { menu_words_shift() } else { (0.0, 0.0, 0.0) };
     for (i, it) in items.iter().enumerate() {
         let top = y + shift + item_top(items, i, &look);
         if it.separator {
@@ -1517,12 +1576,12 @@ fn menu_panel(
                 out.rect(R::new(x + from, top + down, width - from - before, layout::DEVICE_LINE), th.separator);
                 continue;
             }
-            let (from, to) = if ui.desktop {
-                (x + look.label_x - 5.0, panel.right() - 3.0)
-            } else {
-                (x + look.label_x - 0.4, panel.right() - HAIR)
-            };
-            out.hline(from, to, top + look.separator / 2.0 - 0.5, th.separator);
+            if ui.desktop {
+                let [from, short, down] = MENU_SEPARATOR_LINE;
+                out.rect(R::new(x + from, top + down, width - from - short, HAIR), th.separator);
+                continue;
+            }
+            out.hline(x + look.label_x - 0.4, panel.right() - HAIR, top + look.separator / 2.0 - 0.5, th.separator);
             continue;
         }
         let r = R::new(x + 1.0, top, width - 2.0, item);
@@ -1537,6 +1596,8 @@ fn menu_panel(
                 let l = layout::DEVICE_LINE;
                 let [side, down, tall] = TABLET_MENU_LIT.map(|v| v * l);
                 R::new(x + side, ((top + down) / l + 0.5 + 1e-3).floor() * l, width - 2.0 * side, tall)
+            } else if ui.desktop {
+                R::new(x + MENU_LIT_IN, top, width - 2.0 * MENU_LIT_IN, item)
             } else {
                 r
             };
@@ -1557,15 +1618,20 @@ fn menu_panel(
                 for (px, py) in p {
                     out.disc(px, py, w / 2.0, colour);
                 }
+            } else if ui.desktop {
+                let s = MENU_MARK_SIDE;
+                let b = R::new(whole(x + MENU_TICK_IN), whole(top + MENU_MARK_DOWN), s, s);
+                out.icon(b, Icon::MenuTick, s / super::draw::GLYPH_SCALE, colour);
             } else {
                 out.icon(R::new(x + 12.0, top, 18.0, item), Icon::Check, 13.0, colour);
             }
         }
-        let label = R::new(x + look.label_x, top, width - look.label_x, item);
+        let label = R::new(x + look.label_x + words_x, top + words_y, width - look.label_x, item);
         out.text(label, it.label.clone(), look.text, colour, Align::Left);
         let keys = keys_of(it);
         if !keys.is_empty() {
-            out.text(R::new(x, top, width - look.right, item), keys, look.text, colour, Align::Right);
+            let b = R::new(x + keys_x, top + words_y, width - look.right, item);
+            out.text(b, keys, look.text, colour, Align::Right);
         }
         if !it.sub.is_empty() {
             // measured on the tablet: the chevron's ink 8.4 units tall in about 1 unit lines (our
@@ -1576,7 +1642,9 @@ fn menu_panel(
                 let b = R::new(panel.right() - TABLET_SUB_CHEVRON_IN - 7.0, top + 0.6, 14.0, item);
                 out.icon(b, Icon::DockChevronRight, size, colour);
             } else if ui.desktop {
-                out.icon(R::new(panel.right() - 20.0, top, 14.0, item), Icon::ChevronRight, 12.0, colour);
+                let s = MENU_MARK_SIDE;
+                let b = R::new(whole(panel.right()) - MENU_ARROW_IN, whole(top + MENU_MARK_DOWN), s, s);
+                out.icon(b, Icon::MenuArrow, s / super::draw::GLYPH_SCALE, colour);
             } else {
                 out.icon(R::new(panel.right() - 6.8 - 7.0, top, 14.0, item), Icon::ChevronRight, 21.0, colour);
             }
@@ -1609,6 +1677,28 @@ pub(crate) const TABLET_MENU_SEPARATOR: [f32; 3] = [82.0, 3.0, 4.5];
 pub(crate) const TABLET_MENU_SHADOW: [u8; 17] = [26, 26, 23, 22, 19, 15, 13, 10, 7, 6, 4, 3, 2, 1, 1, 1, 1];
 /// How much further the shadow reaches under the panel than beside it, in px.
 pub(crate) const TABLET_MENU_SHADOW_DROP: f32 = 4.0;
+
+/// The desktop menus' shadow (see `MENU_SHADOW`): rings a screen pixel `p` wide from the panel's
+/// rectangle 5 px down and right inwards, then what is left inside them; the panel, laid over,
+/// covers its own part (measured at 150 %; in the screen's pixels at any scale, as the system draws
+/// it, a guess).
+pub(crate) fn menu_shadow(out: &mut Out, panel: R, p: f32) {
+    let last = MENU_SHADOW.len() - 1;
+    for (k, &dark) in MENU_SHADOW.iter().enumerate() {
+        let o = k as f32 * p;
+        let (x0, y0) = (panel.x + 5.0 * p + o, panel.y + 5.0 * p + o);
+        let (x1, y1) = (panel.right() + 5.0 * p - o, panel.bottom() + 5.0 * p - o);
+        let shade = u32::from(dark) << 24;
+        if k == last {
+            out.rect_a(R::new(x0, y0, x1 - x0, y1 - y0), shade, 0.0);
+            continue;
+        }
+        out.rect_a(R::new(x0, y0, x1 - x0, p), shade, 0.0);
+        out.rect_a(R::new(x0, y1 - p, x1 - x0, p), shade, 0.0);
+        out.rect_a(R::new(x0, y0 + p, p, y1 - y0 - 2.0 * p), shade, 0.0);
+        out.rect_a(R::new(x1 - p, y0 + p, p, y1 - y0 - 2.0 * p), shade, 0.0);
+    }
+}
 
 /// The tablet app's menu or list panel's shadow round `panel` (see [`TABLET_MENU_SHADOW`]): each band
 /// a pixel wide drawn once in its own darkness (rings laid over each other would lose their faint

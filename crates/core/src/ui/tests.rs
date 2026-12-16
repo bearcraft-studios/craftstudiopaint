@@ -14,6 +14,7 @@ mod export5;
 mod export6;
 mod export7;
 mod licences;
+mod menuplace1;
 mod menutext1;
 mod new1;
 mod props1;
@@ -3321,12 +3322,14 @@ fn the_tool_palette_and_the_layer_list_stand_as_measured() {
 #[test]
 fn menus_hang_from_their_titles_as_measured() {
     let mut r = Rig::new(LayoutKind::Desktop);
+    // at 150 %, as measured (the panels stand on whole pixels)
+    r.ui.set_window(&mut r.e, 2560.0, 1492.0, 1.5, [0.0; 4]);
     // measured at 150 %: the Filter menu's panel from its title box's left edge (557 px), its rim at
     // 33 px, 218 px across (no least width), the File menu wider
     r.ui.open_menu(7);
     let first = r.rect(Hit::MenuItem(0, None));
     assert!((first.x - 1.0 - 557.0 / 1.5).abs() < 0.01, "{first:?}");
-    assert!((first.y - 2.0 - 22.0).abs() < 0.01, "{first:?}");
+    assert!((first.y - 4.0 / 1.5 - 22.0).abs() < 0.01, "{first:?}");
     let filter = first.w + 2.0;
     assert!((filter * 1.5 - 218.0).abs() < 12.0, "{} px", filter * 1.5);
     r.ui.open_menu(0);
@@ -6740,12 +6743,13 @@ fn the_tablet_apps_menus_have_the_measured_rim_separators_foot_and_shadow() {
     for d in 0..4 {
         assert!((on_white(mid.0, panel.bottom() + px(d as f32 + 0.5)) - 229).abs() <= 1, "under, {} px", d + 1);
     }
-    // the desktop's menus keep their own rim and hard shadow
+    // the desktop's menus keep their own rim and shadow (measured there: see `menuplace1`)
     let mut d = Rig::new(LayoutKind::Desktop);
     d.click(Hit::MenuTitle(0));
     let shapes = d.frame().shapes;
-    assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == 0x4000_0000)));
-    assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == 0x0400_0000)));
+    let darkest = u32::from(build::MENU_SHADOW[4]) << 24;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == darkest)));
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == 0x1A00_0000)));
 }
 
 #[test]
@@ -11143,7 +11147,7 @@ fn the_tablet_apps_lit_menu_line_is_on_whole_pixels_as_measured() {
     ] {
         assert_eq!(at(&shapes, x, y), want, "its submenu open: {x} {y}");
     }
-    // the desktop's lit line keeps the line's own box
+    // the desktop's lit line keeps its own box, 4 px in from the panel's sides (measured there)
     let mut d = Rig::new(LayoutKind::Desktop);
     d.click(Hit::MenuTitle(8));
     let ditems = build::menu_items(&d.ui, &d.e, 8);
@@ -11152,9 +11156,10 @@ fn the_tablet_apps_lit_menu_line_is_on_whole_pixels_as_measured() {
     d.ui.hover = Some(Hit::MenuItem(dws, None));
     let dlit = d.ui.theme.colours().chosen;
     let shapes = d.frame().shapes;
+    let (left, wide) = (drow.x - 1.0 + build::MENU_LIT_IN, drow.w + 2.0 - 2.0 * build::MENU_LIT_IN);
     assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { x, y, w, h, colour, .. }
-        if *colour == theme::opaque(dlit) && (*x - drow.x).abs() < 1e-3 && (*y - drow.y).abs() < 1e-3
-            && (*w - drow.w).abs() < 1e-3 && (*h - drow.h).abs() < 1e-3)));
+        if *colour == theme::opaque(dlit) && (*x - left).abs() < 1e-3 && (*y - drow.y).abs() < 1e-3
+            && (*w - wide).abs() < 1e-3 && (*h - drow.h).abs() < 1e-3)));
 }
 
 #[test]
@@ -11468,7 +11473,7 @@ fn the_tablet_apps_window_menu_is_as_wide_as_measured_with_its_tick_and_chevron(
     r.click(Hit::MenuTitle(0));
     let first = r.rect(Hit::MenuItem(0, None));
     assert!((px(first.w + 2.0) - 667.0).abs() < 1e-3, "{first:?}");
-    // the desktop's keep their own: the tick at 13 units, the plain chevron
+    // the desktop's keep their own: its tick and chevron, 24 px squares at 150 % (measured there)
     let mut d = Rig::new(LayoutKind::Desktop);
     d.click(Hit::MenuTitle(8));
     let items = build::menu_items(&d.ui, &d.e, 8);
@@ -11477,9 +11482,9 @@ fn the_tablet_apps_window_menu_is_as_wide_as_measured_with_its_tick_and_chevron(
     let (row, line) = (d.rect(Hit::MenuItem(ws, None)), d.rect(Hit::MenuItem(checked, None)));
     let shapes = d.frame().shapes;
     assert!(glyphs(&shapes, super::icons::Icon::DockChevronRight, row).is_empty());
-    assert_eq!(glyphs(&shapes, super::icons::Icon::ChevronRight, row).len(), 1);
-    let ticks = glyphs(&shapes, super::icons::Icon::Check, line);
-    assert!(ticks.len() == 1 && (ticks[0].w - 13.0 * draw::GLYPH_SCALE).abs() < 1e-3, "{ticks:?}");
+    assert_eq!(glyphs(&shapes, super::icons::Icon::MenuArrow, row).len(), 1);
+    let ticks = glyphs(&shapes, super::icons::Icon::MenuTick, line);
+    assert!(ticks.len() == 1 && (ticks[0].w - build::MENU_MARK_SIDE).abs() < 1e-3, "{ticks:?}");
 }
 
 #[test]

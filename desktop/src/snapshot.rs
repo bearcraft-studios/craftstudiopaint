@@ -460,10 +460,20 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.select_group(g);
             return;
         }
-        // each menu open: menu-0 (File) .. menu-9 (Help)
+        // each menu open: menu-0 (File) .. menu-9 (Help); menu-<k>-<line> with the pointer on that
+        // line, its submenu open (menu-7-8: Filter's Sharpen, the separator counted)
         m if m.starts_with("menu-") => {
-            let k = m.trim_start_matches("menu-").parse::<u8>().unwrap_or(0);
-            session.with_ui(|ui, _, _| ui.open_menu(k));
+            let mut parts = m.trim_start_matches("menu-").split('-').map(|p| p.parse::<u8>().unwrap_or(0));
+            let k = parts.next().unwrap_or(0);
+            let line = parts.next();
+            let at = session.with_ui(|ui, e, t| {
+                ui.open_menu(k);
+                ui.frame(e, t);
+                line.and_then(|i| ui.hit_centre(craftstudiopaint_core::ui::Hit::MenuItem(i, None)))
+            });
+            if let Some((x, y)) = at {
+                session.hover(x, y);
+            }
             return;
         }
         "new" => {

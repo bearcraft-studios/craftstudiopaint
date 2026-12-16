@@ -1350,6 +1350,20 @@ def check():
     return [cap((5, 12.5), (10, 17.5), 1.1), cap((10, 17.5), (19, 6.5), 1.1)]
 
 
+def menu_arrow():
+    """The desktop menus' submenu chevron, a grid unit a pixel at 150 % (measured: two 45-degree
+    strokes 1.6 px wide meeting in a point, the ink 8 x 16 px, fitted to the measured pixels)."""
+    tip, leg = (16.197, 12.0), 6.398
+    return [cap((tip[0] - leg, tip[1] - leg), tip, 0.796), cap(tip, (tip[0] - leg, tip[1] + leg), 0.796)]
+
+
+def menu_tick():
+    """The desktop menus' tick, a grid unit a pixel at 150 % (measured: a short stroke down to the
+    turn and a long one up from it, 2.6 px wide, the ink 14 px square, fitted to the measured pixels)."""
+    turn = (10.865, 17.245)
+    return [cap((7.249, 12.986), turn, 1.31), cap(turn, (17.75, 6.75), 1.31)]
+
+
 def close():
     return [cap((6, 6), (18, 18), 0.9), cap((18, 6), (6, 18), 0.9)]
 
@@ -3365,6 +3379,8 @@ ICONS = [
     ('SelectRectangle', select_rectangle),
     # Edit > Canvas Properties
     ('CanvasProperties', thin(canvas_properties)),
+    # the desktop menus' submenu chevron and tick
+    ('MenuArrow', menu_arrow), ('MenuTick', menu_tick),
 ]
 
 

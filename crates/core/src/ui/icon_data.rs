@@ -379,11 +379,13 @@ pub enum Icon {
     SnapCanvas,
     SelectRectangle,
     CanvasProperties,
+    MenuArrow,
+    MenuTick,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 369] = [
+    pub const ALL: [Icon; 371] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -753,6 +755,8 @@ impl Icon {
         Icon::SnapCanvas,
         Icon::SelectRectangle,
         Icon::CanvasProperties,
+        Icon::MenuArrow,
+        Icon::MenuTick,
     ];
 }
 
@@ -5271,6 +5275,14 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[13.160, 15.482, 11.000, 15.666, 11.000, 17.134, 13.160, 17.318] },
         Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[15.575, 13.135, 14.336, 11.356, 13.064, 12.091, 13.985, 14.053] },
         Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[18.815, 14.053, 19.736, 12.091, 18.464, 11.356, 17.225, 13.135] },
+        ],
+        Icon::MenuArrow => &[
+        Prim { kind: Kind::Cap, cut: false, r: 0.796, v: &[9.799, 5.602, 16.197, 12.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.796, v: &[16.197, 12.000, 9.799, 18.398] },
+        ],
+        Icon::MenuTick => &[
+        Prim { kind: Kind::Cap, cut: false, r: 1.310, v: &[7.249, 12.986, 10.865, 17.245] },
+        Prim { kind: Kind::Cap, cut: false, r: 1.310, v: &[10.865, 17.245, 17.750, 6.750] },
         ],
     }
 }
