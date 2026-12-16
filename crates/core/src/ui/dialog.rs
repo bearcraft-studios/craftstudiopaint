@@ -871,12 +871,15 @@ impl ExportSettings {
         self.options.out_size(self.doc.0, self.doc.1, self.doc.2)
     }
 
-    /// The block the format adds after the preview's, units high (JPEG's quality, WebP's two
-    /// choices, Photoshop's background).
+    /// The block the format adds after the preview's, units high (JPEG's quality: measured on the
+    /// comparison sheet, 88 px from its header to the next at 1.49 px a unit; WebP's two choices
+    /// and quality with the same 20 units from its last field to the next rule (ours); Photoshop's
+    /// background).
     fn block(&self) -> f32 {
         match self.kind {
-            FileKind::Jpeg | FileKind::Psd | FileKind::Psb => 42.0,
-            FileKind::Webp => 58.0,
+            FileKind::Jpeg => 59.0,
+            FileKind::Psd | FileKind::Psb => 42.0,
+            FileKind::Webp => 82.0,
             _ => 0.0,
         }
     }
@@ -4631,8 +4634,13 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     match x.kind {
         FileKind::Jpeg => {
             header(out, y + 26.0, "JPEG settings");
-            out.text(R::new(x0, y + 46.0, 60.0, 18.0), "Quality:", TEXT, th.text, Align::Right);
-            number(out, R::new(x0 + 66.0, y + 45.0, 50.0, 20.0), FieldId::Adjust(0), true);
+            // in the group (measured on the comparison sheet: the label ending 97 units in, the
+            // field from 108 to 173, its popup slider's arrow beside it; the slider not built)
+            out.text(R::new(r.x + 37.0, top + y + 46.0, 60.0, 18.0), "Quality:", TEXT, th.text, Align::Right);
+            let quality = R::new(r.x + 108.0, top + y + 45.0, 65.0, 20.0);
+            number(out, quality, FieldId::Adjust(0), true);
+            let arrow = R::new(quality.right() + 14.0, quality.y, 18.0, quality.h);
+            out.icon(arrow, super::icons::Icon::ChevronRight, 12.0, th.icon);
         }
         FileKind::Psd | FileKind::Psb => {
             header(out, y + 26.0, "Photoshop file settings");

@@ -169,18 +169,18 @@ fn the_drags_start_takes_the_way_gone_and_the_time_held() {
     assert!(wm::drag_starts((0.0, 0.0), (1.0, 0.0), 0.51));
 }
 
-fn read(name: &str, bytes: &[u8]) -> Vec<[u8; 4]> {
+pub(super) fn read(name: &str, bytes: &[u8]) -> Vec<[u8; 4]> {
     let (_, _, px) = crate::imports::any_picture_rgba(name, bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
     px.as_chunks::<4>().0.to_vec()
 }
 
-fn near(a: [u8; 4], b: [u8; 4], by: u8) -> bool {
+pub(super) fn near(a: [u8; 4], b: [u8; 4], by: u8) -> bool {
     a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= by)
 }
 
 /// A little-endian TIFF `w` x `h` with `tags` (tag, kind 3 short, 4 long or 7 bytes, values) and its
 /// strips laid after the directory, the strips' offsets and sizes filled in.
-fn tiff_of(w: u32, h: u32, mut tags: Vec<(u16, u16, Vec<u32>)>, strips: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn tiff_of(w: u32, h: u32, mut tags: Vec<(u16, u16, Vec<u32>)>, strips: &[Vec<u8>]) -> Vec<u8> {
     tags.extend([(256, 4, vec![w]), (257, 4, vec![h])]);
     tags.push((279, 4, strips.iter().map(|p| p.len() as u32).collect()));
     tags.push((273, 4, vec![0; strips.len()]));
@@ -337,7 +337,7 @@ fn be16(v: &[u16]) -> Vec<u8> {
 
 /// A PSD's start: its header (`version`, channels, size, `depth`, `mode`), no colour data, no
 /// resources.
-fn psd_head(version: u16, nch: u16, (w, h): (u32, u32), depth: u16, mode: u16) -> Vec<u8> {
+pub(super) fn psd_head(version: u16, nch: u16, (w, h): (u32, u32), depth: u16, mode: u16) -> Vec<u8> {
     let mut b = b"8BPS".to_vec();
     b.extend(version.to_be_bytes());
     b.extend([0; 6]);
@@ -374,7 +374,7 @@ fn one_layer(channels: &[Vec<u8>]) -> Vec<u8> {
 
 /// A 2 x 2 RGB PSD (`depth` bits) with the layers' `info` either in its place or, empty there, in
 /// a block of its own (`block`, "Lr16"); its flattened picture all black.
-fn psd_with(depth: u16, info: &[u8], block: Option<&[u8; 4]>) -> Vec<u8> {
+pub(super) fn psd_with(depth: u16, info: &[u8], block: Option<&[u8; 4]>) -> Vec<u8> {
     let mut section = Vec::new();
     match block {
         Some(key) => {
@@ -399,7 +399,7 @@ fn psd_with(depth: u16, info: &[u8], block: Option<&[u8; 4]>) -> Vec<u8> {
 }
 
 /// The four pixels of the first layer of a PSD read.
-fn layer_pixels(name: &str, b: &[u8]) -> [[u8; 4]; 4] {
+pub(super) fn layer_pixels(name: &str, b: &[u8]) -> [[u8; 4]; 4] {
     let (doc, _) = crate::imports::read_psd(name, b).unwrap();
     assert_eq!(doc.layers.len(), 1, "{name}");
     let l = &doc.layers[0];
@@ -407,10 +407,10 @@ fn layer_pixels(name: &str, b: &[u8]) -> [[u8; 4]; 4] {
 }
 
 /// Red, green, blue and half grey, opaque.
-const FOUR: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [128, 128, 128, 255]];
+pub(super) const FOUR: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [128, 128, 128, 255]];
 
 /// The four colours' red, green, blue and alpha planes, 8 bits.
-fn four_planes() -> [[u8; 4]; 4] {
+pub(super) fn four_planes() -> [[u8; 4]; 4] {
     [0, 1, 2, 3].map(|c| FOUR.map(|p| p[c]))
 }
 

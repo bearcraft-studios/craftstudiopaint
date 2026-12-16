@@ -193,17 +193,27 @@ pub type Picture = (u32, u32, Vec<u8>);
 /// flattened: straight RGBA and size; none when `bytes` are none of them. Each is read as File ›
 /// Open reads it and flattened as exports are.
 pub fn document_picture_rgba(name: &str, bytes: &[u8]) -> Option<Result<Picture, String>> {
-    let doc = if crate::clip::is_clip(bytes) {
-        crate::clip::read(bytes).map(|d| d.0)
-    } else if bytes.starts_with(b"8BPS") {
-        read_psd(name, bytes).map(|d| d.0)
-    } else {
-        return None;
-    };
-    Some(doc.map(|d| {
+    Some(document_of(name, bytes)?.map(|d| {
         let r = crate::files::flattened(&d);
         (r.width(), r.height(), crate::files::straight(&r))
     }))
+}
+
+/// A .clip, PSD or PSB document flattened as `document_picture_rgba` takes it, as a PNG; none when
+/// `bytes` are none of them.
+pub fn document_png(name: &str, bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
+    Some(document_of(name, bytes)?.and_then(|d| crate::files::png_bytes(&d)))
+}
+
+/// A .clip, PSD or PSB document as File › Open reads it; none when `bytes` are none of them.
+fn document_of(name: &str, bytes: &[u8]) -> Option<Result<Document, String>> {
+    if crate::clip::is_clip(bytes) {
+        Some(crate::clip::read(bytes).map(|d| d.0))
+    } else if bytes.starts_with(b"8BPS") {
+        Some(read_psd(name, bytes).map(|d| d.0))
+    } else {
+        None
+    }
 }
 
 /// A BMP's pixels: 1, 4 or 8 bits through its colour table (8 and 4 bits run-length too), 16 bits
@@ -480,10 +490,12 @@ fn tga_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// A TIFF's pixels: 8 or 16-bit grey, RGB or RGBA (alpha straight or premultiplied), CMYK (with or
-/// without alpha), or 8 or 16-bit indices through a colour map; in strips or tiles, the samples
-/// together or in separate planes; uncompressed, LZW, Deflate or PackBits, with or without the
-/// horizontal predictor, or JPEG (grey, or RGB or YCbCr made RGB; the file's shared tables put
-/// before each piece); the first picture in the file.
+/// without alpha), YCbCr (its chroma shared by blocks of pixels as the file says, made RGB by its
+/// coefficients and black and white levels), CIE L*a*b* (with or without alpha), or 8 or 16-bit
+/// indices through a colour map; in strips or tiles, the samples together or in separate planes;
+/// uncompressed, LZW, Deflate or PackBits, with or without the horizontal predictor, or JPEG
+/// (grey, RGB or YCbCr made RGB, or CMYK; the file's shared tables put before each piece); the
+/// first picture in the file.
 fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let le = b.first()? == &b'I';
     let u16_at = |i: usize| {
@@ -514,7 +526,16 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let from = if count <= 4 { at } else { u32_at(at)? as usize };
         b.get(from..from.checked_add(count)?).map(<[u8]>::to_vec)
     };
+    // a tag's rationals, kept where its offset says
+    let rationals = |kind: u16, count: usize, at: usize| -> Option<Vec<f32>> {
+        let from = u32_at(at)? as usize;
+        (kind == 5)
+            .then(|| (0..count).map(|i| Some(u32_at(from + i * 8)? as f32 / u32_at(from + i * 8 + 4)?.max(1) as f32)))?
+            .collect()
+    };
     let (mut w, mut h, mut compression, mut photometric, mut samples) = (0, 0, 1, 2, 1);
+    // YCbCr: the luma weights, the chroma's blocks (across, down) and the black and white levels
+    let (mut weights, mut sub, mut levels) = ([0.299f32, 0.587, 0.114], (2, 2), None::<Vec<f32>>);
     let mut tables: Option<Vec<u8>> = None;
     let (mut offsets, mut counts, mut extra, mut bits) = (Vec::new(), Vec::new(), 0, vec![8]);
     let (mut predictor, mut planar, mut map) = (1, 1, Vec::new());
@@ -541,6 +562,12 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             332 => inks = first()?,
             338 => extra = first()?,
             347 => tables = bytes_of(kind, count, at + 8),
+            529 => weights = rationals(kind, 3, at + 8)?.try_into().ok()?,
+            530 => {
+                let v = values(kind, 2, at + 8)?;
+                sub = (*v.first()? as usize, *v.get(1)? as usize);
+            }
+            532 => levels = rationals(kind, 6, at + 8),
             _ => {}
         }
     }
@@ -552,16 +579,23 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if bits.iter().any(|b| *b != depth) || !(depth == 8 || depth == 16) || !matches!(planar, 1 | 2) {
         return None;
     }
-    let (palette, cmyk, jpeg) = (photometric == 3, photometric == 5, compression == 7);
-    // YCbCr only inside a JPEG (its decoder makes it RGB)
-    let kinds = matches!((photometric, n), (0 | 1, 1 | 2) | (2, 3 | 4) | (3, 1) | (5, 4 | 5));
-    if !(kinds || (jpeg && photometric == 6 && n == 3)) || offsets.len() != counts.len() {
+    let (palette, cmyk, jpeg, lab) = (photometric == 3, photometric == 5, compression == 7, photometric == 8);
+    // YCbCr inside a JPEG is made RGB by its decoder; outside, here
+    let ycc = photometric == 6 && !jpeg;
+    let kinds = matches!((photometric, n), (0 | 1, 1 | 2) | (2, 3 | 4) | (3, 1) | (5, 4 | 5) | (6, 3) | (8, 1 | 3 | 4));
+    if !kinds || offsets.len() != counts.len() {
+        return None;
+    }
+    // the chroma shared by blocks 1, 2 or 4 across and no taller than wide (the public format's)
+    let blocky = ycc && sub != (1, 1);
+    if ycc && (!matches!(sub.0, 1 | 2 | 4) || !matches!(sub.1, 1 | 2 | 4) || sub.1 > sub.0) {
         return None;
     }
     if (palette && map.len() != 3 << depth)
         || (cmyk && inks != 1)
         || !matches!(compression, 1 | 5 | 7 | 8 | 32946 | 32773)
-        || (jpeg && (depth != 8 || planar != 1 || !matches!(n, 1 | 3)))
+        || (jpeg && (depth != 8 || planar != 1 || !matches!((photometric, n), (0 | 1, 1) | (2 | 6, 3) | (5, 4))))
+        || (blocky && (depth != 8 || planar != 1 || predictor != 1))
     {
         return None;
     }
@@ -584,7 +618,12 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let (px, py) = (at % across * pw, at / across * ph);
         // a strip's rows (the last one short), a tile's always whole
         let rows = if tiled { ph } else { ph.min(hu - py) };
-        let want = pw * per * size * rows;
+        // blocks of YCbCr: each its lumas (across, then down) and then its two chromas
+        let want = if blocky {
+            pw.div_ceil(sub.0) * rows.div_ceil(sub.1) * (sub.0 * sub.1 + 2)
+        } else {
+            pw * per * size * rows
+        };
         let piece = b.get(*o as usize..(*o as usize).checked_add(*c as usize)?)?;
         let mut raw = match compression {
             1 => piece.to_vec(),
@@ -623,6 +662,9 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         } else {
             raw.iter().map(|s| u32::from(*s)).collect()
         };
+        if blocky {
+            s = unblock(&s, pw, rows, sub);
+        }
         if predictor == 2 && !jpeg {
             let top = if size == 2 { 0xFFFF } else { 0xFF };
             for line in s.chunks_mut(pw * per) {
@@ -655,6 +697,25 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let left = |i: u32| ((255 - u32::from(byte(i))) * (255 - u32::from(byte(k))) + 127) / 255;
         [left(c) as u8, left(m) as u8, left(y) as u8]
     };
+    // YCbCr's black and white levels: the file's, else luma 0 to 255 and chroma about 128 (the
+    // public library's)
+    let [y0, y1, b0, b1, r0, r1]: [f32; 6] =
+        levels.and_then(|l| l.try_into().ok()).unwrap_or([0.0, 255.0, 128.0, 255.0, 128.0, 255.0]);
+    let ycc_rgb = |y: u32, cb: u32, cr: u32| {
+        let spread = |v: u32, black: f32, white: f32, top: f32| (v as f32 - black) * top / (white - black).max(1.0);
+        let (y, cb, cr) = (spread(y, y0, y1, 255.0), spread(cb, b0, b1, 127.0), spread(cr, r0, r1, 127.0));
+        let [lr, lg, lb] = weights;
+        let r = cr * (2.0 - 2.0 * lr) + y;
+        let bl = cb * (2.0 - 2.0 * lb) + y;
+        let g = (y - lb * bl - lr * r) / lg.max(1e-6);
+        [r, g, bl].map(|c| c.round().clamp(0.0, 255.0) as u8)
+    };
+    // CIE L*a*b*: lightness 0 to the top for 0 to 100, a* and b* signed
+    let lab_rgb = |l: u32, a: u32, b: u32| {
+        let (top, half) = if size == 2 { (65_535.0, 256.0) } else { (255.0, 1.0) };
+        let signed = |v: u32| if size == 2 { f32::from(v as u16 as i16) / half } else { f32::from(v as u8 as i8) };
+        craftstudiopaint_engine::colormatch::from_lab([l as f32 * 100.0 / top, signed(a), signed(b)])
+    };
     let mut out = Vec::with_capacity(w as usize * h as usize * 4);
     for p in v.chunks_exact(n).take(w as usize * h as usize) {
         let grey = |s: u32| if photometric == 0 { 255 - byte(s) } else { byte(s) };
@@ -666,6 +727,10 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             // CMYK: each ink takes its share off the paper's white, black off all three
             [c, m, y, k] if cmyk => (ink(c, m, y, k), 255),
             [c, m, y, k, a] if cmyk => (ink(c, m, y, k), byte(a)),
+            [y, cb, cr] if ycc => (ycc_rgb(y, cb, cr), 255),
+            [l] if lab => (lab_rgb(l, 0, 0), 255),
+            [l, a, b] if lab => (lab_rgb(l, a, b), 255),
+            [l, a, b, al] if lab => (lab_rgb(l, a, b), byte(al)),
             [s] => ([grey(s); 3], 255),
             [s, a] => ([grey(s); 3], byte(a)),
             [r, g, bl] => ([byte(r), byte(g), byte(bl)], 255),
@@ -698,15 +763,27 @@ fn jpeg_stream(tables: Option<&[u8]>, piece: &[u8]) -> Vec<u8> {
     }
 }
 
-/// A TIFF piece's JPEG decoded into `w` × `rows` pixels of `per` samples (1 grey, 3 colour),
-/// cut or padded to the piece's size.
+/// A TIFF piece's JPEG decoded into `w` × `rows` pixels of `per` samples (1 grey, 3 colour, 4 the
+/// CMYK inks), cut or padded to the piece's size.
 fn jpeg_piece(stream: &[u8], w: usize, rows: usize, per: usize) -> Option<Vec<u8>> {
     let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(stream));
-    let px = d.decode().ok()?;
+    let mut px = d.decode().ok()?;
     let info = d.info()?;
     let comps = match info.pixel_format {
         jpeg_decoder::PixelFormat::L8 => 1,
         jpeg_decoder::PixelFormat::RGB24 => 3,
+        jpeg_decoder::PixelFormat::CMYK32 => {
+            // the decoder hands back each sample turned over (255 less it); a TIFF keeps the inks
+            // as they are, an Adobe-marked stream turned over already, and its YCCK's black alone
+            match adobe_transform(stream) {
+                None => px.iter_mut().for_each(|v| *v = 255 - *v),
+                Some(2) => {
+                    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.iter_mut().take(3).for_each(|v| *v = 255 - *v))
+                }
+                Some(_) => {}
+            }
+            4
+        }
         _ => return None,
     };
     if comps != per {
@@ -720,6 +797,48 @@ fn jpeg_piece(stream: &[u8], w: usize, rows: usize, per: usize) -> Option<Vec<u8
         out.get_mut(r * w * per..r * w * per + across)?.copy_from_slice(from);
     }
     Some(out)
+}
+
+/// The colour transform of a JPEG's Adobe marker (0 none, 1 YCbCr, 2 YCCK), when it has one.
+fn adobe_transform(stream: &[u8]) -> Option<u8> {
+    let mut i = 2;
+    while i + 4 <= stream.len() && stream.get(i) == Some(&0xFF) {
+        let marker = *stream.get(i + 1)?;
+        if marker == 0xDA {
+            return None;
+        }
+        let len = usize::from(u16::from_be_bytes([*stream.get(i + 2)?, *stream.get(i + 3)?]));
+        let seg = stream.get(i + 4..i + 2 + len)?;
+        if marker == 0xEE && seg.starts_with(b"Adobe") {
+            return seg.get(11).copied();
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// YCbCr samples kept in blocks (`sub` pixels across and down share one chroma pair: each block
+/// its lumas row by row, then its two chromas) laid out as three samples a pixel for a piece
+/// `w` × `rows`.
+fn unblock(s: &[u32], w: usize, rows: usize, (bw, bh): (usize, usize)) -> Vec<u32> {
+    let mut out = vec![0u32; w * rows * 3];
+    let each = bw * bh + 2;
+    for (k, block) in s.chunks_exact(each).enumerate() {
+        let (bx, by) = (k % w.div_ceil(bw) * bw, k / w.div_ceil(bw) * bh);
+        let (Some(&cb), Some(&cr)) = (block.get(bw * bh), block.get(bw * bh + 1)) else { continue };
+        for j in 0..bh {
+            for i in 0..bw {
+                let (x, y) = (bx + i, by + j);
+                let at = (y * w + x) * 3;
+                if let (true, Some(&luma), Some(px)) =
+                    (x < w && y < rows, block.get(j * bw + i), out.get_mut(at..at + 3))
+                {
+                    px.copy_from_slice(&[luma, cb, cr]);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A TIFF strip's LZW codes undone (codes from 9 to 12 bits, highest bit first, the next width
@@ -853,15 +972,20 @@ impl<'a> Rd<'a> {
 }
 
 /// How a PSD's pictures are kept: a large-document file's (PSB's) longer lengths, the bits a
-/// sample (8 or 16), the colour mode (1 grey, 3 RGB, 4 CMYK).
+/// sample (8, 16 or 32), the colour mode (1 grey, 2 indexed, 3 RGB, 4 CMYK, 7 multichannel, 8
+/// duotone, 9 Lab), the channels, an indexed file's colours (256 reds, greens, blues) and the
+/// index shown clear.
 #[derive(Clone, Copy, Debug)]
-struct Kept {
+struct Kept<'a> {
     big: bool,
     depth: u16,
     mode: u16,
+    channels: u16,
+    table: &'a [u8],
+    clear: Option<u8>,
 }
 
-impl Kept {
+impl Kept<'_> {
     /// A section's or a layer channel's length: 8 bytes in a PSB, else 4.
     fn len(self, rd: &mut Rd) -> Option<usize> {
         if self.big {
@@ -878,32 +1002,68 @@ impl Kept {
 
     /// Bytes a sample.
     fn size(self) -> usize {
-        if self.depth == 16 { 2 } else { 1 }
+        match self.depth {
+            16 => 2,
+            32 => 4,
+            _ => 1,
+        }
     }
 
-    /// A pixel's colour from its channels' samples (`c`: the colour channels in order): grey as
-    /// it is; CMYK as each ink left off the paper's white times black's, the file keeping each
-    /// ink as how much white is left (the public format's).
+    /// A pixel's colour from its channels' samples (`c`: the colour channels in order): grey (and
+    /// duotone, kept as grey) as it is; an index through the file's colours; CMYK as each ink left
+    /// off the paper's white times black's, the file keeping each ink as how much white is left
+    /// (the public format's); Lab with lightness 0..255 for 0..100 and a and b about 128;
+    /// multichannel's first three inks as CMYK's three, one alone as grey.
     fn rgb(self, c: [u8; 4]) -> [u8; 3] {
         let [a, b, d, k] = c;
         match self.mode {
-            1 => [a; 3],
+            1 | 8 => [a; 3],
+            2 => [0, 256, 512].map(|at| self.table.get(at + usize::from(a)).copied().unwrap_or(0)),
             4 => {
                 let f = |v: u8| ((u32::from(v) * u32::from(k) + 127) / 255) as u8;
                 [f(a), f(b), f(d)]
             }
+            7 => match self.channels {
+                1 => [a; 3],
+                2 => [a, b, 255],
+                _ => [a, b, d],
+            },
+            9 => craftstudiopaint_engine::colormatch::from_lab([
+                f32::from(a) * 100.0 / 255.0,
+                f32::from(b) - 128.0,
+                f32::from(d) - 128.0,
+            ]),
             _ => [a, b, d],
         }
     }
 
-    /// How many colour channels come before the alpha.
+    /// How many colour channels come before the alpha (a multichannel file's all inks).
     fn colours(self) -> usize {
         match self.mode {
-            1 => 1,
+            1 | 2 | 8 => 1,
             4 => 4,
+            7 => usize::from(self.channels),
             _ => 3,
         }
     }
+
+    /// A pixel's alpha: its alpha channel's, or none for the index an indexed file shows clear.
+    fn alpha(self, first: u8, alpha: u8) -> u8 {
+        if self.mode == 2 && self.clear == Some(first) { 0 } else { alpha }
+    }
+}
+
+/// A 32-bit sample (linear light, 1 the top) as 8 bits: a colour's made sRGB, an alpha's as it is.
+fn float_byte(v: f32, colour: bool) -> u8 {
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let v = if !colour {
+        v
+    } else if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (v * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// Additional layer information blocks whose lengths are 8 bytes in a PSB (the public format's).
@@ -913,9 +1073,18 @@ const LONG_KEYS: [&[u8; 4]; 13] = [
 
 /// `count` planes `w` × `h` (8 bits a sample) after their compression word `compression`: raw;
 /// PackBits rows (every plane's rows' sizes first); zip of them all; or zip with each row kept as
-/// differences from the sample before; 16-bit samples taken to 8 (rounded). Short data is left
-/// clear.
-fn planes(rd: &mut Rd, compression: u16, w: usize, h: usize, count: usize, kept: Kept) -> Option<Vec<Vec<u8>>> {
+/// differences from the sample before (32-bit rows as differences byte by byte, each float's four
+/// bytes kept a quarter row apart); 16-bit samples taken to 8 (rounded), 32-bit ones too (the
+/// first `colours` planes made sRGB). Short data is left clear.
+fn planes(
+    rd: &mut Rd,
+    compression: u16,
+    w: usize,
+    h: usize,
+    count: usize,
+    colours: usize,
+    kept: Kept,
+) -> Option<Vec<Vec<u8>>> {
     let size = kept.size();
     let row = w.checked_mul(size)?;
     let each = row.checked_mul(h)?;
@@ -940,7 +1109,19 @@ fn planes(rd: &mut Rd, compression: u16, w: usize, h: usize, count: usize, kept:
             if compression == 3 {
                 out.resize(all, 0);
                 for line in out.chunks_mut(row.max(1)) {
-                    if size == 2 {
+                    if size == 4 {
+                        let mut before = 0u8;
+                        for v in line.iter_mut() {
+                            before = before.wrapping_add(*v);
+                            *v = before;
+                        }
+                        let shuffled = line.to_vec();
+                        for (x, f) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                            for (k, byte) in f.iter_mut().enumerate() {
+                                *byte = shuffled.get(k * w + x).copied().unwrap_or(0);
+                            }
+                        }
+                    } else if size == 2 {
                         let mut before = 0u16;
                         for s in line.as_chunks_mut::<2>().0 {
                             before = before.wrapping_add(u16::from_be_bytes(*s));
@@ -963,8 +1144,11 @@ fn planes(rd: &mut Rd, compression: u16, w: usize, h: usize, count: usize, kept:
     Some(
         raw.chunks(each.max(1))
             .take(count)
-            .map(|p| {
-                if size == 2 {
+            .enumerate()
+            .map(|(i, p)| {
+                if size == 4 {
+                    p.as_chunks::<4>().0.iter().map(|s| float_byte(f32::from_be_bytes(*s), i < colours)).collect()
+                } else if size == 2 {
                     p.as_chunks::<2>()
                         .0
                         .iter()
@@ -1036,18 +1220,24 @@ fn unpack(src: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
-/// One channel's plane (`w` × `h`) from its data (its compression first).
-fn plane(data: &[u8], w: usize, h: usize, kept: Kept) -> Option<Vec<u8>> {
+/// One channel's plane (`w` × `h`) from its data (its compression first); `colour` for a colour
+/// channel's (not an alpha's or a mask's).
+fn plane(data: &[u8], w: usize, h: usize, colour: bool, kept: Kept) -> Option<Vec<u8>> {
     let mut rd = Rd { b: data, at: 0 };
     let compression = rd.u16()?;
-    planes(&mut rd, compression, w, h, 1, kept)?.pop()
+    planes(&mut rd, compression, w, h, 1, usize::from(colour), kept)?.pop()
 }
+
+/// A PSD layer mask's place (left, top, right, bottom), its value outside it and its flags.
+type MaskPlace = ((i32, i32, i32, i32), u8, u8);
 
 /// A layer read from a PSD before its folders are made.
 struct Record {
     name: String,
     rect: (i32, i32, i32, i32),
     channels: Vec<(i16, usize)>,
+    /// The layer mask's place, its colour outside it and its flags.
+    mask: Option<MaskPlace>,
     blend: LayerBlend,
     opacity: u8,
     clip: bool,
@@ -1221,8 +1411,12 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
     let extra_len = rd.u32()? as usize;
     let extra = rd.take(extra_len)?;
     let mut ex = Rd { b: extra, at: 0 };
-    let mask = ex.u32()? as usize;
-    ex.skip(mask)?;
+    let mask_len = ex.u32()? as usize;
+    let mut m = Rd { b: ex.take(mask_len)?, at: 0 };
+    let mask = (|| {
+        let (top, left, bottom, right) = (m.i32()?, m.i32()?, m.i32()?, m.i32()?);
+        Some(((left, top, right, bottom), m.u8()?, m.u8()?))
+    })();
     let ranges = ex.u32()? as usize;
     ex.skip(ranges)?;
     let nlen = ex.u8()? as usize;
@@ -1273,6 +1467,7 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
         name,
         rect: (left, top, right, bottom),
         channels,
+        mask,
         blend,
         opacity,
         clip,
@@ -1302,20 +1497,22 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
     let w = rd.u32().ok_or_else(|| bad("its header"))?;
     let depth = rd.u16().ok_or_else(|| bad("its header"))?;
     let mode = rd.u16().ok_or_else(|| bad("its header"))?;
-    if depth != 8 && depth != 16 {
-        return Err(bad("only 8 and 16 bits a channel are read"));
+    if !matches!(depth, 8 | 16 | 32) {
+        return Err(bad("only 8, 16 and 32 bits a channel are read"));
     }
-    if !matches!(mode, 1 | 3 | 4) {
-        return Err(bad("only RGB, CMYK and greyscale are read"));
+    if !matches!(mode, 1 | 2 | 3 | 4 | 7 | 8 | 9) {
+        return Err(bad("only RGB, CMYK, Lab, greyscale, duotone, indexed and multichannel are read"));
     }
     check_size(w, h)?;
-    let kept = Kept { big, depth, mode };
     let cm = rd.u32().ok_or_else(|| bad("its colours"))? as usize;
-    rd.skip(cm).ok_or_else(|| bad("its colours"))?;
+    let table = rd.take(cm).ok_or_else(|| bad("its colours"))?;
+    if mode == 2 && table.len() < 768 {
+        return Err(bad("its colours"));
+    }
     // the resolution among its resources
     let res_len = rd.u32().ok_or_else(|| bad("its resources"))? as usize;
     let res = rd.take(res_len).ok_or_else(|| bad("its resources"))?;
-    let mut dpi = DEFAULT_DPI;
+    let (mut dpi, mut clear) = (DEFAULT_DPI, None);
     let mut r = Rd { b: res, at: 0 };
     while r.at + 12 <= res.len() {
         if r.take(4) != Some(b"8BIM".as_slice()) {
@@ -1337,12 +1534,19 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
         {
             dpi = ((fixed as f32 / 65536.0).round() as u32).clamp(1, 9_999);
         }
+        // an indexed file's colour shown clear
+        if id == 1047
+            && let Some(i) = data.get(..2).and_then(|s| s.try_into().ok()).map(u16::from_be_bytes)
+        {
+            clear = u8::try_from(i).ok();
+        }
     }
+    let kept = Kept { big, depth, mode, channels: nch, table, clear };
     // the layers
     let lmi_len = kept.len(&mut rd).ok_or_else(|| bad("its layers"))?;
     let lmi = rd.take(lmi_len).unwrap_or_default();
     let mut lr = Rd { b: lmi, at: 0 };
-    let mut list: Vec<(Record, Raster)> = Vec::new();
+    let mut list: Vec<(Record, Raster, Option<Mask>)> = Vec::new();
     let mut info = kept.len(&mut lr).and_then(|n| lr.take(n)).unwrap_or_default();
     if info.is_empty() {
         // 16-bit layers are kept in a block of their own after the global mask (the public
@@ -1361,7 +1565,7 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
                     lr.u32().map(|n| n as usize)
                 };
                 let Some(data) = len.and_then(|n| lr.take(n)) else { break };
-                if k == b"Lr16".as_slice() || k == b"Layr".as_slice() {
+                if k == b"Lr16".as_slice() || k == b"Lr32".as_slice() || k == b"Layr".as_slice() {
                     info = data;
                     break;
                 }
@@ -1382,10 +1586,16 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
             let (left, top, right, bottom) = rec.rect;
             let (lw, lh) = ((right - left).max(0) as usize, (bottom - top).max(0) as usize);
             let mut planes: Vec<(i16, Option<Vec<u8>>)> = Vec::new();
+            let mut mask = None;
             for &(id, len) in &rec.channels {
                 let data = ir.take(len).unwrap_or_default();
-                // the layer mask's channel has its own size: not read
-                planes.push((id, if id >= -1 && lw * lh > 0 { plane(data, lw, lh, kept) } else { None }));
+                if id == -2 {
+                    // the layer mask: its own place
+                    mask = rec
+                        .mask
+                        .and_then(|(rect, outside, flags)| layer_mask(data, rect, outside, flags, (w, h), kept));
+                }
+                planes.push((id, if id >= -1 && lw * lh > 0 { plane(data, lw, lh, id >= 0, kept) } else { None }));
             }
             let get = |want: i16| planes.iter().find(|(id, _)| *id == want).and_then(|(_, p)| p.as_ref());
             let mut pic = Raster::new(w, h);
@@ -1410,14 +1620,14 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
                 }
                 pic = raster_from_straight(w, h, &rgba);
             }
-            list.push((rec, pic));
+            list.push((rec, pic, mask));
         }
     }
     // folders: an end marker opens a list (read bottom up), its folder record closes it
     let doc0 = Document::new(w, h, dpi);
     let mut next: LayerId = 1;
     let mut stack: Vec<Vec<Layer>> = vec![Vec::new()];
-    for (rec, pic) in list {
+    for (rec, pic, mask) in list {
         let make = |kind: LayerKind, next: &mut LayerId| {
             let mut l = doc0.blank_layer(*next, rec.name.clone(), kind);
             *next += 1;
@@ -1431,6 +1641,7 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
             l.visible = rec.flags & 2 == 0;
             // pixels or everything protected: the whole layer locked
             l.locked = rec.locks & (crate::files::PSD_LOCK_PIXELS | crate::files::PSD_LOCK_ALL) != 0;
+            l.mask = mask.clone();
             l
         };
         match rec.divider {
@@ -1448,7 +1659,7 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
                 // an adjustment layer: a correction layer, nothing masked
                 let mut l = make(LayerKind::Correction, &mut next);
                 l.correction = rec.adjust.clone();
-                l.mask = Some(Mask::clear(w, h));
+                l.mask = l.mask.take().or_else(|| Some(Mask::clear(w, h)));
                 if let Some(top) = stack.last_mut() {
                     top.push(l);
                 }
@@ -1482,6 +1693,35 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
     Ok((doc, chosen))
 }
 
+/// A layer's mask from its channel's `data`: in place `rect` (left, top, right, bottom) on a canvas
+/// `size`, `outside` its value elsewhere; 255 shows, 0 hides; off when its flags' second bit is set
+/// (the public format's).
+fn layer_mask(
+    data: &[u8],
+    (left, top, right, bottom): (i32, i32, i32, i32),
+    outside: u8,
+    flags: u8,
+    (w, h): (u32, u32),
+    kept: Kept,
+) -> Option<Mask> {
+    let (mw, mh) = ((right - left).max(0) as usize, (bottom - top).max(0) as usize);
+    let shown = if mw * mh > 0 { plane(data, mw, mh, false, kept)? } else { Vec::new() };
+    let mut rgba = [0, 0, 0, 255 - outside].repeat(w as usize * h as usize);
+    for y in 0..mh {
+        for x in 0..mw {
+            let (cx, cy) = (left + x as i32, top + y as i32);
+            if cx < 0 || cy < 0 || cx >= w as i32 || cy >= h as i32 {
+                continue;
+            }
+            let at = (cy as usize * w as usize + cx as usize) * 4 + 3;
+            if let (Some(a), Some(&v)) = (rgba.get_mut(at), shown.get(y * mw + x)) {
+                *a = 255 - v;
+            }
+        }
+    }
+    Some(Mask { hidden: raster_from_straight(w, h, &rgba), enabled: flags & 2 == 0, linked: true })
+}
+
 /// The flattened picture at the end of a PSD (or PSB): its colour channels, then an alpha when
 /// it has one more.
 fn composite(rd: &mut Rd, w: u32, h: u32, nch: u16, kept: Kept) -> Option<Raster> {
@@ -1490,13 +1730,14 @@ fn composite(rd: &mut Rd, w: u32, h: u32, nch: u16, kept: Kept) -> Option<Raster
     let compression = rd.u16()?;
     // every channel's rows are read (their sizes come first, all together); the colours and an
     // alpha used
-    let planes = planes(rd, compression, wu, hu, usize::from(nch).clamp(1, 56), kept)?;
-    let at = |c: usize, k: usize| planes.get(c).and_then(|p| p.get(k).copied());
     let alpha = kept.colours();
+    let planes = planes(rd, compression, wu, hu, usize::from(nch).clamp(1, 56), alpha, kept)?;
+    let at = |c: usize, k: usize| planes.get(c).and_then(|p| p.get(k).copied());
     let mut rgba = vec![0u8; n * 4];
     for (k, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let [r, g, b] = kept.rgb([0, 1, 2, 3].map(|c| at(c, k).unwrap_or(0)));
-        *px = [r, g, b, at(alpha, k).unwrap_or(255)];
+        let c = [0, 1, 2, 3].map(|c| at(c, k).unwrap_or(0));
+        let ([r, g, b], [first, ..]) = (kept.rgb(c), c);
+        *px = [r, g, b, kept.alpha(first, at(alpha, k).unwrap_or(255))];
     }
     Some(raster_from_straight(w, h, &rgba))
 }

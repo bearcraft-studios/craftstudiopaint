@@ -723,8 +723,8 @@ fn requests(session: &Session, state: &mut UiState) {
                 }
             }
             UiRequest::OpenPicture | UiRequest::OpenMatchPicture => {
-                // the Sub View's or the export watermark's picture, or a Color Match source (that
-                // one also a .clip, PSD or PSB document)
+                // the export watermark's picture, or a Color Match source's or the Sub View's (those
+                // also a .clip, PSD or PSB document)
                 let mut kinds = vec!["png", "jpg", "jpeg", "bmp", "tga", "tif", "tiff", "webp"];
                 if matches!(r, UiRequest::OpenMatchPicture) {
                     kinds.extend(["clip", "psd", "psb"]);

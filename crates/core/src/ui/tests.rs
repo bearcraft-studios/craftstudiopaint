@@ -10,6 +10,7 @@ mod export2;
 mod export3;
 mod export4;
 mod export5;
+mod export6;
 mod select2;
 mod select3;
 mod text1;
@@ -2441,7 +2442,7 @@ fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
     // empty: the zoom greyed, Import asking the app for a picture that goes to the Sub View
     assert!(r.find(Hit::Act(Action::SubZoomIn)).is_none());
     r.click(Hit::Act(Action::SubImport));
-    assert!(r.ui.take_requests().contains(&UiRequest::OpenPicture));
+    assert!(r.ui.take_requests().contains(&UiRequest::OpenMatchPicture));
     assert!(r.ui.take_picture_for_sub_view());
     let mut png = Vec::new();
     {
@@ -2645,7 +2646,7 @@ fn the_sub_views_menu_runs_its_lines_as_measured() {
     r.click(Hit::MenuTitle(SUB_MENU));
     let i = at(&items, "Import...") as u8;
     r.click(Hit::MenuItem(i, None));
-    assert!(r.ui.take_requests().contains(&UiRequest::OpenPicture));
+    assert!(r.ui.take_requests().contains(&UiRequest::OpenMatchPicture));
     let mut png = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut png, 8, 8);

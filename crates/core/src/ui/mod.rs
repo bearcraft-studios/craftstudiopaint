@@ -108,10 +108,10 @@ pub enum UiRequest {
     /// Pick a file to open and hand its bytes to `Session::open_file`.
     Open,
     /// Pick a picture (PNG, JPEG, BMP, Targa, TIFF or WebP) and hand its bytes to
-    /// `Session::add_picture` (the Sub View's or the watermark's).
+    /// `Session::add_picture` (the watermark's).
     OpenPicture,
     /// Pick a picture as `OpenPicture` does, or a .clip, PSD or PSB document, for Color Match's
-    /// sources (`Session::add_picture` takes it flattened).
+    /// sources or the Sub View (`Session::add_picture` takes it flattened).
     OpenMatchPicture,
     /// Write `Session::file_bytes(kind)` to a file: `location` when there is one (the file this
     /// document was last saved to, a Save not asking where), else one the user picks (named
@@ -3164,8 +3164,9 @@ impl Ui {
                 self.sub_view.list_open = !self.sub_view.list_open && self.sub_view.picture().is_some();
             }
             Action::SubImport => {
+                // read: the Sub View's filter takes .clip documents too
                 self.picture_for_sub_view = true;
-                self.requests.push(UiRequest::OpenPicture);
+                self.requests.push(UiRequest::OpenMatchPicture);
             }
             Action::SubOpen => {
                 // measured: the picture opened as a document of its own

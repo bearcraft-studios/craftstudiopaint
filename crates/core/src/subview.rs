@@ -61,9 +61,14 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// A picture from a file's bytes: PNG, JPEG, BMP, Targa, TIFF or WebP (ours: the kinds Color
-    /// Match and the watermark take).
+    /// A picture from a file's bytes: PNG, JPEG, BMP, Targa, TIFF or WebP, or a .clip, PSD or PSB
+    /// document kept as its flattened picture (a PNG). (Read: the Sub View's filter takes the
+    /// pictures and .clip with the import formats; .lip and other apps' work files are not read.)
     pub fn read(name: &str, bytes: Vec<u8>) -> Result<Picture, String> {
+        let bytes = match crate::imports::document_png(name, &bytes) {
+            Some(png) => png?,
+            None => bytes,
+        };
         let (width, height, rgba) = crate::imports::any_picture_rgba(name, &bytes)?;
         if width == 0 || height == 0 {
             return Err("The picture is empty.".to_owned());
