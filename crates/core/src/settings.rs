@@ -1221,6 +1221,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
             expression: n.get("expression").and_then(Value::as_u64).map_or(0, |x| x.min(2) as usize),
             unit: crate::ui::dialog::NEW_UNIT_PX,
             lengths: None,
+            screen: [0, 0],
         };
         // (a unit kept without its lengths shows the pixels in it)
         last.set_unit(unit);
@@ -1369,6 +1370,7 @@ mod tests {
                 expression: 1,
                 unit: 0,
                 lengths: Some([5.42, 4.06]),
+                screen: [0, 0],
             });
             if let Some(c) = ui.work.column_mut(crate::ui::Side::Left, 1) {
                 c.width = 250.0;

@@ -582,6 +582,8 @@ pub enum ChoiceId {
     NewUnit,
     /// The New dialog's Record timelapse list.
     NewTimelapse,
+    /// The New dialog's Preset list.
+    NewPreset,
 }
 
 /// Which edge or corner of the window a press resizes it from.

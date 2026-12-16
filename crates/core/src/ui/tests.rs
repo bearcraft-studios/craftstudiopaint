@@ -8972,11 +8972,14 @@ fn the_tablet_apps_new_dialogs_template_profile_and_animation_rows_are_lit_as_me
     assert!((apart - 75.0).abs() < 0.5, "{apart}");
     assert!((mid(value.0) - mid(embed.0)).abs() < 0.01, "the value beside its words");
     assert!((embed.1 / work.1 - 225.0 / 235.0).abs() < 1e-4 && (value.1 / work.1 - 218.0 / 239.0).abs() < 1e-4);
-    // five parts not built take a press: each says so over the dialog, which comes back as it was
+    // the parts not built take a press: each says so over the dialog, which comes back as it was
     // (the dialog's own: its hits from its name field on; the screen behind has such parts too)
     let first = r.ui.hits.iter().position(|(_, h)| *h == Hit::Field(FieldId::DialogName)).expect("the name");
     let presses = r.ui.hits[first..].iter().filter(|(_, h)| *h == Hit::Act(Action::NotYet)).count();
-    assert_eq!(presses, 4, "Template, Color profile, the link, animation (the working profile has its list)");
+    assert_eq!(
+        presses, 5,
+        "Add to presets, Template, Color profile, the link, animation (the working profile has its list)"
+    );
     // (the dialog named as a new canvas is: `new_canvas`'s first word isn't its name)
     let before = format!("{:?}", r.ui.dialog);
     let [bx, by] = dialog::TABLET_NEW_CHECKS[1].map(|v| v / 2.5);

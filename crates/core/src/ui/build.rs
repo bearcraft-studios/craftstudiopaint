@@ -2017,9 +2017,9 @@ pub const TABLET_LIST_PAST: f32 = 3.0;
 /// 64).
 pub const TABLET_PICTURE_ROWS: [f32; 3] = [61.0, 32.5, 63.0];
 /// The dialogs' lists that open so on the tablet: New's working profile, size, resolution and basic
-/// expression colour lists (measured), its unit and timelapse lists (GUESS: as its others, not
-/// captured open), Command Bar Settings' source list (measured).
-const TABLET_DIALOG_LISTS: [super::hits::ChoiceId; 7] = [
+/// expression colour lists (measured), its unit, timelapse and preset lists (GUESS: as its others,
+/// not captured open), Command Bar Settings' source list (measured).
+const TABLET_DIALOG_LISTS: [super::hits::ChoiceId; 8] = [
     super::hits::ChoiceId::WorkingProfile,
     super::hits::ChoiceId::DialogSize,
     super::hits::ChoiceId::DialogDpi,
@@ -2027,6 +2027,7 @@ const TABLET_DIALOG_LISTS: [super::hits::ChoiceId; 7] = [
     super::hits::ChoiceId::NewExpression,
     super::hits::ChoiceId::NewUnit,
     super::hits::ChoiceId::NewTimelapse,
+    super::hits::ChoiceId::NewPreset,
 ];
 /// Its headings' lines `[height, down, from RGB, from CMYK, short]` (measured): 2 px of `#888888` 24 px
 /// down the heading's row, from 75 px in for "RGB" and 99 px for "CMYK" to 3 px short of the panel's

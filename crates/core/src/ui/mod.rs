@@ -1182,6 +1182,16 @@ impl Ui {
         self.close_then(e, then);
     }
 
+    /// The New dialog with the values it was last OK'd with, the window's pixels for its Preset
+    /// list's screen size and square.
+    fn new_dialog(&self) -> Dialog {
+        let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
+        if let Dialog::NewCanvas(n) = &mut d {
+            n.screen = [self.window.0, self.window.1].map(|v| v.round().max(1.0) as u32);
+        }
+        d
+    }
+
     /// The start sheet's tile `i` (the shown canvas saved or let go): a canvas from a picture, the
     /// new canvas dialog, or a new canvas of the tile's size.
     fn simple_tile(&mut self, e: &mut Editor, i: u8) {
@@ -1192,7 +1202,7 @@ impl Ui {
         match tile {
             simple::StartTile::FromImage => self.requests.push(UiRequest::Open),
             simple::StartTile::Custom => {
-                let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
+                let mut d = self.new_dialog();
                 if let Dialog::NewCanvas(n) = &mut d {
                     n.name = self.fresh_name();
                 }
@@ -2840,7 +2850,7 @@ impl Ui {
             }
             // another document opens beside this one (measured: nothing closes, a new tab)
             Action::New => {
-                let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
+                let mut d = self.new_dialog();
                 if let Dialog::NewCanvas(n) = &mut d {
                     n.name = self.fresh_name();
                 }
@@ -4805,7 +4815,7 @@ impl Ui {
             self.let_go = Some(e.edits());
         }
         match then {
-            Pending::New => self.dialog = Some(Dialog::new_canvas(&self.name, self.last_new.as_ref())),
+            Pending::New => self.dialog = Some(self.new_dialog()),
             Pending::Open => self.requests.push(UiRequest::Open),
             Pending::Tile(i) => self.simple_tile(e, i),
             Pending::Recent(i) => self.open_recent(i),
@@ -6009,6 +6019,7 @@ impl Ui {
             | ChoiceId::NewExpression
             | ChoiceId::NewUnit
             | ChoiceId::NewTimelapse
+            | ChoiceId::NewPreset
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::PickWays => {
@@ -6103,6 +6114,7 @@ impl Ui {
             | ChoiceId::BarSource
             | ChoiceId::NewExpression
             | ChoiceId::NewUnit
+            | ChoiceId::NewPreset
             | ChoiceId::Interp => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.choose(id, i);

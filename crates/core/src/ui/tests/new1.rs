@@ -1,6 +1,7 @@
-//! The New dialog's Unit and Record timelapse lists: the units it lists with the canvas's size
-//! shown in each, and the timelapse's choices, as read from the dialog's strings in the tablet
-//! app's interface resource (the same in both versions read).
+//! The New dialog's Unit, Record timelapse and Preset lists: the units it lists with the canvas's
+//! size shown in each, and the timelapse's choices, as read from the dialog's strings in the tablet
+//! app's interface resource (the same in both versions read); the illustration's presets as read
+//! from the tablet app's library (5.2.1).
 
 use super::*;
 
@@ -115,7 +116,9 @@ fn the_tablet_apps_new_dialog_unit_and_timelapse_lists_open_as_its_others() {
     let unit = r.rect(Hit::Choice(ChoiceId::NewUnit));
     let across = |b: R| (((b.x - d.x) * 2.5).round(), ((b.right() - d.x) * 2.5).round());
     assert_eq!(across(unit), (1438.0, 1563.0), "the unit's box as measured");
-    for (list, rows, lit) in [(ChoiceId::NewUnit, 5.0, 3.0), (ChoiceId::NewTimelapse, 3.0, 0.0)] {
+    for (list, rows, lit) in
+        [(ChoiceId::NewUnit, 5.0, 3.0), (ChoiceId::NewTimelapse, 3.0, 0.0), (ChoiceId::NewPreset, 15.0, 7.0)]
+    {
         let b = r.rect(Hit::Choice(list));
         r.click(Hit::Choice(list));
         let shapes = r.frame().shapes;
@@ -159,4 +162,96 @@ fn the_tablet_apps_new_dialog_unit_and_timelapse_lists_open_as_its_others() {
     assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == NOT_YET), "{:?}", r.ui.dialog);
     r.click(Hit::Act(Action::DialogOk));
     assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(_))), "{:?}", r.ui.dialog);
+}
+
+/// The dialog's resolution, unit and size list's choice.
+fn dpi_unit_size(r: &Rig) -> (u32, usize, usize) {
+    match r.ui.dialog.as_ref() {
+        Some(Dialog::NewCanvas(n)) => (n.dpi, n.unit, n.size),
+        d => panic!("{d:?}"),
+    }
+}
+
+#[test]
+fn the_new_dialogs_preset_box_names_the_preset_the_values_match_and_its_list_sets_them() {
+    // read (the tablet app's library, 5.2.1): the illustration's list in the stock size sets' order,
+    // the screen's size and square, the nine screen sizes, Postcard, the sticker and the animated
+    // stickers; each with its unit and resolution (72 dpi; Postcard millimetres at 350 dpi).
+    // Measured: UXGA (1600 x 1200px) lit at the default 1600 x 1200 px, 72 dpi. GUESS: the screen's
+    // two from the window's pixels (the square its shorter side), a chosen preset's unit taken, the
+    // box naming whichever preset the values match, else Custom
+    for tablet in [true, false] {
+        let mut r = if tablet { Rig::tablet(640.0, 984.8) } else { Rig::new(LayoutKind::Desktop) };
+        r.ui.act(&mut r.e, &mut r.t, Action::New);
+        let text = r.ui.theme().colours().text & 0xFF_FFFF;
+        let preset = r.rect(Hit::Choice(ChoiceId::NewPreset));
+        let named = |r: &mut Rig, name: &str| words_in(&r.frame().shapes, preset, name);
+        assert_eq!(named(&mut r, "UXGA (1600 x 1200px)"), Some(text), "UXGA lit ({tablet})");
+        // Add to presets beside it, lit (measured): not built, a press says so over the dialog
+        r.frame();
+        let mid = preset.y + preset.h / 2.0;
+        let save = r.ui.hits.iter().find(|(b, h)| {
+            *h == Hit::Act(Action::NotYet) && b.x >= preset.right() && (b.y + b.h / 2.0 - mid).abs() < 2.0
+        });
+        let save = save.map(|(b, _)| *b).expect("the Add to presets button answers");
+        r.click_at(save.x + save.w / 2.0, save.y + save.h / 2.0);
+        assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == NOT_YET), "{:?}", r.ui.dialog);
+        r.click(Hit::Act(Action::DialogOk));
+        assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(_))), "{:?}", r.ui.dialog);
+        r.click(Hit::Choice(ChoiceId::NewPreset));
+        let listed = r.ui.popup.as_ref().map(|p| (p.items.clone(), p.selected));
+        let (w, h) = if tablet { (640, 985) } else { (1707, 1019) };
+        let side = w.min(h);
+        let mut want = vec![format!("Screen size ({w} x {h}px)"), format!("Square ({side} x {side}px)")];
+        want.extend(
+            [
+                "SVGA (800 x 600px)",
+                "XGA (1024 x 768px)",
+                "WXGA + (1440 x 900px)",
+                "SXGA (1280 x 1024px)",
+                "WSXGA + (1680 x 1050px)",
+                "UXGA (1600 x 1200px)",
+                "FHD (1920 x 1080px)",
+                "WUXGA (1920 x 1200px)",
+                "4K (3840 x 2160px)",
+                "Postcard (100 x 148mm)",
+                "Sticker size (370 x 320px)",
+                "Animated sticker (APNG) x 1 (320 x 270px)",
+                "Animated sticker (APNG) x 2 (640 x 540px)",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(listed, Some((want, Some(7))), "{tablet}");
+        // FHD: its pixels at 72 dpi in px, named in the box
+        r.click(Hit::PopupItem(8));
+        assert_eq!(sides(&r), ("1920".into(), "1080".into(), 1920, 1080));
+        assert_eq!(dpi_unit_size(&r), (72, dialog::NEW_UNIT_PX, dialog::SIZES.len() - 1));
+        assert_eq!(named(&mut r, "FHD (1920 x 1080px)"), Some(text), "FHD named");
+        // Postcard: 100 x 148 mm at 350 dpi, in mm, the size list's Postcard
+        pick(&mut r, ChoiceId::NewPreset, 11);
+        assert_eq!(sides(&r), ("100.00".into(), "148.00".into(), 1378, 2039), "Postcard ({tablet})");
+        let postcard = dialog::SIZES.iter().position(|s| s.0 == "Postcard").expect("Postcard");
+        assert_eq!(dpi_unit_size(&r), (350, dialog::NEW_UNIT_MM, postcard));
+        assert_eq!(named(&mut r, "Postcard (100 x 148mm)"), Some(text));
+        let size = r.rect(Hit::Choice(ChoiceId::DialogSize));
+        assert_eq!(words_in(&r.frame().shapes, size, "Postcard"), Some(text), "the size list's Postcard");
+        // a typed width matches none: Custom, still lit
+        pick(&mut r, ChoiceId::NewUnit, 3);
+        type_in(&mut r, FieldId::DialogWidth, "1601");
+        assert_eq!(named(&mut r, "Custom"), Some(text), "Custom ({tablet})");
+        r.click(Hit::Choice(ChoiceId::NewPreset));
+        assert_eq!(r.ui.popup.as_ref().map(|p| p.selected), Some(None), "none lit");
+        r.click(Hit::PopupItem(0));
+        // the screen's size and its square
+        assert_eq!(sides(&r), (w.to_string(), h.to_string(), w, h), "the screen ({tablet})");
+        pick(&mut r, ChoiceId::NewPreset, 1);
+        assert_eq!(sides(&r), (side.to_string(), side.to_string(), side, side), "its square");
+        // OK and the next New: the chosen preset named again
+        pick(&mut r, ChoiceId::NewPreset, 8);
+        r.click(Hit::Act(Action::DialogOk));
+        assert_eq!((r.e.canvas_size(), r.e.document().dpi), ((1920, 1080), 72));
+        r.ui.act(&mut r.e, &mut r.t, Action::New);
+        let preset = r.rect(Hit::Choice(ChoiceId::NewPreset));
+        assert_eq!(words_in(&r.frame().shapes, preset, "FHD (1920 x 1080px)"), Some(text), "kept ({tablet})");
+    }
 }

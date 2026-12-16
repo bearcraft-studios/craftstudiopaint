@@ -43,6 +43,43 @@ pub const NEW_UNITS: [(&str, Option<f64>); 5] =
 pub const NEW_UNIT_PX: usize = 3;
 /// The Record timelapse list (read from the same strings): only Off is ours (no recording yet).
 pub const NEW_TIMELAPSE: [&str; 3] = ["Off", "Prioritize quality", "Prioritize file size"];
+/// Millimetres' place in [`NEW_UNITS`].
+pub const NEW_UNIT_MM: usize = 1;
+
+/// A New preset's size: fixed (in the preset's unit), the screen's own pixels, or a square of the
+/// screen's shorter side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PresetSize {
+    Fixed(f64, f64),
+    Screen,
+    Square,
+}
+
+/// New's Preset list for an illustration, in its order: name, size, unit (a [`NEW_UNITS`] place)
+/// and resolution. Read from the tablet app's library (5.2.1): its 45 stock size sets (each a name
+/// from the dialog's strings, a size, a unit and a resolution) and the code that makes the
+/// illustration's list from them in their order, which takes the screen's size and its square, the
+/// nine screen sizes, Postcard and the sticker, then the two animated stickers. Left out there:
+/// Square (1000 x 1000px), the 4:3 and 16:9 sizes (taken instead of the nine under a mode not
+/// read), the comic and webtoon sizes (Webtoon 3 taken under a condition not read: GUESS not ours).
+/// The screen's two take the window's pixels (GUESS, as the simple start sheet's tiles).
+pub const NEW_PRESETS: [(&str, PresetSize, usize, u32); 15] = [
+    ("Screen size", PresetSize::Screen, NEW_UNIT_PX, 72),
+    ("Square", PresetSize::Square, NEW_UNIT_PX, 72),
+    ("SVGA (800 x 600px)", PresetSize::Fixed(800.0, 600.0), NEW_UNIT_PX, 72),
+    ("XGA (1024 x 768px)", PresetSize::Fixed(1024.0, 768.0), NEW_UNIT_PX, 72),
+    ("WXGA + (1440 x 900px)", PresetSize::Fixed(1440.0, 900.0), NEW_UNIT_PX, 72),
+    ("SXGA (1280 x 1024px)", PresetSize::Fixed(1280.0, 1024.0), NEW_UNIT_PX, 72),
+    ("WSXGA + (1680 x 1050px)", PresetSize::Fixed(1680.0, 1050.0), NEW_UNIT_PX, 72),
+    ("UXGA (1600 x 1200px)", PresetSize::Fixed(1600.0, 1200.0), NEW_UNIT_PX, 72),
+    ("FHD (1920 x 1080px)", PresetSize::Fixed(1920.0, 1080.0), NEW_UNIT_PX, 72),
+    ("WUXGA (1920 x 1200px)", PresetSize::Fixed(1920.0, 1200.0), NEW_UNIT_PX, 72),
+    ("4K (3840 x 2160px)", PresetSize::Fixed(3840.0, 2160.0), NEW_UNIT_PX, 72),
+    ("Postcard (100 x 148mm)", PresetSize::Fixed(100.0, 148.0), NEW_UNIT_MM, 350),
+    ("Sticker size (370 x 320px)", PresetSize::Fixed(370.0, 320.0), NEW_UNIT_PX, 72),
+    ("Animated sticker (APNG) x 1 (320 x 270px)", PresetSize::Fixed(320.0, 270.0), NEW_UNIT_PX, 72),
+    ("Animated sticker (APNG) x 2 (640 x 540px)", PresetSize::Fixed(640.0, 540.0), NEW_UNIT_PX, 72),
+];
 
 /// The New dialog's values.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +100,9 @@ pub struct NewCanvas {
     /// hundredths), from the size list's millimetres or the pixels turned into the unit; a typed
     /// one's pixels worked out from it at the resolution. None in px.
     pub lengths: Option<[f64; 2]>,
+    /// The screen's pixels for the Preset list's screen size and square (the window's, set as the
+    /// dialog opens; not kept).
+    pub screen: [u32; 2],
 }
 
 /// A length to hundredths, as the dialog shows it (read: its messages give the range in other
@@ -84,7 +124,70 @@ impl NewCanvas {
             expression: 0,
             unit: NEW_UNIT_PX,
             lengths: None,
+            screen: [0, 0],
         }
+    }
+
+    /// Preset `i`'s size in its unit (the screen's two from its pixels).
+    fn preset_size(&self, i: usize) -> Option<(f64, f64)> {
+        let (_, size, _, _) = NEW_PRESETS.get(i)?;
+        let [w, h] = self.screen.map(|v| f64::from(v.max(1)));
+        Some(match *size {
+            PresetSize::Fixed(w, h) => (w, h),
+            PresetSize::Screen => (w, h),
+            PresetSize::Square => (w.min(h), w.min(h)),
+        })
+    }
+
+    /// The Preset list's names (the screen's two with their pixels, as the strings' "Screen size
+    /// (%d x %dpx)" and "Square (%d x %dpx)").
+    pub fn preset_names(&self) -> Vec<String> {
+        NEW_PRESETS
+            .iter()
+            .enumerate()
+            .map(|(i, (name, size, _, _))| match (size, self.preset_size(i)) {
+                (PresetSize::Screen | PresetSize::Square, Some((w, h))) => format!("{name} ({w} x {h}px)"),
+                _ => (*name).to_owned(),
+            })
+            .collect()
+    }
+
+    /// Preset `i`'s pixels (a length in its unit at its resolution, rounded) and resolution.
+    fn preset_pixels(&self, i: usize) -> Option<(u32, u32, u32)> {
+        use craftstudiopaint_engine::document::{MAX_SIDE, MIN_SIDE};
+        let (_, _, unit, dpi) = NEW_PRESETS.get(i)?;
+        let (w, h) = self.preset_size(i)?;
+        let per_inch = NEW_UNITS.get(*unit).and_then(|u| u.1);
+        let px = |v: f64| {
+            per_inch.map_or(v, |p| v * f64::from(*dpi) / p).round().clamp(f64::from(MIN_SIDE), f64::from(MAX_SIDE))
+                as u32
+        };
+        Some((px(w), px(h), *dpi))
+    }
+
+    /// The preset the Preset box names: the first whose pixels and resolution the values have, else
+    /// none (the box says Custom). GUESS: the reference names UXGA (1600 x 1200px) at the default
+    /// 1600 x 1200 px at 72 dpi (measured) and keeps no other record of a choice.
+    pub fn preset(&self) -> Option<usize> {
+        (0..NEW_PRESETS.len()).find(|i| self.preset_pixels(*i) == Some((self.width, self.height, self.dpi)))
+    }
+
+    /// Preset `i` chosen: its resolution, its unit and its size; in a length unit the fields show
+    /// its lengths, and the size list the named size of the same millimetres (else Custom). GUESS:
+    /// the unit follows the preset's, as each stock size set carries one.
+    pub fn set_preset(&mut self, i: usize) {
+        let (Some((width, height, dpi)), Some((w, h)), Some(p)) =
+            (self.preset_pixels(i), self.preset_size(i), NEW_PRESETS.get(i))
+        else {
+            return;
+        };
+        (self.width, self.height, self.dpi, self.unit) = (width, height, dpi, p.2);
+        self.lengths = self.per_inch().map(|_| [w, h]);
+        let mm = p.2 == NEW_UNIT_MM;
+        self.size = SIZES
+            .iter()
+            .position(|s| mm && s.1.is_some_and(|(sw, sh)| f64::from(sw) == w && f64::from(sh) == h))
+            .unwrap_or(SIZES.len() - 1);
     }
 
     /// The chosen unit's count to the inch (none for px).
@@ -1858,6 +1961,7 @@ impl Dialog {
             (Dialog::NewCanvas(_), ChoiceId::NewTimelapse) => {
                 (NEW_TIMELAPSE.iter().map(|t| (*t).to_owned()).collect(), Some(0))
             }
+            (Dialog::NewCanvas(n), ChoiceId::NewPreset) => (n.preset_names(), n.preset()),
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(usize::from(*theme == ThemeKind::Dark)))
             }
@@ -2001,6 +2105,7 @@ impl Dialog {
                 }
             }
             (Dialog::NewCanvas(n), ChoiceId::NewUnit) => n.set_unit(i),
+            (Dialog::NewCanvas(n), ChoiceId::NewPreset) => n.set_preset(i),
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
             }
@@ -3843,11 +3948,15 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     // the file's name
     label(out, 127.0, 154.0, "File name:", true);
     value_box(out, name_r, n.name.clone(), Some(FieldId::DialogName), th.field);
-    // the preset (not built: greyed)
+    // the preset: the one the values match, else Custom (see [`NewCanvas::preset`])
     label(out, 127.0, 245.0, "Preset:", true);
-    dropdown(out, preset_r, "Custom", None, th.field, lit_mark);
+    let preset = n.preset().and_then(|i| n.preset_names().into_iter().nth(i));
+    let preset = preset.unwrap_or_else(|| "Custom".to_owned());
+    dropdown(out, preset_r, &preset, Some(Hit::Choice(ChoiceId::NewPreset)), th.field, lit_mark);
     boxed(out, save_r, th.field);
     out.icon(save_r, Icon::DownloadTray, 14.0, th.icon);
+    // (Add to presets, lit as measured: registering a preset isn't built, a press says so)
+    out.hit(save_r, Hit::Act(Action::NotYet));
     // (the greyed delete button: the tablet's a flat face with no rim, measured)
     if tablet {
         out.round(delete_r, th.tablet_greyed, super::layout::TABLET_CORNER);
