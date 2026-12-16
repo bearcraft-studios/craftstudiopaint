@@ -2,7 +2,8 @@
 //! drawings, docs/icons/STYLE_GUIDE.md). Generated: change the script and run it again rather
 //! than editing this file.
 
-#![allow(clippy::excessive_precision)]
+// points that land near a constant (6.283 near a full turn) are coordinates, not those constants
+#![allow(clippy::excessive_precision, clippy::approx_constant)]
 
 use super::icons::{Kind, Prim};
 
