@@ -695,7 +695,12 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 Action::Layer(LayerAction::MergeSelected),
                 e.can_merge_selected(),
             ),
-            item("Merge visible layers", "Ctrl+Shift+E", Action::Layer(LayerAction::MergeVisible), true),
+            item(
+                "Merge visible layers",
+                "Ctrl+Shift+E",
+                Action::Layer(LayerAction::MergeVisible),
+                e.can_merge_visible(),
+            ),
             item("Merge visible to new layer(X)", "", Action::Layer(LayerAction::MergeVisibleNew), true),
             item("Flatten image", "", Action::Layer(LayerAction::Flatten), true),
             sep(),

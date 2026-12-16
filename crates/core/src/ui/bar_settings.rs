@@ -187,8 +187,8 @@ pub fn restore_lines(bar: Bar) -> [String; 2] {
     ]
 }
 
-/// The question's box in dialog `r` (ours: the dialog's colours, centred on it) and its No and Yes
-/// buttons (Yes the default, last).
+/// The question's box in dialog `r` (ours: the dialog's colours, centred on it) and its Yes and No
+/// buttons (read: a Yes / No box, Yes first; GUESS the default).
 pub(crate) fn restore_rects(r: R) -> (R, [R; 2]) {
     let b = R::new(r.x + (r.w - 400.0) / 2.0, r.y + (r.h - 112.0) / 2.0, 400.0, 112.0);
     let button = |k: f32| R::new(b.right() - 176.0 + k * 88.0, b.bottom() - 36.0, 80.0, 24.0);
@@ -207,7 +207,7 @@ fn draw_restore_ask(out: &mut Out, r: R, bar: Bar, th: &Theme) {
         out.text(R::new(b.x + 16.0, b.y + 14.0 + 22.0 * k as f32, b.w - 32.0, 20.0), line, TEXT, th.text, Align::Left);
     }
     for ((label, action, yes), at) in
-        [("No", Action::DialogCancel, false), ("Yes", Action::DialogOk, true)].into_iter().zip(buttons)
+        [("Yes", Action::DialogOk, true), ("No", Action::DialogCancel, false)].into_iter().zip(buttons)
     {
         out.round(at, if yes { ASK_DEFAULT } else { ASK_BUTTON }, 2.0);
         out.text(at, label, TEXT, if yes { ASK_DEFAULT_TEXT } else { th.text }, Align::Centre);

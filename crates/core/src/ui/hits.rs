@@ -84,6 +84,8 @@ pub enum Action {
     InfoShows(u8),
     /// The layer palette's menu's Thumbnail size.
     ThumbSize(super::layout::ThumbSize),
+    /// A line of the layer palette's menu's display part (Thumbnail display settings, the bars).
+    LayerView(super::layout::LayerViewLine),
     /// The text list's Backspace: the character before the caret (or the selection) goes.
     TextListBackspace,
     Preferences,

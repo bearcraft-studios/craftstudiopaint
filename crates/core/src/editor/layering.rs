@@ -95,21 +95,29 @@ impl Editor {
 
     /// Whether the chosen layer can be merged with the one under it: there is one, shown, and
     /// neither is locked or a folder's own row under a correction (measured: greyed with the
-    /// layer below hidden).
+    /// layer below hidden); both drafts or neither, both selection layers or neither, neither the
+    /// Quick Mask (read).
     pub fn can_merge_down(&self) -> bool {
         let d = &self.document;
         let Some(l) = d.layer(self.layer) else { return false };
+        let quick = |id: LayerId| self.quick_mask.is_some_and(|(q, _)| q == id);
         d.below(self.layer).is_some_and(|b| {
             b.visible
                 && !b.locked
                 && !l.locked
                 && !matches!(b.kind, LayerKind::Correction)
                 && l.kind != LayerKind::Correction
+                && b.draft == l.draft
+                && b.selection == l.selection
+                && !quick(b.id)
+                && !quick(l.id)
         })
     }
 
     /// The chosen layer merged into the one under it: one layer named after the lower, 100 %
-    /// Normal, looking as the two did (measured).
+    /// Normal, looking as the two did (measured). Two selection layers make one selection layer,
+    /// the lower's, its pixels the two's selected areas together (read: they may be merged; GUESS
+    /// how: each at its full opacity, the lower's opacity and colour kept).
     pub fn merge_down(&mut self) -> bool {
         if !self.can_merge_down() {
             return false;
@@ -117,6 +125,29 @@ impl Editor {
         let Some(lower) = self.document.below(self.layer).map(|l| l.id) else { return false };
         let ids = [lower, self.layer];
         self.name_step("Merge with layer below");
+        if self.on_selection_layer() {
+            let upper = self.layer;
+            return self.edit_document(None, |e| {
+                let Some(top) = e.document.layer(upper).map(|l| l.pixels.clone()) else { return false };
+                let Some(l) = e.document.layer_mut(lower) else { return false };
+                let (w, h) = (l.pixels.width(), l.pixels.height());
+                for y in 0..h.min(top.height()) {
+                    for x in 0..w.min(top.width()) {
+                        let (a, b) = (u32::from(top.pixel(x, y)[3]), u32::from(l.pixels.pixel(x, y)[3]));
+                        if a > 0 {
+                            // the two areas together, as one over the other
+                            let both = a + (b * (255 - a) + 127) / 255;
+                            l.pixels.set_pixel(x, y, [0, 0, 0, both.min(255) as u8]);
+                        }
+                    }
+                }
+                let _ = e.document.remove(upper);
+                e.layer = lower;
+                e.on_mask = false;
+                e.others.clear();
+                true
+            });
+        }
         self.edit_document(None, |e| {
             let done = e.document.merge(&ids, lower, false);
             if done {
@@ -151,10 +182,30 @@ impl Editor {
         })
     }
 
+    /// Whether Merge visible layers can be used (read): the chosen layer shown with its folders,
+    /// neither a draft nor a selection layer, and at least two shown layers (the paper one) that
+    /// are neither.
+    pub fn can_merge_visible(&self) -> bool {
+        let d = &self.document;
+        let Some(l) = d.layer(self.layer) else { return false };
+        let mut up = Some(self.layer);
+        while let Some(id) = up {
+            if !d.layer(id).is_some_and(|l| l.visible) {
+                return false;
+            }
+            up = d.place(id).and_then(|p| p.parent);
+        }
+        !l.draft && !l.selection && merged_visible(d).len() + usize::from(d.paper.shows()) >= 2
+    }
+
     /// Every shown layer and the paper merged into one named after the chosen layer, 100 %
-    /// Normal; the hidden layers stay (measured).
+    /// Normal; the hidden layers stay (measured), and the drafts and selection layers stay
+    /// where they are, unmerged (read).
     pub fn merge_visible(&mut self) -> bool {
-        let shown: Vec<LayerId> = self.document.layers.iter().filter(|l| l.visible).map(|l| l.id).collect();
+        if !self.can_merge_visible() {
+            return false;
+        }
+        let shown = merged_visible(&self.document);
         // the merged layer takes the place of the chosen one's top folder (or the top shown one)
         let mut top = self.layer;
         while let Some(parent) = self.document.place(top).and_then(|p| p.parent) {
@@ -775,6 +826,12 @@ impl Editor {
             self.changed();
         }
     }
+}
+
+/// The top layers Merge visible layers merges (read): the shown ones that are neither drafts nor
+/// selection layers.
+fn merged_visible(d: &craftstudiopaint_engine::document::Document) -> Vec<LayerId> {
+    d.layers.iter().filter(|l| l.visible && !l.draft && !l.selection).map(|l| l.id).collect()
 }
 
 /// The mean colour of a picture's painted pixels (those at least half covered), black when none.

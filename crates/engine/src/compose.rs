@@ -229,7 +229,26 @@ fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool) -> Buf {
     };
     let mut buf = vec![paper; TILE_PX];
     compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick);
+    // selection layers are never worked into the picture: each shown one is laid over it, by its
+    // own opacity and mode, bottom to top (read)
+    for l in shown_selection_layers(&doc.layers) {
+        let own = content(l, tx, ty, doc.dpi, quick);
+        place(l, &own, &mut buf, tx, ty);
+    }
     buf
+}
+
+/// The selection layers that show (they and their folders shown), bottom to top.
+fn shown_selection_layers(layers: &[Layer]) -> Vec<&Layer> {
+    let mut out = Vec::new();
+    for l in layers.iter().filter(|l| l.visible) {
+        if l.selection {
+            out.push(l);
+        } else if l.is_folder() {
+            out.extend(shown_selection_layers(&l.children));
+        }
+    }
+    out
 }
 
 /// `layers` (bottom to top) worked out on their own over nothing, as one `width` × `height`
@@ -300,6 +319,14 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
         }
         let clipped = layers.get(i + 1..j).unwrap_or(&[]);
         i = j;
+        if base.selection {
+            // never in the picture (laid over it after: `compose_tile_by`), and no clipping base (read):
+            // the layers clipped to it draw as their own
+            for c in clipped {
+                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick);
+            }
+            continue;
+        }
         if base.kind == LayerKind::Correction {
             if base.visible {
                 correct(base, back, tx, ty);
@@ -777,6 +804,34 @@ mod tests {
         // a hidden base hides what is clipped to it
         d.layer_mut(base).unwrap().visible = false;
         assert_eq!(bytes(&d, 10, 10), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn selection_layers_are_laid_over_the_picture_and_never_worked_into_it() {
+        // read: the renderer leaves selection layers out of the picture; each shown one is drawn over
+        // it by its own opacity and mode; a layer clipped to one draws as its own
+        let mut d = Document::new(64, 64, 72);
+        let low = d.layers[0].id;
+        fill(&mut d.layer_mut(low).unwrap().pixels, IRect::new(0, 0, 32, 64), [0, 0, 0, 255]);
+        d.layer_mut(low).unwrap().selection = true;
+        let top = d.add_layer();
+        fill(&mut d.layer_mut(top).unwrap().pixels, IRect::new(0, 0, 64, 64), [255, 0, 0, 255]);
+        d.paper.visible = false;
+        // under the red layer in the list, yet over it on the canvas
+        assert_eq!(bytes(&d, 10, 10), [0, 0, 0, 255]);
+        assert_eq!(bytes(&d, 40, 10), [255, 0, 0, 255]);
+        // by its own opacity
+        d.layer_mut(low).unwrap().opacity = 0.5;
+        assert_eq!(bytes(&d, 10, 10), [128, 0, 0, 255]);
+        // the red layer clipped to it draws as its own
+        d.layer_mut(top).unwrap().clip = true;
+        assert_eq!(bytes(&d, 40, 10), [255, 0, 0, 255]);
+        // hidden, or in a hidden folder, it shows nowhere; merged pictures leave it out
+        d.layer_mut(low).unwrap().visible = false;
+        assert_eq!(bytes(&d, 10, 10), [255, 0, 0, 255]);
+        d.layer_mut(low).unwrap().visible = true;
+        let merged = compose_layers(&d.layers, 64, 64, 72);
+        assert_eq!(merged.pixel(10, 10), [255, 0, 0, 255]);
     }
 
     #[test]

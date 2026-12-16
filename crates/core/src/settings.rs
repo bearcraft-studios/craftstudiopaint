@@ -903,6 +903,9 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("sliderOrder".into(), json!(ui.slider_order.iter().map(|p| p.name()).collect::<Vec<_>>()));
     m.insert("wheelHls".into(), json!(ui.wheel_hls));
     m.insert("layerThumbnails".into(), json!(ui.thumbs.name()));
+    m.insert("layerView".into(), ui.layer_view.to_json());
+    // the layer list in two panes (kept, read): its lower pane's height with the bar
+    m.insert("layerTwoPanes".into(), json!(ui.layer_split));
     m.insert("selectionLauncher".into(), json!(ui.selection_launcher));
     m.insert("selectionBorder".into(), json!(ui.selection_border));
     m.insert("textLauncher".into(), json!(ui.text_launcher));
@@ -1146,6 +1149,12 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(t) = v.get("layerThumbnails").and_then(Value::as_str).and_then(crate::ui::layout::ThumbSize::named) {
         ui.thumbs = t;
+    }
+    if let Some(l) = v.get("layerView") {
+        ui.layer_view.read(l);
+    }
+    if let Some(h) = v.get("layerTwoPanes").and_then(Value::as_f64) {
+        ui.two_panes_as_kept(h as f32);
     }
     if let Some(c) = colour_of(v.get("colour")) {
         e.set_colour(c);
@@ -1440,6 +1449,39 @@ mod tests {
             let Some(OpSettings::Fill(f)) = e.tools().op() else { panic!("the freeform gradient") };
             assert_eq!((f.black, f.transparent), (1, 0));
             assert_eq!(f.graph.points(), &curve[..]);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_layer_palettes_display_options_and_two_panes_are_kept_between_launches() {
+        // read: the display options and the two panes are kept with the workspace
+        use crate::ui::layout::{LayerView, LayerViewLine as L};
+        let dir = temp("layer-view");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_touch_screen(false);
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        s.with_ui(|ui, e, t| {
+            assert_eq!(ui.layer_view, LayerView::default());
+            for l in [L::LayerArea, L::Transparent, L::PropertyBar, L::CommandBelow] {
+                ui.act(e, t, crate::ui::Action::LayerView(l));
+            }
+            ui.two_panes_as_kept(120.0);
+        });
+        s.keep_settings();
+        let back = Session::new();
+        back.set_touch_screen(false);
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|ui, _, _| {
+            let want = LayerView {
+                area_only: true,
+                transparent: false,
+                property_bar: false,
+                command_bar: true,
+                command_below: true,
+            };
+            assert_eq!((ui.layer_view, ui.layer_split), (want, Some(120.0)));
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

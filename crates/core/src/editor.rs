@@ -1243,12 +1243,14 @@ impl Editor {
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
             let raster = !l.is_folder();
+            // a selection layer is never made a draft (read: the draft setters leave it as it is)
+            let draft_ok = raster && !l.selection;
             let f = match flag {
                 LayerFlag::Clip => &mut l.clip,
                 LayerFlag::Lock => &mut l.locked,
                 LayerFlag::LockAlpha if raster => &mut l.lock_alpha,
                 LayerFlag::Reference => &mut l.reference,
-                LayerFlag::Draft if raster => &mut l.draft,
+                LayerFlag::Draft if draft_ok => &mut l.draft,
                 _ => return false,
             };
             *f = !*f;

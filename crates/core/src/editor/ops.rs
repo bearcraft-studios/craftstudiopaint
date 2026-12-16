@@ -480,9 +480,10 @@ impl Editor {
     }
 
     /// Select › Convert to Selection Layer: the selection kept as a layer of its own above the
-    /// chosen one, named "Selection n" (the first number free), its selected area shown in
-    /// [`SELECTION_LAYER_COLOUR`] at the preferences' selection layer opacity, chosen; the
-    /// selection stays. One step.
+    /// chosen one in its folder (read: never inside a frame border folder, stepping out of them; a
+    /// chosen open folder takes it inside, at its top), named "Selection n" (the first number
+    /// free), its selected area shown in [`SELECTION_LAYER_COLOUR`] at the preferences' selection
+    /// layer opacity, chosen; the selection stays. One step.
     pub fn to_selection_layer(&mut self) -> bool {
         self.end_stroke();
         let Some(sel) = self.selection.clone() else { return false };
@@ -498,7 +499,23 @@ impl Editor {
         let opacity = selection_layer_opacity(self.prefs.selection_opacity);
         self.add_with(
             |e| {
-                let id = e.document.add_above(Some(e.layer), LayerKind::Raster);
+                let d = &e.document;
+                let frame = |id: &LayerId| d.layer(*id).is_some_and(|f| f.frame.is_some());
+                let mut at = e.layer;
+                while let Some(folder) = d.place(at).and_then(|p| p.parent).filter(frame) {
+                    at = folder;
+                }
+                // an open folder whose folders are open too (shown open in the palette)
+                let mut open = d.layer(at).is_some_and(|l| l.is_folder() && l.open && l.frame.is_none());
+                let mut up = d.place(at).and_then(|p| p.parent);
+                while let Some(f) = up {
+                    open &= d.layer(f).is_some_and(|l| l.open);
+                    up = d.place(f).and_then(|p| p.parent);
+                }
+                let id = e.document.add_above(Some(at), LayerKind::Raster);
+                if open {
+                    e.document.move_to(id, at, craftstudiopaint_engine::document::Drop::Into);
+                }
                 if let Some(l) = e.document.layer_mut(id) {
                     l.name = format!("Selection {n}");
                     l.selection = true;

@@ -801,18 +801,20 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         .collect();
     v.push(sep());
     v.push(Item { sub: sizes, ..line("Thumbnail size", None, true, false) });
-    // read: its submenu's lines, Display transparent area on at first (what they do not built:
-    // greyed; which of the first two is ticked at first not found)
+    // read: its submenu's lines (the first two one choice), Display transparent area on at first;
+    // the bars' three lines, both bars on and the command bar over the list at first
+    use layout::LayerViewLine as L;
+    let view = |label: &str, l: L| line(label, Some(Action::LayerView(l)), true, ui.layer_view.ticked(l));
     let display = vec![
-        line("Show whole canvas", None, false, false),
-        line("Show only layer area", None, false, false),
+        view("Show whole canvas", L::WholeCanvas),
+        view("Show only layer area", L::LayerArea),
         sep(),
-        line("Display transparent area", None, false, true),
+        view("Display transparent area", L::Transparent),
     ];
     v.push(Item { sub: display, ..line("Thumbnail display settings", None, true, false) });
-    v.push(line("Show properties bar", None, false, true));
-    v.push(line("Show command bar", None, false, true));
-    v.push(line("Set command bar below list", None, false, false));
+    v.push(view("Show properties bar", L::PropertyBar));
+    v.push(view("Show command bar", L::CommandBar));
+    v.push(view("Set command bar below list", L::CommandBelow));
     v.push(sep());
     v.push(line("Hide Layer palette", Some(Action::HidePalette(Palette::Layer)), true, false));
     v.push(line("Show Layer Properties palette", Some(Action::ShowPalette(Palette::LayerProperty)), true, false));
@@ -2766,6 +2768,7 @@ fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         | Action::BlurBorder => e.selection().is_some(),
         Action::Layer(LayerAction::Delete) => e.can_delete_layer(),
         Action::Layer(LayerAction::MergeDown) => e.can_merge_down(),
+        Action::Layer(LayerAction::MergeVisible) => e.can_merge_visible(),
         Action::Layer(LayerAction::Duplicate) => e.document().layer(e.layer()).is_some(),
         Action::Layer(LayerAction::MergeSelected) => e.can_merge_selected(),
         Action::OutlineSelection | Action::Layer(LayerAction::SelectionIntersect) => e.selection().is_some(),

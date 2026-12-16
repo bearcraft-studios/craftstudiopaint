@@ -3349,7 +3349,7 @@ fn lines_tones_open(ui: &Ui) -> bool {
 fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let p = layers::layer_panel(e);
-    let list_top = if ui.work.app && ui.work.size != super::layout::InterfaceSize::Mouse {
+    let (list_top, list_foot) = if ui.work.app && ui.work.size != super::layout::InterfaceSize::Mouse {
         tablet_layer_head(out, ui, e, &p, r, th)
     } else {
         layer_head(out, ui, &p, r, th)
@@ -3363,12 +3363,14 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // and foot
     let view = if cols.tablet {
         out.rect(R::new(r.x, r.y, l, r.h), th.splitter);
-        R::new(r.x + l, list_top, r.w - l, (r.bottom() - list_top).max(0.0))
+        R::new(r.x + l, list_top, r.w - l, (list_foot - list_top).max(0.0))
     } else {
-        R::new(r.x, list_top, r.w, (r.bottom() - list_top).max(0.0))
+        R::new(r.x, list_top, r.w, (list_foot - list_top).max(0.0))
     };
     out.rect(view, th.list);
-    match if cols.tablet { ui.layer_split } else { None } {
+    // split where the layer list's own button is: the tablet's and the mouse size's actions rows
+    let button = cols.tablet || ui.work.size == super::layout::InterfaceSize::Mouse;
+    match if button { ui.layer_split } else { None } {
         None => layer_list(out, ui, e, &p, view, ScrollId::Layers, true, th),
         Some(lower) => {
             // the list split (its list button on; measured on the tablet, 2.5 px a unit): a 10 px
@@ -3590,7 +3592,11 @@ fn layer_list(
                 // the tablet app's picture fills its box over 10 px squares (measured, 4 units); the
                 // desktop's is fitted in bands over 6 px squares (measured at 150 %, 4 units)
                 let cell = if cols.tablet { TABLET_THUMB_CELL * ui.density } else { -DESKTOP_THUMB_CELL * ui.density };
-                let v = ui.images.want(id, pic.w, pic.h, ui.density, e.revision(), cell);
+                // the menu's Thumbnail display settings (read)
+                let view = ui.layer_view;
+                let flags = if view.area_only { images::THUMB_AREA } else { 0 }
+                    | if view.transparent { 0 } else { images::THUMB_FLAT };
+                let v = ui.images.want_thumb(id, pic.w, pic.h, ui.density, e.revision(), cell, flags);
                 out.rect(thumb, LAYER_THUMB_RIM);
                 out.image(pic, id, v);
                 if lit && !e.on_mask() {
@@ -3791,10 +3797,87 @@ fn layer_list(
     out.unclip();
 }
 
+/// Where the layer palette's bars stand in `r` (its menu's display options, read): the properties
+/// bar's top (its rows: the mode and opacity, then the flags) and the command bar's (the actions),
+/// each `pitch` a row; the command bar under the properties bar (at the top without it), or at the
+/// palette's foot under the list when set so; the list's top and foot: the rest of the palette (from
+/// its top with no bar over it, down to the command bar at the foot), a hidden bar's room the list's.
+pub(crate) struct LayerBars {
+    pub props: Option<f32>,
+    pub command: Option<f32>,
+    pub list: (f32, f32),
+}
+
+pub(crate) fn layer_bars(v: super::layout::LayerView, r: R, pitch: f32) -> LayerBars {
+    let mut y = r.y;
+    let props = v.property_bar.then(|| {
+        y += 2.0 * pitch;
+        r.y
+    });
+    let mut foot = r.bottom();
+    let command = v.command_bar.then(|| {
+        if v.command_below {
+            foot -= pitch;
+            foot
+        } else {
+            y += pitch;
+            y - pitch
+        }
+    });
+    LayerBars { props, command, list: (y, foot.max(y)) }
+}
+
+/// Which of the command bar's buttons a palette leaves out as it narrows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CommandFit {
+    pub two_panes: bool,
+    pub apply_mask: bool,
+    pub new_vector: bool,
+}
+
+impl CommandFit {
+    pub const ALL: CommandFit = CommandFit { two_panes: true, apply_mask: true, new_vector: true };
+
+    /// Whether action `a`'s button shows.
+    pub fn shows(self, a: LayerAction) -> bool {
+        match a {
+            LayerAction::ApplyMask => self.apply_mask,
+            LayerAction::NewVector => self.new_vector,
+            _ => true,
+        }
+    }
+}
+
+/// The command bar's buttons a palette `width` wide keeps with buttons `button` wide (read): with
+/// the tablet's scaled buttons, n = the whole buttons across: 8 or fewer leaves out the two-pane
+/// button, 7 or fewer Apply mask as well, 6 or fewer New vector as well; else only the two-pane
+/// button goes, when a ninth of the width is under a button.
+pub(crate) fn command_fit(width: f32, button: f32, scaled: bool) -> CommandFit {
+    if !scaled {
+        return CommandFit { two_panes: width / 9.0 >= button, ..CommandFit::ALL };
+    }
+    let n = (width / button.max(1.0) + 1e-4).floor();
+    CommandFit { two_panes: n > 8.0, apply_mask: n > 7.0, new_vector: n > 6.0 }
+}
+
 /// The layer palette's rows over the list (the mode and opacity, the flags, the actions) at the
-/// desktop's sizes; returns the list's top.
-fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) -> f32 {
+/// desktop's sizes, as its display options place them; returns the list's top and foot.
+fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) -> (f32, f32) {
     let pitch = ui.work.metrics().layer_head_row + 1.0;
+    let bars = layer_bars(ui.layer_view, r, pitch);
+    // (measured with both bars over the list: 2 px down, then the rows `pitch` apart, the list 2 px
+    // under the last)
+    let list = (if bars.list.0 > r.y { bars.list.0 + 2.0 } else { r.y }, bars.list.1);
+    if let Some(y) = bars.props {
+        layer_props_row(out, p, R::new(r.x, y, r.w, r.h), th);
+    }
+    let rows = [bars.props.map(|y| y + 2.0 + pitch), bars.command.map(|y| y + 2.0)];
+    layer_head_rows(out, ui, p, r, pitch, rows, th);
+    list
+}
+
+/// The desktop layer palette's mode and opacity row from `r`'s top.
+fn layer_props_row(out: &mut Out, p: &layers::LayerPanel, r: R, th: &Theme) {
     // the mode and the opacity
     let top = R::new(r.x, r.y + 2.0, r.w, 22.0);
     // measured at 150 %: both fields 36 px tall from the palette's top with a 1 px light rim, the
@@ -3856,6 +3939,19 @@ fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) 
         out.hit(up, Hit::Spin(SliderId::LayerOpacity, true));
         out.hit(down, Hit::Spin(SliderId::LayerOpacity, false));
     }
+}
+
+/// The desktop layer palette's flags' row and actions' row at the tops `rows` gives (none: not
+/// shown), `pitch` a row.
+fn layer_head_rows(
+    out: &mut Out,
+    ui: &Ui,
+    p: &layers::LayerPanel,
+    r: R,
+    pitch: f32,
+    rows: [Option<f32>; 2],
+    th: &Theme,
+) {
     // the flags, then the actions
     let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
     // as measured, left to right (none: a button whose job isn't built yet, shown greyed)
@@ -3880,12 +3976,21 @@ fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) 
         (Icon::Delete, Some(LayerAction::Delete)),
     ];
     let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
-    for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
-        let y = r.y + 2.0 + row * pitch;
-        if right && mouse {
-            // the mouse sizes' actions row starts with the layer list's own button (measured;
-            // not built: greyed)
-            out.icon(R::new(r.x + 4.0, y, 24.0, pitch - 2.0), Icon::TabLayer, 16.0, th.icon_disabled);
+    // the mouse sizes' buttons are packed against the right (measured): a narrow palette leaves out
+    // the two-pane button (read)
+    let fit = if mouse { command_fit(r.w - 8.0, 25.0, false) } else { CommandFit::ALL };
+    let actions: Vec<_> = actions.into_iter().filter(|(_, a)| a.is_none_or(|a| fit.shows(a))).collect();
+    for (y, list, right) in [(rows[0], &flags[..], false), (rows[1], &actions[..], true)] {
+        let Some(y) = y else { continue };
+        if right && mouse && fit.two_panes {
+            // the mouse sizes' actions row starts with the layer list's own button (measured): Show
+            // layer in 2 panes (read), lit while the list is split, as the tablet's
+            let b = R::new(r.x + 4.0, y, 24.0, pitch - 2.0);
+            if ui.layer_split.is_some() {
+                out.rect(b, th.chosen);
+            }
+            out.icon(b, Icon::TabLayer, 16.0, th.icon);
+            out.hit(b, Hit::Toggle(ToggleId::LayerSplit));
         }
         for (k, (icon, a)) in list.iter().enumerate() {
             let b = if mouse {
@@ -3928,7 +4033,6 @@ fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) 
             }
         }
     }
-    r.y + 2.0 + 3.0 * pitch
 }
 
 /// The tablet app's layer palette rows over the list (measured on the tablet, 2.5 px a unit, from
@@ -3940,8 +4044,19 @@ fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) 
 /// px from the right; the spin arrows 19 px from it. The flags and the actions in 70 px buttons set
 /// against the palette's right: the last three flags lists 90 px wide, 3 px apart, from 275 px short
 /// of the right (the layer colour's showing its two colours); the actions after the layer list's
-/// button at the palette's left. Returns the list's top.
-fn tablet_layer_head(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel, r: R, th: &Theme) -> f32 {
+/// button at the palette's left. Its display options place the bars (`layer_bars`); returns the
+/// list's top and foot.
+fn tablet_layer_head(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel, r: R, th: &Theme) -> (f32, f32) {
+    let bars = layer_bars(ui.layer_view, r, TABLET_LAYER_PITCH);
+    if let Some(y) = bars.props {
+        tablet_props_row(out, p, R::new(r.x, y, r.w, r.h), th);
+    }
+    tablet_layer_flags(out, ui, e, p, r, (bars.props.map(|y| y + TABLET_LAYER_PITCH), bars.command), th);
+    bars.list
+}
+
+/// The tablet head's first row from `r`'s top: the colour box, the mode and the opacity.
+fn tablet_props_row(out: &mut Out, p: &layers::LayerPanel, r: R, th: &Theme) {
     let rim = super::layout::DEVICE_LINE;
     let field = |out: &mut Out, b: R| {
         out.rect(b, th.field);
@@ -3974,7 +4089,6 @@ fn tablet_layer_head(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel,
         out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
         tablet_opacity(out, p, r, rim, th);
     }
-    tablet_layer_flags(out, ui, e, p, r, th)
 }
 
 /// The paper chosen: the mode's box (measured #535353, no rim).
@@ -4016,8 +4130,16 @@ fn tablet_opacity(out: &mut Out, p: &layers::LayerPanel, r: R, rim: f32, th: &Th
     }
 }
 
-/// The tablet head's flags and actions; returns the list's top.
-fn tablet_layer_flags(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel, r: R, th: &Theme) -> f32 {
+/// The tablet head's flags' and actions' rows at the tops `rows` gives (none: not shown).
+fn tablet_layer_flags(
+    out: &mut Out,
+    ui: &Ui,
+    e: &Editor,
+    p: &layers::LayerPanel,
+    r: R,
+    rows: (Option<f32>, Option<f32>),
+    th: &Theme,
+) {
     let rim = super::layout::DEVICE_LINE;
     let field = |out: &mut Out, b: R| {
         out.rect(b, th.field);
@@ -4043,61 +4165,66 @@ fn tablet_layer_flags(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel
         }
         enabled
     };
-    let y = r.y + TABLET_LAYER_PITCH;
-    // (measured: the lists 90 px wide from 1215 px in a palette ending at 1490, 3 px apart, the
-    // layer colour's field 1401-1490, the flags' buttons ending at 1215)
-    let lists_x = r.right() - 276.0 / 2.5;
-    let plain = [
-        (Icon::Clip, LayerAction::Clip),
-        (Icon::Reference, LayerAction::Reference),
-        (Icon::Draft, LayerAction::Draft),
-        (Icon::Lock, LayerAction::Lock),
-        (Icon::LockAlpha, LayerAction::LockAlpha),
-    ];
-    for (k, (icon, a)) in plain.into_iter().enumerate() {
-        let b = R::new(lists_x - (5 - k) as f32 * TABLET_LAYER_BUTTON, y, TABLET_LAYER_BUTTON, 24.0);
-        button(out, b, icon, TABLET_FLAG_ICON, Some(a), true);
-    }
-    let lists = [(Icon::Mask, Some(LayerAction::MaskOnOff)), (Icon::ToolRuler, None)];
-    for (j, (icon, a)) in lists.into_iter().enumerate() {
-        let b = R::new(lists_x + j as f32 * 37.2, y, 36.0, 24.0);
-        // (#535353 over the palette's #4E4E4E, measured)
-        out.rect_a(b, with_alpha(0xFFFFFF, 7.0 / 255.0), 0.0);
-        let enabled = button(out, R::new(b.x + 4.0, y, 16.0, b.h), icon, TABLET_FLAG_ICON, a, true);
-        let ink = if enabled { SPIN_INK } else { TABLET_ARROW_GREYED };
-        tablet_list_arrow(out, b.right() - TABLET_ARROW_FROM, y + b.h / 2.0, ink);
-    }
-    // the layer colour's list: the chosen layer's two colours, its main one in front
-    let b = R::new(lists_x + 2.0 * 37.2, y, (r.right() - lists_x - 74.4).min(36.0), 24.0);
-    // the paper locked: the field greyed, no rim (measured)
-    let locked = p.paper && e.document().paper.locked;
-    if locked {
-        out.rect(b, TABLET_PAPER_MODE);
-    } else {
-        field(out, b);
-    }
-    let (on, enabled) = button_of(LayerAction::LayerColour).map_or((false, true), |b| (b.on, b.enabled));
-    if p.paper {
-        // the paper chosen (measured): its colour in a 35 px square with the swatches' rim, in the
-        // field's middle, no arrow; locked, the square greyed
-        // (on whole pixels, the odd one after it: 1429-1463 x 350-384 px in the field 1401-1490 x
-        // 337-396)
-        let half = |room: f32| ((room - PAPER_SWATCH) / 2.0 / rim).ceil() * rim;
-        let s = R::new(b.x + half(b.w), b.y + half(b.h), PAPER_SWATCH, PAPER_SWATCH);
-        out.rect(s, if locked { PAPER_SWATCH_RIM_LOCKED } else { LAYER_SWATCH_RIM });
-        out.rect(s.inset(rim), if locked { PAPER_SWATCH_LOCKED } else { e.document().paper.colour.rgb_hex() });
-    } else {
-        layer_colour_swatches(out, e, b, on, enabled, th);
+    if let Some(y) = rows.0 {
+        // (measured: the lists 90 px wide from 1215 px in a palette ending at 1490, 3 px apart, the
+        // layer colour's field 1401-1490, the flags' buttons ending at 1215)
+        let lists_x = r.right() - 276.0 / 2.5;
+        let plain = [
+            (Icon::Clip, LayerAction::Clip),
+            (Icon::Reference, LayerAction::Reference),
+            (Icon::Draft, LayerAction::Draft),
+            (Icon::Lock, LayerAction::Lock),
+            (Icon::LockAlpha, LayerAction::LockAlpha),
+        ];
+        for (k, (icon, a)) in plain.into_iter().enumerate() {
+            let b = R::new(lists_x - (5 - k) as f32 * TABLET_LAYER_BUTTON, y, TABLET_LAYER_BUTTON, 24.0);
+            button(out, b, icon, TABLET_FLAG_ICON, Some(a), true);
+        }
+        let lists = [(Icon::Mask, Some(LayerAction::MaskOnOff)), (Icon::ToolRuler, None)];
+        for (j, (icon, a)) in lists.into_iter().enumerate() {
+            let b = R::new(lists_x + j as f32 * 37.2, y, 36.0, 24.0);
+            // (#535353 over the palette's #4E4E4E, measured)
+            out.rect_a(b, with_alpha(0xFFFFFF, 7.0 / 255.0), 0.0);
+            let enabled = button(out, R::new(b.x + 4.0, y, 16.0, b.h), icon, TABLET_FLAG_ICON, a, true);
+            let ink = if enabled { SPIN_INK } else { TABLET_ARROW_GREYED };
+            tablet_list_arrow(out, b.right() - TABLET_ARROW_FROM, y + b.h / 2.0, ink);
+        }
+        // the layer colour's list: the chosen layer's two colours, its main one in front
+        let b = R::new(lists_x + 2.0 * 37.2, y, (r.right() - lists_x - 74.4).min(36.0), 24.0);
+        // the paper locked: the field greyed, no rim (measured)
+        let locked = p.paper && e.document().paper.locked;
+        if locked {
+            out.rect(b, TABLET_PAPER_MODE);
+        } else {
+            field(out, b);
+        }
+        let (on, enabled) = button_of(LayerAction::LayerColour).map_or((false, true), |b| (b.on, b.enabled));
+        if p.paper {
+            // the paper chosen (measured): its colour in a 35 px square with the swatches' rim, in the
+            // field's middle, no arrow; locked, the square greyed
+            // (on whole pixels, the odd one after it: 1429-1463 x 350-384 px in the field 1401-1490 x
+            // 337-396)
+            let half = |room: f32| ((room - PAPER_SWATCH) / 2.0 / rim).ceil() * rim;
+            let s = R::new(b.x + half(b.w), b.y + half(b.h), PAPER_SWATCH, PAPER_SWATCH);
+            out.rect(s, if locked { PAPER_SWATCH_RIM_LOCKED } else { LAYER_SWATCH_RIM });
+            out.rect(s.inset(rim), if locked { PAPER_SWATCH_LOCKED } else { e.document().paper.colour.rgb_hex() });
+        } else {
+            layer_colour_swatches(out, e, b, on, enabled, th);
+        }
     }
     // the actions: the layer list's own button at the list's left (measured 772-841 px, lit while
     // the list is split), the rest at the right
-    let y = r.y + 2.0 * TABLET_LAYER_PITCH;
-    let list_b = R::new(r.x + rim, y, TABLET_LAYER_BUTTON, 24.0);
-    if ui.layer_split.is_some() {
-        out.rect(list_b, th.chosen);
+    let Some(y) = rows.1 else { return };
+    // a narrow palette leaves out the two-pane button, then Apply mask, then New vector (read)
+    let fit = command_fit(r.w, TABLET_LAYER_BUTTON, true);
+    if fit.two_panes {
+        let list_b = R::new(r.x + rim, y, TABLET_LAYER_BUTTON, 24.0);
+        if ui.layer_split.is_some() {
+            out.rect(list_b, th.chosen);
+        }
+        out.icon(list_b, Icon::TabLayer, TABLET_FLAG_ICON, th.icon);
+        out.hit(list_b, Hit::Toggle(ToggleId::LayerSplit));
     }
-    out.icon(list_b, Icon::TabLayer, TABLET_FLAG_ICON, th.icon);
-    out.hit(list_b, Hit::Toggle(ToggleId::LayerSplit));
     let actions = [
         (Icon::NewRaster, LayerAction::NewLayer),
         (Icon::NewVector, LayerAction::NewVector),
@@ -4108,12 +4235,12 @@ fn tablet_layer_flags(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel
         (Icon::ApplyMask, LayerAction::ApplyMask),
         (Icon::Delete, LayerAction::Delete),
     ];
+    let actions: Vec<_> = actions.into_iter().filter(|(_, a)| fit.shows(*a)).collect();
     let n = actions.len() as f32;
     for (k, (icon, a)) in actions.into_iter().enumerate() {
         let b = R::new(r.right() - (n - k as f32) * TABLET_LAYER_BUTTON, y, TABLET_LAYER_BUTTON, 24.0);
         button(out, b, icon, 16.0, Some(a), false);
     }
-    r.y + 3.0 * TABLET_LAYER_PITCH
 }
 
 /// The tablet app's layer colour list `b`: lit while on, the chosen layer's two colours (its main one

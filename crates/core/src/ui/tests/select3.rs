@@ -171,7 +171,8 @@ fn output_settings_is_a_popup_of_the_read_size_with_no_buttons() {
 
 #[test]
 fn the_layer_palettes_thumbnail_display_settings_hold_their_read_lines() {
-    // read: Show whole canvas, Show only layer area, a line, Display transparent area (on at first)
+    // read: Show whole canvas, Show only layer area, a line, Display transparent area (on at first;
+    // the whole canvas shown at first, as the reset and the stock workspaces have it)
     let r = Rig::new(LayoutKind::Desktop);
     let menu = build::menu_items(&r.ui, &r.e, crate::ui::LAYER_MENU);
     let display = menu.iter().find(|i| i.label == "Thumbnail display settings").expect("its line");
@@ -180,7 +181,7 @@ fn the_layer_palettes_thumbnail_display_settings_hold_their_read_lines() {
     assert_eq!(
         lines,
         [
-            ("Show whole canvas", false),
+            ("Show whole canvas", true),
             ("Show only layer area", false),
             ("-", false),
             ("Display transparent area", true)

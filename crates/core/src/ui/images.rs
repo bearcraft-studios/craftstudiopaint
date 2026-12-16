@@ -79,6 +79,12 @@ pub const SUB_VIEW_THUMB: u64 = 1 << 32;
 pub const THUMBNAIL: u64 = 1 << 48;
 /// A layer's mask thumbnail (plus the layer's id): white where it shows, black where hidden.
 pub const MASK_THUMBNAIL: u64 = 1 << 56;
+/// A layer thumbnail's way of showing (the layer palette's display options): only the box round
+/// the layer's drawn pixels (Show only layer area), and one flat colour under clear pixels instead
+/// of the checker (Display transparent area off, read; the paper's colour, white without paper:
+/// GUESS).
+pub const THUMB_AREA: u8 = 1;
+pub const THUMB_FLAT: u8 = 2;
 
 /// A picture for the interface: straight (not premultiplied) RGBA, row by row.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -118,6 +124,8 @@ struct Want {
     version: u64,
     /// The hue (the square), a share of the picture inside a ring (the ring).
     value: f32,
+    /// A layer thumbnail's way of showing (`THUMB_AREA`, `THUMB_FLAT`).
+    flags: u8,
 }
 
 /// A version that changes with the size too.
@@ -132,7 +140,18 @@ impl Images {
         let px = |v: f32| ((v * density).round().max(1.0) as u32).min(MAX_SIDE);
         let (width, height) = (px(w), px(h));
         let version = versioned(version, width, height);
-        self.wanted.insert(id, Want { width, height, version, value });
+        self.wanted.insert(id, Want { width, height, version, value, flags: 0 });
+        version
+    }
+
+    /// `want` for a layer's thumbnail shown as `flags` says (`THUMB_AREA`, `THUMB_FLAT`): another
+    /// way of showing is another version.
+    #[allow(clippy::too_many_arguments)]
+    pub fn want_thumb(&mut self, id: u64, w: f32, h: f32, density: f32, version: u64, cell: f32, flags: u8) -> u64 {
+        let version = self.want(id, w, h, density, version ^ (u64::from(flags) << 56), cell);
+        if let Some(x) = self.wanted.get_mut(&id) {
+            x.flags = flags;
+        }
         version
     }
 
@@ -333,7 +352,11 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         }
         _ if id >= THUMBNAIL => {
             let layer = e.document().all().into_iter().find(|l| l.id == id - THUMBNAIL)?;
-            thumbnail(layer, width, height, w.value)
+            // Display transparent area off: the paper's colour, white without paper (GUESS)
+            let paper = &e.document().paper;
+            let c = if paper.present { paper.colour } else { Rgba::WHITE };
+            let flat = (w.flags & THUMB_FLAT != 0).then_some([c.r, c.g, c.b]);
+            thumbnail(layer, width, height, w.value, w.flags, flat)
         }
         _ if id >= PREVIEW => {
             let k = id - PREVIEW;
@@ -683,10 +706,19 @@ const DESKTOP_THUMB_BAND: [f32; 4] = [0x60 as f32 / 255.0, 0x60 as f32 / 255.0, 
 /// px that start a sixth of a square before the box's corner (measured at 150 %: 6 px squares, the
 /// first whole ones 5 px in, under Smallest and Largest alike; a 4:3 canvas in Smallest's 22 px box
 /// 18 px tall between 2 px bands, a 3:2 one 16 px between 3 px bands); none (0) a checker six
-/// squares across.
-fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32) -> Vec<u8> {
+/// squares across. `flags`: `THUMB_AREA` shows only the box round the layer's drawn pixels, fitted
+/// whole in the picture and centred, the rest as round a canvas of another shape (the tablet's: its
+/// checker) (GUESSES: a layer with nothing drawn, a fill or a gradient layer show the whole canvas);
+/// `flat` (Display transparent area off) is the colour under clear pixels instead of the checker.
+fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, flat: Option<[f32; 3]>) -> Vec<u8> {
     let (cw, ch) = (layer.pixels.width(), layer.pixels.height());
     let (tablet, desktop) = (cell > 0.0, cell < 0.0);
+    let area = (flags & THUMB_AREA != 0 && !matches!(layer.kind, LayerKind::Fill | LayerKind::Gradient))
+        .then(|| layer.pixels.painted_bounds())
+        .filter(|b| !b.is_empty() && (b.width(), b.height()) != (cw, ch));
+    if let Some(b) = area {
+        return area_thumbnail(layer, b, width, height, cell, flat);
+    }
     let (sx, sy, ox, oy) = if tablet {
         (width as f32 / cw.max(1) as f32, height as f32 / ch.max(1) as f32, 0.0, 0.0)
     } else if desktop {
@@ -727,11 +759,57 @@ fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32) -> Vec<u8> {
                 _ => sample(&layer.pixels, x, y),
             };
             let check = (((i as f32 + phase) / cell) as u32 + ((j as f32 + phase) / cell) as u32).is_multiple_of(2);
-            let bg = if check { 1.0 } else { 0.8 } * (1.0 - a);
-            put(&mut out, [r + bg, g + bg, b + bg, 1.0]);
+            put(&mut out, over_ground([r, g, b, a], check, flat));
         }
     }
     out
+}
+
+/// Show only layer area's thumbnail: the layer's pixels in `area` fitted whole in the picture and
+/// centred, round it the desktop's bands or (the tablet's) the checker; clear pixels over the checker
+/// of `cell` (as `thumbnail`), or over the `flat` colour.
+fn area_thumbnail(
+    layer: &Layer,
+    area: craftstudiopaint_engine::geom::IRect,
+    width: u32,
+    height: u32,
+    cell: f32,
+    flat: Option<[f32; 3]>,
+) -> Vec<u8> {
+    let (aw, ah) = (area.width(), area.height());
+    let (s, ox, oy) = fit(aw, ah, width as f32, height as f32);
+    let desktop = cell < 0.0;
+    let (cell, phase) = if cell > 0.0 {
+        (cell, cell / 5.0)
+    } else if cell < 0.0 {
+        (-cell, -cell / 6.0)
+    } else {
+        ((width as f32 / 6.0).max(2.0), 0.0)
+    };
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for j in 0..height {
+        for i in 0..width {
+            let (x, y) = ((i as f32 + 0.5 - ox) / s, (j as f32 + 0.5 - oy) / s);
+            let inside = x >= 0.0 && y >= 0.0 && x < aw as f32 && y < ah as f32;
+            if !inside && desktop {
+                put(&mut out, DESKTOP_THUMB_BAND);
+                continue;
+            }
+            let [r, g, b, a] =
+                if inside { sample(&layer.pixels, area.x0 as f32 + x, area.y0 as f32 + y) } else { [0.0; 4] };
+            let check = (((i as f32 + phase) / cell) as u32 + ((j as f32 + phase) / cell) as u32).is_multiple_of(2);
+            put(&mut out, over_ground([r, g, b, a], check, flat));
+        }
+    }
+    out
+}
+
+/// A thumbnail's pixel `c` (premultiplied) over its ground: the checker's light square (white) or
+/// dark one (`#CCCCCC`), or the `flat` colour.
+fn over_ground(c: [f32; 4], light: bool, flat: Option<[f32; 3]>) -> [f32; 4] {
+    let k = 1.0 - c[3];
+    let g = flat.unwrap_or(if light { [1.0; 3] } else { [0.8; 3] });
+    [c[0] + g[0] * k, c[1] + g[1] * k, c[2] + g[2] * k, 1.0]
 }
 
 /// A mask's thumbnail: white where the layer shows, black where it is hidden.
@@ -1078,6 +1156,69 @@ mod tests {
         assert_eq!(&n.rgba[mid..mid + 4], &[255, 255, 255, 255]);
         // an id nothing asked for gives nothing
         assert!(images.get(99, &e).is_none());
+    }
+
+    #[test]
+    fn show_only_layer_area_fits_the_drawn_pixels_and_white_takes_the_checkers_place() {
+        // read: Thumbnail display settings' two ways (the whole canvas, only the layer's area) and
+        // Display transparent area (the checker, else white: GUESS)
+        let mut d = Document::new(160, 120, 72);
+        let id = d.add_layer();
+        if let Some(l) = d.layer_mut(id) {
+            for y in 30..40 {
+                for x in 40..60 {
+                    l.pixels.set_pixel(x, y, [255, 0, 0, 255]);
+                }
+            }
+        }
+        let e = Editor::new(d);
+        let mut images = Images::default();
+        let t = THUMBNAIL + id;
+        let red = |img: &UiImage| img.rgba.chunks(4).filter(|p| p[0] == 255 && p[1] == 0).count();
+        // the whole canvas: the 20 x 10 square at the canvas's scale (8 x 4 of the 64 x 48)
+        let whole = images.want_thumb(t, 64.0, 48.0, 1.0, 1, 0.0, 0);
+        let img = images.get(t, &e).expect("thumbnail");
+        assert_eq!((img.version, red(&img)), (whole, 32));
+        // only the layer's area: the square fitted across the whole picture (64 x 32), centred
+        let area = images.want_thumb(t, 64.0, 48.0, 1.0, 1, 0.0, THUMB_AREA);
+        assert_ne!(area, whole, "another way of showing is another version");
+        let img = images.get(t, &e).expect("thumbnail");
+        assert_eq!(red(&img), 64 * 32);
+        let at = |img: &UiImage, x: u32, y: u32| {
+            let i = ((y * 64 + x) * 4) as usize;
+            [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]]
+        };
+        assert_eq!(at(&img, 0, 8), [255, 0, 0]);
+        assert_eq!(at(&img, 63, 39), [255, 0, 0]);
+        assert_ne!(at(&img, 32, 7), [255, 0, 0]);
+        // the clear parts over the checker, or white
+        let greys = |img: &UiImage| img.rgba.chunks(4).filter(|p| p[..3] == [204, 204, 204]).count();
+        assert!(greys(&img) > 0);
+        images.want_thumb(t, 64.0, 48.0, 1.0, 1, 0.0, THUMB_AREA | THUMB_FLAT);
+        let img = images.get(t, &e).expect("thumbnail");
+        assert_eq!((greys(&img), red(&img)), (0, 64 * 32));
+        assert!(img.rgba.chunks(4).all(|p| p == [255, 255, 255, 255] || p == [255, 0, 0, 255]));
+        // the flat colour the paper's, white without paper
+        for (paper, want) in [(Some(0x336699), [0x33, 0x66, 0x99, 255]), (None, [255, 255, 255, 255])] {
+            let mut d = Document::new(160, 120, 72);
+            d.paper.present = paper.is_some();
+            d.paper.colour = Rgba::from_rgb_hex(paper.unwrap_or(0x336699));
+            let e = Editor::new(d);
+            let first = THUMBNAIL + e.layer();
+            let v = if paper.is_some() { 2 } else { 3 };
+            images.want_thumb(first, 16.0, 12.0, 1.0, v, 0.0, THUMB_FLAT);
+            let img = images.get(first, &e).expect("thumbnail");
+            assert!(img.rgba.chunks(4).all(|p| p == want), "{paper:?} {:?}", &img.rgba[..4]);
+        }
+        // the desktop's bands round the area as round a canvas of another shape
+        images.want_thumb(t, 64.0, 48.0, 1.0, 1, -6.0, THUMB_AREA);
+        let img = images.get(t, &e).expect("thumbnail");
+        assert_eq!(at(&img, 32, 0), [0x60, 0x60, 0x60]);
+        // a layer with nothing drawn shows the whole canvas
+        let empty = THUMBNAIL + e.document().all().iter().map(|l| l.id).find(|i| *i != id).expect("the first layer");
+        images.want_thumb(empty, 64.0, 48.0, 1.0, 1, -6.0, THUMB_AREA);
+        let img = images.get(empty, &e).expect("thumbnail");
+        assert!(greys(&img) > 0 && at(&img, 32, 2) != [0x60, 0x60, 0x60], "{:?}", at(&img, 32, 2));
     }
 
     #[test]

@@ -814,6 +814,88 @@ impl ThumbSize {
     }
 }
 
+/// The layer palette's display options (its menu, read): Thumbnail display settings' two ways of
+/// showing a layer and whether clear pixels show as a checker, and which of its bars show and
+/// where the command bar stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerView {
+    /// Show only layer area: a thumbnail shows the box round the layer's drawn pixels, else the
+    /// whole canvas (Show whole canvas: at first, as the reset and the stock workspaces have it).
+    pub area_only: bool,
+    /// Display transparent area: clear pixels over a checker (on at first, read), else white.
+    pub transparent: bool,
+    /// Show properties bar: the blend mode and opacity row and the flags' row (on at first, read).
+    pub property_bar: bool,
+    /// Show command bar: the actions' row (on at first, read).
+    pub command_bar: bool,
+    /// Set command bar below list: the actions' row under the list (off at first, read).
+    pub command_below: bool,
+}
+
+impl Default for LayerView {
+    fn default() -> Self {
+        LayerView { area_only: false, transparent: true, property_bar: true, command_bar: true, command_below: false }
+    }
+}
+
+/// A line of the layer palette's menu's display part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LayerViewLine {
+    WholeCanvas,
+    LayerArea,
+    Transparent,
+    PropertyBar,
+    CommandBar,
+    CommandBelow,
+}
+
+impl LayerView {
+    /// `line` chosen: the two ways of showing a layer take the place of each other, the rest turn.
+    pub fn choose(&mut self, line: LayerViewLine) {
+        match line {
+            LayerViewLine::WholeCanvas => self.area_only = false,
+            LayerViewLine::LayerArea => self.area_only = true,
+            LayerViewLine::Transparent => self.transparent = !self.transparent,
+            LayerViewLine::PropertyBar => self.property_bar = !self.property_bar,
+            LayerViewLine::CommandBar => self.command_bar = !self.command_bar,
+            LayerViewLine::CommandBelow => self.command_below = !self.command_below,
+        }
+    }
+
+    /// Whether `line` is ticked.
+    pub fn ticked(self, line: LayerViewLine) -> bool {
+        match line {
+            LayerViewLine::WholeCanvas => !self.area_only,
+            LayerViewLine::LayerArea => self.area_only,
+            LayerViewLine::Transparent => self.transparent,
+            LayerViewLine::PropertyBar => self.property_bar,
+            LayerViewLine::CommandBar => self.command_bar,
+            LayerViewLine::CommandBelow => self.command_below,
+        }
+    }
+
+    /// As kept in the settings: its lines' names with their ticks.
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "areaOnly": self.area_only,
+            "transparent": self.transparent,
+            "propertyBar": self.property_bar,
+            "commandBar": self.command_bar,
+            "commandBelow": self.command_below,
+        })
+    }
+
+    /// Read back from the settings, what is missing as it was.
+    pub fn read(&mut self, v: &serde_json::Value) {
+        let flag = |k: &str, now: bool| v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(now);
+        self.area_only = flag("areaOnly", self.area_only);
+        self.transparent = flag("transparent", self.transparent);
+        self.property_bar = flag("propertyBar", self.property_bar);
+        self.command_bar = flag("commandBar", self.command_bar);
+        self.command_below = flag("commandBelow", self.command_below);
+    }
+}
+
 /// Medium's and Large's thumbnail boxes across, with their rims (measured at 150 %).
 const MEDIUM_ACROSS_PX: u32 = 50;
 const LARGE_ACROSS_PX: u32 = 66;

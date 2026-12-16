@@ -486,6 +486,8 @@ pub struct Ui {
     pub(crate) wheel_hls: bool,
     /// The layer palette's thumbnails' size (its menu's Thumbnail size; Small at first, measured).
     pub(crate) thumbs: layout::ThumbSize,
+    /// The layer palette's display options (its menu's Thumbnail display settings and bars; read).
+    pub(crate) layer_view: layout::LayerView,
     /// The Intermediate Color palette's grid as last drawn: its rows and columns.
     pub(crate) blend_cells: (usize, usize),
     /// The Approximate Color palette's grid as last drawn: its rows and columns.
@@ -704,6 +706,7 @@ impl Ui {
             slider_cmyk: None,
             wheel_hls: false,
             thumbs: layout::ThumbSize::Small,
+            layer_view: layout::LayerView::default(),
             blend_cells: (10, 10),
             approx_cells: (11, 11),
             info_shows: [true; 4],
@@ -803,6 +806,11 @@ impl Ui {
     /// Something shown changed (the font list's faces).
     pub(crate) fn bump_revision(&mut self) {
         self.bump();
+    }
+
+    /// The layer list in two panes as kept: the lower pane `lower` tall with its bar (at least the bar).
+    pub(crate) fn two_panes_as_kept(&mut self, lower: f32) {
+        self.layer_split = Some(lower.max(palettes::LAYER_SPLIT_BAR));
     }
 
     /// The window's area and units worked out again (the scaling changed).
@@ -2951,6 +2959,10 @@ impl Ui {
                     self.thumbs = s;
                     self.bump();
                 }
+            }
+            Action::LayerView(line) => {
+                self.layer_view.choose(line);
+                self.bump();
             }
             Action::PreferencesPage(n) => {
                 if let Some(Dialog::Preferences { page, .. }) = self.dialog.as_mut() {
