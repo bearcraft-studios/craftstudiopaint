@@ -1443,7 +1443,10 @@ impl Editor {
         }
         let mut c = Composite::new(doc.width, doc.height);
         c.update(&doc);
-        c.picture().clone()
+        // the selection layers laid over the picture aren't in it (GUESS from the read render: it
+        // leaves them out unless it names them, as referring to the chosen selection layer alone)
+        let named = refer == Refer::Selected && self.document.layer(self.layer).is_some_and(|l| l.selection);
+        if named { c.picture().clone() } else { c.plain().clone() }
     }
 
     /// Fills from canvas point `p` with the fill tool's settings in the main colour.
@@ -3630,5 +3633,40 @@ mod tests {
         drag(&mut e, (100.0, 50.0), (120.0, 70.0));
         let b = e.selection().unwrap().selection.bounds();
         assert!((b.x0 - 80).abs() <= 1 && (b.x1 - 120).abs() <= 1 && (b.y0 - 30).abs() <= 1, "{b:?}");
+    }
+
+    #[test]
+    fn the_tools_referring_to_other_layers_leave_the_selection_layers_out() {
+        // GUESS from the read render (it lays them over the picture only for a layer it names):
+        // what the fill, auto select and Color Gamut refer to has no selection layer in it, but
+        // for one referred to alone as the selected layer
+        let mut e = editor();
+        let base = e.add_layer();
+        if let Some(l) = e.document.layer_mut(base) {
+            for y in 0..100 {
+                for x in 0..200 {
+                    l.pixels.set_pixel(x, y, [255, 0, 0, 255]);
+                }
+            }
+        }
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (0.0, 0.0), (100.0, 100.0));
+        assert!(e.to_selection_layer());
+        let stock = e.layer();
+        e.set_layer_opacity(1.0);
+        e.deselect();
+        e.flush();
+        assert_ne!(e.composite().pixel(50, 50), [255, 0, 0, 255], "the canvas shows it over the red");
+        // every red pixel, the selection layer's half too
+        assert!(e.select_colour_gamut(Vec2::new(150.0, 50.0), 0.0, SelectMode::New, Some(Refer::All)));
+        assert_eq!(selected(&e), 200 * 100);
+        e.deselect();
+        assert!(e.select_colour_gamut(Vec2::new(150.0, 50.0), 0.0, SelectMode::New, Some(Refer::Folder)));
+        assert_eq!(selected(&e), 200 * 100);
+        // the chosen selection layer referred to alone: its own pixels count
+        assert!(e.select_layer(stock));
+        e.deselect();
+        assert!(e.select_colour_gamut(Vec2::new(150.0, 50.0), 0.0, SelectMode::New, Some(Refer::Selected)));
+        assert_eq!(selected(&e), 100 * 100, "its clear half");
     }
 }

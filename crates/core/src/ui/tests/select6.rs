@@ -1,4 +1,5 @@
-//! The pop-up sliders held, their knob dragged, Color Gamut's on the shared one.
+//! The pop-up sliders held, their knob dragged, Color Gamut's on the shared one, and who leaves
+//! the selection layers out.
 
 use super::*;
 
@@ -213,4 +214,22 @@ fn colour_gamuts_margin_popup_is_the_shared_slider_held_or_tapped() {
     assert!((popup_now(&r).1 - 23.0).abs() < 1e-4, "13 + 100 / 10, in hundredths: {}", popup_now(&r).1);
     r.ev(Phase::Up, x, y - 6.0);
     assert_eq!(popup_now(&r).0, None);
+}
+
+#[test]
+fn the_navigator_shows_the_picture_without_the_selection_layers() {
+    // read: the Navigator's render asks for no pass laying the selection layers over the picture
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::Navigator);
+    r.e.select_all();
+    assert!(r.e.to_selection_layer());
+    r.e.set_layer_opacity(1.0);
+    r.e.flush();
+    assert_ne!(r.e.composite().pixel(800, 600), [255; 4], "the canvas shows it");
+    assert_eq!(r.e.composite_plain().pixel(800, 600), [255; 4]);
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Image { id, .. } if *id == images::NAVIGATOR)));
+    let nav = r.ui.image(images::NAVIGATOR, &r.e).expect("the navigator's picture");
+    let mid = ((nav.height / 2 * nav.width + nav.width / 2) * 4) as usize;
+    assert_eq!(nav.rgba[mid..mid + 4], [255, 255, 255, 255], "the paper, not the selection layer's green");
 }

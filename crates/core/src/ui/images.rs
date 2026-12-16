@@ -670,9 +670,10 @@ fn sample(r: &Raster, x: f32, y: f32) -> [f32; 4] {
     p.map(|v| f32::from(v) / 255.0)
 }
 
-/// The canvas worked out, fitted into the picture; clear round it.
+/// The canvas worked out, fitted into the picture; clear round it. The selection layers aren't
+/// laid over it (read: its render asks for no such pass).
 fn navigator(e: &Editor, width: u32, height: u32) -> Vec<u8> {
-    let picture = e.composite();
+    let picture = e.composite_plain();
     let (cw, ch) = e.canvas_size();
     let (s, ox, oy) = fit(cw, ch, width as f32, height as f32);
     let mut out = Vec::with_capacity((width * height * 4) as usize);

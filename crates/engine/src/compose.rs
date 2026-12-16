@@ -38,6 +38,8 @@ type Buf = Vec<Px>;
 #[derive(Clone, Debug)]
 pub struct Composite {
     picture: Raster,
+    /// The picture without the selection layers laid over it (the same tiles where none shows).
+    plain: Raster,
     /// What each tile was worked out from (0: never).
     keys: Vec<u64>,
     /// The paper's tile, shared by every tile nothing is painted on.
@@ -50,7 +52,8 @@ impl Composite {
     pub fn new(width: u32, height: u32) -> Composite {
         let picture = Raster::new(width, height);
         let (cols, rows) = picture.grid();
-        Composite { picture, keys: vec![0; (cols * rows) as usize], paper: None, times: Default::default() }
+        let plain = picture.clone();
+        Composite { picture, plain, keys: vec![0; (cols * rows) as usize], paper: None, times: Default::default() }
     }
 
     /// What working the tiles out took since this was last asked (for the log's slow frames).
@@ -61,6 +64,12 @@ impl Composite {
     /// The picture as last worked out.
     pub fn picture(&self) -> &Raster {
         &self.picture
+    }
+
+    /// The picture as last worked out without the selection layers laid over it (read: what the
+    /// Navigator, the eyedropper and the tools that refer to other layers see).
+    pub fn plain(&self) -> &Raster {
+        &self.plain
     }
 
     /// Works out again the tiles whose layers changed since the last time; returns how many. What
@@ -100,12 +109,15 @@ impl Composite {
                 } else {
                     // nothing painted here: the paper (or nothing) shows
                     let paper = self.paper_tile(doc);
+                    self.plain.set_tile(tx, ty, paper.clone());
                     self.picture.set_tile(tx, ty, paper);
                 }
             }
         }
-        for (&(tx, ty), tile) in changed.iter().zip(tiles_of(doc, &changed)) {
-            self.picture.set_tile(tx, ty, Some(Arc::new(tile)));
+        for (&(tx, ty), (tile, plain)) in changed.iter().zip(tile_pairs_of(doc, &changed)) {
+            let tile = Arc::new(tile);
+            self.plain.set_tile(tx, ty, Some(plain.map_or_else(|| tile.clone(), Arc::new)));
+            self.picture.set_tile(tx, ty, Some(tile));
         }
         done
     }
@@ -133,21 +145,45 @@ impl Composite {
 }
 
 /// One tile of the document worked out, as the picture keeps it.
+#[cfg(test)]
 fn tile_of(doc: &Document, tx: u32, ty: u32) -> Tile {
-    let buf = compose_tile(doc, tx, ty);
+    tile_pair_of(doc, tx, ty).0
+}
+
+/// One tile of the document worked out, as the picture keeps it, and without the selection layers
+/// laid over it when one shows (none: the same tile).
+fn tile_pair_of(doc: &Document, tx: u32, ty: u32) -> (Tile, Option<Tile>) {
+    let mut buf = compose_tile_by(doc, tx, ty, true, false);
+    let shown = shown_selection_layers(&doc.layers);
+    if shown.is_empty() {
+        return (tile_from(&buf), None);
+    }
+    let plain = tile_from(&buf);
+    lay_selection_layers(&shown, &mut buf, tx, ty, doc.dpi, true);
+    (tile_from(&buf), Some(plain))
+}
+
+/// A tile's worked-out pixels as bytes.
+fn tile_from(buf: &[Px]) -> Tile {
     let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
-    for (out, p) in px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
+    for (out, p) in px.as_chunks_mut::<4>().0.iter_mut().zip(buf) {
         *out = to_bytes(*p);
     }
     Tile { px, version: next_version() }
 }
 
-/// The document's tiles at `at` worked out, in that order: several at once on the kept threads
-/// ([`crate::par`]). Each tile comes from the document alone, so the picture is the same however
-/// many threads work on it; what each tile's effects took is handed to this thread's count
-/// ([`timing`]).
+/// The document's tiles at `at` worked out, in that order.
+#[cfg(test)]
 fn tiles_of(doc: &Document, at: &[(u32, u32)]) -> Vec<Tile> {
-    let done = crate::par::map(at, |&(tx, ty)| timing::timed(|| tile_of(doc, tx, ty)));
+    tile_pairs_of(doc, at).into_iter().map(|p| p.0).collect()
+}
+
+/// The document's tiles at `at` worked out, in that order, each with its plain twin
+/// ([`tile_pair_of`]): several at once on the kept threads ([`crate::par`]). Each tile comes from
+/// the document alone, so the picture is the same however many threads work on it; what each
+/// tile's effects took is handed to this thread's count ([`timing`]).
+fn tile_pairs_of(doc: &Document, at: &[(u32, u32)]) -> Vec<(Tile, Option<Tile>)> {
+    let done = crate::par::map(at, |&(tx, ty)| timing::timed(|| tile_pair_of(doc, tx, ty)));
     done.into_iter()
         .map(|(tile, effects)| {
             timing::take_in(effects);
@@ -242,13 +278,19 @@ fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool)
     };
     let mut buf = vec![paper; TILE_PX];
     compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick);
-    // selection layers are never worked into the picture: each shown one is laid over it, by its
-    // own opacity and mode, bottom to top (read)
-    for l in shown_selection_layers(&doc.layers).into_iter().filter(|_| overlay) {
-        let own = content(l, tx, ty, doc.dpi, quick);
-        place(l, &own, &mut buf, tx, ty);
+    if overlay {
+        lay_selection_layers(&shown_selection_layers(&doc.layers), &mut buf, tx, ty, doc.dpi, quick);
     }
     buf
+}
+
+/// Selection layers are never worked into the picture: each shown one is laid over it, by its own
+/// opacity and mode, bottom to top (read).
+fn lay_selection_layers(shown: &[&Layer], buf: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
+    for l in shown {
+        let own = content(l, tx, ty, dpi, quick);
+        place(l, &own, buf, tx, ty);
+    }
 }
 
 /// The selection layers that show (they and their folders shown), bottom to top.
@@ -845,6 +887,34 @@ mod tests {
         d.layer_mut(low).unwrap().visible = true;
         let merged = compose_layers(&d.layers, 64, 64, 72);
         assert_eq!(merged.pixel(10, 10), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn the_kept_plain_picture_has_no_selection_layer_laid_over_it() {
+        // read: the Navigator's, the eyedropper's and the referring tools' renders lay no selection
+        // layer over the picture; the kept picture without them follows every change
+        let mut d = Document::new(130, 70, 72);
+        let low = d.layers[0].id;
+        fill(&mut d.layer_mut(low).unwrap().pixels, IRect::new(0, 0, 130, 70), [0, 0, 255, 255]);
+        let sel = d.add_layer();
+        fill(&mut d.layer_mut(sel).unwrap().pixels, IRect::new(0, 0, 100, 70), [0, 0, 0, 255]);
+        d.layer_mut(sel).unwrap().selection = true;
+        let mut c = Composite::new(130, 70);
+        c.update(&d);
+        assert_eq!((c.picture().pixel(10, 10), c.plain().pixel(10, 10)), ([0, 0, 0, 255], [0, 0, 255, 255]));
+        assert_eq!(c.plain().pixel(120, 60), [0, 0, 255, 255]);
+        assert_eq!(pixel_without_selection_layers(&d, 10, 10), c.plain().pixel(10, 10));
+        // painted under it: the plain picture follows
+        fill(&mut d.layer_mut(low).unwrap().pixels, IRect::new(0, 0, 20, 20), [255, 0, 0, 255]);
+        c.update(&d);
+        assert_eq!((c.picture().pixel(10, 10), c.plain().pixel(10, 10)), ([0, 0, 0, 255], [255, 0, 0, 255]));
+        // hidden: the two the same, tile for tile
+        d.layer_mut(sel).unwrap().visible = false;
+        c.update(&d);
+        assert_eq!(c.picture().pixel(10, 10), [255, 0, 0, 255]);
+        for (tx, ty) in [(0, 0), (1, 0), (2, 1)] {
+            assert!(Arc::ptr_eq(c.picture().tile(tx, ty).unwrap(), c.plain().tile(tx, ty).unwrap()), "{tx} {ty}");
+        }
     }
 
     #[test]

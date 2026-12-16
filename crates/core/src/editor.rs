@@ -932,11 +932,7 @@ impl Editor {
         }
         self.flush();
         let (x, y) = (p.x as u32, p.y as u32);
-        let [r, g, b, a] = if craftstudiopaint_engine::compose::shows_selection_layers(&self.document) {
-            craftstudiopaint_engine::compose::pixel_without_selection_layers(&self.document, x, y)
-        } else {
-            self.composite.picture().pixel(x, y)
-        };
+        let [r, g, b, a] = self.composite.plain().pixel(x, y);
         if a == 0 {
             return None;
         }
@@ -1963,6 +1959,12 @@ impl Editor {
     /// The canvas's picture as last worked out (see [`Editor::flush`]).
     pub fn composite(&self) -> &Raster {
         self.composite.picture()
+    }
+
+    /// [`Editor::composite`] without the selection layers laid over it (read: the Navigator's
+    /// picture, the eyedropper's).
+    pub fn composite_plain(&self) -> &Raster {
+        self.composite.plain()
     }
 
     /// What working the canvas's picture out took since this was last asked (the log's frames).
