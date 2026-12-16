@@ -486,6 +486,8 @@ pub enum SliderId {
     Adjust(u8),
     /// The Select Color Gamut margin popup's upright track.
     GamutMargin,
+    /// The selection dialogs' width pop-up slider's track (Blur border, Expand, Shrink).
+    WidthPopup,
     /// Display resolution settings' track.
     DisplayDpi,
     /// The freeform gradient's Output Settings graph (`ui::output_curve`).
@@ -662,6 +664,11 @@ pub enum ToggleId {
     /// 2 down, 3 double down).
     GamutPopup,
     GamutStep(u8),
+    /// The selection dialogs' width ">": its pop-up slider opened or closed, and the pop-up's step
+    /// buttons (0 up by the big step, 1 up by the small one, 2 down by the small one, 3 down by the
+    /// big one).
+    WidthPopup,
+    WidthStep(u8),
     /// Convert to lines and tones' toggles (`ui::linetone`).
     LineTone(u8),
     /// Preferences: Interface Scaling Large (else Default).

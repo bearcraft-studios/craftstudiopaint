@@ -118,7 +118,11 @@ impl LengthUnit {
 
     /// The unit's name as the list and the dialogs show it.
     pub fn name(self) -> &'static str {
-        LENGTH_UNITS[self.index()]
+        let [px, mm] = LENGTH_UNITS;
+        match self {
+            LengthUnit::Px => px,
+            LengthUnit::Mm => mm,
+        }
     }
 
     /// `v` in this unit as pixels at `dpi` dots per inch (read: px = mm x dpi / 25.4).

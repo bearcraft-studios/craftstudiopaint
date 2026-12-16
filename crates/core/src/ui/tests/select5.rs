@@ -116,21 +116,21 @@ fn blur_border_shows_and_takes_millimetres_in_the_length_unit() {
     selected(&mut r);
     unit_set(&mut r, LengthUnit::Mm);
     r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
-    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(0.5, LengthUnit::Mm)));
+    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(0.5, LengthUnit::Mm, None)));
     let words = texts(&mut r);
     assert!(words.iter().any(|t| t == "mm") && !words.iter().any(|t| t == "px"), "{words:?}");
     for (text, kept) in [("0.05", 0.1), ("12", 10.0), ("1.234", 1.23), ("2", 2.0)] {
         typed(&mut r, text);
-        assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(kept, LengthUnit::Mm)), "{text}");
+        assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(kept, LengthUnit::Mm, None)), "{text}");
     }
     r.click(Hit::Act(Action::DialogOk));
     r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
-    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(2.0, LengthUnit::Mm)), "kept");
+    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(2.0, LengthUnit::Mm, None)), "kept");
     r.click(Hit::Act(Action::DialogCancel));
     // in px: 2 mm at 72 dpi is 5.67 px
     unit_set(&mut r, LengthUnit::Px);
     r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
-    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(5.67, LengthUnit::Px)));
+    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(5.67, LengthUnit::Px, None)));
     let words = texts(&mut r);
     assert!(words.iter().any(|t| t == "px") && words.iter().any(|t| t == "5.67"), "{words:?}");
 }
@@ -209,5 +209,67 @@ fn expand_and_shrink_are_laid_out_as_read_and_measured() {
         let words = texts(&mut r);
         let width = if shrink { "Shrinking width:" } else { "Expansion width:" };
         assert!(words.iter().any(|t| t == width) && words.iter().any(|t| t == "px"), "{words:?}");
+    }
+}
+
+/// The open dialog's width pop-up (units from the dialog's corner) and width.
+fn popup_now(r: &Rig) -> (Option<(f32, f32)>, f32) {
+    match &r.ui.dialog {
+        Some(Dialog::Selection(c)) => (c.popup, c.width),
+        Some(Dialog::BlurBorder(w, _, popup)) => (*popup, *w),
+        d => panic!("{d:?}"),
+    }
+}
+
+#[test]
+fn the_width_popup_opens_by_the_release_slides_linearly_and_steps_to_whole_steps() {
+    // read (the tap kind): 38 x 76 units, its track 60 long from 8 down; it opens with its left 9
+    // units before the release point and its knob level with it; the track linear in whole steps,
+    // the most at the top; the step buttons go to the next whole step (Expand in px by 10 and 1); a
+    // press beside it closes it
+    let mut r = Rig::new(LayoutKind::Desktop);
+    selected(&mut r);
+    r.ui.act(&mut r.e, &mut r.t, Action::ExpandSelection);
+    let d = r.ui.dialog.as_ref().map(|x| x.rect_on(r.ui.area, r.ui.dialog_lift(), false)).expect("open");
+    let b = r.rect(Hit::Toggle(ToggleId::WidthPopup));
+    assert!(((b.x - d.x) - 203.0).abs() < 1e-3 && ((b.y - d.y) - 34.0).abs() < 1e-3, "{b:?}");
+    r.click(Hit::Toggle(ToggleId::WidthPopup));
+    let (cx, cy) = (b.x + b.w / 2.0 - d.x, b.y + b.h / 2.0 - d.y);
+    let (popup, _) = popup_now(&r);
+    let (left, top) = popup.expect("opened");
+    // 1 px is the least: the knob at the track's foot, level with the release
+    assert!((left - (cx - 9.0)).abs() < 1e-3 && (top - (cy - 68.0)).abs() < 1e-3, "{left} {top}");
+    let track = r.rect(Hit::Slider(SliderId::WidthPopup));
+    assert!(((track.y - d.y) - (top + 8.0)).abs() < 1e-3 && (track.h - 60.0).abs() < 1e-3, "{track:?}");
+    let x = track.x + track.w / 2.0;
+    r.drag((x, track.y + track.h * 0.5), (x, track.y + track.h * 0.25));
+    assert_eq!(popup_now(&r).1, 375.0, "1 + 499 x 3/4, whole");
+    assert!(texts(&mut r).iter().any(|t| t == "375"), "the box follows");
+    for (k, want) in [(0u8, 380.0), (1, 381.0), (2, 380.0), (3, 370.0), (3, 360.0)] {
+        r.click(Hit::Toggle(ToggleId::WidthStep(k)));
+        assert_eq!(popup_now(&r).1, want, "step {k}");
+    }
+    r.click_at(d.x + 4.0, d.bottom() - 4.0);
+    assert_eq!(popup_now(&r), (None, 360.0), "closed by a press beside it");
+    // opened again at the width: the knob still level with the release
+    r.click(Hit::Toggle(ToggleId::WidthPopup));
+    let (_, top) = popup_now(&r).0.expect("opened");
+    assert!((top - (cy - 68.0 + 359.0 / 499.0 * 60.0)).abs() < 1e-3, "{top}");
+    // Blur border in mm: hundredths, by 1 and 0.1 mm; in px by 10 and 1 px (GUESS)
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    unit_set(&mut r, LengthUnit::Mm);
+    r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
+    r.click(Hit::Toggle(ToggleId::WidthPopup));
+    for (k, want) in [(0u8, 1.0), (1, 1.1), (3, 1.0), (2, 0.9)] {
+        r.click(Hit::Toggle(ToggleId::WidthStep(k)));
+        assert!((popup_now(&r).1 - want).abs() < 1e-4, "step {k}: {}", popup_now(&r).1);
+    }
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    unit_set(&mut r, LengthUnit::Px);
+    r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
+    r.click(Hit::Toggle(ToggleId::WidthPopup));
+    for (k, want) in [(0u8, 10.0), (1, 11.0), (3, 10.0)] {
+        r.click(Hit::Toggle(ToggleId::WidthStep(k)));
+        assert!((popup_now(&r).1 - want).abs() < 1e-4, "step {k}: {}", popup_now(&r).1);
     }
 }

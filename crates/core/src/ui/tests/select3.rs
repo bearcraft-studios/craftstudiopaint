@@ -109,7 +109,7 @@ fn blur_borders_dialog_is_laid_out_as_read_and_takes_1_to_200_to_hundredths() {
     let mut r = Rig::new(LayoutKind::Desktop);
     selected(&mut r);
     r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
-    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(1.0, crate::prefs::LengthUnit::Px)));
+    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(1.0, crate::prefs::LengthUnit::Px, None)));
     let d = r.ui.dialog.as_ref().map(|x| x.rect_on(r.ui.area, r.ui.dialog_lift(), false)).expect("open");
     assert_eq!((d.w, d.h), (341.0, 102.0));
     let near = |q: R, want: [f32; 4]| {
@@ -124,7 +124,7 @@ fn blur_borders_dialog_is_laid_out_as_read_and_takes_1_to_200_to_hundredths() {
         r.click(Hit::Field(FieldId::DialogAmount));
         r.ui.set_field_text(&mut r.e, typed.into());
         r.ui.field_done(&mut r.e, true);
-        assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(kept, crate::prefs::LengthUnit::Px)), "{typed}");
+        assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(kept, crate::prefs::LengthUnit::Px, None)), "{typed}");
     }
     assert_eq!(dialog::blur_text(12.35), "12.35");
     assert_eq!(dialog::blur_text(7.5), "7.5");

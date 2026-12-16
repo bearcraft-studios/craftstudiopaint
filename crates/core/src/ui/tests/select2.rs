@@ -268,7 +268,7 @@ fn blur_border_softens_the_selection_by_the_width_typed_and_keeps_it() {
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Blur border"));
     // opened again: the width kept
     r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
-    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(7.5, crate::prefs::LengthUnit::Px)));
+    assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(7.5, crate::prefs::LengthUnit::Px, None)));
 }
 
 #[test]

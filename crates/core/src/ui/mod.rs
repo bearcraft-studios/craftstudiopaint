@@ -406,6 +406,8 @@ pub struct Ui {
     pub(crate) work: Workspace,
     pub(crate) hover: Option<Hit>,
     press: Option<Press>,
+    /// Where the last press was let go (units; a pop-up slider opens there: read).
+    release: (f32, f32),
     /// The gradient bar's node held in a drag (`Some(None)`: dragged off and gone).
     bar_grab: Option<Option<usize>>,
     /// The pointer's height in that drag.
@@ -661,6 +663,7 @@ impl Ui {
             work: Workspace::for_app(kind, InterfaceSize::Touch, desktop),
             hover: None,
             press: None,
+            release: (0.0, 0.0),
             bar_grab: None,
             bar_y: 0.0,
             bar_open: false,
@@ -1359,7 +1362,7 @@ impl Ui {
         match kept {
             Some(c) => {
                 let width = dialog::kept_selection_width(c.width, c.unit, unit, false, e.document().dpi as f32);
-                dialog::SelectionChange { width, unit, ..c }
+                dialog::SelectionChange { width, unit, popup: None, ..c }
             }
             None => dialog::SelectionChange {
                 shrink,
@@ -1367,6 +1370,7 @@ impl Ui {
                 unit,
                 round: false,
                 at_edge: true,
+                popup: None,
             },
         }
     }
@@ -1944,6 +1948,7 @@ impl Ui {
                     return true;
                 }
                 self.press = None;
+                self.release = (x, y);
                 // an arrow that stepped at its press doesn't step again when let go
                 let held = self.spin_hold.take().is_some();
                 if let Some((from, _)) = self.reorder.take() {
@@ -3429,7 +3434,7 @@ impl Ui {
                     let w = self.blur.map_or(dialog::first_selection_width(unit), |(w, kept)| {
                         dialog::kept_selection_width(w, kept, unit, true, dpi)
                     });
-                    self.dialog = Some(Dialog::BlurBorder(w, unit));
+                    self.dialog = Some(Dialog::BlurBorder(w, unit, None));
                 }
             }
             Action::OutputCurve => {
@@ -4338,7 +4343,7 @@ impl Ui {
                 e.outline_selection(&o);
             }
             // the width is kept for next time
-            Dialog::BlurBorder(w, unit) => {
+            Dialog::BlurBorder(w, unit, _) => {
                 self.blur = Some((w, unit));
                 e.blur_selection(unit.to_px(w, e.document().dpi as f32));
             }
@@ -4353,10 +4358,10 @@ impl Ui {
                 // read: px = mm x dpi / 25.4
                 let px = c.unit.to_px(c.width, e.document().dpi as f32);
                 if c.shrink {
-                    self.shrink = Some(c);
+                    self.shrink = Some(dialog::SelectionChange { popup: None, ..c });
                     e.shrink_selection(px, c.round, c.at_edge);
                 } else {
-                    self.expand = Some(c);
+                    self.expand = Some(dialog::SelectionChange { popup: None, ..c });
                     e.expand_selection(px, c.round);
                 }
             }
@@ -5713,6 +5718,12 @@ impl Ui {
                     g.slide(ty);
                 }
             }
+            // the box follows the slider (read)
+            SliderId::WidthPopup => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.slide_width(ty);
+                }
+            }
             // the sub tool in hand takes the curve as it changes (read: the popup has no buttons)
             SliderId::OutputCurve => {
                 if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
@@ -5865,6 +5876,11 @@ impl Ui {
                     g.step(if up { 1 } else { 2 });
                 }
             }
+            SliderId::WidthPopup => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.step_width(if up { 1 } else { 2 });
+                }
+            }
             SliderId::DisplayDpi => {
                 if let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut() {
                     d.dpi = crate::prefs::display_dpi(d.dpi + sign * crate::prefs::DISPLAY_DPI_STEP);
@@ -5929,6 +5945,15 @@ impl Ui {
             ToggleId::Export(export_watermark::ASK_YES) => self.dialog_ok(e),
             ToggleId::Export(export_watermark::ASK_NO) => self.close_dialog(e),
             ToggleId::ShowCategory => self.show_category = !self.show_category,
+            // the width's ">" (or a press beside its open pop-up): the pop-up opens at the release
+            // point (read) or closes
+            ToggleId::WidthPopup => {
+                let (lift, tablet, (x, y)) = (self.dialog_lift(), !self.desktop, self.release);
+                if let Some(d) = self.dialog.as_mut() {
+                    let r = d.rect_on(self.area, lift, tablet);
+                    d.flip_width_popup((x - r.x, y - r.y));
+                }
+            }
             ToggleId::Target(t) => {
                 let on = crate::detail::target_state(e.settings(), t).0;
                 crate::detail::set_target(e, t, Some(!on), None);
@@ -5989,6 +6014,7 @@ impl Ui {
             | ToggleId::GamutReset
             | ToggleId::GamutPopup
             | ToggleId::GamutStep(_)
+            | ToggleId::WidthStep(_)
             | ToggleId::LineTone(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
