@@ -185,6 +185,21 @@ def scaled(prims, s, about=(12, 12)):
     return out
 
 
+def stretched(prims, sx, sy, about=(12, 12)):
+    """Lines and polygons scaled by sx across and sy down round `about`; an arc becomes the
+    lines along it (a stretched circle is no longer one)."""
+    out = []
+    for p in flat(prims):
+        if p['k'] == 'arc':
+            c, rr, a0, a1 = (p['p'][0], p['p'][1]), p['p'][2], p['p'][3], p['p'][4]
+            out += stretched(line(arc_pts(c, rr, a0, a1, max(2, int(abs(a1 - a0) / 10))), p['r']), sx, sy, about)
+            continue
+        if p['k'] not in ('cap', 'poly'):
+            raise ValueError(f"can't stretch a {p['k']}")
+        out.append(dict(p, p=[about[i % 2] + (x - about[i % 2]) * (sx, sy)[i % 2] for i, x in enumerate(p['p'])]))
+    return out
+
+
 def along(prims, tip=(4.5, 19.5)):
     """A drawing made along +x (its working end at the origin) laid on the diagonal from lower
     left to upper right, its working end at `tip`."""
@@ -692,25 +707,29 @@ def tool_pen():
 
 def tool_pencil():
     # a pencil sharpened along its whole length on the diagonal, its point at the lower left: two
-    # straight sides from the point to a solid end a little wider than them, the lead solid, the end's
-    # lower edge running down to a point between the sides (measured: 28 px of ink)
-    sides = outline(sym([(0, 0), (16.6, 4.15)]))
-    lead = [poly(sym([(0, 0), (5.2, 1.3)]), 0.0)]
-    end = [box(16.4, -5.3, 21.2, 5.3, 0.45)]
-    tongue = [poly([(16.6, -3.0), (16.6, 3.0), (13.5, 0)], 0.2)]
-    return fitted(along(sides + lead + end + tongue, (3.6, 20.4)), 18.4)
+    # straight sides from the point to a solid end, the lead solid, the end's foot cut in two round
+    # lobes either side of a rounded tooth, like a heart's top (measured: 27 px of ink)
+    sides = [cap((0, 0), (15.4, -4.55), T), cap((0, 0), (15.4, 4.55), T)]
+    lead = [poly(sym([(0, 0), (4.6, 1.36)]), 0.0)]
+    end = [box(14.25, -4.7, 21.7, 4.7, 1.25)]
+    lobes = cut([dot((14.8, -2.45), 1.15), dot((14.8, 2.4), 1.3)])
+    tooth = [dot((15.5, 1.1), 0.8)]
+    return fitted(along(end + lobes + tooth + sides + lead, (3.6, 20.4)), 17.8)
 
 
 def tool_brush():
     # a round brush on the diagonal, its point at the lower left: a solid point of paint, its top edge
-    # slanting with a dip in it, the bristles' swelling outline above it and a solid end of the handle
-    # (measured: 27 px of ink)
-    tip = [poly([(0, 0), (1.1, 0.95), (2.2, 1.75), (3.9, 3.0), (5.9, 3.85), (7.4, 4.05), (8.8, 3.6), (8.2, 1.6),
-                 (7.2, 0.4), (6.6, -0.2), (6.9, -1.6), (6.3, -3.3), (5.4, -3.2), (3.9, -2.55), (2.2, -1.55),
-                 (1.1, -0.85)], 0.15)]
-    bulb = outline(sym([(6.0, 3.9), (8.0, 4.25), (10.6, 4.35), (12.8, 4.2), (14.6, 3.8), (16.4, 3.1)]))
-    handle = [box(17.4, -3.0, 22.0, 3.0, 0.7)]
-    return fitted(along(tip + bulb + handle, (3.6, 20.4)), 17.8)
+    # in two teeth, the bristles' outline an oval leaning a little off the handle's line, and a solid
+    # end of the handle (measured: 27 px of ink)
+    c, a, b, lean = 11.45, 6.0, 4.0, math.radians(-9.75)
+
+    def at(t):
+        x, y = a * math.cos(math.radians(t)), b * math.sin(math.radians(t))
+        return (c + x * math.cos(lean) - y * math.sin(lean), x * math.sin(lean) + y * math.cos(lean))
+    bulb = line([at(7.5 * i) for i in range(49)], T)
+    handle = [box(16.65, -3.1, 21.6, 2.5, 0.5)]
+    tip = [poly([(0, 0), (7.7, -3.4), (6.5, 0.45), (8.7, 0.9), (8.1, 2.8), (6.9, 4.5)], 0.15)]
+    return fitted(along(bulb + handle + tip, (3.6, 20.4)), 17.7)
 
 
 def tool_eraser():
@@ -786,11 +805,12 @@ def outline_outside(pts, others, r=T):
 
 def tool_blend():
     # two drops side by side, run together: the outline round both (a notch between their round
-    # ends), inside them colour fading from the left drop into the right one (measured: 27 x 25 px)
-    left = teardrop((8.0, 4.1), (8.0, 15.3), 4.4, 24)
-    right = teardrop((16.0, 4.1), (16.0, 15.3), 4.4, 24)
-    fade = [shaded(left, (3.9, 12), (18.2, 12), (0.85, 0.0)), shaded(right, (3.9, 12), (18.2, 12), (0.85, 0.0))]
-    return fade + outline_outside(left, [right]) + outline_outside(right, [left])
+    # ends, the dip between their points high), inside them colour fading from the left drop into
+    # the right one (measured: 27 x 25 px)
+    left = teardrop((7.9, 5.1), (8.1, 15.05), 4.95, 24)
+    right = teardrop((16.1, 5.1), (15.9, 15.05), 4.95, 24)
+    fade = [shaded(left, (2.9, 12), (20.0, 12), (0.85, 0.0)), shaded(right, (2.9, 12), (20.0, 12), (0.85, 0.0))]
+    return fitted(fade + outline_outside(left, [right]) + outline_outside(right, [left]), 18.1)
 
 
 def tool_liquify():
@@ -805,17 +825,20 @@ def tool_liquify():
 
 
 def tool_selection():
-    # a lasso: a loop leaning a little, its lower right a run of dashes, a small loop of the rope at
-    # its lower left and the rope's end running off along the bottom (measured: 27 px of ink)
-    c, rx, ry = (12.65, 10.7), 8.25, 6.9
-    at = lambda t: (c[0] + rx * math.cos(math.radians(t)), c[1] + ry * math.sin(math.radians(t)))
-    loop = line([at(72 + (354 - 72) * k / 48) for k in range(49)], T)
+    # a lasso: a loop leaning back, its lower right a run of three short dashes, a small loop of the
+    # rope at its lower left and the rope's end running off along the bottom (measured: 27 px of ink)
+    c, rx, ry, lean = (12.57, 10.63), 8.35, 6.8, math.radians(-26.5)
+
+    def at(t):
+        x, y = rx * math.cos(math.radians(t)), ry * math.sin(math.radians(t))
+        return (c[0] + x * math.cos(lean) - y * math.sin(lean), c[1] + x * math.sin(lean) + y * math.cos(lean))
+    loop = line([at(102 + 279.5 * k / 48) for k in range(49)], T)
     dashes = []
-    for t0, t1 in ((-2, 7), (22, 31), (46, 55)):
-        dashes += line([at(t0 + (t1 - t0) * k / 4) for k in range(5)], T)
-    knot = [arc((10.2, 15.95), 2.15, -10, 330, T)]
-    rope = line([(12.2, 17.2), (12.0, 18.6), (10.35, 19.65), (8.4, 20.35), (3.8, 20.5)], 0.6)
-    return fitted(turned(loop + dashes + knot, 11, c) + rope, 17.8)
+    for t0 in (397.9, 419.25, 440.6):
+        dashes += line([at(t0 + 5.0 * k / 4) for k in range(5)], T)
+    knot = [ring((9.45, 15.8), 2.05, T)]
+    rope = line([(12.1, 17.1), (10.7, 19.1), (7.9, 20.2), (3.7, 20.3)], 0.53)
+    return loop + dashes + knot + rope
 
 
 def select_rectangle():
@@ -843,17 +866,22 @@ def tool_auto_select():
 
 
 def tool_fill():
-    # a bucket tipped over, a square standing on its corner: its upper half an outline, paint lying
-    # level across its lower half and running out over its left corner and down
-    c, h = (12.9, 11.0), 7.6
-    top, right, bottom, left = (c[0], c[1] - h), (c[0] + h, c[1]), (c[0], c[1] + h), (c[0] - h, c[1])
-    level = c[1] - 2.7
-    rise = level - top[1]
-    rim = line([left, top, right], T)
-    paint = poly([(c[0] - rise, level), (c[0] + rise, level), right, bottom, left], T)
-    # the paint running over the corner: a tongue hanging from it, rounder than the corner, a notch
-    # between it and the bucket's side
-    pour = cap((left[0] + 0.35, left[1] + 0.2), (left[0] + 0.05, left[1] + 6.3), 1.3)
+    # a bucket tipped over, a box a little longer than wide stood on its corner: its upper half an
+    # outline, its top corner round, solid paint lying level across its lower half and running out over
+    # its left corner and down (measured: 27 px of ink)
+    c, a, b, k = (13.15, 12.5), 6.85, 5.45, math.sqrt(0.5)
+    top, right = (c[0] - k * (a - b), c[1] - k * (a + b)), (c[0] + k * (a + b), c[1] + k * (a - b))
+    bottom, left = (c[0] + k * (a - b), c[1] + k * (a + b)), (c[0] - k * (a + b), c[1] - k * (a - b))
+    apex, round_ = (top[0], top[1] + 1.4 * math.sqrt(2)), 1.4
+    rim = [cap(left, (apex[0] - k * round_, apex[1] - k * round_), T), arc(apex, round_, 225, 315, T),
+           cap((apex[0] + k * round_, apex[1] - k * round_), right, T)]
+    level = c[1] - 1.95
+
+    def on(p, q):
+        t = (level - p[1]) / (q[1] - p[1])
+        return (p[0] + (q[0] - p[0]) * t, level)
+    paint = poly([on(left, top), on(top, right), right, bottom, left], T)
+    pour = cap((4.9, 13.05), (4.7, 16.3), 1.5)
     return rim + [paint, pour]
 
 
@@ -869,26 +897,26 @@ def ramp(x0, y0, x1, y1):
     return out
 
 
-GRADIENT_FADE = (0.9, 0.0)  # the gradient tool's fade: how much ink at its lower left and its upper right
+GRADIENT_FADE = (0.95, 0.0)  # the gradient tool's fade: how much ink at its lower left and its upper right
 
 
 def tool_gradient():
-    # a rounded square, its inside a smooth fade from nearly solid at its lower left to clear at its
-    # upper right
-    x0, y0, x1, y1, rad = 3.8, 3.8, 20.2, 20.2, 1.9
-    inside = shaded(rounded_pts(x0, y0, x1, y1, rad), (x0 + 2.5, y1 - 2.5), (x1 - 2.5, y0 + 2.5), GRADIENT_FADE)
+    # a rounded square, its inside a smooth fade from nearly solid at its lower left to clear past its
+    # middle toward its upper right (measured: 24 px of ink)
+    x0, y0, x1, y1, rad = 4.5, 4.8, 19.3, 19.6, 1.4
+    inside = shaded(rounded_pts(x0, y0, x1, y1, rad), (7.75, 16.25), (16.4, 7.6), GRADIENT_FADE)
     return rounded_frame(x0, y0, x1, y1, rad, T) + [inside]
 
 
 def tool_operation():
     # an object and a pointer: a box seen from above one corner, its near edges solid and its hidden
     # ones dimmed, a solid pointer over its lower right with a gap round it (measured: 25 x 27 px)
-    top, ul, ur, near = (10.35, 3.8), (4.7, 7.1), (16.0, 7.1), (10.35, 9.4)
-    ll, lr, bottom, back = (4.7, 13.6), (16.0, 13.6), (10.35, 16.3), (10.35, 11.1)
-    hidden = [dim_line(top, near, 0.5, T), dim_line(back, ll, 0.5, T), dim_line(back, lr, 0.5, T)]
+    top, ul, ur, near = (10.8, 3.8), (4.9, 6.9), (16.7, 6.9), (10.8, 10.0)
+    ll, lr, bottom, back = (4.9, 14.2), (16.7, 14.2), (10.8, 17.3), (10.8, 11.1)
+    hidden = [dim_line(top, near, 0.49, T), dim_line(back, ll, 0.49, T), dim_line(back, lr, 0.49, T)]
     edges = line([top, ur, lr, bottom, ll, ul], T, True) + [cap(ul, near, T), cap(ur, near, T), cap(near, bottom, T)]
-    pointer = [(14.3, 11.3), (14.3, 19.4), (15.9, 17.95), (17.45, 20.85), (19.35, 20.05), (17.9, 17.15), (20.95, 16.6)]
-    return hidden + edges + cut(poly(pointer, 0.25 + 0.9)) + [poly(pointer, 0.25)]
+    pointer = [(14.45, 11.75), (14.45, 19.55), (16.0, 18.15), (17.5, 20.95), (19.3, 20.15), (17.9, 17.4), (20.85, 16.85)]
+    return hidden + edges + cut(poly(pointer, 0.25 + 1.1)) + [poly(pointer, 0.25)]
 
 def tool_figure():
     # a straight line
@@ -905,12 +933,21 @@ def tool_text():
            (c - top - k * (17.1 - y0), 17.1)]
     return [poly(left, r), poly([(2 * c - x, y) for x, y in reversed(left)], r), poly(bar, r)]
 
+def bend(a, c, b, n=8):
+    """Points along a quadratic curve from a to b drawn toward c."""
+    return [((1 - t) ** 2 * a[0] + 2 * (1 - t) * t * c[0] + t * t * b[0], (1 - t) ** 2 * a[1] + 2 * (1 - t) * t * c[1] + t * t * b[1])
+            for t in (i / n for i in range(n + 1))]
+
+
 def tool_balloon():
-    # an oval speech balloon, a solid tail at its lower left pointing down and out (measured: 27 x 25 px)
-    c, rx, ry = (12.0, 10.9), 8.4, 6.55
+    # an oval speech balloon, its tail an outline at its lower left: from the rim out to a point and
+    # back in along a curve (measured: 27 x 23 px)
+    c, rx, ry = (12.5, 10.5), 8.4, 6.4
     at = lambda a: (c[0] + rx * math.cos(math.radians(a)), c[1] + ry * math.sin(math.radians(a)))
-    rim = line([at(360 * i / 64) for i in range(65)], T)
-    return rim + [poly([at(101), (5.4, 19.9), at(127)], T)]
+    rim = line([at(120 + 335 * i / 56) for i in range(57)], T)
+    point = (5.6, 18.9)
+    tail = line(bend(at(95), (9.0, 18.9), point) + bend(point, (7.3, 18.2), at(120))[1:], T)
+    return rim + tail
 
 def tool_ruler():
     # a set square: a solid right-angled triangle, its right angle at the upper left, a triangle cut out
@@ -922,11 +959,12 @@ def tool_ruler():
 
 def tool_correct_line():
     # a line's control point: a solid square, its two lines running off along the top and down the
-    # left, a pointer's solid head at its lower right aimed at it
-    point = [box(3.2, 3.2, 7.8, 7.8, 0.3)]
-    lines = [cap((7.0, 5.5), (20.4, 5.5), T), cap((5.5, 7.0), (5.5, 20.4), T)]
-    pointer = [poly([(10.4, 10.4), (19.9, 13.9), (15.3, 15.3), (13.9, 19.9)], 0.45)]
-    return point + lines + pointer
+    # left, a pointer's solid head at its lower right aimed at it, its two back points drawn out long
+    # (measured: 27 px of ink)
+    point = [box(3.5, 3.5, 8.7, 8.7, 1.15)]
+    lines = [cap((6.1, 6.1), (20.4, 6.1), T), cap((6.1, 6.1), (6.1, 19.9), T)]
+    pointer = [poly([(9.9, 9.9), (20.0, 13.9), (15.0, 15.1), (13.9, 20.2)], 0.45)]
+    return lines + point + pointer
 
 
 def tool_move():
@@ -941,14 +979,15 @@ def tool_move():
 
 def tool_eyedropper():
     # a dropper on the diagonal, its tip at the lower left: a glass tube's outline tapering to a fine
-    # tip, a little colour dimmed in it at the tip, a solid collar wider than the tube and a solid
-    # rubber bulb with a round end (measured on the tool palette: the bulb 6 px across, the collar 11,
-    # the tube 9, the whole 27 px of ink)
-    tube = outline(sym([(0, 0), (5.3, 2.3), (14.8, 2.3)]))
-    colour = [dim(sym([(0, 0), (5.3, 2.3), (7.2, 2.3)]), 0.45)]
-    collar = [box(14.5, -3.6, 16.9, 3.6, 0.35)]
-    bulb = [cap((18.4, 0), (21.1, 0), 2.0)]
-    return fitted(along(colour + tube + collar + bulb, (3.6, 20.4)), 17.8)
+    # tip, a little colour dimmed in it at the tip lying level, a solid collar wider than the tube and
+    # a solid rubber bulb with a round end (measured on the tool palette: the bulb 6 px across, the
+    # collar 11, the tube 9, the whole 27 px of ink)
+    tube = outline(sym([(0, 0), (5.5, 2.1), (15.0, 2.1)]))
+    # the colour's top a level line once the dropper lies on the diagonal (u - v constant)
+    colour = [dim([(0, 0), (4.34, -1.66), (8.1, 2.1), (5.5, 2.1)], 0.51)]
+    collar = [box(14.4, -3.5, 16.6, 3.5, 0.35)]
+    bulb = [cap((17.95, 0), (21.9, 0), 1.8)]
+    return fitted(along(colour + tube + collar + bulb, (3.6, 20.4)), 17.7)
 
 
 def tool_downloads():
@@ -982,15 +1021,17 @@ def menu():
 
 
 def touch():
-    # a finger drawing on a screen: a rounded screen's outline at the lower left, a curl drawn on it
-    # from a solid fingertip come in from the upper right, a gap round the finger
-    screen = rounded_frame(3.4, 8.4, 16.4, 20.6, 1.8, T)
-    tip = (11.4, 13.0)
-    finger = teardrop(tip, (17.2, 6.8), 3.3)
-    curl_c, curl_r = (8.7, 15.3), 2.0
-    start = (curl_c[0] + curl_r * math.cos(math.radians(-40)), curl_c[1] + curl_r * math.sin(math.radians(-40)))
-    curl = [cap(tip, start, T), arc(curl_c, curl_r, -40, 215, T)]
-    return screen + curl + cut(poly(finger, 1.0)) + [poly(finger, 0.3)]
+    # a finger drawing on a screen: a rounded screen's outline at the lower left, a solid hand come in
+    # from the upper right over its corner, its finger pointing down to the screen's middle and the
+    # knuckle of the next beside it, a curl drawn from the fingertip round to the left and up
+    # (measured on the command bar: 27 x 26 px of ink)
+    screen = rounded_frame(3.1, 7.7, 17.0, 19.6, 1.7, T)
+    knuckle = (17.15, 9.7)
+    finger = [(11.9, 6.0), (16.5, 7.8), (10.3, 15.0), (9.9, 15.0)]
+    hand = [box(12.5, 3.3, 20.4, 9.6, 2.1), poly(finger, 0.3)]
+    curl = [cap((10.1, 15.0), (7.47 + 2.4 * math.cos(math.radians(25)), 15.1 + 2.4 * math.sin(math.radians(25))), T),
+            arc((7.47, 15.1), 2.4, 25, 256, T)]
+    return screen + cut(dot(knuckle, 2.95)) + [dot(knuckle, 1.95)] + cut(poly(finger, 0.3)) + hand + curl
 
 
 def new_doc():
@@ -1398,15 +1439,25 @@ def reference():
     return tower + room + beams
 
 
+def arc_pts(c, r, a0, a1, n=8):
+    """Points along a circle of radius r about c from angle a0 to a1 (degrees, clockwise on the
+    screen from +x), for a polygon's edge."""
+    return [(c[0] + r * math.cos(math.radians(a0 + (a1 - a0) * i / n)), c[1] + r * math.sin(math.radians(a0 + (a1 - a0) * i / n)))
+            for i in range(n + 1)]
+
+
 def draft():
-    # a pen's nib pointing down, its top solid with a heart's two lobes cut into its foot, and from its
-    # point a scribble running off to the right in a loop (measured on the layer palette: 21 x 20 px)
-    nib = [(5.6, 4.6), (12.35, 4.6), (12.35, 10.3), (8.75, 18.9), (5.6, 11.4)]
-    solid = poly([(5.6, 4.6), (12.35, 4.6), (12.35, 9.9), (5.6, 8.6)], 0.0)
-    heart = cut([dot((7.75, 9.6), 1.25), dot((10.15, 10.3), 1.25), poly([(6.6, 10.1), (11.3, 10.9), (8.7, 14.3)], 0.0)])
-    scribble = line([(8.75, 18.9), (11.5, 19.05), (13.6, 18.75), (14.6, 17.9), (14.3, 16.7), (13.3, 16.2), (12.5, 16.8),
-                     (13.0, 15.75), (14.5, 15.2), (16.3, 15.5), (17.8, 16.5), (18.9, 17.7)], 0.5)
-    return [solid] + heart + line(nib, 0.5, True) + scribble
+    # a pen's nib pointing down, its top solid down to a heart's top (a big round lobe, a small one
+    # and a tooth between them), its point solid, and from its point a scribble running off to the
+    # right in a loop (measured on the layer palette: 21 x 20 px)
+    x0, x1, top, knee, tip = 5.75, 12.4, 4.9, 10.6, (9.25, 18.45)
+    nib = [(x0, top), (x1, top), (x1, knee), tip, (x0, knee)]
+    solid = poly([(x0, top), (x1, top), (x1, 9.7)] + arc_pts((11.65, 9.7), 0.5, 360, 200) + [(10.05, 10.45)] +
+                 arc_pts((8.0, 9.1), 1.25, 340, 180) + [(x0, 9.1)], 0.0)
+    point = poly([(7.45, 14.4), (10.9, 14.4), tip], 0.0)
+    scribble = line([tip, (11.9, 18.6), (13.95, 18.3), (14.9, 17.55), (14.65, 16.45), (13.65, 16.0), (12.9, 16.55),
+                     (13.35, 15.6), (14.85, 15.1), (16.55, 15.35), (18.05, 16.25), (19.1, 17.35)], 0.6)
+    return [solid, point] + line(nib, 0.5, True) + scribble
 
 
 def lock():
@@ -2618,11 +2669,12 @@ def select_check():
 
 
 def colour_add():
-    # a drop of colour (Tabler: droplet-plus's drop), a solid disc at its lower right with a gap round
-    # it and a plus cut out of it
-    c = (18.0, 18.0)
-    drop_ = vendored('tabler', 'droplet-plus', r=W, skip=(2, 3))
-    return fitted(drop_ + cut(dot(c, 5.7)) + [dot(c, 4.6)] + cut(plus_at(c, 2.5, 0.55)), 17.0)
+    # a drop of colour (Tabler: droplet-plus's drop, a little wider than drawn there), a disc at its
+    # lower right dimmed to the measured share of the ink, with a gap round it and a plus cut out of it
+    c = (20.25, 19.05)
+    drop_ = stretched(vendored('tabler', 'droplet-plus', r=0.625, skip=(2, 3)), 0.95, 0.9)
+    disc = [dim(arc_pts(c, 4.2, 0, 360, 32)[:-1], 0.79, 0.25)]
+    return fitted(drop_ + cut(dot(c, 4.75)) + disc + cut(plus_at(c, 2.55, 0.6)), 17.5)
 
 
 def colour_replace():

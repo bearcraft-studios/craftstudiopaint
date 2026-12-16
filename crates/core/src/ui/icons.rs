@@ -236,47 +236,81 @@ mod tests {
 
     #[test]
     fn the_tool_icons_fill_the_measured_square_and_are_as_solid_as_measured() {
-        // measured at 150 %: the tool palette's icons 27 px of ink each way in 1.5 px lines; ours
-        // drawn at 36 px for a 24-unit square, so 17.8 units. Each as solid as its measured picture:
-        // the share of the square its capture inks (solid where it is solid: the eraser's block, the
-        // hand, the set square, the letter's heavy strokes; ours were outlines, about half as much)
+        // measured at 150 %: the tool palette's icons drawn 36.45 px a 24-unit square in 1.5 px lines,
+        // each one's ink as long on its longer side as its capture's (most 27 px; the gradient's square
+        // 24, the ruler's, the hand's and the sparkles' 25; ours were all 27, the gradient's square
+        // 3 px too big), and each as solid as its measured picture: the share of the square its
+        // capture inks (solid where it is solid: the eraser's block, the hand, the set square, the
+        // letter's heavy strokes; ours were outlines, about half as much)
         let tools = [
-            (Icon::ToolDownloads, 0.140),
-            (Icon::ToolPen, 0.157),
-            (Icon::ToolPencil, 0.151),
-            (Icon::ToolBrush, 0.147),
-            (Icon::ToolEraser, 0.225),
-            (Icon::ToolAirbrush, 0.170),
-            (Icon::ToolDecoration, 0.087),
-            (Icon::ToolBlend, 0.206),
-            (Icon::ToolLiquify, 0.214),
-            (Icon::ToolSelection, 0.102),
-            (Icon::ToolAutoSelect, 0.128),
-            (Icon::ToolFill, 0.280),
-            (Icon::ToolGradient, 0.262),
-            (Icon::ToolOperation, 0.156),
-            (Icon::ToolFigure, 0.059),
-            (Icon::ToolText, 0.175),
-            (Icon::ToolBalloon, 0.089),
-            (Icon::ToolRuler, 0.202),
-            (Icon::ToolCorrectLine, 0.175),
-            (Icon::ToolMove, 0.227),
-            (Icon::ToolEyedropper, 0.122),
+            (Icon::ToolDownloads, 0.140, 27.0),
+            (Icon::ToolPen, 0.157, 28.0),
+            (Icon::ToolPencil, 0.151, 28.0),
+            (Icon::ToolBrush, 0.147, 27.0),
+            (Icon::ToolEraser, 0.225, 26.0),
+            (Icon::ToolAirbrush, 0.170, 28.0),
+            (Icon::ToolDecoration, 0.087, 25.0),
+            (Icon::ToolBlend, 0.206, 27.0),
+            (Icon::ToolLiquify, 0.214, 27.0),
+            (Icon::ToolSelection, 0.102, 27.0),
+            (Icon::ToolAutoSelect, 0.128, 27.0),
+            (Icon::ToolFill, 0.280, 28.0),
+            (Icon::ToolGradient, 0.262, 24.0),
+            (Icon::ToolOperation, 0.156, 27.0),
+            (Icon::ToolFigure, 0.059, 27.0),
+            (Icon::ToolText, 0.175, 27.0),
+            (Icon::ToolBalloon, 0.089, 27.0),
+            (Icon::ToolRuler, 0.202, 25.0),
+            (Icon::ToolCorrectLine, 0.175, 26.0),
+            (Icon::ToolMove, 0.227, 25.0),
+            (Icon::ToolEyedropper, 0.122, 27.0),
         ];
+        let px = crate::ui::layout::ICON * crate::ui::draw::GLYPH_SCALE * 1.5 / 24.0;
         let mut off = Vec::new();
-        for (icon, measured) in tools {
+        for (icon, measured, side_px) in tools {
             let [l, t, r, b] = ink_box(icon);
-            let side = (r - l).max(b - t);
+            let side = (r - l).max(b - t) * px;
             let m = mask(icon, 36);
             let inked = m.iter().filter(|a| **a > 128).count() as f32 / m.len() as f32;
-            if !(16.5..=19.0).contains(&side) || (inked - measured).abs() > 0.04 {
-                off.push(format!("{icon:?}: {side} units, {inked:.3} inked for {measured}"));
+            if (side - side_px).abs() > 2.0 || (inked - measured).abs() > 0.04 {
+                off.push(format!("{icon:?}: {side} px for {side_px}, {inked:.3} inked for {measured}"));
             }
         }
         assert!(off.is_empty(), "{off:#?}");
         // the palette's first slot (downloads) shows its own picture, a ring round an arrow (ours
         // showed the command bar's save tray)
         assert_eq!(crate::ui::palettes::SLOTS[0].icon, Icon::ToolDownloads);
+    }
+
+    #[test]
+    fn the_tool_icons_fitted_to_both_captures_are_as_solid_as_measured_within_a_hair() {
+        // the tool icons redrawn after the tool palette's capture and the phone's larger pictures of
+        // the same (the pencil's heart-cut end, the brush's two teeth and leaning oval, the blend's
+        // high dip, the lasso's wider loop, the bucket a turned box, the gradient's smaller square,
+        // the box and pointer, the balloon's open tail, the control point's longer pointer, the
+        // dropper's level colour): each within 0.015 of its capture's share of the square (the
+        // bucket and the control point had 0.035 too little ink)
+        let tools = [
+            (Icon::ToolPencil, 0.151),
+            (Icon::ToolBrush, 0.147),
+            (Icon::ToolBlend, 0.206),
+            (Icon::ToolSelection, 0.102),
+            (Icon::ToolFill, 0.280),
+            (Icon::ToolGradient, 0.262),
+            (Icon::ToolOperation, 0.156),
+            (Icon::ToolBalloon, 0.089),
+            (Icon::ToolCorrectLine, 0.175),
+            (Icon::ToolEyedropper, 0.122),
+        ];
+        let mut off = Vec::new();
+        for (icon, measured) in tools {
+            let m = mask(icon, 36);
+            let inked = m.iter().filter(|a| **a > 128).count() as f32 / m.len() as f32;
+            if (inked - measured).abs() > 0.015 {
+                off.push(format!("{icon:?}: {inked:.3} inked for {measured}"));
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
     }
 
     #[test]
@@ -421,18 +455,18 @@ mod tests {
         // were bars in a frame); the fill a bucket stood on its corner, its upper half an outline, its
         // lower half solid paint running out over its left corner (ours an outlined bucket and a drop)
         let fade: Vec<u8> =
-            (0..=8).map(|k| ink_at(Icon::ToolGradient, 6.0 + k as f32 * 1.5, 18.0 - k as f32 * 1.5)).collect();
+            (0..=8).map(|k| ink_at(Icon::ToolGradient, 7.5 + k as f32 * 1.25, 16.5 - k as f32 * 1.25)).collect();
         assert!(fade.windows(2).all(|w| w[0] > w[1]), "a fade lighter to the lower left: {fade:?}");
         assert!(fade[0] > 200 && fade[8] < 16 && (80..170).contains(&fade[4]), "{fade:?}");
         // its rim solid all round
-        for (x, y) in [(3.8, 12.0), (20.2, 12.0), (12.0, 3.8), (12.0, 20.2)] {
+        for (x, y) in [(4.5, 12.0), (19.3, 12.0), (12.0, 4.8), (12.0, 19.6)] {
             assert!(ink_at(Icon::ToolGradient, x, y) > 200, "rim at {x} {y}");
         }
         // the bucket: clear above the paint inside its outline, solid paint under it, the paint
         // hanging from its left corner with a notch between it and the bucket's side
-        assert!(ink_at(Icon::ToolFill, 12.9, 6.5) < 30 && ink_at(Icon::ToolFill, 12.9, 3.6) > 200);
+        assert!(ink_at(Icon::ToolFill, 12.9, 6.5) < 30 && ink_at(Icon::ToolFill, 12.2, 4.4) > 200);
         assert!(ink_at(Icon::ToolFill, 12.9, 12.0) == 255 && ink_at(Icon::ToolFill, 17.0, 11.0) == 255);
-        assert!(ink_at(Icon::ToolFill, 5.6, 16.0) == 255 && ink_at(Icon::ToolFill, 8.4, 16.5) < 30);
+        assert!(ink_at(Icon::ToolFill, 5.6, 16.0) == 255 && ink_at(Icon::ToolFill, 7.5, 17.0) < 30);
     }
 
     #[test]
@@ -440,13 +474,16 @@ mod tests {
         let inked = |icon: Icon, x: f32, y: f32| ink_at(icon, x, y) > 128;
         // the correct line tool: a control point's solid square, its two lines along the top and down
         // the left, a pointer's solid head at its lower right (ours was a curve with a square on it)
-        assert!(inked(Icon::ToolCorrectLine, 5.5, 5.5) && inked(Icon::ToolCorrectLine, 19.0, 5.5));
-        assert!(inked(Icon::ToolCorrectLine, 5.5, 19.0) && inked(Icon::ToolCorrectLine, 14.5, 14.5));
+        assert!(inked(Icon::ToolCorrectLine, 5.5, 5.5) && inked(Icon::ToolCorrectLine, 19.0, 6.1));
+        assert!(inked(Icon::ToolCorrectLine, 6.1, 19.0) && inked(Icon::ToolCorrectLine, 14.5, 14.5));
         assert!(!inked(Icon::ToolCorrectLine, 9.0, 9.0), "a gap between the point and the pointer");
-        // touch gestures: a screen's outline at the lower left, a solid fingertip from the upper
-        // right drawing on it, a gap round the finger where it crosses the screen's edge
-        assert!(inked(Icon::Touch, 3.4, 16.0) && inked(Icon::Touch, 17.2, 6.8) && inked(Icon::Touch, 15.0, 9.0));
-        assert!(!inked(Icon::Touch, 16.4, 11.5) && inked(Icon::Touch, 16.4, 17.0));
+        // touch gestures: a screen's outline at the lower left, a solid hand from the upper right
+        // over its corner, its finger down to the screen's middle, a gap under the next knuckle where
+        // the screen's right edge starts, a curl from the fingertip round to the left (measured on the
+        // command bar; ours was a fingertip's drop with a short curl)
+        assert!(inked(Icon::Touch, 3.0, 16.0) && inked(Icon::Touch, 16.0, 5.0) && inked(Icon::Touch, 12.0, 11.0));
+        assert!(!inked(Icon::Touch, 17.0, 12.0) && inked(Icon::Touch, 17.0, 15.0));
+        assert!(inked(Icon::Touch, 5.0, 15.0) && !inked(Icon::Touch, 7.0, 15.0));
         // reset rotation: a needle up from a solid hub, the ring whole but for its upper left, where
         // dots stand
         assert!(inked(Icon::ResetRotation, 12.0, 12.0) && inked(Icon::ResetRotation, 12.0, 6.0));
@@ -568,25 +605,29 @@ mod tests {
         // the tool palette's, navigator's, layer palette's and palette tabs' icons redrawn after the
         // captures (at 150 %): points on each of their parts and in their gaps, on the 24-unit grid
         // (ours were other ideas or other shapes: outlines where the pictures are solid, the turning
-        // arrows open at the wrong corner, a clock for the history's lines, a tray in the first slot)
+        // arrows open at the wrong corner, a clock for the history's lines, a tray in the first slot);
+        // the tool palette's, the touch gestures', the draft layer's and the colour set's add icons
+        // fitted again to those captures and the phone's larger ones (the pencil's end a heart's
+        // top, the brush's two teeth, the blend's dip higher, the lasso's loop wider, the dimmed disc,
+        // the level colour in the dropper; ours were a pixel or two off each)
         // (one icon a line: left out of rustfmt)
         #[rustfmt::skip]
         let probes: &Probes = &[
             (Icon::ToolDownloads, &[(12.0, 3.6, On), (3.6, 12.0, On), (20.4, 12.0, On), (12.0, 9.5, On), (12.0, 14.0, On), (7.0, 12.0, Off), (12.0, 5.6, Off)]),
-            (Icon::ToolEyedropper, &[(18.5, 5.0, On), (13.0, 6.5, On), (8.25, 12.0, On), (10.0, 11.5, Off), (5.5, 17.0, Dim)]),
+            (Icon::ToolEyedropper, &[(19.0, 5.0, On), (12.5, 7.0, On), (8.75, 12.0, On), (10.5, 12.0, Off), (5.5, 17.0, Dim), (6.5, 15.5, Off), (6.5, 16.5, Dim), (8.0, 17.0, Dim)]),
             (Icon::ToolPen, &[(16.5, 6.0, On), (10.5, 12.5, On), (8.0, 12.5, Off), (4.0, 19.5, On), (5.5, 14.0, On)]),
-            (Icon::ToolPencil, &[(14.1, 7.0, On), (16.0, 7.5, On), (13.0, 11.0, On), (11.0, 11.5, Off), (4.5, 19.0, On), (9.0, 13.5, Off)]),
-            (Icon::ToolBrush, &[(17.0, 5.5, On), (12.0, 10.5, Off), (6.0, 17.5, On), (5.75, 11.5, On)]),
+            (Icon::ToolPencil, &[(16.0, 6.0, On), (12.0, 9.5, Off), (13.5, 10.5, On), (15.5, 11.0, Off), (4.5, 19.0, On), (9.0, 13.5, Off)]),
+            (Icon::ToolBrush, &[(17.0, 5.5, On), (12.0, 10.5, Off), (8.0, 10.0, On), (6.0, 17.5, On), (10.0, 16.0, On), (9.0, 15.0, Off), (12.0, 16.0, Off), (5.0, 13.0, Off)]),
             (Icon::ToolEraser, &[(14.0, 9.0, On), (7.0, 14.0, Off), (3.75, 12.5, On), (14.0, 20.0, On)]),
             (Icon::ToolAirbrush, &[(14.0, 13.0, On), (14.0, 18.5, Off), (14.0, 20.7, On), (14.5, 7.5, On), (6.4, 4.75, On), (5.1, 4.1, Off)]),
             (Icon::ToolDecoration, &[(10.1, 9.9, On), (10.1, 5.0, On), (13.5, 6.5, Off), (16.9, 16.75, On), (14.9, 14.75, Off)]),
-            (Icon::ToolBlend, &[(5.5, 15.3, On), (12.0, 15.3, Dim), (17.5, 15.3, Off), (20.4, 15.3, On), (12.0, 9.0, Off)]),
+            (Icon::ToolBlend, &[(5.5, 15.3, On), (12.0, 15.3, Dim), (17.5, 15.3, Off), (20.4, 15.3, On), (12.0, 9.0, Off), (12.0, 11.0, On), (12.0, 12.25, Dim)]),
             (Icon::ToolLiquify, &[(17.55, 12.0, On), (8.6, 12.0, On), (12.55, 12.0, Off), (12.0, 15.6, On)]),
-            (Icon::ToolSelection, &[(20.0, 11.0, On), (19.75, 13.5, Off), (18.5, 15.0, On), (7.0, 15.0, On), (8.5, 14.5, Off), (5.0, 19.75, On)]),
+            (Icon::ToolSelection, &[(12.0, 3.5, On), (4.5, 11.5, On), (9.5, 16.0, Off), (7.5, 16.0, On), (20.0, 11.0, On), (19.5, 13.0, Off), (18.75, 14.0, On), (5.0, 20.0, On), (17.0, 5.5, Off)]),
             (Icon::ToolAutoSelect, &[(14.0, 9.75, On), (13.6, 5.0, On), (16.0, 5.0, Off), (4.75, 18.5, On)]),
-            (Icon::ToolOperation, &[(16.0, 15.5, On), (4.7, 10.0, On), (10.35, 6.5, Dim), (10.35, 14.0, On), (16.0, 10.5, On), (13.6, 14.85, Off), (11.5, 15.75, On)]),
+            (Icon::ToolOperation, &[(17.0, 16.0, On), (5.0, 10.0, On), (10.75, 6.5, Dim), (10.75, 14.0, On), (17.0, 9.5, On), (14.0, 14.5, Off), (8.0, 6.75, Off)]),
             (Icon::ToolText, &[(12.0, 15.85, On), (12.0, 11.0, Off), (12.0, 3.8, On), (5.3, 20.3, On), (12.0, 19.5, Off)]),
-            (Icon::ToolBalloon, &[(12.0, 4.35, On), (12.0, 10.9, Off), (7.6, 17.8, On)]),
+            (Icon::ToolBalloon, &[(12.0, 4.1, On), (12.0, 10.5, Off), (5.8, 18.8, On), (9.0, 17.6, Off)]),
             (Icon::ToolRuler, &[(4.5, 12.0, On), (8.0, 8.0, Off), (12.0, 4.5, On), (14.5, 8.5, On)]),
             (Icon::ToolMove, &[(12.0, 16.0, On), (10.55, 6.5, Off), (12.3, 5.0, On), (5.6, 12.2, On)]),
             (Icon::Fit, &[(4.75, 12.0, On), (7.3, 7.3, On), (16.7, 16.7, On), (12.0, 6.5, Off), (12.0, 12.0, On)]),
@@ -600,7 +641,7 @@ mod tests {
             (Icon::MergeDown, &[(15.0, 3.68, On), (8.0, 20.31, On), (13.69, 12.0, Off), (7.2, 16.7, On), (12.0, 7.0, Off), (10.5, 13.6, On)]),
             (Icon::Mask, &[(4.6, 12.0, On), (12.0, 12.0, Off), (12.0, 7.5, On), (19.95, 12.0, Off)]),
             (Icon::LockAlpha, &[(8.5, 6.5, Dim), (14.0, 10.0, Dim), (8.3, 17.0, On), (5.85, 13.0, On), (11.85, 12.95, Off), (12.5, 6.5, Off)]),
-            (Icon::Draft, &[(9.0, 6.0, On), (7.75, 8.6, Off), (5.6, 10.0, On), (16.3, 15.5, On)]),
+            (Icon::Draft, &[(9.0, 6.0, On), (7.75, 8.6, Off), (5.6, 10.0, On), (10.0, 9.9, On), (8.75, 15.5, On), (16.5, 15.4, On)]),
             (Icon::Reference, &[(12.0, 16.0, On), (12.0, 8.0, Off), (6.0, 5.0, On), (6.0, 11.27, On)]),
             (Icon::PenEdit, &[(12.67, 10.53, On), (12.0, 18.95, On), (8.15, 15.05, Off)]),
             (Icon::Wrench, &[(7.25, 4.0, On), (18.5, 19.5, On), (16.5, 16.0, Off)]),
@@ -608,7 +649,11 @@ mod tests {
             (Icon::TabHistory, &[(6.5, 8.0, On), (12.0, 8.0, On), (21.5, 12.75, On), (12.0, 12.3, On), (12.0, 17.5, On), (5.4, 17.5, On), (12.0, 10.2, Off), (12.0, 14.9, Off)]),
             (Icon::TabColourSlider, &[(12.0, 5.65, On), (12.0, 12.0, On), (12.0, 18.35, On), (20.0, 7.6, On), (11.0, 7.6, Off), (7.75, 9.0, On)]),
             (Icon::TabColourHistory, &[(5.65, 12.0, Off), (5.65, 10.0, On), (12.0, 13.5, On), (12.0, 9.0, Dim), (12.0, 17.5, Dim)]),
-            (Icon::ColourAdd, &[(13.5, 14.5, On), (15.6, 16.6, Off), (4.6, 13.0, On), (11.25, 17.0, Off)]),
+            (Icon::ColourAdd, &[(3.75, 13.0, On), (19.0, 15.5, Dim), (15.0, 14.5, Dim), (17.5, 16.75, Off), (15.6, 16.6, Off), (11.25, 17.0, Off)]),
+            (Icon::Touch, &[(3.0, 16.0, On), (16.0, 5.0, On), (11.5, 11.5, On), (17.0, 12.0, Off), (17.0, 13.5, On), (5.0, 15.0, On), (7.0, 15.0, Off)]),
+            (Icon::ToolFill, &[(4.0, 13.0, On), (20.0, 13.0, On), (12.5, 8.0, Off), (12.2, 4.4, On), (12.9, 12.0, On), (7.5, 17.0, Off)]),
+            (Icon::ToolCorrectLine, &[(8.0, 6.5, On), (19.0, 6.1, On), (6.1, 19.0, On), (9.0, 9.0, Off), (19.0, 13.8, On), (14.3, 19.0, On), (14.0, 16.5, On)]),
+            (Icon::ToolGradient, &[(4.5, 12.0, On), (19.3, 12.0, On), (12.0, 4.8, On), (12.0, 19.6, On), (3.6, 12.0, Off), (12.0, 12.0, Dim)]),
         ];
         let mut wrong = Vec::new();
         for (icon, points) in probes {

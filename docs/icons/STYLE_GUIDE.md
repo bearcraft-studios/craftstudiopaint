@@ -53,25 +53,25 @@ set, redrawn in our line.
 | Tool | Idea |
 |---|---|
 | Pen | a nib's outline swelling from its solid point, a slit up its middle ending in a longer slot, a solid holder |
-| Pencil | a pencil sharpened along its whole length: two straight sides from a solid lead to a solid end, the end's foot running down to a point between them |
-| Brush | a round brush: a solid point of paint, its top slanting with a dip, the bristles' swelling outline, a solid end of the handle |
+| Pencil | a pencil sharpened along its whole length: two straight sides from a solid lead to a solid end, the end's foot cut in two round lobes either side of a rounded tooth, like a heart's top |
+| Brush | a round brush: a solid point of paint, its top edge in two teeth, the bristles' outline an oval leaning a little off the handle's line, a solid end of the handle |
 | Eraser | an eraser block on the slant, solid but for its working end's outline, its lowest corner on a line |
 | Airbrush | a spray bottle: a solid domed top over a body's outline, a solid nozzle, the mist a staggered grid of dots |
 | Decoration | two solid four-point sparkles with long thin points, a big one at the upper left, a small one at the lower right |
-| Blend | two drops run together: one outline round both, colour fading inside from the left one into the right (a ramp) |
+| Blend | two drops run together, the dip between their points high: one outline round both, colour fading inside from the left one into the right (a ramp) |
 | Liquify | a rounded frame round a grid: a line down its left third and two across straight, the line down its middle bowed out to the right |
-| Selection area | a lasso: a loop leaning a little, its lower right dashed, a small loop of rope at its lower left and the rope's end along the bottom; its Rectangle sub tool a dashed rectangle |
+| Selection area | a lasso: a loop leaning back, its lower right three short dashes, a small loop of rope at its lower left and the rope's end along the bottom; its Rectangle sub tool a dashed rectangle |
 | Auto select | a solid star of thin rays, a wand from its middle to the lower left in place of one ray |
-| Fill | a bucket tipped over, a square stood on its corner: its upper half an outline, solid paint lying level across its lower half and running out over its left corner and down |
-| Gradient | a rounded square, its inside a smooth fade (a ramp) from nearly solid at its lower left to clear at its upper right |
+| Fill | a bucket tipped over, a box a little longer than wide stood on its corner: its upper half an outline with a round top corner, solid paint lying level across its lower half and running out over its left corner and down |
+| Gradient | a rounded square smaller than the other tools' pictures, its inside a smooth fade (a ramp) from nearly solid at its lower left to clear past its middle |
 | Operation | a box seen from above a corner, its hidden edges dimmed, a solid pointer over its lower right with a gap round it |
 | Figure | a straight line |
 | Text | a capital A in heavy strokes, its top flat |
-| Comic (balloon) | an oval speech balloon, a solid tail at its lower left |
+| Comic (balloon) | an oval speech balloon, its tail an outline at its lower left: out to a point and back in along a curve |
 | Ruler | a set square: a solid right-angled triangle, its right angle at the upper left, a triangle cut out of its middle |
-| Correct line | a control point: a solid square, its two lines running off along the top and down the left, a pointer's solid head at its lower right aimed at it |
+| Correct line | a control point: a solid square, its two lines running off from its middle along the top and down the left, a pointer's solid head at its lower right aimed at it, its two back points drawn out long |
 | Move | a solid open hand, its fingers a little apart, its thumb out to the upper left |
-| Eyedropper | a dropper: a glass tube's outline tapering to a fine tip with a little colour dimmed in it, a solid collar wider than the tube, a solid round bulb |
+| Eyedropper | a dropper: a glass tube's outline tapering to a fine tip with a little colour dimmed in it, its top level, a solid collar wider than the tube, a solid round bulb |
 | Downloads (the palette's first slot) | a ring round a solid arrow pointing down |
 
 ## The command bar
@@ -80,7 +80,7 @@ set, redrawn in our line.
 |---|---|
 | Menu | three bars |
 | Hide all palettes | a rounded square with a two-way arrow across it from corner to corner |
-| Touch gestures | a finger drawing on a screen: a rounded screen's outline at the lower left, a curl drawn on it from a solid fingertip come in from the upper right, a gap round the finger |
+| Touch gestures | a finger drawing on a screen: a rounded screen's outline at the lower left, a solid hand come in from the upper right over its corner, its finger pointing down to the screen's middle and the next knuckle beside it with a gap round it, a curl drawn from the fingertip round to the left and up |
 | New | a page with a folded corner and a plus |
 | Open | an open folder |
 | Save | a tray with an arrow down into it |
@@ -192,7 +192,7 @@ those tabs' icons 16 to 17 px tall at 150 %, their foot on the tab's), so none r
 | New raster layer / vector layer / folder | a page / a curve between two nodes / a folder, each with a plus |
 | Clip to layer below | the layer under dimmed (a ramp at half its ink) at the lower left, the clipped layer's square at the upper right solid where it lies over it, a gap between, the rest of its edge dashed |
 | Reference layer | a lighthouse: a solid tower, a lamp room's posts between a roof and a gallery, two beams out from each side |
-| Draft layer | a nib pointing down, its top solid with a heart's lobes cut into its foot, a scribble from its point |
+| Draft layer | a nib pointing down, its top solid down to a heart's top (a big round lobe, a small one, a tooth between), its point solid, a scribble from its point |
 | Lock | a padlock, its keyhole cut out |
 | Lock mark (the tablet's layer rows) | the padlock taller, its shackle standing high, a keyhole with its slot |
 | A field's list arrow (the tablet's colour set field) | a thin V, its arms at 45 degrees with round ends, meeting in a sharp point |
@@ -235,6 +235,6 @@ those tabs' icons 16 to 17 px tall at 150 %, their foot on the tab's), so none r
 | Scale/Rotate | a frame with eight handles |
 | Launcher settings | a dashed frame and a cog |
 | Wrench (a list's settings beside its field) | an open-ended wrench, its head at the upper left (Lucide: `wrench`, mirrored) |
-| Add a colour (the colour set's foot) | a drop (Tabler: `droplet-plus`'s), a solid disc at its lower right with a plus cut out |
+| Add a colour (the colour set's foot) | a drop (Tabler: `droplet-plus`'s, a little wider), a disc at its lower right dimmed (a ramp at the measured share of the ink) with a plus cut out |
 | Replace a colour (the colour set's foot) | an arrow in from the upper left, turning down into a box open at its top |
 | Add from downloads (the tool group's foot, the colour set's field) | an arrow with an open head down into a round-cornered box through a gap in its top, in a 1.27-unit line (measured on the desktop: the box about 16.3 units wide and 15 tall) |

@@ -1,3 +1,3 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor">
-  <polygon points="3.500,3.500 7.500,3.500 7.500,7.500 3.500,7.500" stroke-width="0.600" stroke-linejoin="round"/><line x1="7.000" y1="5.500" x2="20.400" y2="5.500" stroke-width="1.000" stroke-linecap="round"/><line x1="5.500" y1="7.000" x2="5.500" y2="20.400" stroke-width="1.000" stroke-linecap="round"/><polygon points="10.400,10.400 19.900,13.900 15.300,15.300 13.900,19.900" stroke-width="0.900" stroke-linejoin="round"/>
+  <line x1="6.100" y1="6.100" x2="20.400" y2="6.100" stroke-width="1.000" stroke-linecap="round"/><line x1="6.100" y1="6.100" x2="6.100" y2="19.900" stroke-width="1.000" stroke-linecap="round"/><polygon points="4.650,4.650 7.550,4.650 7.550,7.550 4.650,7.550" stroke-width="2.300" stroke-linejoin="round"/><polygon points="9.900,9.900 20.000,13.900 15.000,15.100 13.900,20.200" stroke-width="0.900" stroke-linejoin="round"/>
 </svg>
