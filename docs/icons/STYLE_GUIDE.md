@@ -52,7 +52,7 @@ set, redrawn in our line.
 
 | Tool | Idea |
 |---|---|
-| Pen | a nib's outline swelling from its solid point, a slit up its middle ending in a longer slot, a solid holder |
+| Pen | a nib's outline, straight sides out from its solid point to its shoulders and in a little to the holder, a slit up its middle ending in a longer slot, a solid holder |
 | Pencil | a pencil sharpened along its whole length: two straight sides from a solid lead to a solid end, the end's foot cut in two round lobes either side of a rounded tooth, like a heart's top |
 | Brush | a round brush: a solid point of paint, its top edge in two teeth, the bristles' outline an oval leaning a little off the handle's line, a solid end of the handle |
 | Eraser | an eraser block on the slant, solid but for its working end's outline, its lowest corner on a line |
@@ -87,7 +87,7 @@ set, redrawn in our line.
 | Undo / Redo | the user's arrow / it mirrored |
 | Clear | a burst of dashes flying out from the middle |
 | Fill | the Fill tool's bucket |
-| Flip horizontal | a solid triangle and its outline mirrored across a dashed line |
+| Flip horizontal | a triangle's outline and the same solid, their points at a thin solid line between them |
 | Open the companion app | a rounded window with an arrow leaving its corner |
 | Scale/Rotate | a square frame with handles at its corners and sides |
 | Connect to a phone | a handset's outline, a speaker line and a grid of keys |
@@ -188,7 +188,7 @@ those tabs' icons 16 to 17 px tall at 150 %, their foot on the tab's), so none r
 | Fit | a rounded frame with a two-headed arrow from its upper left to its lower right, the heads solid right angles |
 | Rotate left / right | a ring open at its lower left / right, turning anticlockwise / clockwise to a solid head at its side pointing down |
 | Reset rotation | a dial back at its start: a ring, its upper left quarter only three dots, a needle up from a solid hub |
-| Flip vertical | Flip horizontal turned a quarter |
+| Flip vertical | the solid triangle over a shorter solid line, its outline under it |
 | New raster layer / vector layer / folder | a page / a curve between two nodes / a folder, each with a plus |
 | Clip to layer below | the layer under dimmed (a ramp at half its ink) at the lower left, the clipped layer's square at the upper right solid where it lies over it, a gap between, the rest of its edge dashed |
 | Reference layer | a lighthouse: a solid tower, a lamp room's posts between a roof and a gallery, two beams out from each side |

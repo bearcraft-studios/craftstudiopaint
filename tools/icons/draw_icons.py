@@ -694,14 +694,13 @@ def dim_line(a, b, share, w=0.5):
 
 
 def tool_pen():
-    # a nib on the diagonal, its point at the lower left: its outline swelling from the point and
-    # running straight to a solid holder, the point itself solid, a slit up its middle ending in a
-    # longer breather slot (measured on the tool palette: 28 px of ink, the holder as wide as the nib)
-    side = [(0, 0), (1.2, 0.7), (2.6, 1.35), (4.6, 2.15), (6.8, 2.95), (8.8, 3.6), (10.6, 4.0), (17.4, 4.05)]
-    nib = outline(sym(side))
-    point = [poly(sym([(0, 0), (1.2, 0.7), (2.6, 1.35), (3.2, 1.6)]), 0.0)]
-    slit = [cap((3.0, 0), (9.0, 0), 0.42), cap((9.2, 0), (12.6, 0), 0.95)]
-    holder = [box(17.2, -4.55, 21.2, 4.55, 0.5)]
+    # a nib on the diagonal, its point at the lower left: two straight sides out from a solid point to
+    # its shoulders and in a little to a solid holder wider than it, a slit up its middle ending in a
+    # longer breather slot (measured on the tool palette: 28 px of ink)
+    nib = outline(sym([(0, 0), (9.95, 4.4), (17.7, 3.65)]))
+    point = [poly(sym([(0, 0), (2.8, 1.24)]), 0.0)]
+    slit = [cap((2.8, 0), (9.2, 0), T), cap((9.2, 0), (12.1, 0), 0.84)]
+    holder = [box(17.2, -4.55, 21.0, 4.55, 0.35)]
     return fitted(along(nib + point + slit + holder, (3.6, 20.4)), 18.4)
 
 
@@ -733,14 +732,13 @@ def tool_brush():
 
 
 def tool_eraser():
-    # an eraser block on the slant, its working end at the lower left an outline, the rest solid, its
-    # lowest corner on a line along the floor (measured: the block 18 by 23 px, a third of it outline)
-    w, ln, rad = 5.95, 15.1, 0.9
-    block = turned(rounded_frame(T, -w + T, 7.0, w - T, rad, T) + [box(5.4, -w, ln, w, rad)], -45, (0, 0))
+    # an eraser block on the slant: its working end at the lower left an outline a little narrower than
+    # the solid rest, its lowest corner on the end of a line along the floor (measured: 26 px of ink)
+    block = turned(rounded_frame(T, -4.8, 7.0, 4.8, 1.2, T) + [box(6.0, -5.95, 16.4, 5.95, 0.98)], -45, (0, 0))
     _, _, _, low = ink_bounds(block)
-    cx, _ = turned([dot((T + rad, w - T - rad), 0.1)], -45, (0, 0))[0]['p']
-    floor = [cap((cx - 1.6, low + T - 0.25), (cx + 9.0, low + T - 0.25), T)]
-    return fitted(block + floor, 17.8)
+    cx, _ = turned([dot((T + 1.2, 3.6), 0.1)], -45, (0, 0))[0]['p']
+    floor = [cap((cx, low - 0.44), (cx + 9.85, low - 0.44), T)]
+    return fitted(block + floor, 17.4)
 
 
 def tool_airbrush():
@@ -853,16 +851,15 @@ def select_rectangle():
 
 
 def tool_auto_select():
-    # a magic wand: a solid star of eight thin rays, the wand running from its middle to the lower
-    # left in place of its eighth ray (measured: 27 px of ink)
-    c, inner = (14.2, 9.2), 2.1
-    rays = {-90: 7.1, -45: 6.9, 0: 7.4, 45: 6.9, 90: 6.8, 135: inner, 180: 7.4, 225: 6.9}
+    # a magic wand: a solid star of eight thin rays about as long as one another, the wand running from
+    # its middle to the lower left in place of its eighth ray (measured: 27 px of ink)
+    c, inner = (14.4, 9.2), 2.55
     pts = []
     for a in range(-90, 270, 45):
-        rr = rays[a]
+        rr = inner if a == 135 else 7.5
         pts.append((c[0] + rr * math.cos(math.radians(a)), c[1] + rr * math.sin(math.radians(a))))
         pts.append((c[0] + inner * math.cos(math.radians(a + 22.5)), c[1] + inner * math.sin(math.radians(a + 22.5))))
-    return fitted([poly(pts, 0.2), cap(c, (3.4, 20.0), T)], 17.8)
+    return fitted([poly(pts, 0.15), cap(c, (3.4, 20.0), T)], 17.8)
 
 
 def tool_fill():
@@ -1088,14 +1085,19 @@ def clear():
 
 
 def flip_h():
-    left = [poly([(3, 6), (10, 12), (3, 18)], 0.4)]
-    right = line([(21, 6), (14, 12), (21, 18)], W, True)
-    axis = [cap((12, 3), (12, 5.5), 0.7), cap((12, 8.5), (12, 11), 0.7), cap((12, 13), (12, 15.5), 0.7), cap((12, 18.5), (12, 21), 0.7)]
-    return left + right + axis
+    # a triangle's outline and the same solid, their points at a thin solid line between them, which
+    # stands well past both (measured on the command bar: 29 x 26 px)
+    left = line([(3.05, 7.0), (9.8, 12), (3.05, 17.0)], T, True)
+    right = [poly([(21.2, 6.6), (13.75, 12), (21.2, 17.4)], 0.15)]
+    return left + right + [cap((12, 4.3), (12, 19.7), 0.58)]
 
 
 def flip_v():
-    return turned(flip_h(), 90)
+    # the solid triangle over the line, its outline under it, the line not far past them (measured on
+    # the navigator: 19 x 23 px)
+    top = [poly([(6.05, 2.4), (12, 10.15), (17.95, 2.4)], 0.15)]
+    foot = line([(7.0, 20.65), (12, 14.4), (17.0, 20.65)], T, True)
+    return top + foot + [cap((4.7, 12), (19.3, 12), 0.7)]
 
 
 def chevrons(direction):
@@ -1342,19 +1344,20 @@ def tab_history():
 # the navigator's buttons: lines 1.25 units thick (measured: 1.5 px where it draws its pictures 28 px
 # a side), the zoom buttons' ring 23 px across
 NAV = 0.62
+NAV_RING = 8.85  # the zoom buttons' ring, to the middle of its line (measured: 23 px across)
 
 
 def zoom_out():
-    return [ring((12, 12), 9.1, NAV), cap((7.0, 12), (17.0, 12), 0.45)]
+    return [ring((12, 12), NAV_RING, NAV), cap((7.05, 12), (16.95, 12), 0.6)]
 
 
 def zoom_in():
-    return [ring((12, 12), 9.1, NAV)] + plus_at((12, 12), 5.2, 0.45)
+    return [ring((12, 12), NAV_RING, NAV)] + plus_at((12, 12), 4.95, 0.6)
 
 
 def actual_size():
     # a ring round a solid square
-    return [ring((12, 12), 9.1, NAV), box(7.75, 7.75, 16.25, 16.25, 0.8)]
+    return [ring((12, 12), NAV_RING, NAV), box(7.75, 7.75, 16.25, 16.25, 0.8)]
 
 
 def corner_head(apex, dx, dy, leg=4.4):
@@ -1366,9 +1369,9 @@ def corner_head(apex, dx, dy, leg=4.4):
 def fit():
     # a rounded square with a two-headed arrow across it from its upper left to its lower right, the
     # heads solid right angles in its corners (measured on the navigator: 19 px of ink)
-    x0, x1 = 4.75, 19.25
-    return (rounded_frame(x0, x0, x1, x1, 1.6, NAV) + [cap((8.4, 8.4), (15.6, 15.6), NAV)]
-            + [corner_head((6.55, 6.55), 1, 1), corner_head((17.45, 17.45), -1, -1)])
+    x0, x1 = 5.0, 19.0
+    return (rounded_frame(x0, x0, x1, x1, 1.9, NAV) + [cap((8.4, 8.4), (15.6, 15.6), NAV)]
+            + [corner_head((7.05, 7.05), 1, 1, 4.55), corner_head((16.95, 16.95), -1, -1, 4.55)])
 
 
 def rotate_right():

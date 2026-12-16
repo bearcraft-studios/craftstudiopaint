@@ -288,11 +288,15 @@ mod tests {
         // the same (the pencil's heart-cut end, the brush's two teeth and leaning oval, the blend's
         // high dip, the lasso's wider loop, the bucket a turned box, the gradient's smaller square,
         // the box and pointer, the balloon's open tail, the control point's longer pointer, the
-        // dropper's level colour): each within 0.015 of its capture's share of the square (the
-        // bucket and the control point had 0.035 too little ink)
+        // dropper's level colour, the pen's shoulders, the eraser's longer end, the wand's fuller
+        // star): each within 0.015 of its capture's share of the square (the bucket and the control
+        // point had 0.035 too little ink, the wand 0.02)
         let tools = [
+            (Icon::ToolPen, 0.157),
             (Icon::ToolPencil, 0.151),
             (Icon::ToolBrush, 0.147),
+            (Icon::ToolEraser, 0.225),
+            (Icon::ToolAutoSelect, 0.128),
             (Icon::ToolBlend, 0.206),
             (Icon::ToolSelection, 0.102),
             (Icon::ToolFill, 0.280),
@@ -609,34 +613,35 @@ mod tests {
         // the tool palette's, the touch gestures', the draft layer's and the colour set's add icons
         // fitted again to those captures and the phone's larger ones (the pencil's end a heart's
         // top, the brush's two teeth, the blend's dip higher, the lasso's loop wider, the dimmed disc,
-        // the level colour in the dropper; ours were a pixel or two off each)
+        // the level colour in the dropper; ours were a pixel or two off each); the flips an outlined
+        // and a solid triangle either side of a solid line (ours the other way round, the line dashed)
         // (one icon a line: left out of rustfmt)
         #[rustfmt::skip]
         let probes: &Probes = &[
             (Icon::ToolDownloads, &[(12.0, 3.6, On), (3.6, 12.0, On), (20.4, 12.0, On), (12.0, 9.5, On), (12.0, 14.0, On), (7.0, 12.0, Off), (12.0, 5.6, Off)]),
             (Icon::ToolEyedropper, &[(19.0, 5.0, On), (12.5, 7.0, On), (8.75, 12.0, On), (10.5, 12.0, Off), (5.5, 17.0, Dim), (6.5, 15.5, Off), (6.5, 16.5, Dim), (8.0, 17.0, Dim)]),
-            (Icon::ToolPen, &[(16.5, 6.0, On), (10.5, 12.5, On), (8.0, 12.5, Off), (4.0, 19.5, On), (5.5, 14.0, On)]),
+            (Icon::ToolPen, &[(16.5, 6.0, On), (10.5, 12.5, On), (7.25, 10.0, On), (13.75, 16.5, On), (14.75, 8.25, Off), (8.0, 12.5, Off), (4.0, 19.5, On)]),
             (Icon::ToolPencil, &[(16.0, 6.0, On), (12.0, 9.5, Off), (13.5, 10.5, On), (15.5, 11.0, Off), (4.5, 19.0, On), (9.0, 13.5, Off)]),
             (Icon::ToolBrush, &[(17.0, 5.5, On), (12.0, 10.5, Off), (8.0, 10.0, On), (6.0, 17.5, On), (10.0, 16.0, On), (9.0, 15.0, Off), (12.0, 16.0, Off), (5.0, 13.0, Off)]),
-            (Icon::ToolEraser, &[(14.0, 9.0, On), (7.0, 14.0, Off), (3.75, 12.5, On), (14.0, 20.0, On)]),
+            (Icon::ToolEraser, &[(14.0, 9.0, On), (7.0, 13.5, Off), (7.5, 16.5, Off), (5.5, 16.5, On), (14.0, 20.0, On)]),
             (Icon::ToolAirbrush, &[(14.0, 13.0, On), (14.0, 18.5, Off), (14.0, 20.7, On), (14.5, 7.5, On), (6.4, 4.75, On), (5.1, 4.1, Off)]),
             (Icon::ToolDecoration, &[(10.1, 9.9, On), (10.1, 5.0, On), (13.5, 6.5, Off), (16.9, 16.75, On), (14.9, 14.75, Off)]),
             (Icon::ToolBlend, &[(5.5, 15.3, On), (12.0, 15.3, Dim), (17.5, 15.3, Off), (20.4, 15.3, On), (12.0, 9.0, Off), (12.0, 11.0, On), (12.0, 12.25, Dim)]),
             (Icon::ToolLiquify, &[(17.55, 12.0, On), (8.6, 12.0, On), (12.55, 12.0, Off), (12.0, 15.6, On)]),
             (Icon::ToolSelection, &[(12.0, 3.5, On), (4.5, 11.5, On), (9.5, 16.0, Off), (7.5, 16.0, On), (20.0, 11.0, On), (19.5, 13.0, Off), (18.75, 14.0, On), (5.0, 20.0, On), (17.0, 5.5, Off)]),
-            (Icon::ToolAutoSelect, &[(14.0, 9.75, On), (13.6, 5.0, On), (16.0, 5.0, Off), (4.75, 18.5, On)]),
+            (Icon::ToolAutoSelect, &[(14.0, 9.75, On), (14.0, 5.0, On), (16.25, 11.0, On), (11.5, 5.0, Off), (4.75, 18.5, On)]),
             (Icon::ToolOperation, &[(17.0, 16.0, On), (5.0, 10.0, On), (10.75, 6.5, Dim), (10.75, 14.0, On), (17.0, 9.5, On), (14.0, 14.5, Off), (8.0, 6.75, Off)]),
             (Icon::ToolText, &[(12.0, 15.85, On), (12.0, 11.0, Off), (12.0, 3.8, On), (5.3, 20.3, On), (12.0, 19.5, Off)]),
             (Icon::ToolBalloon, &[(12.0, 4.1, On), (12.0, 10.5, Off), (5.8, 18.8, On), (9.0, 17.6, Off)]),
             (Icon::ToolRuler, &[(4.5, 12.0, On), (8.0, 8.0, Off), (12.0, 4.5, On), (14.5, 8.5, On)]),
             (Icon::ToolMove, &[(12.0, 16.0, On), (10.55, 6.5, Off), (12.3, 5.0, On), (5.6, 12.2, On)]),
-            (Icon::Fit, &[(4.75, 12.0, On), (7.3, 7.3, On), (16.7, 16.7, On), (12.0, 6.5, Off), (12.0, 12.0, On)]),
+            (Icon::Fit, &[(5.0, 12.0, On), (7.75, 7.75, On), (16.0, 16.0, On), (6.5, 7.0, Off), (12.0, 6.5, Off), (12.0, 12.0, On)]),
             (Icon::FitNavigator, &[(8.0, 3.8, On), (20.25, 16.0, On), (17.0, 6.5, Off), (6.3, 6.3, On), (17.7, 17.7, On), (12.0, 12.0, On)]),
             (Icon::RotateLeft, &[(6.2, 13.0, On), (8.26, 16.98, Off), (20.3, 12.0, On), (13.25, 4.95, On)]),
             (Icon::RotateRight, &[(17.8, 13.0, On), (15.74, 16.98, Off), (3.7, 12.0, On), (10.75, 4.95, On)]),
-            (Icon::ZoomIn, &[(12.0, 2.9, On), (12.0, 4.0, Off), (16.8, 12.0, On)]),
-            (Icon::ZoomOut, &[(12.0, 2.9, On), (12.0, 4.0, Off), (16.8, 12.0, On)]),
-            (Icon::ActualSize, &[(12.0, 2.9, On), (8.0, 8.0, On), (12.0, 7.0, Off)]),
+            (Icon::ZoomIn, &[(3.5, 12.0, On), (2.25, 12.0, Off), (12.0, 4.0, Off), (16.5, 12.0, On)]),
+            (Icon::ZoomOut, &[(3.5, 12.0, On), (2.25, 12.0, Off), (12.0, 4.0, Off), (16.5, 12.0, On)]),
+            (Icon::ActualSize, &[(3.5, 12.0, On), (2.25, 12.0, Off), (8.0, 8.0, On), (12.0, 7.0, Off)]),
             (Icon::ResetRotation, &[(12.0, 20.85, On), (12.0, 12.0, On)]),
             (Icon::MergeDown, &[(15.0, 3.68, On), (8.0, 20.31, On), (13.69, 12.0, Off), (7.2, 16.7, On), (12.0, 7.0, Off), (10.5, 13.6, On)]),
             (Icon::Mask, &[(4.6, 12.0, On), (12.0, 12.0, Off), (12.0, 7.5, On), (19.95, 12.0, Off)]),
@@ -654,6 +659,8 @@ mod tests {
             (Icon::ToolFill, &[(4.0, 13.0, On), (20.0, 13.0, On), (12.5, 8.0, Off), (12.2, 4.4, On), (12.9, 12.0, On), (7.5, 17.0, Off)]),
             (Icon::ToolCorrectLine, &[(8.0, 6.5, On), (19.0, 6.1, On), (6.1, 19.0, On), (9.0, 9.0, Off), (19.0, 13.8, On), (14.3, 19.0, On), (14.0, 16.5, On)]),
             (Icon::ToolGradient, &[(4.5, 12.0, On), (19.3, 12.0, On), (12.0, 4.8, On), (12.0, 19.6, On), (3.6, 12.0, Off), (12.0, 12.0, Dim)]),
+            (Icon::FlipHorizontal, &[(12.0, 7.0, On), (12.0, 12.0, On), (19.0, 12.0, On), (5.0, 12.0, Off), (3.0, 12.0, On)]),
+            (Icon::FlipVertical, &[(7.0, 12.0, On), (12.0, 5.0, On), (12.0, 18.5, Off), (12.0, 20.5, On), (2.75, 12.0, Off)]),
         ];
         let mut wrong = Vec::new();
         for (icon, points) in probes {
