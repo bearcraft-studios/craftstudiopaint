@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The files the app hands out: the log Share Log writes into the cache first. -->
+<!-- The files the app hands out: the log Share Log writes into the cache first, and the copies'
+     pictures put on the system's clipboard (Preferences, Performance, Clipboard). -->
 <paths>
     <cache-path name="shared" path="shared/" />
 </paths>

@@ -347,6 +347,30 @@ impl Session {
     pub fn with_editor<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> T {
         self.edit(f)
     }
+
+    /// [`Session::copied_picture`]'s picture as pixels (width, height, straight RGBA rows from the
+    /// top), for a system clipboard that takes pixels (the desktop's).
+    pub fn copied_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let (layer, area, canvas, dpi) = self.with(|st| st.editor.copied())?;
+        let (w, h, rgba) = editor::clipboard::picture_of(&layer, area, canvas, dpi)?;
+        let own = picture_hash((w, h, &rgba[..]));
+        self.with(|st| st.ui.own_picture = Some(own));
+        Some((w, h, rgba))
+    }
+
+    /// Whether `picture` (a PNG's bytes, or a size and pixels) is the one last handed to the
+    /// system's clipboard.
+    fn own_picture(&self, picture: impl std::hash::Hash) -> bool {
+        self.with(|st| st.ui.own_picture).is_some_and(|own| own == picture_hash(picture))
+    }
+}
+
+/// What a picture handed to the system's clipboard hashes to.
+fn picture_hash(picture: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    picture.hash(&mut h);
+    h.finish()
 }
 
 /// Which tool and sub tool are in hand (to see them change).
@@ -1106,6 +1130,9 @@ impl Session {
     /// `UiRequest::PasteClipboard` asked: pasted on a new layer, or a new document of it. False
     /// (nothing done) when the bytes aren't a picture.
     pub fn paste_picture(&self, bytes: Vec<u8>, new_document: bool) -> bool {
+        if !new_document && self.own_picture(&bytes[..]) {
+            return false;
+        }
         match imports::picture_rgba("clipboard", &bytes) {
             Ok((w, h, rgba)) => self.paste_pixels(w, h, rgba, new_document),
             Err(_) => false,
@@ -1114,6 +1141,9 @@ impl Session {
 
     /// The same with the picture's pixels: `width` × `height`, straight RGBA, rows from the top.
     pub fn paste_pixels(&self, width: u32, height: u32, rgba: Vec<u8>, new_document: bool) -> bool {
+        if !new_document && self.own_picture((width, height, &rgba[..])) {
+            return false;
+        }
         self.with(|st| {
             if new_document {
                 match editor::clipboard::document_of_picture(width, height, &rgba) {
@@ -1139,6 +1169,18 @@ impl Session {
     /// shown position).
     pub fn paste_own(&self, shown: bool) -> bool {
         self.edit(|e| e.paste(shown))
+    }
+
+    /// What Copy or Cut took last as a PNG for the system's clipboard (`UiRequest::CopyPicture`):
+    /// the layer alone, cut to what was selected; none when nothing was copied or it is empty.
+    /// That picture pasted back in the app is the app's own copy (`paste_picture` says false).
+    pub fn copied_picture(&self) -> Option<Vec<u8>> {
+        let (layer, area, canvas, dpi) = self.with(|st| st.editor.copied())?;
+        let (w, h, rgba) = editor::clipboard::picture_of(&layer, area, canvas, dpi)?;
+        let png = editor::clipboard::png_of(w, h, &rgba, dpi)?;
+        let own = picture_hash(&png[..]);
+        self.with(|st| st.ui.own_picture = Some(own));
+        Some(png)
     }
 
     /// The open documents' names in the tab bar's order, and which is shown.

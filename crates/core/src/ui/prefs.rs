@@ -3,7 +3,7 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels, the temporary tool switch, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
+//! page's rotate step and scale list, the undo levels, the tablet app's clipboard check, the temporary tool switch, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
 //! border's gutters, the mask's colour, opacity and check, a transform finished by a double press, the length unit) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
@@ -73,6 +73,11 @@ pub(super) fn page(n: u8) -> Option<(&'static [P], f32)> {
         15 => (PHONE, PHONE_HEIGHT),
         _ => return None,
     })
+}
+
+/// The tablet app's page `n`: its own Performance page, the others the desktop's.
+pub(super) fn app_page(n: u8) -> Option<(&'static [P], f32)> {
+    if n == 5 { Some((PERFORMANCE_APP, PERFORMANCE_APP_HEIGHT)) } else { page(n) }
 }
 
 /// Where `item` stands (left, top, right, bottom; words from where they start).
@@ -344,6 +349,54 @@ pub(super) const PERFORMANCE: &[P] = &[
     P::Text(342.0, 661.5, "Used by AI features such as line cleanup and sketch scanning"),
 ];
 pub(super) const PERFORMANCE_HEIGHT: f32 = 716.0;
+
+/// The tablet app's Performance page (read from its library and interface resource, 5.2.1): the
+/// page's set-up stacks its blocks one under the other: Memory holding only the memory warning (the
+/// virtual memory, size and restart rows hidden), Undo with its note, On-screen rendering,
+/// Clipboard, the AI engine. Places as the desktop's measured page maps the same resource (x: 228
+/// px and 1.5 a unit, y: 60 px and 1.5 a unit; a group's rim from 11 px under its block's top to 10 units
+/// over the next block; a note's sign 3 px under its box's top, its lines 22 px apart about 2.5 px
+/// under the box's middle). GUESS: the warning and flicker checks ticked (each read from a setting
+/// whose default isn't read), the processing unit's name, the notes' lines (our own words).
+pub(super) const PERFORMANCE_APP: &[P] = &[
+    // Memory: the block 0-130 units, its rim to 120; the check (20, 20), the note (75, 46-94), the
+    // link (75, 94-114)
+    P::Group(228.0, 71.0, 948.0, 240.0, "Memory"),
+    P::Check(258.0, 102.0, true, "Warn about memory use"),
+    P::Note(284.0, 132.0),
+    P::Text(341.0, 156.5, "Warns as the app's memory use grows, or before a step"),
+    P::Text(341.0, 178.5, "that could need so much that the system closes the app"),
+    P::Text(341.0, 218.5, "How to use less memory"),
+    // Undo: 130-275 (rim to 265); the fields (370, 30) and (370, 60), the note (75, 90-122)
+    P::Group(228.0, 266.0, 948.0, 457.5, "Undo"),
+    P::Label(767.0, 319.0, "Undo levels:"),
+    // the undo levels drawn live by the dialog
+    P::Text(865.0, 319.0, ">"),
+    P::Label(767.0, 364.0, "Time between undo steps:"),
+    P::Field(783.0, 345.0, 60.0, 38.0, "0"),
+    P::Text(865.0, 364.0, ">"),
+    P::Text(888.0, 364.0, "ms"),
+    P::Note(284.0, 393.0),
+    P::Text(341.0, 416.5, "More undo levels take more memory and can slow the app"),
+    // On-screen rendering: 275-381 (rim to 371); the check (18, 18)
+    P::Group(228.0, 483.5, 948.0, 616.5, "On-screen rendering"),
+    P::Check(255.0, 511.5, true, "Reduce screen flicker"),
+    // Clipboard: 381-487 (rim to 477); the check (18, 18) drawn live by the dialog, the note (75, 48-80)
+    P::Group(228.0, 642.5, 948.0, 775.5, "Clipboard"),
+    P::Note(284.0, 706.5),
+    P::Text(341.0, 730.0, "With this on, images copied here can be pasted in other apps"),
+    // the AI engine: 487-602 (rim to 592); its list (170, 30), the note (75, 60-92)
+    P::Group(228.0, 801.5, 948.0, 948.0, "AI engine"),
+    P::Label(475.0, 854.5, "Processing unit:"),
+    P::Drop(483.0, 835.5, 450.0, 38.0, "GPU compute"),
+    P::Note(284.0, 883.5),
+    P::Text(342.0, 907.0, "Used by AI features such as line cleanup and sketch scanning"),
+];
+pub(super) const PERFORMANCE_APP_HEIGHT: f32 = 961.0;
+/// The tablet app's live parts of its Performance page: the undo levels' field's top left and the
+/// Clipboard check's box's left and middle.
+pub(super) const PERFORMANCE_APP_UNDO: (f32, f32) = (783.0, 300.0);
+pub(super) const PERFORMANCE_APP_CLIPBOARD: (f32, f32) = (255.0, 670.5);
 
 /// Cursor (scrolls 136 px).
 pub(super) const CURSOR: &[P] = &[

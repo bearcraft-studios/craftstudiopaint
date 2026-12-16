@@ -11,7 +11,7 @@ use craftstudiopaint_engine::canvas::{self, Turn};
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, Layer, LayerKind};
 use craftstudiopaint_engine::fills::Expression;
-use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::transform::Interp;
 
 use super::Editor;
@@ -53,10 +53,35 @@ impl Editor {
         match self.clip_of_chosen() {
             Some(c) => {
                 self.clipboard = Some(c);
+                self.clipboard_area = self.copied_area();
                 true
             }
             None => false,
         }
+    }
+
+    /// The part of the canvas a copy's picture shows: the selection's bounds, else the whole
+    /// canvas.
+    fn copied_area(&self) -> IRect {
+        let (w, h) = self.document.size();
+        let canvas = IRect::new(0, 0, w as i32, h as i32);
+        self.selection.as_ref().map_or(canvas, |s| s.selection.bounds().intersect(canvas))
+    }
+
+    /// What Copy or Cut took last as a picture for other apps (Preferences › Performance ›
+    /// Clipboard): the copied layer's own picture (its colours and effects worked in, before its
+    /// opacity and mask), cut to the selection's bounds when something was selected, else the
+    /// whole canvas (GUESS both: the reference's not captured); straight RGBA, rows from the top.
+    /// None when nothing was copied or the part is empty.
+    pub fn copied_picture(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let (layer, area, canvas, dpi) = self.copied()?;
+        picture_of(&layer, area, canvas, dpi)
+    }
+
+    /// What [`Editor::copied_picture`] is made from (the copied layer, the part, the canvas's
+    /// size and resolution), to be made without holding the editor; none when nothing was copied.
+    pub(crate) fn copied(&self) -> Option<(Layer, IRect, (u32, u32), u32)> {
+        Some((self.clipboard.clone()?, self.clipboard_area, self.document.size(), self.document.dpi))
     }
 
     /// Edit › Cut (Ctrl+X): copied, then the selected pixels (everything, with nothing selected)
@@ -76,6 +101,7 @@ impl Editor {
             true
         });
         self.clipboard = Some(c);
+        self.clipboard_area = self.copied_area();
         done
     }
 
@@ -266,6 +292,35 @@ fn put_picture(pixels: &mut craftstudiopaint_engine::raster::Raster, width: u32,
     }
 }
 
+/// `layer`'s own picture on a `canvas`-sized sheet at `dpi`, cut to `area` (straight RGBA, rows
+/// from the top); none when the part is empty.
+pub(crate) fn picture_of(layer: &Layer, area: IRect, canvas: (u32, u32), dpi: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let picture = craftstudiopaint_engine::compose::layer_picture(layer, canvas.0, canvas.1, dpi);
+    let area = area.intersect(picture.bounds());
+    if area.is_empty() {
+        return None;
+    }
+    let part = picture.cropped(area);
+    Some((part.width(), part.height(), crate::files::straight(&part)))
+}
+
+/// A picture (straight RGBA, rows from the top) as a PNG at `dpi`; none when the pixels don't
+/// fill it.
+pub(crate) fn png_of(width: u32, height: u32, rgba: &[u8], dpi: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let dpm = (f64::from(dpi) / 0.0254).round() as u32;
+        enc.set_pixel_dims(Some(png::PixelDimensions { xppu: dpm, yppu: dpm, unit: png::Unit::Meter }));
+        let mut w = enc.write_header().ok()?;
+        w.write_image_data(rgba).ok()?;
+    }
+    Some(out)
+}
+
 /// File › Create New from Clipboard: a document of the picture's size at 72 dpi with white paper,
 /// its "Layer 1" holding the picture (measured).
 pub fn document_of_picture(width: u32, height: u32, rgba: &[u8]) -> Option<Document> {
@@ -365,5 +420,47 @@ mod tests {
         assert!(e.undo() && e.undo() && e.undo());
         assert_eq!(e.canvas_size(), (100, 80));
         assert!(!e.turn_asks());
+    }
+
+    #[test]
+    fn a_copys_picture_is_its_layers_own_cut_to_what_was_selected() {
+        // Preferences › Performance › Clipboard: the picture other apps get. GUESS: the layer's own
+        // pixels (before its opacity), the selection's bounds, else the whole canvas
+        let mut e = editor();
+        assert_eq!(e.copied_picture(), None, "nothing copied");
+        let one = e.layer();
+        if let Some(l) = e.document.layer_mut(one) {
+            l.opacity = 0.5;
+            l.pixels.set_pixel(12, 7, [0, 0, 128, 128]);
+            l.pixels.set_pixel(60, 10, [0, 0, 0, 255]);
+        }
+        e.selection = super::super::ops::Selected::new(craftstudiopaint_engine::selection::Selection::rectangle(
+            100,
+            80,
+            Vec2::new(10.0, 5.0),
+            Vec2::new(40.0, 25.0),
+            false,
+        ));
+        assert!(e.copy());
+        let (w, h, rgba) = e.copied_picture().expect("a picture");
+        assert_eq!((w, h), (30, 20));
+        let at = |x: usize, y: usize| rgba[(y * w as usize + x) * 4..][..4].to_vec();
+        // straight colour, the layer's opacity not worked in; outside the selection nothing
+        assert_eq!(at(2, 2), vec![0, 0, 255, 128]);
+        assert_eq!(at(0, 0), vec![0, 0, 0, 0]);
+        assert_eq!(rgba.len(), 30 * 20 * 4);
+        // its PNG reads back as the same pixels
+        let png = png_of(w, h, &rgba, 72).expect("a PNG");
+        assert_eq!(crate::imports::picture_rgba("copy", &png), Ok((w, h, rgba.clone())));
+        // the part kept with the copy, whatever is selected later
+        e.selection = None;
+        assert_eq!(e.copied_picture().map(|p| (p.0, p.1)), Some((30, 20)));
+        // nothing selected: the whole canvas; Cut the same
+        assert!(e.copy());
+        assert_eq!(e.copied_picture().map(|p| (p.0, p.1)), Some((100, 80)));
+        assert!(e.cut());
+        let (w, h, rgba) = e.copied_picture().expect("the cut's picture");
+        assert_eq!((w, h), (100, 80));
+        assert_eq!(rgba[(10 * 100 + 60) * 4..][..4], [0, 0, 0, 255]);
     }
 }

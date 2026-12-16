@@ -2091,6 +2091,9 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_TRANSPARENT_WHITE)) => {
                 live.prefs.transparent_white = !live.prefs.transparent_white;
             }
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_COPY_PICTURE)) => {
+                live.prefs.copy_picture = !live.prefs.copy_picture;
+            }
             (Dialog::Preferences { kind, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };
             }
@@ -4645,6 +4648,9 @@ pub const PREF_MASK_OPACITY: u8 = 5;
 pub const PREF_SELECTION_OPACITY: u8 = 20;
 /// The page of the Preferences list that holds the performance's settings.
 pub const PERFORMANCE_PAGE: u8 = 5;
+/// The Preferences' checks: Performance › Clipboard (the tablet app's) › copied images on the
+/// system's clipboard too.
+pub const PREF_COPY_PICTURE: u8 = 40;
 /// The page of the Preferences list that holds the files' settings.
 pub const FILE_PAGE: u8 = 11;
 /// The Preferences' lists: File › PNG compression level.
@@ -4728,7 +4734,8 @@ pub(super) fn preferences(
     button(out, at(ok_x, 51.0, 120.0, 37.0), "OK", Action::DialogOk, true);
     button(out, at(ok_x, 96.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
     // the tablet app's (the desktop app's dialog is only clamped to its window)
-    let narrow = ui.as_deref().is_some_and(|u| u.work.app) && r.w < PREFS_NARROW.0 + 0.01;
+    let app = ui.as_deref().is_some_and(|u| u.work.app);
+    let narrow = app && r.w < PREFS_NARROW.0 + 0.01;
     if narrow {
         // too narrow for the list (measured on the tablet upright): the pages in a dropdown
         let [x, y, w, h] = PREFS_NARROW_PAGES;
@@ -4761,7 +4768,8 @@ pub(super) fn preferences(
     out.rect(at(218.0, 51.0, 740.0, 689.0), th.list);
     let (vx, vy, vw, vh) = super::prefs::VIEW;
     let view = at(vx, vy, vw, vh);
-    let table = super::prefs::page(page);
+    // the tablet app's own Performance page (read)
+    let table = if app { super::prefs::app_page(page) } else { super::prefs::page(page) };
     let content = px(table.map_or(0.0, |t| t.1) - vy).max(view.h);
     let offset = ui.as_deref_mut().map_or(0.0, |ui| {
         super::palettes::scroll_list(out, ui, super::hits::ScrollId::Preferences, view, content, th) * 1.5
@@ -4843,8 +4851,15 @@ pub(super) fn preferences(
         canvas_prefs(out, r, live, th, ui, field);
     }
     if page == PERFORMANCE_PAGE {
-        let b = at(783.0, 420.0, 60.0, 38.0);
+        let (x, y) = if app { super::prefs::PERFORMANCE_APP_UNDO } else { (783.0, 420.0) };
+        let b = at(x, y - offset, 60.0, 38.0);
         pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
+        if app {
+            let (x, cy) = super::prefs::PERFORMANCE_APP_CLIPBOARD;
+            let on = live.prefs.copy_picture;
+            let id = Some(ToggleId::Pref(PREF_COPY_PICTURE));
+            check(out, x, cy - offset, on, "Also put copied images on the system clipboard", id);
+        }
     }
     if page == TOOLS_PAGE {
         let on = live.prefs.tool_hold;

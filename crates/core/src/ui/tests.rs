@@ -5,6 +5,7 @@ use craftstudiopaint_engine::document::Document;
 
 use crate::touch::PointerKind;
 
+mod clip1;
 mod colours1;
 mod export1;
 mod export2;

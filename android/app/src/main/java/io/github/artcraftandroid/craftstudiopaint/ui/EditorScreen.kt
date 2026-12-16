@@ -1,5 +1,6 @@
 package io.github.artcraftandroid.craftstudiopaint.ui
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasSurfaceView
@@ -228,6 +230,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                     // our own copy is what pastes now: the system's clipboard lets go of a picture
                     runCatching { context.getSystemService(ClipboardManager::class.java)?.clearPrimaryClip() }
                 }
+                is UiRequest.CopyPicture -> copyPicture(context, vm)
                 is UiRequest.Save -> {
                     val known = r.location
                     if (!r.ask && known != null) {
@@ -529,6 +532,36 @@ private suspend fun pasteClipboard(context: Context, vm: CanvasViewModel, newDoc
     val pasted = bytes != null && vm.session.pastePicture(bytes, newDocument)
     if (!pasted && !newDocument) vm.session.pasteOwn(shown)
     vm.changed()
+}
+
+/** The start of the names of the copies' pictures handed to the system's clipboard. */
+private const val COPIED_PREFIX = "copied-"
+
+/**
+ * Preferences › Performance › Clipboard asks for copied pictures on the system's clipboard: the
+ * core's PNG of what was just copied is written into the cache's folder the app's file provider
+ * hands out (res/xml/shared_files.xml), the last one's file gone, and put there for other apps to
+ * paste. Paste here still takes the app's own copy (the core knows its picture).
+ */
+private suspend fun copyPicture(context: Context, vm: CanvasViewModel) {
+    val uri = withContext(Dispatchers.IO) {
+        runCatching {
+            val png = vm.session.copiedPicture() ?: return@runCatching null
+            val folder = java.io.File(context.cacheDir, LogShare.SHARED_FOLDER).apply { mkdirs() }
+            folder.listFiles { f -> f.name.startsWith(COPIED_PREFIX) }?.forEach { it.delete() }
+            val file = java.io.File(folder, "$COPIED_PREFIX${System.currentTimeMillis()}.png")
+            file.writeBytes(png)
+            FileProvider.getUriForFile(context, LogShare.authority(context.packageName), file)
+        }.getOrNull()
+    }
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    runCatching {
+        if (uri != null) {
+            clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "image", uri))
+        } else {
+            clipboard.clearPrimaryClip()
+        }
+    }
 }
 
 /** Reads a file another app hands over (picked or dropped), off the main thread. */

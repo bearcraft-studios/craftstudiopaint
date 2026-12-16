@@ -152,6 +152,9 @@ pub struct Prefs {
     pub zoom_steps: Vec<f32>,
     /// Performance › Undo levels: how many steps can be undone.
     pub undo_levels: u32,
+    /// Performance › Clipboard (the tablet app's): Copy and Cut also put what they took on the
+    /// system's clipboard as a picture other apps can paste (read: off at first).
+    pub copy_picture: bool,
     /// File › PNG compression level.
     pub png_level: PngLevel,
     /// Layer/Frame › new layer folders start in Through (else Normal; frame border folders are
@@ -211,6 +214,7 @@ impl Default for Prefs {
             rotation_step: ROTATION_STEP,
             zoom_steps: ZOOM_STEPS.to_vec(),
             undo_levels: UNDO_STEPS as u32,
+            copy_picture: false,
             png_level: PngLevel::Mid,
             folders_through: false,
             double_press_finish: false,
@@ -314,6 +318,7 @@ impl Prefs {
             "rotationStep": self.rotation_step,
             "zoomSteps": self.zoom_steps,
             "undoLevels": self.undo_levels,
+            "copyPicture": self.copy_picture,
             "pngLevel": self.png_level.index(),
             "foldersThrough": self.folders_through,
             "doublePressFinish": self.double_press_finish,
@@ -355,6 +360,9 @@ impl Prefs {
         }
         if let Some(n) = m.get("undoLevels").and_then(Value::as_u64) {
             p.undo_levels = undo_levels(n);
+        }
+        if let Some(on) = m.get("copyPicture").and_then(Value::as_bool) {
+            p.copy_picture = on;
         }
         if let Some(i) = m.get("pngLevel").and_then(Value::as_u64).filter(|i| *i < PNG_LEVELS.len() as u64) {
             p.png_level = PngLevel::from_index(i as usize);
@@ -489,6 +497,7 @@ mod tests {
         let p = Prefs::default();
         assert_eq!(p.rotation_step, 5.0);
         assert_eq!(p.undo_levels, 200);
+        assert!(!p.copy_picture);
         assert_eq!(p.png_level.name(), "Mid (recommended)");
         assert!(!p.folders_through);
         assert!(!p.double_press_finish);
@@ -510,6 +519,7 @@ mod tests {
             rotation_step: 15.0,
             zoom_steps: vec![0.5, 1.0, 3.0],
             undo_levels: 40,
+            copy_picture: true,
             png_level: PngLevel::High,
             folders_through: true,
             double_press_finish: true,

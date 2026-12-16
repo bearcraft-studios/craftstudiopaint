@@ -770,6 +770,16 @@ fn requests(session: &Session, state: &mut UiState) {
                     let _ = c.clear();
                 }
             }
+            UiRequest::CopyPicture => {
+                // the copy's picture on the system's clipboard for other apps (Paste here still
+                // takes our own copy: the session knows its picture)
+                if let Some((w, h, rgba)) = session.copied_pixels()
+                    && let Ok(mut c) = arboard::Clipboard::new()
+                {
+                    let _ =
+                        c.set_image(arboard::ImageData { width: w as usize, height: h as usize, bytes: rgba.into() });
+                }
+            }
             UiRequest::OpenPicture | UiRequest::OpenMatchPicture => {
                 // the export watermark's picture, or a Color Match source's or the Sub View's (those
                 // also a .clip, PSD or PSB document)

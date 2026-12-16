@@ -360,8 +360,10 @@ pub struct Editor {
     setting_changes: u64,
     /// The colour sets and the colours drawn with.
     colours: crate::colours::Colours,
-    /// What Edit › Copy or Cut took last (a layer with its settings).
+    /// What Edit › Copy or Cut took last (a layer with its settings), and the part of the canvas
+    /// its picture for other apps shows.
     clipboard: Option<Layer>,
+    clipboard_area: craftstudiopaint_engine::geom::IRect,
     /// The figure tool's sub tool making a figure (with the ruler tool's machinery), and the
     /// direct draw sub tools' settings.
     figure: Option<u8>,
@@ -462,6 +464,7 @@ impl Editor {
             setting_changes: 0,
             colours: crate::colours::Colours::default(),
             clipboard: None,
+            clipboard_area: craftstudiopaint_engine::geom::IRect::EMPTY,
             figure: None,
             figure_settings: figures::FigureSettings::default(),
         };
@@ -490,6 +493,7 @@ impl Editor {
         std::mem::swap(&mut self.clear_colour, &mut other.clear_colour);
         std::mem::swap(&mut self.colours, &mut other.colours);
         std::mem::swap(&mut self.clipboard, &mut other.clipboard);
+        std::mem::swap(&mut self.clipboard_area, &mut other.clipboard_area);
         std::mem::swap(&mut self.figure, &mut other.figure);
         std::mem::swap(&mut self.figure_settings, &mut other.figure_settings);
         std::mem::swap(&mut self.frame_settings, &mut other.frame_settings);

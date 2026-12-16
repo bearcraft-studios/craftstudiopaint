@@ -140,6 +140,11 @@ pub enum UiRequest {
     /// Something was copied in the app: the system's clipboard lets go of what it held (so a
     /// picture copied in another app afterwards is what pastes).
     ClaimClipboard,
+    /// Something was copied in the app and Preferences › Performance › Clipboard asks for copied
+    /// pictures on the system's clipboard: put `Session::copied_picture` (a PNG) there in place of
+    /// what it held. Paste in the app still takes its own copy (`Session::paste_picture` tells
+    /// the picture back).
+    CopyPicture,
     /// Pick a sub tool file and hand its name and bytes to `Session::import_sub_tool`.
     ImportSubTool,
     /// Pick a swatch file (`.aco`) and hand its name and bytes to `Session::import_colour_set`.
@@ -547,6 +552,9 @@ pub struct Ui {
     pub(crate) recent: Vec<(String, String)>,
     /// The app reads and clears the system's clipboard (else Paste takes only our own copy).
     pub(crate) system_clipboard: bool,
+    /// What the last picture handed to the system's clipboard hashes to (its PNG's bytes, or its
+    /// size and pixels), to tell it from a picture another app copied.
+    pub(crate) own_picture: Option<u64>,
     /// The window's area for the interface (inside the system's bars) and units' size in pixels.
     pub(crate) area: R,
     pub(crate) density: f32,
@@ -749,6 +757,7 @@ impl Ui {
             active_tab: 0,
             recent: Vec::new(),
             system_clipboard: false,
+            own_picture: None,
             area: R::new(0.0, 0.0, 1.0, 1.0),
             density: 1.0,
             window: NO_WINDOW,
@@ -3118,12 +3127,12 @@ impl Ui {
             }
             Action::Cut => {
                 if e.cut() && self.system_clipboard {
-                    self.requests.push(UiRequest::ClaimClipboard);
+                    self.requests.push(Self::claim_clipboard(e));
                 }
             }
             Action::Copy => {
                 if e.copy() && self.system_clipboard {
-                    self.requests.push(UiRequest::ClaimClipboard);
+                    self.requests.push(Self::claim_clipboard(e));
                 }
             }
             // a picture copied in another app since pastes first (measured: as a new layer)
@@ -4713,6 +4722,12 @@ impl Ui {
                 crate::files::export_bytes(e.document(), p.settings.kind, &o).ok().map(|b| b.len())
             });
         }
+    }
+
+    /// What the system's clipboard does after a copy in the app: takes the copy's picture when
+    /// Preferences › Performance › Clipboard asks, else lets go of what it held.
+    fn claim_clipboard(e: &Editor) -> UiRequest {
+        if e.prefs().copy_picture { UiRequest::CopyPicture } else { UiRequest::ClaimClipboard }
     }
 
     /// The document's file name with `kind`'s extension.
