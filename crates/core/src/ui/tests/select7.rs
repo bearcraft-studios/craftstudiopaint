@@ -1,4 +1,5 @@
-//! The text unit (pt or Q) on the text tool's rows, and the canvas's transparency colours.
+//! The text unit (pt or Q) on the text tool's rows, the canvas's transparency colours, Merge with layer
+//! below over the paper and a held pop-up slider that never moved.
 
 use super::*;
 use crate::prefs::TextUnit;
@@ -171,4 +172,82 @@ fn the_canvas_pages_transparency_colours_open_the_colour_dialog_and_are_kept() {
     let again = r.e.revision();
     r.e.set_prefs(r.e.prefs().clone());
     assert_eq!(r.e.revision(), again, "nothing changed, nothing drawn again");
+}
+
+#[test]
+fn merge_with_layer_below_over_the_paper_makes_one_raster_layer_named_paper() {
+    // measured: with only the paper under the layer, Merge with layer below works: one ordinary
+    // raster layer named "Paper", 100 % Normal, the paper's colour under the drawing, the paper's
+    // row gone, one undo step; Transfer To Lower Layer greyed there
+    use craftstudiopaint_engine::document::{LayerBlend, LayerKind};
+    use craftstudiopaint_engine::subtool::BlendMode;
+    let mut d = Document::new(64, 64, 72);
+    let one = d.layers.first().map(|l| l.id).expect("the first layer");
+    if let Some(l) = d.layer_mut(one) {
+        l.pixels.set_pixel(10, 10, [255, 0, 0, 255]);
+        l.opacity = 0.5;
+    }
+    let mut e = Editor::new(d);
+    assert!(e.document().paper.shows() && e.layer() == one);
+    assert!(e.can_merge_down() && !e.can_transfer_down());
+    let steps = e.history_names().0.len();
+    assert!(e.merge_down());
+    let d = e.document();
+    let l = d.layer(one).expect("the merged layer");
+    assert_eq!((l.name.as_str(), l.kind, l.opacity), ("Paper", LayerKind::Raster, 1.0));
+    assert_eq!(l.blend, LayerBlend::Mode(BlendMode::Normal));
+    assert!(!d.paper.present && d.layers.len() == 1);
+    // the paper's white under the half-opaque red, opaque everywhere
+    let p = l.pixels.pixel(10, 10);
+    assert!(p[0] == 255 && (127..=128).contains(&p[1]) && p[3] == 255, "{p:?}");
+    assert_eq!(l.pixels.pixel(40, 40), [255, 255, 255, 255]);
+    assert_eq!(e.history_names().0.len(), steps + 1);
+    assert_eq!(e.history_names().0.last().map(String::as_str), Some("Merge with layer below"));
+    assert!(e.undo() && e.document().paper.present);
+    assert_eq!(e.document().layer(one).map(|l| l.name.as_str()), Some("Layer 1"));
+    // GUESSES: greyed with the paper hidden; above another layer, as before (its own below)
+    assert!(e.set_paper_visible(false));
+    assert!(!e.can_merge_down());
+    assert!(e.set_paper_visible(true));
+    let two = e.add_layer();
+    assert_eq!(e.layer(), two);
+    e.set_layer_visible(one, false);
+    assert!(!e.can_merge_down(), "the layer below hidden");
+}
+
+#[test]
+fn a_held_greater_than_that_never_moved_reads_the_value_again_from_the_knobs_pixel() {
+    // measured: the hold kind opened and let go without a move took the value the knob's pixel
+    // gives (2340 became 2310): here 37 of 1-500 sits 55.67 px up a 60 px track, read at 56
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_all();
+    r.e.shrink_selection(400.0, false, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::ExpandSelection);
+    r.click(Hit::Field(FieldId::DialogAmount));
+    r.ui.set_field_text(&mut r.e, "37".into());
+    r.ui.field_done(&mut r.e, true);
+    let width = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::Selection(c)) => (c.popup.is_some(), c.width),
+        d => panic!("{d:?}"),
+    };
+    assert_eq!(width(&r), (false, 37.0));
+    let b = r.rect(Hit::Toggle(ToggleId::WidthPopup));
+    let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    r.ev(Phase::Down, x, y);
+    r.ui.set_clock(50.0);
+    r.ui.set_clock(50.5);
+    assert_eq!(width(&r), (true, 34.0), "1 + 499 x 4 / 60, cut down");
+    r.ev(Phase::Up, x, y);
+    assert_eq!(width(&r), (false, 34.0));
+    // a value on a whole pixel stays: 500 at the top, 1 at the foot
+    for v in ["500", "1"] {
+        r.click(Hit::Field(FieldId::DialogAmount));
+        r.ui.set_field_text(&mut r.e, v.into());
+        r.ui.field_done(&mut r.e, true);
+        r.ev(Phase::Down, x, y);
+        r.ui.set_clock(60.0);
+        r.ui.set_clock(60.5);
+        r.ev(Phase::Up, x, y);
+        assert_eq!(width(&r).1.to_string(), v);
+    }
 }

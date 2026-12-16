@@ -3,6 +3,7 @@
 //! at its press and repeats while held; a press on the knob drags it without a jump.
 
 use super::Ui;
+use super::dialog::Dialog;
 use super::draw::R;
 use super::hits::{Hit, SliderId, ToggleId};
 
@@ -104,7 +105,7 @@ impl Ui {
             return;
         };
         let since = *h.since.get_or_insert(now);
-        let (lift, tablet, area) = (self.dialog_lift(), !self.desktop, self.area);
+        let (lift, tablet, area, density) = (self.dialog_lift(), !self.desktop, self.area, self.density);
         let Some(d) = self.dialog.as_mut() else {
             self.popup_hold = None;
             return;
@@ -114,7 +115,17 @@ impl Ui {
                 self.popup_hold = None;
                 let r = d.rect_on(area, lift, tablet);
                 let Some(slider) = slider_of(p.hit) else { return };
+                let place = d.slider_popup().map_or(0.0, |s| s.1);
                 let Some(track) = d.hold_slider_popup((p.start.0 - r.x, p.start.1 - r.y)) else { return };
+                // the knob under the press gives the value again, on whole pixels (measured: a hold
+                // that never moved turned 2340 into 2310)
+                let pixels = (track.h * density).max(1.0);
+                let t = ((1.0 - place) * pixels).round() / pixels;
+                match (slider, &mut *d) {
+                    (SliderId::GamutMargin, Dialog::ColourGamut(g)) => g.slide(t),
+                    (SliderId::WidthPopup, d) => d.slide_width(t),
+                    _ => {}
+                }
                 if let Some(q) = self.press.as_mut() {
                     q.hit = Hit::Slider(slider);
                     q.rect = R::new(r.x + track.x, r.y + track.y, track.w, track.h);

@@ -7,6 +7,9 @@ use craftstudiopaint_engine::raster::Raster;
 
 use super::Editor;
 
+/// The paper's row's name, and the layer the paper merged into takes (measured).
+pub const PAPER_NAME: &str = "Paper";
+
 /// The vector lines the object tool has picked: their layer and their places in its list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picked {
@@ -96,11 +99,21 @@ impl Editor {
     /// Whether the chosen layer can be merged with the one under it: there is one, shown, and
     /// neither is locked or a folder's own row under a correction (measured: greyed with the
     /// layer below hidden); both drafts or neither, both selection layers or neither, neither the
-    /// Quick Mask (read).
+    /// Quick Mask (read). With only the paper under it, the paper is the one under it (measured).
     pub fn can_merge_down(&self) -> bool {
         let d = &self.document;
         let Some(l) = d.layer(self.layer) else { return false };
         let quick = |id: LayerId| self.quick_mask.is_some_and(|(q, _)| q == id);
+        if self.paper_below() {
+            // GUESSES: greyed with the paper hidden or locked, as a layer below would be
+            return d.paper.shows()
+                && !d.paper.locked
+                && !l.locked
+                && l.kind != LayerKind::Correction
+                && !l.draft
+                && !l.selection
+                && !quick(l.id);
+        }
         d.below(self.layer).is_some_and(|b| {
             b.visible
                 && !b.locked
@@ -122,9 +135,25 @@ impl Editor {
         if !self.can_merge_down() {
             return false;
         }
+        self.name_step("Merge with layer below");
+        // over the paper: the two one raster layer named "Paper", 100 % Normal, the paper's
+        // colour under the drawing, the paper's row gone; one step (measured)
+        if self.paper_below() {
+            let id = self.layer;
+            return self.edit_document(None, |e| {
+                if !e.document.merge(&[id], id, true) {
+                    return false;
+                }
+                if let Some(l) = e.document.layer_mut(id) {
+                    l.name = PAPER_NAME.to_owned();
+                }
+                e.on_mask = false;
+                e.others.clear();
+                true
+            });
+        }
         let Some(lower) = self.document.below(self.layer).map(|l| l.id) else { return false };
         let ids = [lower, self.layer];
-        self.name_step("Merge with layer below");
         if self.on_selection_layer() {
             let upper = self.layer;
             return self.edit_document(None, |e| {
@@ -157,6 +186,13 @@ impl Editor {
             }
             done
         })
+    }
+
+    /// Whether nothing but the paper is under the chosen layer (the lowest layer at the top level,
+    /// a paper there).
+    fn paper_below(&self) -> bool {
+        self.document.paper.present
+            && self.document.place(self.layer).is_some_and(|p| p.parent.is_none() && p.index == 0)
     }
 
     /// Whether several layers are selected to merge.
