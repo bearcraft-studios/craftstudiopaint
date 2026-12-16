@@ -84,8 +84,7 @@ def frame(x0, y0, x1, y1, w=W):
 
 
 def cut(prims):
-    prims = prims if isinstance(prims, list) else [prims]
-    return [dict(p, cut=True) for p in prims]
+    return [dict(p, cut=True) for p in flat([prims])]
 
 
 def flat(items):
@@ -182,21 +181,6 @@ def scaled(prims, s, about=(12, 12)):
         q['p'] = v
         q['r'] = p['r'] * s
         out.append(q)
-    return out
-
-
-def stretched(prims, sx, sy, about=(12, 12)):
-    """Lines and polygons scaled by sx across and sy down round `about`; an arc becomes the
-    lines along it (a stretched circle is no longer one)."""
-    out = []
-    for p in flat(prims):
-        if p['k'] == 'arc':
-            c, rr, a0, a1 = (p['p'][0], p['p'][1]), p['p'][2], p['p'][3], p['p'][4]
-            out += stretched(line(arc_pts(c, rr, a0, a1, max(2, int(abs(a1 - a0) / 10))), p['r']), sx, sy, about)
-            continue
-        if p['k'] not in ('cap', 'poly'):
-            raise ValueError(f"can't stretch a {p['k']}")
-        out.append(dict(p, p=[about[i % 2] + (x - about[i % 2]) * (sx, sy)[i % 2] for i, x in enumerate(p['p'])]))
     return out
 
 
@@ -555,29 +539,9 @@ def vendored(set_name, name, r=None, fit=None, scale=1.0, about=(12, 12), shift=
 
 # ---- the icons (our own ideas: see the style guide's tables) ----
 
-def sheet(x0, y0, x1, y1, fold=3.5):
-    """A page's outline with its top right corner folded."""
-    return line([(x0, y0), (x1 - fold, y0), (x1, y0 + fold), (x1, y1), (x0, y1)], W, True) + [cap((x1 - fold, y0), (x1 - fold, y0 + fold)), cap((x1 - fold, y0 + fold), (x1, y0 + fold))]
-
 
 def plus_at(c, s=3.0, r=W):
     return [cap((c[0] - s, c[1]), (c[0] + s, c[1]), r), cap((c[0], c[1] - s), (c[0], c[1] + s), r)]
-
-
-def plus_badge(c, s=3.2):
-    """A plus with a knockout round it, for a corner."""
-    return cut(dot(c, s + 1.4)) + plus_at(c, s, W)
-
-
-def folder(x0=3, y0=6, x1=21, y1=19):
-    return line([(x0, y0), (x0 + 6, y0), (x0 + 8, y0 + 2), (x1, y0 + 2), (x1, y1), (x0, y1)], W, True)
-
-
-def bin_icon():
-    # a lid with its handle over a tapering body with three lines down it
-    return [cap((5, 6.5), (19, 6.5)), cap((10, 4), (14, 4)), cap((10, 4), (10, 6.5)), cap((14, 4), (14, 6.5))] + \
-        line([(6.5, 6.5), (7.5, 20), (16.5, 20), (17.5, 6.5)]) + \
-        [cap((9.6, 10), (9.9, 16.5)), cap((12, 10), (12, 16.5)), cap((14.4, 10), (14.1, 16.5))]
 
 
 def rounded_frame(x0, y0, x1, y1, rad, w=W, gap=None):
@@ -591,33 +555,6 @@ def rounded_frame(x0, y0, x1, y1, rad, w=W, gap=None):
                   arc((x1 - rad, y1 - rad), rad, 0, 90, w), arc((x0 + rad, y1 - rad), rad, 90, 180, w)]
 
 
-def sparkle(c, r, inner=0.28):
-    pts = []
-    for k in range(8):
-        a = math.pi / 4 * k - math.pi / 2
-        rr = r if k % 2 == 0 else r * inner
-        pts.append((c[0] + rr * math.cos(a), c[1] + rr * math.sin(a)))
-    return poly(pts, 0.2)
-
-
-def drop(c, r, h):
-    """A drop, its point up, its round part of radius r centred at c, h tall above it."""
-    pts = [(c[0], c[1] - h)]
-    for k in range(0, 13):
-        a = math.radians(-30 + 240 * k / 12)
-        pts.append((c[0] + r * math.cos(a), c[1] + r * math.sin(a)))
-    return pts
-
-
-def dashed_rect(x0, y0, x1, y1, n=3):
-    out = []
-    for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
-        for k in range(n):
-            t0, t1 = (k + 0.15) / n, (k + 0.65) / n
-            out.append(cap((ax + (bx - ax) * t0, ay + (by - ay) * t0), (ax + (bx - ax) * t1, ay + (by - ay) * t1)))
-    return out
-
-
 def rounded_pts(x0, y0, x1, y1, rad, n=6):
     """A rectangle's corners rounded by rad, as a polygon's points (clockwise from its top left)."""
     pts = []
@@ -625,29 +562,6 @@ def rounded_pts(x0, y0, x1, y1, rad, n=6):
         pts += [(cx + rad * math.cos(math.radians(a0 + 90 * i / n)), cy + rad * math.sin(math.radians(a0 + 90 * i / n)))
                 for i in range(n + 1)]
     return pts
-
-
-def dashed_path(pts, dash, gap, r=W):
-    """Dashes `dash` long with `gap` between them along a polyline, from its first point."""
-    out, on, left = [], True, dash
-    for a, b in zip(pts, pts[1:]):
-        n = math.hypot(b[0] - a[0], b[1] - a[1])
-        t = 0.0
-        while n - t > 1e-9:
-            step = min(left, n - t)
-            if on:
-                p0 = (a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n)
-                p1 = (a[0] + (b[0] - a[0]) * (t + step) / n, a[1] + (b[1] - a[1]) * (t + step) / n)
-                if out and out[-1]['p'][2:] == [p0[0], p0[1]]:
-                    out[-1] = cap((out[-1]['p'][0], out[-1]['p'][1]), p1, r)
-                else:
-                    out.append(cap(p0, p1, r))
-            t += step
-            left -= step
-            if left <= 1e-9:
-                on = not on
-                left = dash if on else gap
-    return out
 
 
 def teardrop(tip, c, rad, n=16):
@@ -667,11 +581,6 @@ T = 0.5  # half a tool icon's line (1 unit: 1.5 px at 150 %, as measured)
 
 def outline(pts, r=T):
     return line(pts, r, True)
-
-
-def capsule_outline(u0, u1, h, r=T):
-    """An outline along +x from u0 to u1, h each side, its far end round."""
-    return [cap((u0, -h), (u1, -h), r), cap((u0, h), (u1, h), r), cap((u0, -h), (u0, h), r), arc((u1, 0), h, -90, 90, r)]
 
 
 def sym(side):
@@ -741,25 +650,6 @@ def tool_eraser():
     return fitted(block + floor, 17.4)
 
 
-def tool_airbrush():
-    # a spray bottle: a solid domed top over a body's outline, a solid nozzle on top, and the mist a
-    # staggered grid of dots fanning out to its upper left (measured: 27 x 28 px of ink)
-    x0, x1, top, waist, foot = 7.85, 20.1, 11.05, 16.3, 20.7
-    cx, rx = (x0 + x1) / 2, (x1 - x0) / 2 + T
-    dome_y = 15.2
-    dome = [poly([(cx + rx * math.cos(math.radians(a)), dome_y + (dome_y - top) * math.sin(math.radians(a)))
-                  for a in range(180, 361, 10)] + [(cx + rx, waist), (cx - rx, waist)], 0.0)]
-    body = line([(x0, waist - 0.3), (x0, foot), (x1, foot), (x1, waist - 0.3)], T)
-    nozzle = [box(13.05, 5.4, 15.9, 10.2, 0.55)]
-    mist = []
-    for col, (x, rows) in enumerate(((3.8, (3.45, 6.1, 9.05, 12.0)), (6.4, (4.75, 7.4, 10.7)), (9.0, (6.1, 9.05)),
-                                     (11.0, (7.65,)))):
-        for k, y in enumerate(rows):
-            small = col == 0 and k % 2 == 1
-            mist.append(dot((x, y), 0.55 if small else 0.82))
-    return dome + body + nozzle + mist
-
-
 def sparkle_pts(c, r, inner=0.28):
     pts = []
     for k in range(8):
@@ -767,12 +657,6 @@ def sparkle_pts(c, r, inner=0.28):
         rr = r if k % 2 == 0 else r * inner
         pts.append((c[0] + rr * math.cos(a), c[1] + rr * math.sin(a)))
     return pts
-
-
-def tool_decoration():
-    # two solid four-point sparkles with long thin points: a big one at the upper left, a small one at
-    # the lower right (measured: 26 px of ink)
-    return [poly(sparkle_pts((10.1, 9.9), 6.9, 0.2), 0.15), poly(sparkle_pts((16.9, 16.75), 3.4, 0.26), 0.12)]
 
 
 def outline_outside(pts, others, r=T):
@@ -811,45 +695,6 @@ def tool_blend():
     return fitted(fade + outline_outside(left, [right]) + outline_outside(right, [left]), 18.1)
 
 
-def tool_liquify():
-    # a rounded frame round a grid: a line down its left third and two across, the line down its
-    # middle pushed out to the right in a bow (the picture pushed about; measured: 27 px of ink)
-    x0, x1, rad = 3.65, 20.4, 2.3
-    out = rounded_frame(x0, x0, x1, x1, rad, T)
-    out += [cap((8.6, x0), (8.6, x1), T), cap((x0, 8.6), (x1, 8.6), T), cap((x0, 15.6), (x1, 15.6), T)]
-    half = [(12.55, 3.65), (13.4, 5.0), (14.5, 6.55), (15.9, 8.0), (16.85, 9.4), (17.35, 10.6), (17.55, 12.02)]
-    bow = half + [(x, 24.04 - y) for x, y in reversed(half[:-1])]
-    return out + line(bow, T)
-
-
-def tool_selection():
-    # a lasso: a loop leaning back, its lower right a run of three short dashes, a small loop of the
-    # rope at its lower left and the rope's end running off along the bottom (measured: 27 px of ink)
-    c, rx, ry, lean = (12.57, 10.63), 8.35, 6.8, math.radians(-26.5)
-
-    def at(t):
-        x, y = rx * math.cos(math.radians(t)), ry * math.sin(math.radians(t))
-        return (c[0] + x * math.cos(lean) - y * math.sin(lean), c[1] + x * math.sin(lean) + y * math.cos(lean))
-    loop = line([at(102 + 279.5 * k / 48) for k in range(49)], T)
-    dashes = []
-    for t0 in (397.9, 419.25, 440.6):
-        dashes += line([at(t0 + 5.0 * k / 4) for k in range(5)], T)
-    knot = [ring((9.45, 15.8), 2.05, T)]
-    rope = line([(12.1, 17.1), (10.7, 19.1), (7.9, 20.2), (3.7, 20.3)], 0.53)
-    return loop + dashes + knot + rope
-
-
-def select_rectangle():
-    # the rectangle selection: a dashed rectangle
-    out = []
-    x0, y0, x1, y1, n = 3.6, 4.4, 20.4, 19.6, 4
-    for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
-        for k in range(n):
-            t0, t1 = (k + 0.12) / n, (k + 0.62) / n
-            out.append(cap((ax + (bx - ax) * t0, ay + (by - ay) * t0), (ax + (bx - ax) * t1, ay + (by - ay) * t1), T))
-    return out
-
-
 def tool_auto_select():
     # a magic wand: a solid star of eight thin rays about as long as one another, the wand running from
     # its middle to the lower left in place of its eighth ray (measured: 27 px of ink)
@@ -882,18 +727,6 @@ def tool_fill():
     return rim + [paint, pour]
 
 
-RAMP_SOLID = 0.28  # how much of a ramp's strip is solid, from its left
-
-
-def ramp(x0, y0, x1, y1):
-    """A strip filled solid at its left, thinning to empty in bars toward its right."""
-    w = x1 - x0
-    out = [box(x0, y0, x0 + RAMP_SOLID * w, y1)]
-    for a, b in ((0.37, 0.47), (0.57, 0.635), (0.735, 0.775)):
-        out.append(box(x0 + a * w, y0, x0 + b * w, y1))
-    return out
-
-
 GRADIENT_FADE = (0.95, 0.0)  # the gradient tool's fade: how much ink at its lower left and its upper right
 
 
@@ -905,54 +738,16 @@ def tool_gradient():
     return rounded_frame(x0, y0, x1, y1, rad, T) + [inside]
 
 
-def tool_operation():
-    # an object and a pointer: a box seen from above one corner, its near edges solid and its hidden
-    # ones dimmed, a solid pointer over its lower right with a gap round it (measured: 25 x 27 px)
-    top, ul, ur, near = (10.8, 3.8), (4.9, 6.9), (16.7, 6.9), (10.8, 10.0)
-    ll, lr, bottom, back = (4.9, 14.2), (16.7, 14.2), (10.8, 17.3), (10.8, 11.1)
-    hidden = [dim_line(top, near, 0.49, T), dim_line(back, ll, 0.49, T), dim_line(back, lr, 0.49, T)]
-    edges = line([top, ur, lr, bottom, ll, ul], T, True) + [cap(ul, near, T), cap(ur, near, T), cap(near, bottom, T)]
-    pointer = [(14.45, 11.75), (14.45, 19.55), (16.0, 18.15), (17.5, 20.95), (19.3, 20.15), (17.9, 17.4), (20.85, 16.85)]
-    return hidden + edges + cut(poly(pointer, 0.25 + 1.1)) + [poly(pointer, 0.25)]
-
 def tool_figure():
     # a straight line
     return [cap((3.6, 20.4), (20.4, 3.6), T)]
 
-
-def tool_text():
-    # a capital A in a heavy line: two legs meeting in a flat top, a bar across (measured: 23 x 27 px,
-    # the legs 4 px across)
-    c, y0, y1, top, foot, leg, r = 12.0, 3.3, 20.75, 1.15, 7.4, 2.35, 0.15
-    k = (foot - top) / (y1 - y0)
-    left = [(c - top, y0), (c + top, y0), (c - foot + leg, y1), (c - foot, y1)]
-    bar = [(c - top - k * (14.6 - y0), 14.6), (c + top + k * (14.6 - y0), 14.6), (c + top + k * (17.1 - y0), 17.1),
-           (c - top - k * (17.1 - y0), 17.1)]
-    return [poly(left, r), poly([(2 * c - x, y) for x, y in reversed(left)], r), poly(bar, r)]
 
 def bend(a, c, b, n=8):
     """Points along a quadratic curve from a to b drawn toward c."""
     return [((1 - t) ** 2 * a[0] + 2 * (1 - t) * t * c[0] + t * t * b[0], (1 - t) ** 2 * a[1] + 2 * (1 - t) * t * c[1] + t * t * b[1])
             for t in (i / n for i in range(n + 1))]
 
-
-def tool_balloon():
-    # an oval speech balloon, its tail an outline at its lower left: from the rim out to a point and
-    # back in along a curve (measured: 27 x 23 px)
-    c, rx, ry = (12.5, 10.5), 8.4, 6.4
-    at = lambda a: (c[0] + rx * math.cos(math.radians(a)), c[1] + ry * math.sin(math.radians(a)))
-    rim = line([at(120 + 335 * i / 56) for i in range(57)], T)
-    point = (5.6, 18.9)
-    tail = line(bend(at(95), (9.0, 18.9), point) + bend(point, (7.3, 18.2), at(120))[1:], T)
-    return rim + tail
-
-def tool_ruler():
-    # a set square: a solid right-angled triangle, its right angle at the upper left, a triangle cut out
-    # of its middle (measured: 26 px of ink, the band round the hole 3.3 px wide)
-    r = 0.35
-    outer = [(3.45 + r, 3.45 + r), (20.6 - r * 2.414, 3.45 + r), (3.45 + r, 20.6 - r * 2.414)]
-    hole = [(6.75, 6.75), (13.65, 6.75), (6.75, 13.65)]
-    return [poly(outer, r)] + cut(poly(hole, 0.0))
 
 def tool_correct_line():
     # a line's control point: a solid square, its two lines running off along the top and down the
@@ -963,16 +758,6 @@ def tool_correct_line():
     pointer = [poly([(9.9, 9.9), (20.0, 13.9), (15.0, 15.1), (13.9, 20.2)], 0.45)]
     return lines + point + pointer
 
-
-def tool_move():
-    # a solid open hand, its four fingers spread a little with gaps between them and its thumb out to
-    # the upper left (measured: 24 x 25 px)
-    fingers = [cap((9.45, 11.4), (8.75, 6.1), 1.0), cap((12.3, 11.4), (12.3, 5.15), 1.0), cap((15.1, 11.4), (15.3, 6.1), 1.0),
-               cap((17.1, 12.4), (18.7, 8.75), 0.95)]
-    palm = [(8.3, 11.2), (18.1, 11.6), (18.0, 13.6), (17.0, 15.6), (16.3, 17.6), (15.0, 19.6), (13.9, 20.25), (10.9, 20.25),
-            (9.4, 19.6), (8.3, 17.6), (7.4, 15.6), (6.0, 14.2)]
-    thumb = [cap((7.9, 14.4), (5.0, 11.6), 1.15)]
-    return [poly(palm, 0.3)] + fingers + thumb
 
 def tool_eyedropper():
     # a dropper on the diagonal, its tip at the lower left: a glass tube's outline tapering to a fine
@@ -987,34 +772,11 @@ def tool_eyedropper():
     return fitted(along(colour + tube + collar + bulb, (3.6, 20.4)), 17.7)
 
 
-def tool_downloads():
-    # the tool palette's first slot: a ring round a solid arrow pointing down (measured: the ring
-    # 27 px across in a 1.5 px line, the arrow's shaft 3 px wide, its head 12 px wide)
-    return [ring((12, 12), 8.4, T), box(11.0, 7.6, 13.0, 12.9, 0.0), poly([(8.6, 12.6), (15.4, 12.6), (12.0, 16.9)], 0.15)]
-
-
-def pencil_solid():
-    """The pencil drawn solid (the layer row's editing mark)."""
-    body = line([(5.5, -2.6), (17.5, -2.6), (17.5, 2.6), (5.5, 2.6)], W)
-    tip = [poly([(0, 0), (5.5, -2.6), (5.5, 2.6)], 0.25)]
-    lead = cut(poly([(0.6, 0), (2.4, -0.85), (2.4, 0.85)], 0.1))
-    band = [cap((15, -2.6), (15, 2.6))]
-    return along(body + tip + lead + band, (4.0, 20.0))
-
-def letter_t():
-    """A capital T with small serifs (the text direction marks)."""
-    return [cap((5, 5), (19, 5), 1.1), cap((12, 5), (12, 20), 1.2), cap((9, 20), (15, 20), 0.9), cap((5, 5), (5, 7.5), 0.9), cap((19, 5), (19, 7.5), 0.9)]
-
-
 def thin(fn):
     """A drawing with its standard lines thinned to the tool icons' weight (the command bar)."""
     def drawn():
         return [dict(p, r=T) if p['k'] in ('cap', 'ring', 'arc') and abs(p['r'] - W) < 1e-6 else p for p in flat(fn())]
     return drawn
-
-
-def menu():
-    return [cap((5, 6.5), (19, 6.5), 1.0), cap((5, 12), (19, 12), 1.0), cap((5, 17.5), (19, 17.5), 1.0)]
 
 
 def touch():
@@ -1029,29 +791,6 @@ def touch():
     curl = [cap((10.1, 15.0), (7.47 + 2.4 * math.cos(math.radians(25)), 15.1 + 2.4 * math.sin(math.radians(25))), T),
             arc((7.47, 15.1), 2.4, 25, 256, T)]
     return screen + cut(dot(knuckle, 2.95)) + [dot(knuckle, 1.95)] + cut(poly(finger, 0.3)) + hand + curl
-
-
-def new_doc():
-    return sheet(5, 3, 17, 21) + plus_badge((17.5, 17.5))
-
-
-def open_folder():
-    back = line([(3, 19), (3, 5), (9, 5), (11, 7), (18, 7), (18, 10)])
-    front = line([(3, 19), (6.5, 10), (21.5, 10), (18, 19)], W, True)
-    return back + front
-
-
-def save():
-    tray = line([(4, 13), (4, 20), (20, 20), (20, 13)])
-    return tray + [cap((12, 3), (12, 13.5))] + [arrowhead((12, 16.5), (0, 1), 4.0)]
-
-
-def chevron(direction, size=4.0, c=(12, 12), r=W):
-    dx, dy = direction
-    tip = (c[0] + dx * size / 2, c[1] + dy * size / 2)
-    a = (c[0] - dx * size / 2 - dy * size, c[1] - dy * size / 2 + dx * size)
-    b = (c[0] - dx * size / 2 + dy * size, c[1] - dy * size / 2 - dx * size)
-    return [cap(a, tip, r), cap(tip, b, r)]
 
 
 def user_arrow():
@@ -1074,40 +813,12 @@ def redo():
     return mirrored(user_arrow())
 
 
-def clear():
-    # a burst of dashes flying out from the middle (the layer's drawing cleared away)
-    out = []
-    for k in range(8):
-        a = math.radians(22.5 + 45 * k)
-        r0 = 3.6 if k % 2 == 0 else 5.4
-        out.append(cap((12 + r0 * math.cos(a), 12 + r0 * math.sin(a)), (12 + 8.6 * math.cos(a), 12 + 8.6 * math.sin(a))))
-    return out
-
-
 def flip_h():
     # a triangle's outline and the same solid, their points at a thin solid line between them, which
     # stands well past both (measured on the command bar: 29 x 26 px)
     left = line([(3.05, 7.0), (9.8, 12), (3.05, 17.0)], T, True)
     right = [poly([(21.2, 6.6), (13.75, 12), (21.2, 17.4)], 0.15)]
     return left + right + [cap((12, 4.3), (12, 19.7), 0.58)]
-
-
-def flip_v():
-    # the solid triangle over the line, its outline under it, the line not far past them (measured on
-    # the navigator: 19 x 23 px)
-    top = [poly([(6.05, 2.4), (12, 10.15), (17.95, 2.4)], 0.15)]
-    foot = line([(7.0, 20.65), (12, 14.4), (17.0, 20.65)], T, True)
-    return top + foot + [cap((4.7, 12), (19.3, 12), 0.7)]
-
-
-def chevrons(direction):
-    dx, _ = direction
-    return chevron(direction, 3.6, (12 - dx * 2.6, 12)) + chevron(direction, 3.6, (12 + dx * 2.6, 12))
-
-
-def chevrons_v(dy):
-    """Two chevrons one over the other, pointing up (dy -1) or down (1)."""
-    return chevron((0, dy), 3.6, (12, 12 - dy * 2.6)) + chevron((0, dy), 3.6, (12, 12 + dy * 2.6))
 
 
 def dock_chevron(direction):
@@ -1144,79 +855,6 @@ def grip():
     # (drawn 12 units square: 2.963 grid units apart are 3 px at 150 %)
     return [cap((12 - 2.963, 3.6), (12 - 2.963, 20.4), 0.55), cap((12, 3.6), (12, 20.4), 0.55),
             cap((12 + 2.963, 3.6), (12 + 2.963, 20.4), 0.55)]
-
-
-def tab_tool_group():
-    rows = []
-    for y in (6, 12, 18):
-        rows += [dot((5.5, y), 1.5), cap((9.5, y), (19.5, y))]
-    return rows
-
-
-def tab_tool_settings():
-    return [cap((4, 8), (20, 8)), cap((4, 16), (20, 16)), dot((9, 8), 2.6), dot((15, 16), 2.6)] + cut([dot((9, 8), 1.2), dot((15, 16), 1.2)])
-
-
-def tab_brush_size():
-    return [dot((5, 12), 1.4), dot((10.5, 12), 2.4), dot((17.5, 12), 3.8)]
-
-
-def tab_colour_wheel():
-    # the wheel itself: a ring round a solid square
-    return [ring((12, 12), 8.0, W), box(8.5, 8.5, 15.5, 15.5, 0.6)]
-
-
-def tab_colour_slider():
-    # three colour bars stacked, each a top line and a left edge over a colour fading in to the right,
-    # a small solid mark pointing up at its left; the third's top only, the rest under a back tab's
-    # foot (measured: 21 px wide, 7.5 px apart)
-    out = []
-    for k, top in enumerate((5.65, 12.0, 18.35)):
-        out.append(cap((4.5, top), (20.4, top), 0.55))
-        if k == 2:
-            continue
-        out += [cap((3.96, top + 0.5), (3.96, top + 3.2), 0.55),
-                shaded([(6.0, top + 0.5), (20.95, top + 0.5), (20.95, top + 3.5), (6.0, top + 3.5)], (10.5, 0), (20.95, 0), (0.0, 0.95)),
-                poly([(7.75, top + 1.75), (9.7, top + 4.05), (5.8, top + 4.05)], 0.15)]
-    return out
-
-
-def tab_colour_set():
-    out = []
-    for i in range(3):
-        for j in range(3):
-            x, y = 4.5 + i * 5.5, 4.5 + j * 5.5
-            out.append(box(x, y, x + 4, y + 4, 0.5))
-    return out
-
-
-def tab_intermediate():
-    # four corner colours and the mixes between them: a square at each corner joined to the next along
-    # the sides, the last one filled
-    out = []
-    for x, y in ((3.5, 3.5), (15.5, 3.5), (3.5, 15.5)):
-        out += frame(x, y, x + 5, y + 5, 0.7)
-    out.append(box(14.8, 14.8, 21.2, 21.2, 0.6))
-    out += [cap((9.2, 6), (14.8, 6), 0.7), cap((6, 9.2), (6, 14.8), 0.7), cap((18, 9.2), (18, 14.8), 0.7),
-            cap((9.2, 18), (14.8, 18), 0.7)]
-    return out
-
-
-def tab_approximate():
-    # a colour among its neighbours: a three-by-three grid of small squares, the middle one filled
-    out = []
-    for y in (3.5, 9.8, 16.1):
-        for x in (3.5, 9.8, 16.1):
-            if (x, y) == (9.8, 9.8):
-                out.append(box(x - 0.3, y - 0.3, x + 4.7, y + 4.7, 0.5))
-            else:
-                out += frame(x, y, x + 4.4, y + 4.4, 0.6)
-    return out
-
-
-def tab_information():
-    # a letter i in a ring: facts about the canvas
-    return [ring((12, 12), 8.5), dot((12, 7.7), 1.3), cap((12, 10.9), (12, 16.7), 1.0)]
 
 
 INFO_BOX = (4.5, 4.5, 19.5, 19.5)
@@ -1291,56 +929,6 @@ def info_l():
     return info_box() + [cap((x1, y1), (6.6, 6.6), 0.6), arrowhead((tip, tip), (-1, -1), *INFO_HEAD)]
 
 
-def tab_colour_history():
-    # a strip of film on its side, solid, its sprocket holes cut out down both sides and its middle
-    # frames shown in shades: the upper one half, the middle one whole, the lower one a quarter (the
-    # colours used); ending on a back tab's foot (measured: 21 x 16 px at 150 %)
-    x0, x1, y0, y1, w0, w1 = 3.13, 20.9, 5.2, 18.8, 8.2, 15.8
-    holes = [box(x - 0.85, y - 0.85, x + 0.85, y + 0.85) for x in (5.65, 18.4) for y in (7.77, 12.0, 16.2)]
-    windows = [(6.9, 11.1, 0.5), (16.2, y1, 0.25)]
-    out = [box(x0, y0, x1, y1, 1.0)] + cut(holes + [box(w0, a, w1, b) for a, b, _ in windows])
-    return out + [dim([(w0, a), (w1, a), (w1, b), (w0, b)], share) for a, b, share in windows]
-
-
-def tab_navigator():
-    return frame(3.5, 5, 20.5, 19) + [box(9, 9, 16, 15, 0.6)]
-
-
-def sheets():
-    # the top sheet's outline over the next one's edge (outlines, as the strip's measured icons are)
-    top = line([(12, 3.5), (20.5, 8.5), (12, 13.5), (3.5, 8.5)], W, True)
-    mid = line([(3.5, 12.5), (12, 17.5), (20.5, 12.5)])
-    return top + mid
-
-
-def tab_layer():
-    return sheets() + line([(3.5, 16.5), (12, 21), (20.5, 16.5)])
-
-
-TAB_FACE_FOOT = 19.25  # where a tab behind the front one ends, on an icon's grid (its icons stop there)
-
-
-def tab_layer_property():
-    # a layer (a wide diamond's outline) over the next one's lower edges, a ring and a dot at their
-    # lower right, all ending on a back tab's foot (measured: 22 px wide at 150 %)
-    w, foot = 0.55, TAB_FACE_FOOT
-    top = line([(12.4, 5.8), (20.4, 11.1), (12.4, 16.4), (4.3, 11.1)], w, True)
-    under = line([(4.3, 14.1), (12.4, 19.4), (14.0, 18.35)], w)
-    marks = [ring((15.9, 18.35), 1.35, w), dot((21.0, 18.35), 1.75)]
-    gap = cut([dot((15.9, 18.35), 2.5), dot((21.0, 18.35), 2.55)])
-    return top + under + gap + marks + cut([box(0, foot, 24, 24)])
-
-
-def tab_history():
-    # going back over what was done: a line from a solid head at the upper left pointing back, turning
-    # round at the right and running back along the bottom, a line across the middle from the turn
-    # bending down at the left; ending on a back tab's foot (measured: 17 px tall at 150 %)
-    w = 0.55
-    return [poly([(4.65, 8.0), (8.6, 4.95), (8.6, 11.05)], 0.15), cap((8.4, 8.0), (16.75, 8.0), w),
-            arc((16.75, 12.75), 4.75, -90, 90, w), cap((16.75, 17.5), (9.05, 17.5), w), cap((17.5, 12.3), (7.6, 12.3), w),
-            arc((7.6, 14.5), 2.2, 180, 270, w), cap((5.4, 14.5), (5.4, 18.55), w)]
-
-
 # the navigator's buttons: lines 1.25 units thick (measured: 1.5 px where it draws its pictures 28 px
 # a side), the zoom buttons' ring 23 px across
 NAV = 0.62
@@ -1374,97 +962,11 @@ def fit():
             + [corner_head((7.05, 7.05), 1, 1, 4.55), corner_head((16.95, 16.95), -1, -1, 4.55)])
 
 
-def rotate_right():
-    # Rotate left mirrored: a ring turning clockwise, a solid head at its right pointing down
-    return mirrored(rotate_left())
-
-
-def rotate_left():
-    # a ring turning anticlockwise: open at its lower left, from its bottom up round its right and
-    # over its top to a solid head at its left pointing down (measured on the navigator: 21 x 19 px)
-    c, r = (13.25, 12.0), 7.05
-    head = poly([(c[0] - r - 3.05, c[1] - 0.6), (c[0] - r + 3.05, c[1] - 0.6), (c[0] - r, c[1] + 4.0)], 0.2)
-    return [arc(c, r, 185, 453, NAV), head]
-
-
-def reset_rotation():
-    # a dial back at its start: a ring, its last quarter (the upper left) only dots, a needle up from
-    # a solid hub to where the ring starts
-    c, r = (12.0, 12.0), 8.3
-    dots = [dot((c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a))), 0.8) for a in (204, 229, 254)]
-    return [arc(c, r, -90, 180, NAV), cap(c, (c[0], c[1] - r), NAV), dot(c, 2.0)] + dots
-
-
-def new_raster():
-    return sheet(4, 3, 16, 19) + plus_badge((17.5, 17.5))
-
-
-def new_vector():
-    pts = [(4 + 13 * t, 16 - 9 * math.sin(t * math.pi)) for t in [k / 20 for k in range(21)]]
-    return line(pts) + [box(2.5, 14.5, 5.5, 17.5, 0.3), box(15.5, 14.5, 18.5, 17.5, 0.3)] + plus_badge((18, 6.5))
-
-
-def new_folder():
-    return folder(3, 5, 19, 18) + plus_badge((18, 17.5))
-
-
-CLIP_DIM = 0.5  # how much ink the layer under a clipped one lays (its picture's dimmed part)
-
-
-def clip():
-    # clipped to the layer below: the lower layer's square dimmed at the lower left, the clipped
-    # layer's square at the upper right solid only where it lies over it, the rest of its edge dashed
-    lo, hi = (3.4, 8.6, 15.4, 20.6), (8.6, 3.4, 20.6, 15.4)
-    rad = 1.6
-    under = shaded(rounded_pts(*lo, rad), alpha=(CLIP_DIM, CLIP_DIM), r=0.0)
-    over = poly(rounded_pts(hi[0], lo[1], lo[2], hi[3], 0.8), 0.0)
-    gap = cut(poly(rounded_pts(hi[0] - 1.0, lo[1] - 1.0, lo[2], hi[3] + 1.0, 1.0), 0.0))
-    edge = dashed_path([(hi[0], lo[1] - 1.2), (hi[0], hi[1] + rad)] + [
-        (hi[0] + rad - rad * math.cos(math.radians(a)), hi[1] + rad - rad * math.sin(math.radians(a))) for a in (30, 60, 90)] +
-        [(hi[2] - rad, hi[1])] + [(hi[2] - rad + rad * math.sin(math.radians(a)), hi[1] + rad - rad * math.cos(math.radians(a))) for a in (30, 60, 90)] +
-        [(hi[2], hi[3] - rad)] + [(hi[2] - rad + rad * math.cos(math.radians(a)), hi[3] - rad + rad * math.sin(math.radians(a))) for a in (30, 60, 90)] +
-        [(lo[2] + 1.2, hi[3])], 1.7, 1.1, T)
-    return [under] + gap + [over] + edge
-
-
-def reference():
-    # a lighthouse: a solid tower narrowing upward, a lamp room's posts between a roof and a gallery,
-    # a small cap on the roof and two beams out from each side (measured on the layer palette: 21 x
-    # 20 px)
-    c = 11.97
-    tower = [poly([(c - 1.45, 10.3), (c + 1.45, 10.3), (c + 2.95, 19.15), (c - 2.95, 19.15)], 0.1)]
-    room = [cap((c - 3.3, 6.25), (c + 3.3, 6.25), 0.5), cap((c - 3.3, 9.8), (c + 3.3, 9.8), 0.5),
-            cap((c - 1.65, 6.25), (c - 1.65, 9.8), 0.5), cap((c + 1.65, 6.25), (c + 1.65, 9.8), 0.5),
-            poly([(c - 1.0, 6.0), (c + 1.0, 6.0), (c, 4.75)], 0.25)]
-    beams = []
-    for k in (-1, 1):
-        beams += [cap((c + k * 3.0, 6.05), (c + k * 7.25, 4.6), 0.45), cap((c + k * 2.2, 9.95), (c + k * 7.05, 11.65), 0.45)]
-    return tower + room + beams
-
-
 def arc_pts(c, r, a0, a1, n=8):
     """Points along a circle of radius r about c from angle a0 to a1 (degrees, clockwise on the
     screen from +x), for a polygon's edge."""
     return [(c[0] + r * math.cos(math.radians(a0 + (a1 - a0) * i / n)), c[1] + r * math.sin(math.radians(a0 + (a1 - a0) * i / n)))
             for i in range(n + 1)]
-
-
-def draft():
-    # a pen's nib pointing down, its top solid down to a heart's top (a big round lobe, a small one
-    # and a tooth between them), its point solid, and from its point a scribble running off to the
-    # right in a loop (measured on the layer palette: 21 x 20 px)
-    x0, x1, top, knee, tip = 5.75, 12.4, 4.9, 10.6, (9.25, 18.45)
-    nib = [(x0, top), (x1, top), (x1, knee), tip, (x0, knee)]
-    solid = poly([(x0, top), (x1, top), (x1, 9.7)] + arc_pts((11.65, 9.7), 0.5, 360, 200) + [(10.05, 10.45)] +
-                 arc_pts((8.0, 9.1), 1.25, 340, 180) + [(x0, 9.1)], 0.0)
-    point = poly([(7.45, 14.4), (10.9, 14.4), tip], 0.0)
-    scribble = line([tip, (11.9, 18.6), (13.95, 18.3), (14.9, 17.55), (14.65, 16.45), (13.65, 16.0), (12.9, 16.55),
-                     (13.35, 15.6), (14.85, 15.1), (16.55, 15.35), (18.05, 16.25), (19.1, 17.35)], 0.6)
-    return [solid, point] + line(nib, 0.5, True) + scribble
-
-
-def lock():
-    return [box(5, 11, 19, 20, 1.2), arc((12, 11), 4.2, 180, 360)] + cut(dot((12, 15.5), 1.4))
 
 
 def lock_mark():
@@ -1477,81 +979,10 @@ def lock_mark():
             + cut([dot((12, 15.6), 1.5), cap((12, 15.6), (12, 18.2), 0.6)]))
 
 
-def lock_alpha():
-    # a checker's dimmed squares (the clear pixels), a solid padlock over its lower left corner with a
-    # gap round it (measured on the layer palette: 21 x 21 px, the squares 6 px a side)
-    x0, y0, k = 6.31, 4.24, 4.44
-    cells = [dim([(x0 + i * k, y0 + j * k), (x0 + (i + 1) * k, y0 + j * k), (x0 + (i + 1) * k, y0 + (j + 1) * k),
-                  (x0 + i * k, y0 + (j + 1) * k)], 0.72) for i, j in ((0, 0), (2, 0), (1, 1), (0, 2), (2, 2))]
-    body = box(4.45, 14.05, 12.15, 19.75, 0.7)
-    shackle = [arc((8.3, 12.75), 2.45, 180, 360, 0.55), cap((5.85, 12.75), (5.85, 14.3), 0.55),
-               cap((10.75, 12.75), (10.75, 14.3), 0.55)]
-    gap = cut([box(3.7, 13.3, 12.9, 20.5, 1.4)] + [dict(q, r=q['r'] + 0.75) for q in shackle])
-    return cells + gap + [body] + shackle
-
-
 def mask():
     # a solid square, its corners barely round, with a round hole (what the mask leaves showing;
     # measured: 21 px a side, the hole 11.5 px across)
     return [box(4.22, 4.22, 19.78, 19.78, 1.4)] + cut(dot((12, 12), 4.25))
-
-
-def layer_colour():
-    return [box(3.5, 3.5, 14.5, 14.5, 1.0)] + cut(box(8.3, 8.3, 21.5, 21.5, 1.0)) + frame(9.5, 9.5, 20.5, 20.5)
-
-
-def delete():
-    return bin_icon()
-
-
-def eye():
-    upper = arc((12, 19), 11, 220, 320)
-    lower = arc((12, 5), 11, 40, 140)
-    return [upper, lower, dot((12, 12), 3.2)]
-
-
-def pen_edit():
-    # a solid pencil on the diagonal, its point at the lower left a little apart from its body, over a
-    # line along the bottom (measured on the layer rows: 21 x 20 px)
-    pencil = along([poly([(0, 0), (3.3, -1.85), (3.3, 1.85)], 0.0), box(3.85, -1.85, 16.3, 1.85, 0.8)], (5.6, 17.6))
-    return pencil + [cap((5.0, 18.95), (19.4, 18.95), 0.55)]
-
-
-def paper():
-    return sheet(5, 3, 19, 21)
-
-
-def duplicate():
-    # two round-cornered boxes, the front one down to the right over the other with a plus in it
-    return (rounded_frame(4, 4, 14.5, 14.5, 2.5) + cut([box(8.3, 8.3, 21.2, 21.2, 3.2)])
-            + rounded_frame(9.5, 9.5, 20, 20, 2.5) + plus_at((14.75, 14.75), 2.6, 0.7))
-
-
-def transfer_down():
-    return sheet(6, 2.5, 18, 12, 3) + [cap((12, 12), (12, 16.5)), arrowhead((12, 20), (0, 1), 3.4), cap((4, 21.2), (20, 21.2))]
-
-
-def merge_down():
-    # two round-cornered squares, one up to the right behind one down to the left, their corners
-    # where they meet left open, an arrow from the back one down into the front one (measured on the
-    # layer palette: 25 px of ink)
-    rad = 1.5
-    f0, f1 = (3.72, 10.35), (13.69, 20.31)
-    b0, b1 = (10.39, 3.68), (20.35, 13.65)
-    front = [cap((f0[0] + rad, f0[1]), (b0[0], f0[1]), T), arc((f0[0] + rad, f0[1] + rad), rad, 180, 270, T),
-             cap((f0[0], f0[1] + rad), (f0[0], f1[1] - rad), T), arc((f0[0] + rad, f1[1] - rad), rad, 90, 180, T),
-             cap((f0[0] + rad, f1[1]), (f1[0] - rad, f1[1]), T), arc((f1[0] - rad, f1[1] - rad), rad, 0, 90, T),
-             cap((f1[0], f1[1] - rad), (f1[0], 15.3), T)]
-    back = [cap((b0[0], f0[1]), (b0[0], b0[1] + rad), T), arc((b0[0] + rad, b0[1] + rad), rad, 180, 270, T),
-            cap((b0[0] + rad, b0[1]), (b1[0] - rad, b0[1]), T), arc((b1[0] - rad, b0[1] + rad), rad, 270, 360, T),
-            cap((b1[0], b0[1] + rad), (b1[0], b1[1] - rad), T), arc((b1[0] - rad, b1[1] - rad), rad, 0, 90, T),
-            cap((b1[0] - rad, b1[1]), (13.6, b1[1]), T)]
-    arrow = [cap((12.85, 11.35), (8.3, 15.7), T), corner_head((6.46, 17.54), 1, -1, 3.9)]
-    return fitted(front + back + arrow, 18.5)
-
-
-def apply_mask():
-    return frame(3, 6, 12.5, 15.5) + [dot((7.75, 10.75), 2.4), cap((13.5, 10.75), (17.5, 10.75)), arrowhead((21, 10.75), (1, 0), 3.2), cap((3, 19.5), (21, 19.5))]
 
 
 def fit_navigator():
@@ -1568,22 +999,6 @@ def fit_navigator():
     return rim + [cap((7.5, 7.5), (16.55, 16.55), w), corner_head((5.67, 5.67), 1, 1), corner_head((18.37, 18.37), -1, -1)]
 
 
-def tone():
-    out = []
-    for i in range(4):
-        for j in range(4):
-            out.append(dot((4.5 + i * 5, 4.5 + j * 5), 0.7 + 0.45 * (i + j) / 2))
-    return out
-
-
-def border():
-    return [ring((12, 12), 8.3, 1.0), dot((12, 12), 4.6)]
-
-
-def check():
-    return [cap((5, 12.5), (10, 17.5), 1.1), cap((10, 17.5), (19, 6.5), 1.1)]
-
-
 def menu_arrow():
     """The desktop menus' submenu chevron, a grid unit a pixel at 150 % (measured: two 45-degree
     strokes 1.6 px wide meeting in a point, the ink 8 x 16 px, fitted to the measured pixels)."""
@@ -1598,40 +1013,8 @@ def menu_tick():
     return [cap((7.249, 12.986), turn, 1.31), cap(turn, (17.75, 6.75), 1.31)]
 
 
-def close():
-    return [cap((6, 6), (18, 18), 0.9), cap((18, 6), (6, 18), 0.9)]
-
-
 def swap():
     return arc_arrow((12, 12), 7, 200, 340, W, 3.0) + arc_arrow((12, 12), 7, 20, 160, W, 3.0)
-
-
-def support():
-    # a round speech balloon's outline, its tail at the lower left, a question mark in it (help
-    # from the maker)
-    c, r = (12.6, 10.8), 7.8
-    a0, a1 = 112, 152
-    end = lambda a: (c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a)))
-    tail = (4.6, 20.6)
-    bubble = [arc(c, r, a1, a0 + 360, T), cap(end(a0), tail, T), cap(end(a1), tail, T)]
-    mark = [arc((12.6, 8.4), 2.4, 190, 405, 0.6)] + line([(14.3, 10.1), (12.6, 11.6), (12.6, 12.9)], 0.6) + [dot((12.6, 15.3), 0.85)]
-    return bubble + mark
-
-
-def mode_switch():
-    # the round button that changes the mode: a card, its lower right half solid, between two
-    # arrows turning round it (one over the top and down the left, the other under the foot and up
-    # the right), in the thin lines of the command bar
-    card = [cap((8.2 + 1.4, 6.4), (15.8 - 1.4, 6.4), T), cap((15.8, 6.4 + 1.4), (15.8, 17.6 - 1.4), T),
-            cap((15.8 - 1.4, 17.6), (8.2 + 1.4, 17.6), T), cap((8.2, 17.6 - 1.4), (8.2, 6.4 + 1.4), T),
-            arc((9.6, 7.8), 1.4, 180, 270, T), arc((14.4, 7.8), 1.4, 270, 360, T),
-            arc((14.4, 16.2), 1.4, 0, 90, T), arc((9.6, 16.2), 1.4, 90, 180, T),
-            poly([(14.5, 8.6), (14.5, 16.3), (9.5, 16.3)], 0.3)]
-    over = [cap((19.6, 9.8), (19.6, 6.2), T), arc((16.0, 6.2), 3.6, 270, 360, T), cap((16.0, 2.6), (8.0, 2.6), T),
-            arc((8.0, 6.2), 3.6, 180, 270, T), cap((4.4, 6.2), (4.4, 9.4), T), arrowhead((4.4, 12.0), (0, 1), 2.8)]
-    under = [cap((4.4, 14.2), (4.4, 17.8), T), arc((8.0, 17.8), 3.6, 90, 180, T), cap((8.0, 21.4), (16.0, 21.4), T),
-             arc((16.0, 17.8), 3.6, 0, 90, T), cap((19.6, 17.8), (19.6, 14.6), T), arrowhead((19.6, 12.0), (0, -1), 2.8)]
-    return card + over + under
 
 
 def question():
@@ -1644,754 +1027,8 @@ def question():
 
 # ---- selection, fill, gradient and text settings; the selection launcher ----
 
-def minus_at(c, s=3.0, r=W):
-    return [cap((c[0] - s, c[1]), (c[0] + s, c[1]), r)]
-
-
-def sel_new():
-    return [box(5, 5, 19, 19, 1.0)]
-
-
-def sel_add():
-    return frame(3.5, 3.5, 14.5, 14.5) + [box(8, 8, 20.5, 20.5, 0.8)] + cut(dot((16.5, 16.5), 3.6)) + plus_at((16.5, 16.5), 2.6, 0.8)
-
-
-def sel_remove():
-    return frame(3.5, 3.5, 14.5, 14.5) + [box(8, 8, 20.5, 20.5, 0.8)] + cut(dot((16.5, 16.5), 3.6)) + minus_at((16.5, 16.5), 2.6, 0.8)
-
-
-def sel_intersect():
-    return frame(3.5, 3.5, 15, 15) + frame(9, 9, 20.5, 20.5) + [box(9, 9, 15, 15)]
-
-
-def aa_none():
-    pts = [(7, 4), (17, 4), (17, 7), (20, 7), (20, 17), (17, 17), (17, 20), (7, 20), (7, 17), (4, 17), (4, 7), (7, 7)]
-    return [poly(pts)]
-
-
-def aa_weak():
-    return [dot((12, 12), 8.0)]
-
-
-def aa_middle():
-    return [dot((12, 12), 6.8), ring((12, 12), 8.2, 0.5)]
-
-
-def aa_strong():
-    return [dot((12, 12), 5.4), ring((12, 12), 7.4, 0.6), ring((12, 12), 9.2, 0.35)]
-
-
-def lasso_single():
-    pts = [(12 + 8 * math.cos(t) - 1.5 * math.sin(2 * t), 11 + 6.5 * math.sin(t)) for t in [k / 24 * 2 * math.pi for k in range(25)]]
-    return line(pts, W)
-
-
-def lasso_multi():
-    pts = [(10 + 7 * math.cos(t), 10 + 6 * math.sin(t)) for t in [k / 20 * 1.6 * math.pi for k in range(21)]]
-    return line(pts, W) + [cap((16, 17), (20.5, 17), 0.7), cap((16, 20.5), (20.5, 20.5), 0.7), cap((16, 17), (16, 20.5), 0.7), cap((20.5, 17), (20.5, 20.5), 0.7)]
-
-
-def aspect_ratio():
-    return frame(3.5, 6, 20.5, 18) + [cap((9, 15), (15, 9), 0.7), dot((9.5, 9.5), 1.1), dot((14.5, 14.5), 1.1)]
-
-
-def aspect_length():
-    return frame(3.5, 6, 20.5, 18) + [cap((6.5, 12), (17.5, 12), 0.7), arrowhead((5.5, 12), (-1, 0), 2.4), arrowhead((18.5, 12), (1, 0), 2.4)]
-
-
-def refer_all():
-    # three layers stacked, each in front of the one under it (a gap round it)
-    out = []
-    for y in (17.0, 12.0, 7.0):
-        sheet_ = layer_sheet((12, y), 8.0, 3.6)
-        out += cut([poly(sheet_, 0.7 + GAP)]) + line(sheet_, 0.7, True)
-    return out
-
-
-def refer_reference():
-    return [cap((12, 4), (12, 20)), cap((6, 20), (18, 20)), cap((5, 8), (19, 8)), cap((7, 8), (5, 14)), cap((7, 8), (9, 14)), cap((5, 14), (9, 14), 0.6), cap((17, 8), (15, 14)), cap((17, 8), (19, 14)), cap((15, 14), (19, 14), 0.6)]
-
-
-def refer_selected():
-    return frame(4, 4, 20, 20) + [cap((8, 12.5), (11, 15.5), 1.0), cap((11, 15.5), (16.5, 8.5), 1.0)]
-
-
-def refer_folder():
-    return folder(3, 6, 21, 19)
-
-
-def scale_rect():
-    return [cap((5, 5), (13, 13)), arrowhead((5, 5), (-1, -1), 3.2), box(13, 13, 20, 20)]
-
-
-def quarter(c, r):
-    pts = [c] + [(c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a))) for a in range(180, 271, 10)]
-    return poly(pts)
-
-
-def scale_round():
-    return [cap((5, 5), (10, 10)), arrowhead((5, 5), (-1, -1), 3.2), quarter((20, 20), 8)]
-
-
-def scale_darkest():
-    return [cap((5, 5), (11, 11)), arrowhead((5, 5), (-1, -1), 3.2), box(13, 13, 20, 20), box(17, 9, 21, 13), box(9, 17, 13, 21)]
-
-
-def grad_line():
-    return frame(4, 4, 20, 20) + [cap((7, 12), (17, 12)), arrowhead((18.5, 12), (1, 0), 2.6)]
-
-
-def grad_circle():
-    return [ring((12, 12), 8.5), dot((12, 12), 1.6), cap((12, 12), (17, 12), 0.7)]
-
-
-def grad_ellipse():
-    pts = [(12 + 9 * math.cos(t), 12 + 6 * math.sin(t)) for t in [k / 32 * 2 * math.pi for k in range(33)]]
-    return line(pts, W) + [dot((12, 12), 1.6)]
-
-
-def edge_bands(pattern):
-    out = frame(3.5, 5, 20.5, 19)
-    for i, v in enumerate(pattern):
-        x = 4.5 + i * 3.75
-        if v:
-            out.append(box(x, 6, x + 3.0 * v, 18))
-    return out
-
-
-def edge_none():
-    return edge_bands([1, 0.75, 0.5, 0.25])
-
-
-def edge_repeat():
-    return edge_bands([1, 0.5, 1, 0.5])
-
-
-def edge_reverse():
-    return edge_bands([1, 0.5, 0.5, 1])
-
-
-def edge_not_draw():
-    return edge_bands([1, 0.5, 0, 0]) + [cap((15, 7), (19, 17), 0.6)]
-
-
-def letter_b():
-    return [cap((8, 5), (8, 19), 1.3)] + [arc((11.5, 8.5), 3.5, -90, 90, 1.3), arc((12, 15.5), 3.5, -90, 90, 1.3), cap((8, 5), (11.5, 5), 1.3), cap((8, 12), (12, 12), 1.3), cap((8, 19), (12, 19), 1.3)]
-
-
-def letter_i():
-    return [cap((13, 5), (10, 19), 1.0), cap((10.5, 5), (16, 5), 0.8), cap((7.5, 19), (13, 19), 0.8)]
-
-
-def letter_u():
-    return [cap((7, 4), (7, 13)), cap((17, 4), (17, 13)), arc((12, 13), 5, 0, 180), cap((5, 20.5), (19, 20.5))]
-
-
-def letter_s():
-    # an S (its upper bowl open to the lower right, its lower one to the upper left) struck through
-    return [arc((12, 8.25), 3.75, 90, 330), arc((12, 15.75), 3.75, 270, 510), cap((4, 12), (20, 12), 0.7)]
-
-
-def align_rows(xs):
-    return [cap((x0, y), (x1, y)) for (x0, x1), y in zip(xs, (5, 9.5, 14, 18.5))]
-
-
-def align_left():
-    return align_rows([(4, 20), (4, 14), (4, 18), (4, 12)])
-
-
-def align_centre():
-    return align_rows([(4, 20), (7, 17), (5, 19), (8, 16)])
-
-
-def align_right():
-    return align_rows([(4, 20), (10, 20), (6, 20), (12, 20)])
-
-
-def text_horizontal():
-    return scaled(letter_t(), 0.7, (8, 9)) + [cap((4, 19.5), (18, 19.5)), arrowhead((20.5, 19.5), (1, 0), 2.4)]
-
-
-def text_vertical():
-    return scaled(letter_t(), 0.7, (9, 8)) + [cap((19.5, 4), (19.5, 18)), arrowhead((19.5, 20.5), (0, 1), 2.4)]
-
-
-def corner_square():
-    return [cap((5, 5), (12, 12)), arrowhead((5, 5), (-1, -1), 3.2), box(12, 12, 20, 20)]
-
-
-def corner_round():
-    return [cap((5, 5), (10, 10)), arrowhead((5, 5), (-1, -1), 3.2), quarter((20, 20), 8)]
-
-
-def deselect():
-    return dashed_rect(4, 4, 20, 20) + [cap((5, 5), (19, 19), 0.9)]
-
-
-def crop():
-    return [cap((7, 3), (7, 17)), cap((7, 17), (21, 17)), cap((3, 7), (17, 7)), cap((17, 7), (17, 21))]
-
-
-def invert():
-    return dashed_rect(4, 4, 20, 20) + [poly([(20, 4), (20, 20), (4, 20)])]
-
-
-def blur_border():
-    """A selection's edge blurred: a dashed square, a band round it fading out from it."""
-    lo, hi, d = 7.5, 16.5, 4.5
-    bands = []
-    for (a, b, c, e), (f0, f1) in (
-            (((lo, lo), (hi, lo), (hi + d, lo - d), (lo - d, lo - d)), ((12, lo), (12, lo - d))),
-            (((hi, lo), (hi, hi), (hi + d, hi + d), (hi + d, lo - d)), ((hi, 12), (hi + d, 12))),
-            (((hi, hi), (lo, hi), (lo - d, hi + d), (hi + d, hi + d)), ((12, hi), (12, hi + d))),
-            (((lo, hi), (lo, lo), (lo - d, lo - d), (lo - d, hi + d)), ((lo, 12), (lo - d, 12)))):
-        bands.append(shaded([a, b, c, e], f0, f1, (0.55, 0.0)))
-    return bands + cut([box(lo - 1.2, lo - 1.2, hi + 1.2, hi + 1.2)]) + dashed_rect(lo, lo, hi, hi, 2)
-
-
-def expand():
-    # a dashed square, arrows out from its corners
-    return dashed_rect(7.5, 7.5, 16.5, 16.5, 2) + [cap((6.6, 6.6), (5.0, 5.0)), arrowhead((2.8, 2.8), (-1, -1), 3.0),
-                                                   cap((17.4, 17.4), (19.0, 19.0)), arrowhead((21.2, 21.2), (1, 1), 3.0)]
-
-
-def shrink():
-    return dashed_rect(3, 3, 21, 21) + [cap((6, 6), (8.5, 8.5)), arrowhead((10.5, 10.5), (1, 1), 2.8), cap((18, 18), (15.5, 15.5)), arrowhead((13.5, 13.5), (-1, -1), 2.8)]
-
-
-def delete_outside():
-    out = dashed_rect(7, 7, 17, 17)
-    for a in range(0, 360, 45):
-        t = math.radians(a)
-        out.append(cap((12 + 8.0 * math.cos(t), 12 + 8.0 * math.sin(t)), (12 + 9.9 * math.cos(t), 12 + 9.9 * math.sin(t)), 0.7))
-    return out
-
-
-def cut_paste():
-    # scissors at the left, a page at the right clear of them
-    return ([ring((5.4, 17.8), 2.3, 0.7), ring((11.0, 17.8), 2.3, 0.7), cap((6.8, 15.9), (12.0, 4.0), 0.8),
-             cap((9.6, 15.9), (4.4, 4.0), 0.8)] + sheet(14.5, 9.0, 21.0, 20.0, 2.2))
-
-
-def copy_paste():
-    return frame(3.5, 3.5, 13, 15) + [box(6, 6, 10.5, 12.5)] + sheet(12, 9, 21, 21, 2.5)
-
-
-def cut_icon():
-    # scissors: two finger rings at the foot, the blades crossing up to their points
-    return [ring((7.5, 17.5), 3.0), ring((16.5, 17.5), 3.0), cap((9.6, 15.4), (16.2, 3.5)), cap((14.4, 15.4), (7.8, 3.5))]
-
-
-def copy_icon():
-    # two pages, the front one's corner folded (Duplicate's carries a plus, this one none)
-    return line([(4, 7.5), (4, 21), (14.5, 21)]) + sheet(8, 3, 20, 17.5, 3.5)
-
-
-def paste_icon():
-    # a clipboard: its board, the clip at its top, two lines of what is on it
-    board = line([(8.6, 5), (5, 5), (5, 21), (19, 21), (19, 5), (15.4, 5)])
-    return board + [box(8.6, 2.8, 15.4, 7.4, 1.0), cap((8.5, 12), (15.5, 12)), cap((8.5, 16.5), (13.5, 16.5))]
-
-
-def select_all():
-    # a dashed square, its whole inside solid
-    return dashed_rect(3.5, 3.5, 20.5, 20.5) + [box(7.5, 7.5, 16.5, 16.5, 0.8)]
-
-
-def reselect():
-    # a dashed square and, at its lower right, an arrow turning round (the last selection back)
-    return dashed_rect(3.0, 3.0, 13.5, 13.5, 2) + arc_arrow((16.2, 16.0), 4.0, 250, 500, W, 2.8)
-
-
-def merged_into(top, x=12.0):
-    """Layers merged down into one: `top` over an arrow down to a solid layer, the column at x."""
-    return flat(top) + [cap((x, 10.6), (x, 12.6)), arrowhead((x, 15.4), (0, 1), 2.8), poly(layer_sheet((x, 19.0), 7.0, 2.9), 0.3)]
-
-
-def open_eye(c, hw=6.5):
-    """An open eye's outline and its pupil, hw half its width."""
-    k = hw / 6.5
-    rr = 8.0 * k
-    h = rr * math.cos(math.radians(54))
-    return [arc((c[0], c[1] + h), rr, 234, 306), arc((c[0], c[1] - h), rr, 54, 126), dot(c, 1.7 * k)]
-
-
-def merge_visible():
-    # the visible layers (an open eye) merged down into one solid layer
-    return merged_into(open_eye((12.0, 5.8), 6.8))
-
-
-def flatten():
-    # a stack of pages pressed into one: two outlines above, an arrow down, one solid page
-    top = line(layer_sheet((12, 5.4), 6.5, 2.8), W, True)
-    under = line([(5.5, 8.3), (12, 11.1), (18.5, 8.3)])
-    page = poly(layer_sheet((12, 19.1), 6.2, 2.6), 0.3)
-    return top + under + [cap((12, 12.4), (12, 13.6)), arrowhead((12, 15.6), (0, 1), 2.4)] + [page]
-
-
-def save_as():
-    # Save's tray and arrow, moved left, and a pen writing at the top right (kept under a new name)
-    tray = line([(4, 13), (4, 20), (20, 20), (20, 13)])
-    pen = [cap((15.0, 11.0), (20.0, 6.0), 1.1), poly([(13.1, 12.9), (13.9, 10.2), (15.8, 12.1)], 0.2)]
-    return tray + [cap((9.5, 3), (9.5, 12.5)), arrowhead((9.5, 15.5), (0, 1), 3.4)] + pen
-
-
-def close_doc():
-    # a page and, over its lower right corner, a cross in a gap of its own (the document put away)
-    page = sheet(4, 3, 16, 20)
-    return page + cut(dot((17.5, 17.5), 4.4)) + [cap((15.2, 15.2), (19.8, 19.8)), cap((19.8, 15.2), (15.2, 19.8))]
-
-
-def revert():
-    # a page with an arrow turning back round inside it (the last saved state back)
-    return sheet(5, 3, 19, 21) + arc_arrow((12, 13.5), 4.0, 20, -250, W, 2.6)
-
-
-def canvas_size():
-    # the canvas's outline with a two-headed arrow across it, corner to corner (its size changed)
-    body = [cap((9.2, 14.8), (14.8, 9.2))]
-    return frame(3.5, 3.5, 20.5, 20.5) + body + [arrowhead((7.0, 17.0), (-1, 1), 3.0), arrowhead((17.0, 7.0), (1, -1), 3.0)]
-
-
-def image_resolution():
-    # a square of pixels, every other one solid (the picture's pixels counted again)
-    out = frame(4, 4, 20, 20)
-    s = 4.0
-    for i in range(4):
-        for j in range(4):
-            if (i + j) % 2 == 0:
-                out.append(box(4 + i * s, 4 + j * s, 4 + (i + 1) * s, 4 + (j + 1) * s))
-    return out
-
-
-def grid_icon():
-    # a square cut in thirds each way
-    out = frame(3.5, 3.5, 20.5, 20.5)
-    for t in (9.17, 14.83):
-        out += [cap((t, 3.5), (t, 20.5)), cap((3.5, t), (20.5, t))]
-    return out
-
-
-def ruler_bar():
-    # rulers along the top and the left, their marks reaching in from the canvas's side
-    edge = line([(3, 3), (21, 3), (21, 8), (8, 8), (8, 21), (3, 21)], W, True)
-    marks = [cap((x, 8), (x, 5.2)) for x in (12, 16.5)] + [cap((8, y), (5.2, y)) for y in (12, 16.5)]
-    return edge + marks
-
-
-def quick_mask():
-    # a solid sheet with a round hole in it (what the mask leaves open)
-    return [box(3.5, 5, 20.5, 19, 1.0)] + cut(dot((12, 12), 4.6))
-
-
-def colour_gamut():
-    # a dashed ring round a drop (the pixels of one colour chosen)
-    out = [arc((12, 12), 8.5, a, a + 24) for a in range(0, 360, 40)]
-    return out + [poly(drop((12, 14.2), 3.3, 7.6), 0.3)]
-
-
-def preferences():
-    # a gear: a ring with eight square teeth, a small ring in its middle
-    return cog((12, 12), 9.0, 8, W) + [ring((12, 12), 2.4)]
-
-
-def tone_curve():
-    # a graph's frame and an S-shaped curve rising across it
-    pts = []
-    for k in range(17):
-        t = k / 16
-        e = t * t * (3 - 2 * t)
-        e = e * e * (3 - 2 * e)
-        pts.append((5.5 + 13 * t, 18.5 - 13 * e))
-    return frame(3.5, 3.5, 20.5, 20.5) + line(pts)
-
-
-def brightness_contrast():
-    # a disc, its left half solid (light and dark side by side)
-    return [dot((12, 12), 8.0)] + cut(box(12, 2, 22, 22)) + [ring((12, 12), 8.0)]
-
-
-def hue_saturation():
-    # three rings overlapping (colours mixed)
-    return [ring((12, 8.6), 5.0), ring((8.4, 14.8), 5.0), ring((15.6, 14.8), 5.0)]
-
-
-def gaussian_blur():
-    # a solid dot fading out in rings of smaller dots (softened)
-    out = [dot((12, 12), 3.0)]
-    for k in range(8):
-        t = math.radians(k * 45)
-        out.append(dot((12 + 6.3 * math.cos(t), 12 + 6.3 * math.sin(t)), 1.1))
-    for k in range(12):
-        t = math.radians(k * 30 + 15)
-        out.append(dot((12 + 9.4 * math.cos(t), 12 + 9.4 * math.sin(t)), 0.7))
-    return out
-
-
-def level_correction():
-    # a histogram's bars over a line, three marks under it (shadows, middle, highlights)
-    out = []
-    for i, h in enumerate([4, 7, 11, 14, 10, 6, 9, 5]):
-        x = 4 + i * 2.0
-        out.append(box(x, 16 - h, x + 1.5, 16))
-    out.append(cap((3.5, 17.4), (20.5, 17.4)))
-    for x in (4.8, 12, 19.2):
-        out.append(poly([(x, 18.8), (x - 1.6, 21.2), (x + 1.6, 21.2)], 0.2))
-    return out
-
 
 # ---- more bar commands: transforms, the view's turns, snaps, layers, corrections and filters ----
-
-def layer_sheet(c, hw=7.0, hh=3.3):
-    """A layer seen from above: a flat diamond's corners round c (as Flatten's pages)."""
-    return [(c[0], c[1] - hh), (c[0] + hw, c[1]), (c[0], c[1] + hh), (c[0] - hw, c[1])]
-
-
-def two_way(a, b, head=2.6):
-    """A line from a to b with a head at each end."""
-    d = (b[0] - a[0], b[1] - a[1])
-    n = math.hypot(*d)
-    u = (d[0] / n, d[1] / n)
-    inset = head * 0.8
-    body = cap((a[0] + u[0] * inset, a[1] + u[1] * inset), (b[0] - u[0] * inset, b[1] - u[1] * inset))
-    return [body, arrowhead(a, (-u[0], -u[1]), head), arrowhead(b, u, head)]
-
-
-def free_transform():
-    # a frame pulled out of square, a handle on each corner (each corner moved on its own)
-    pts = [(4.5, 6.0), (19.0, 3.8), (20.0, 19.5), (6.0, 17.2)]
-    return line(pts, W, True) + [dot(p, 1.6) for p in pts]
-
-
-def flip_layer_h():
-    # a layer and a two-headed arrow across under it (the layer turned over left to right)
-    return line(layer_sheet((12, 7.5)), W, True) + two_way((3.5, 17.5), (20.5, 17.5))
-
-
-def flip_layer_v():
-    # a layer and a two-headed arrow up and down beside it
-    return line(layer_sheet((9, 12), 6.0, 2.9), W, True) + two_way((19.5, 3.5), (19.5, 20.5))
-
-
-def turn_mark(c, a_end, length=13.5):
-    # the turns' angle: a line out to the right of c, a line at a_end degrees, a corner mark at c
-    t = math.radians(a_end)
-    return [cap(c, (c[0] + length, c[1])), cap(c, (c[0] + length * math.cos(t), c[1] + length * math.sin(t)))]
-
-
-def rotate_90():
-    # a right angle, its corner marked, and an arrow turning a quarter round it
-    c = (6.0, 18.0)
-    mark = line([(6.0, 14.6), (9.4, 14.6), (9.4, 18.0)], T)
-    return turn_mark(c, -90, 14.0) + mark + arc_arrow(c, 9.5, -90, -20, W, 2.8)
-
-
-def rotate_180():
-    # a straight line across and an arrow turning half round over it
-    return [cap((2.5, 16.5), (21.5, 16.5))] + arc_arrow((12, 16.5), 8.0, 180, 340, W, 2.8)
-
-
-def rotate_270():
-    # a right angle and an arrow turning three quarters round its corner, the long way
-    c = (11.0, 12.0)
-    return turn_mark(c, -90, 9.0) + arc_arrow(c, 6.0, 18, 246, W, 2.6)
-
-
-def magnet():
-    # a magnet over the thing it snaps to: a bow opening down, its two poles solid
-    out = [arc((12, 8.5), 4.6, 180, 360), cap((7.4, 8.5), (7.4, 10.0)), cap((16.6, 8.5), (16.6, 10.0))]
-    return out + [box(6.0, 10.0, 8.8, 12.6, 0.4), box(15.2, 10.0, 18.0, 12.6, 0.4)]
-
-
-def snap_rulers():
-    # a magnet over a ruler, its marks reaching down from its top
-    return magnet() + frame(3.5, 15.5, 20.5, 20.5) + [cap((x, 15.5), (x, 17.8)) for x in (7.75, 12, 16.25)]
-
-
-def snap_special():
-    # a magnet over two curved guides (rulers that aren't straight)
-    return magnet() + [arc((12, 29), 14.5, 238, 302), arc((12, 29), 10.0, 236, 304)]
-
-
-def snap_grid():
-    # a magnet over a strip of grid
-    out = magnet() + [cap((3, 15.5), (21, 15.5)), cap((3, 20.5), (21, 20.5))]
-    return out + [cap((x, 14.5), (x, 21.5)) for x in (6, 12, 18)]
-
-
-def snap_guides():
-    # a magnet over a dashed guide line across
-    return magnet() + [cap((3.0 + 4.0 * k, 18.0), (5.4 + 4.0 * k, 18.0)) for k in range(5)]
-
-
-def snap_canvas():
-    # a magnet over a canvas's corner, a small box set into it
-    return magnet() + [cap((4.0, 14.5), (4.0, 20.5)), cap((4.0, 20.5), (20.0, 20.5)), box(6.5, 15.5, 10.5, 18.5, 0.4)]
-
-
-def layer_above():
-    # two layers, the upper solid, and an arrow up beside them (the layer above chosen)
-    return [poly(layer_sheet((10, 7.5)), 0.4)] + line(layer_sheet((10, 15.5)), W, True) + [
-        cap((20.0, 20.5), (20.0, 6.5)), arrowhead((20.0, 3.5), (0, -1), 2.8)]
-
-
-def layer_below():
-    # two layers, the lower solid, and an arrow down beside them
-    return line(layer_sheet((10, 8.5)), W, True) + [poly(layer_sheet((10, 16.5)), 0.4)] + [
-        cap((20.0, 3.5), (20.0, 17.5)), arrowhead((20.0, 20.5), (0, 1), 2.8)]
-
-
-def rasterize():
-    # a smooth curve between two points on the left, a stair of pixels on the right (lines made pixels)
-    curve = line([(3.5, 19.0), (4.6, 14.6), (6.8, 11.0), (9.4, 8.2)])
-    nodes = [box(2.2, 17.7, 4.8, 20.3), box(8.1, 6.9, 10.7, 9.5)]
-    stair = [box(12.0 + 2.6 * i, 17.6 - 3.2 * i, 14.6 + 2.6 * i, 20.8 - 3.2 * i) for i in range(4)]
-    return curve + nodes + stair
-
-
-def convert_layer():
-    # a layer outlined, an arrow turning down from it to a solid one (a layer made another kind)
-    a = line(layer_sheet((8.5, 7.0), 5.5, 2.8), W, True)
-    b = [poly(layer_sheet((14.5, 18.0), 5.5, 2.8), 0.4)]
-    return a + b + arc_arrow((13.5, 9.5), 5.5, -60, 50, W, 2.6)
-
-
-def paste_shown():
-    # the part of the canvas on screen, dashed, an arrow down into a solid piece in its middle
-    return dashed_rect(3, 3, 21, 21, 3) + [cap((12, 6.5), (12, 10.5)), arrowhead((12, 13.4), (0, 1), 2.8),
-                                           box(8.5, 14.3, 15.5, 17.8, 0.5)]
-
-
-def half_disc(c, r, a0, a1, n=12):
-    """A solid part of a disc from angle a0 to a1 (degrees), closed through c's line."""
-    return poly([(c[0] + r * math.cos(math.radians(a0 + (a1 - a0) * k / n)),
-                  c[1] + r * math.sin(math.radians(a0 + (a1 - a0) * k / n))) for k in range(n + 1)], 0.0)
-
-
-def posterize():
-    # a frame and a solid stair rising across it (smooth tones cut into a few steps)
-    steps = [(3.5, 20.5), (3.5, 15.0), (9.2, 15.0), (9.2, 9.5), (14.8, 9.5), (14.8, 4.0), (20.5, 4.0), (20.5, 20.5)]
-    return frame(3.5, 4.0, 20.5, 20.5) + [poly(steps)]
-
-
-def reverse_gradient():
-    # a card, its left half solid with a round hole, its right half open with a solid half disc
-    card = frame(3.5, 5, 20.5, 19)
-    return card + [box(3.5, 5, 12, 19)] + cut(half_disc((12, 12), 4.2, 90, 270)) + [half_disc((12, 12), 4.2, -90, 90)]
-
-
-def colour_balance():
-    # a beam on a point, an open weight at one end and a solid one at the other (colours weighed)
-    return [poly([(12, 12.6), (8.8, 20), (15.2, 20)], 0.3), cap((3, 13.5), (21, 10.5)),
-            ring((5.5, 9.6), 2.5), dot((18.5, 7.4), 3.3)]
-
-
-def binarize():
-    # a square cut corner to corner, its lower half solid (every pixel black or white)
-    return frame(3.5, 3.5, 20.5, 20.5) + [poly([(3.5, 3.5), (20.5, 20.5), (3.5, 20.5)])]
-
-
-def gradient_map():
-    # a strip fading from solid to empty, three stops under it (its tones given colours)
-    out = frame(3.5, 4.5, 20.5, 12.5) + ramp(3.5, 4.5, 20.5, 12.5)
-    for x in (5.5, 12, 18.5):
-        out.append(poly([(x, 15.0), (x - 2.2, 19.5), (x + 2.2, 19.5)], 0.3))
-    return out
-
-
-def colour_match():
-    # a solid square and an open one, an arrow turning from the first to the second (colours taken over)
-    return [box(3.5, 3.5, 11.5, 11.5, 1.0)] + frame(12.5, 12.5, 20.5, 20.5) + arc_arrow((12.5, 11.5), 7.0, -84, -12, W, 2.6)
-
-
-def soft_edge(cols, rows):
-    # dots fading to the right of a solid edge: each column's dots smaller
-    out = []
-    for i, (x, r) in enumerate(cols):
-        for y in rows:
-            out.append(dot((x, y + (1.8 if i % 2 else 0.0)), r))
-    return out
-
-
-def blur():
-    # a solid edge breaking up into smaller and smaller dots to its right (softened)
-    return [box(3.5, 4, 9, 20)] + soft_edge([(11.8, 1.2), (15.6, 0.95), (19.4, 0.7)], (5.5, 9.5, 13.5, 17.5))
-
-
-def blur_strong():
-    # the same edge breaking up sooner, into more columns of dots
-    cols = [(9.4, 1.2), (12.4, 1.0), (15.4, 0.85), (18.4, 0.7), (21.0, 0.55)]
-    return [box(3.5, 4, 7, 20)] + soft_edge(cols, (4.8, 8.4, 12.0, 15.6, 19.2))
-
-
-def motion_blur():
-    # a solid disc moving right, three lines trailing behind it
-    return [dot((16, 12), 4.6), cap((3.5, 7.5), (10.5, 7.5)), cap((2.5, 12), (9.5, 12)), cap((3.5, 16.5), (10.5, 16.5))]
-
-
-def radial_blur():
-    # a dot with lines bursting out from it, long and short in turn
-    out = [dot((12, 12), 2.0)]
-    for k in range(12):
-        t = math.radians(k * 30)
-        r1 = 9.5 if k % 2 == 0 else 7.5
-        out.append(cap((12 + 4.6 * math.cos(t), 12 + 4.6 * math.sin(t)), (12 + r1 * math.cos(t), 12 + r1 * math.sin(t))))
-    return out
-
-
-def line_width():
-    # three lines across, each heavier than the one above
-    return [cap((4, 5.5), (20, 5.5), 0.5), cap((4, 11.5), (20, 11.5), 1.1), cap((4, 18.2), (20, 18.2), 1.9)]
-
-
-def panorama():
-    # a wide strip bent round (a picture wrapped into a view all round)
-    top = arc((12, 30), 22, 245, 295)
-    bottom = arc((12, 37), 22, 245, 295)
-    ends = []
-    for a in (245, 295):
-        t = math.radians(a)
-        ends.append(cap((12 + 22 * math.cos(t), 30 + 22 * math.sin(t)), (12 + 22 * math.cos(t), 37 + 22 * math.sin(t))))
-    return [top, bottom] + ends
-
-
-def curved_surface():
-    # a frame with upright lines crowding to its sides (a sheet round a drum)
-    out = frame(3.5, 4, 20.5, 20)
-    for a in (-52, -25, 0, 25, 52):
-        x = 12 + 8.5 * math.sin(math.radians(a))
-        out.append(cap((x, 4), (x, 20)))
-    return out
-
-
-def fish_eye():
-    # a circle and the lines across it bowed out (seen through a round lens)
-    out = [ring((12, 12), 8.5), cap((12, 3.5), (12, 20.5)), cap((3.5, 12), (20.5, 12))]
-    out += [arc((16.875, 12), 10.875, 136.4, 223.6), arc((7.125, 12), 10.875, -43.6, 43.6)]
-    return out + [arc((12, 16.875), 10.875, 226.4, 313.6), arc((12, 7.125), 10.875, 46.4, 133.6)]
-
-
-def geometric_distortion():
-    # a square, its sides bowed out, and a cross through it (the picture bent like a lens)
-    side = [arc((12, 19.6), 16.0, 244.63, 295.37)]
-    out = side + turned(side, 90) + turned(side, 180) + turned(side, 270)
-    return out + [cap((12, 6.5), (12, 17.5)), cap((6.5, 12), (17.5, 12))]
-
-
-def pinch():
-    # a square, its sides drawn in toward a dot in its middle
-    side = [arc((12, -7.55), 14.05, 55.3, 124.7)]
-    return side + turned(side, 90) + turned(side, 180) + turned(side, 270) + [dot((12, 12), 1.8)]
-
-
-def polar_coordinates():
-    # two rings and four spokes between them round a dot (a picture wrapped round a middle)
-    out = [ring((12, 12), 8.5), ring((12, 12), 4.2), dot((12, 12), 1.2)]
-    for a in (45, 135, 225, 315):
-        t = math.radians(a)
-        out.append(cap((12 + 4.2 * math.cos(t), 12 + 4.2 * math.sin(t)), (12 + 8.5 * math.cos(t), 12 + 8.5 * math.sin(t))))
-    return out
-
-
-def ripple():
-    # a drop's rings spreading on water round a dot
-    return [dot((12, 12), 1.8), ring((12, 12), 5.0), ring((12, 12), 8.6)]
-
-
-def twirl():
-    # a spiral winding out from the middle
-    pts = []
-    for k in range(37):
-        t = k / 36
-        a = math.radians(-90 + t * 600)
-        r = 1.0 + 8.0 * t
-        pts.append((12 + r * math.cos(a), 12 + r * math.sin(a)))
-    return line(pts)
-
-
-def wave():
-    # three wavy lines across
-    out = []
-    for y in (6.5, 12, 17.5):
-        out += line([(3.5 + 17 * k / 24, y + 2.0 * math.sin(k / 24 * 2 * math.pi * 1.5)) for k in range(25)])
-    return out
-
-
-def zig_zag():
-    # two zigzag lines across
-    out = []
-    for y in (8, 16):
-        out += line([(3.5 + 17 * k / 6, y + (-2.2 if k % 2 else 2.2)) for k in range(7)])
-    return out
-
-
-def mosaic():
-    # a square of tiles with gaps, some solid, some open
-    out = []
-    solid = {(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)}
-    for i in range(3):
-        for j in range(3):
-            x, y = 3.5 + i * 6, 3.5 + j * 6
-            out += [box(x, y, x + 5, y + 5, 0.6)] if (i, j) in solid else frame(x + 0.5, y + 0.5, x + 4.5, y + 4.5)
-    return out
-
-
-def perlin_noise():
-    # dots of many sizes scattered like cloud
-    spots = [(5.0, 5.5, 1.8), (11.0, 4.5, 1.0), (17.5, 6.0, 2.4), (7.5, 11.0, 2.6), (14.0, 11.5, 1.2),
-             (19.5, 13.0, 1.0), (4.5, 17.0, 1.0), (10.5, 18.0, 1.6), (16.5, 18.5, 2.3)]
-    return [dot((x, y), r) for x, y, r in spots]
-
-
-def peak(c, hw, h):
-    return [(c[0], c[1] - h), (c[0] + hw, c[1]), (c[0] - hw, c[1])]
-
-
-def sharpen():
-    # a solid peak with a sharp point
-    return [poly(peak((12, 20), 7.5, 16.5))]
-
-
-def sharpen_more():
-    # two sharp peaks, a gap between them
-    back = peak((8, 20), 5.5, 13.0)
-    front = peak((15.5, 20), 6.0, 16.5)
-    return [poly(back)] + cut(poly(front, GAP)) + [poly(front)]
-
-
-def unsharp_mask():
-    # a solid peak inside a larger outline of itself (its edges made stronger)
-    return line(peak((12, 20.8), 9.0, 18.5), W, True) + [poly(peak((12, 17.6), 4.5, 9.4))]
-
-
-def scale_rotate():
-    out = frame(5, 5, 19, 19)
-    for x, y in ((5, 5), (19, 5), (5, 19), (19, 19), (12, 5), (12, 19), (5, 12), (19, 12)):
-        out.append(dot((x, y), 1.6))
-    return out
-
-
-def cog(c, r, n_teeth=6, w=None):
-    """A cog: a ring (w each side, by default a sixth of r) with square teeth reaching to r."""
-    out = [ring(c, r * 0.62, r * 0.16 if w is None else w)]
-    for k in range(n_teeth):
-        t = math.radians(k * 360 / n_teeth + (180 / n_teeth if n_teeth == 8 else 0))
-        u, n = (math.cos(t), math.sin(t)), (-math.sin(t), math.cos(t))
-        h = r * (0.17 if n_teeth <= 6 else 0.13)
-        a0, a1 = r * 0.6, r
-        out.append(poly([(c[0] + u[0] * a0 + n[0] * h, c[1] + u[1] * a0 + n[1] * h),
-                         (c[0] + u[0] * a1 + n[0] * h * 0.8, c[1] + u[1] * a1 + n[1] * h * 0.8),
-                         (c[0] + u[0] * a1 - n[0] * h * 0.8, c[1] + u[1] * a1 - n[1] * h * 0.8),
-                         (c[0] + u[0] * a0 - n[0] * h, c[1] + u[1] * a0 - n[1] * h)], r * 0.05))
-    return out
-
-
-def launcher_settings():
-    # a dashed frame (the launcher's selection) and a cog over its lower right corner
-    # (the dashes the cog would cover left out whole, so no stub of one shows beside it)
-    c = (16.5, 16.5)
-    near = lambda q: min(math.dist(c, (q['p'][0], q['p'][1])), math.dist(c, (q['p'][2], q['p'][3])))
-    return [q for q in dashed_rect(3, 3.5, 14.5, 13, 2) if near(q) > 7.2] + cog(c, 5.5)
 
 
 # The app's logo, measured at 150 % on the companion button (the command bar's): a rounded square
@@ -2499,134 +1136,8 @@ def hide_palettes():
     return out
 
 
-def more_chevron():
-    # a wide, shallow chevron down (the command bar's buttons that didn't fit, listed under it)
-    return [cap((4.9, 8.7), (12, 15.3), 0.9), cap((12, 15.3), (19.1, 8.7), 0.9)]
-
-
-def phone():
-    # a handset: a tall rounded outline, a speaker line at its top and a grid of keys
-    out = frame(7.0, 3.2, 17.0, 20.8, 0.8) + [cap((10.6, 5.7), (13.4, 5.7), 0.6)]
-    for row in range(4):
-        for col in range(3):
-            out.append(dot((9.5 + 2.5 * col, 9.0 + 2.6 * row), 0.75))
-    return out
-
-
-def bar_settings():
-    # a window with a wrench over its lower right corner (the command bar's own settings)
-    out = frame(3.5, 4, 17, 15.5) + [cap((3.5, 7.2), (17, 7.2))]
-    key = moved(scaled(wrench(), 0.62), 3.6, 3.6)
-    gap = [dict(q, r=q['r'] + 1.2) for q in key if not q.get('cut') and q['k'] in ('cap', 'ring')]
-    head = [q for q in key if q['k'] == 'ring'][0]['p']
-    return out + cut(gap + [dot((head[0], head[1]), head[2])]) + key
-
-
-def tab_sub_view():
-    # a framed picture: a sun and a hill (a reference picture beside the canvas)
-    return frame(3, 5, 21, 19, 0.8) + [dot((8.5, 9.5), 1.6), poly([(5, 17), (10, 12), (13, 15), (16, 11.5), (19.5, 17)], 0.4)]
-
-
-def material_folder():
-    # a folder's outline: what each material palette holds
-    return folder(3, 4.5, 21, 20)
-
-
-def material_pattern():
-    # a folder holding a tile of a pattern: four small diamonds
-    out = material_folder()
-    for cx, cy in ((9.5, 10.5), (14.5, 10.5), (9.5, 15.5), (14.5, 15.5)):
-        out.append(poly([(cx, cy - 1.7), (cx + 1.7, cy), (cx, cy + 1.7), (cx - 1.7, cy)]))
-    return out
-
-
-def material_body():
-    # a folder holding a standing figure: a head, a body and legs apart
-    r = 0.6
-    return material_folder() + [dot((12, 9.4), 1.4), cap((12, 11.2), (12, 14.6), r), cap((9, 12.3), (15, 12.3), r),
-                                cap((12, 14.6), (10.2, 17.6), r), cap((12, 14.6), (13.8, 17.6), r)]
-
-
-def material_head():
-    # a folder holding a head and shoulders
-    return material_folder() + [ring((12, 11.6), 2.5, 0.6), arc((12, 20.4), 4.6, 205, 335, 0.6)]
-
-
-def material_pose():
-    # a folder holding a figure with an arm raised
-    r = 0.6
-    return material_folder() + [dot((11.4, 9.4), 1.3), cap((11.4, 11.1), (11.4, 14.6), r),
-                                cap((11.4, 12.2), (8.8, 13.8), r), cap((11.4, 12.2), (14.8, 9.4), r),
-                                cap((11.4, 14.6), (9.6, 17.6), r), cap((11.4, 14.6), (13.6, 17.4), r)]
-
-
-def timeline():
-    # a strip of frames with keys: a frame, the current frame's line, two frames' lines and two keys
-    out = line([(4, 4.5), (20, 4.5), (20, 19.5), (4, 19.5)], W, True)
-    out += [cap((8, 5), (8, 19), 0.75), cap((11.5, 5), (11.5, 19), 0.35), cap((16.5, 5), (16.5, 19), 0.35)]
-    for cy in (9.6, 14.4):
-        out.append(poly([(14, cy - 1.9), (15.9, cy), (14, cy + 1.9), (12.1, cy)]))
-    return out
-
-
 # the colour settings dialog's ways of picking (outlines in the tool icons' line; our own glyphs
 # for: a square and its bar, a ring round a square, a disc, a grid of tiles, a strip of tiles)
-
-def pick_square():
-    return frame(5, 5, 19, 19, T) + [ring((8.6, 8.6), 1.3, T)]
-
-
-def pick_wheel():
-    return [ring((12, 12), 8, T)] + frame(8.2, 8.2, 15.8, 15.8, T) + [ring((7.4, 7.4), 1.1, T)]
-
-
-def pick_wheel_hls():
-    # the ring round a triangle pointing right (the hue circle list's HLS)
-    a, b, c = (8.6, 7.0), (8.6, 17.0), (17.2, 12.0)
-    return [ring((12, 12), 8, T), cap(a, b, T), cap(b, c, T), cap(c, a, T)]
-
-
-def pick_disc():
-    return [ring((12, 12), 8, T), ring((9.6, 9.0), 1.3, T)]
-
-
-def pick_grid():
-    out = frame(4.5, 4.5, 19.5, 19.5, T)
-    for k in (9.5, 14.5):
-        out += [cap((k, 4.5), (k, 19.5), T), cap((4.5, k), (19.5, k), T)]
-    return out + [box(10.6, 10.6, 13.4, 13.4)]
-
-
-def pick_strip():
-    out = frame(4.5, 5.5, 19.5, 18.5, T)
-    for k in (9.5, 14.5):
-        out.append(cap((k, 5.5), (k, 18.5), T))
-    return out + [box(5.6, 10.8, 8.4, 13.2), box(15.6, 10.8, 18.4, 13.2)]
-
-
-def unlocked():
-    return [box(5, 11, 19, 20, 1.2), arc((12, 11), 4.2, 180, 300)] + cut(dot((12, 15.5), 1.4))
-
-
-def colour_main():
-    return [box(3, 3, 15, 15, 0.5)] + cut(box(12, 12, 22, 22)) + frame(13, 13, 20.5, 20.5, 0.6)
-
-
-def colour_sub():
-    return frame(3.5, 3.5, 14.5, 14.5, 0.6) + cut(box(9, 9, 22, 22)) + [box(10, 10, 21, 21, 0.5)]
-
-
-def colour_own():
-    return [box(4, 4, 20, 20, 0.8)]
-
-def wrench():
-    return [cap((5.5, 18.5), (13.2, 10.8), 1.5), ring((16, 8), 4.3, 1.4)] + cut(poly([(16, 8), (23, 1), (23, 8.5)]))
-
-
-def wrench_light():
-    """The wrench in a palette's small buttons, its head at the upper left (Lucide: wrench, mirrored)."""
-    return mirrored(vendored('lucide', 'wrench', r=W, fit=17.0))
-
 
 def download_tray():
     # an arrow with an open head down into a round-cornered box through a gap in its top (measured on
@@ -2671,103 +1182,14 @@ def select_check():
             + [cap((7.2, 10.8), (9.6, 13.3), 0.9), cap((9.6, 13.3), (14.1, 8.0), 0.9)])
 
 
-def colour_add():
-    # a drop of colour (Tabler: droplet-plus's drop, a little wider than drawn there), a disc at its
-    # lower right dimmed to the measured share of the ink, with a gap round it and a plus cut out of it
-    c = (20.25, 19.05)
-    drop_ = stretched(vendored('tabler', 'droplet-plus', r=0.625, skip=(2, 3)), 0.95, 0.9)
-    disc = [dim(arc_pts(c, 4.2, 0, 360, 32)[:-1], 0.79, 0.25)]
-    return fitted(drop_ + cut(dot(c, 4.75)) + disc + cut(plus_at(c, 2.55, 0.6)), 17.5)
-
-
-def colour_replace():
-    # a colour put in another's place: an arrow in from the upper left, turning down into an open box
-    # through a gap in its top
-    box_ = rounded_frame(5.2, 8.6, 19.4, 20.6, 2.0, F, (9.9, 16.1))
-    bend = (10.6, 7.2)
-    arrow = [cap((3.4, 4.6), (bend[0], 4.6), F), arc(bend, 2.6, 270, 360, F), cap((bend[0] + 2.6, bend[1]), (bend[0] + 2.6, 13.6), F),
-             arrowhead((bend[0] + 2.6, 15.9), (0, 1), 3.2, 0.7)]
-    return box_ + arrow
-
-
-def frame_panels():
-    # a page of three panels: a wide one on top, two side by side under it
-    return frame(3.5, 3.5, 20.5, 10) + frame(3.5, 13, 10.5, 20.5) + frame(13.5, 13, 20.5, 20.5)
-
-
-def frame_divide():
-    # a panel cut in two by a slanted gap
-    return line([(3.5, 3.5), (20.5, 3.5), (20.5, 8.5), (3.5, 12.5)], W, True) +         line([(3.5, 16), (20.5, 12), (20.5, 20.5), (3.5, 20.5)], W, True)
-
-
-def balloon_tail():
-    # a balloon's outline and its tail, solid, running down from it to a point
-    tail = [(7.5, 11.5), (12.5, 11.5), (5.5, 20.5)]
-    return rounded_frame(3.5, 3.5, 20.5, 13.5, 5.0) + cut([poly(tail, GAP)]) + [poly(tail, 0.3)]
-
-
-def thought_tail():
-    # three shrinking bubbles in a row, down to the right
-    return [ring((7, 6.5), 3.2), ring((13, 12.5), 2.3), ring((18, 17.5), 1.4)]
-
-
-def focus_lines():
-    # lines along rays toward a clear middle, from the edges
-    out = []
-    for a in range(0, 360, 30):
-        t = math.radians(a + 15)
-        d = (math.cos(t), math.sin(t))
-        out.append(cap((12 + 5.0 * d[0], 12 + 5.0 * d[1]), (12 + 10.5 * d[0], 12 + 10.5 * d[1]), 0.7))
-    return out
-
-
-def speed_lines():
-    # level streaks, each heavy at its right end and drawn out to a point at its left, staggered
-    out = []
-    for x0, x1, y in ((4.0, 17.5, 5.0), (8.0, 20.5, 9.5), (3.5, 15.5, 14.0), (9.0, 20.0, 18.5)):
-        out.append(poly([(x0, y), (x1, y - 1.0), (x1, y + 1.0)], 0.2))
-    return out
-
-
-def flash():
-    # a star of long thin spikes round a point
-    pts = []
-    for i in range(16):
-        t = math.radians(i * 22.5 - 90)
-        r = 10.0 if i % 2 == 0 else 3.2
-        pts.append((12 + r * math.cos(t), 12 + r * math.sin(t)))
-    return [poly(pts)]
-
-
 def image_material():
     # a picture (a hill under a sun) in a frame with a corner turned
     return frame(3.5, 4.5, 20.5, 19.5) + [poly([(5.5, 17.5), (10.5, 10.5), (14, 14.5), (16, 12.5), (18.5, 17.5)]), dot((16, 8.5), 1.6)]
 
 
-def justify_lines(last):
-    # four lines filling the width, the last one short at the left, middle or right (or full)
-    out = [cap((4, y), (20, y), 0.7) for y in (5, 9.5, 14)]
-    span = {'left': (4, 13), 'centre': (8, 16), 'right': (11, 20), 'all': (4, 20)}[last]
-    out.append(cap((span[0], 18.5), (span[1], 18.5), 0.7))
-    return out
-
-
 def image_list():
     # a picture list: three by three dots
     return [dot((x, y), 1.8) for y in (6, 12, 18) for x in (6, 12, 18)]
-
-
-def figure_rect():
-    return frame(4, 6, 20, 18)
-
-
-def figure_ellipse():
-    return [ring((12, 12), 8)]
-
-
-def figure_polygon():
-    pts = [(12 + 8.5 * math.cos(math.radians(a - 90)), 12 + 8.5 * math.sin(math.radians(a - 90))) for a in range(0, 360, 60)]
-    return line(pts, W, True)
 
 
 def correction():
@@ -2780,33 +1202,6 @@ def correction():
 
 
 # ---- the tool groups' own icons (a group of another tool shows its tool's icon) ----
-
-def group_thick_paint():
-    # a flat brush: a wide square tuft, solid at its working end, a ferrule with a crimp, a handle
-    tuft = outline([(0, -3.4), (6.6, -3.4), (6.6, 3.4), (0, 3.4)]) + [box(0, -3.4, 2.6, 3.4, 0.3)]
-    ferrule = outline([(6.6, -3.4), (10.6, -2.6), (10.6, 2.6), (6.6, 3.4)]) + [cap((8.6, -3.0), (8.6, 3.0), T)]
-    handle = [cap((10.6, -1.6), (18.6, -1.1), T), cap((10.6, 1.6), (18.6, 1.1), T), arc((18.6, 0), 1.1, -90, 90, T)]
-    return along(tuft + ferrule + handle, (4.6, 19.4))
-
-
-def group_background():
-    # blades of grass on the ground
-    blades = [line([(4.5, 20.5), (5.2, 15), (3.6, 9.5)]), line([(9.2, 20.5), (9.6, 12.5), (8.2, 4.5)]),
-              line([(14.2, 20.5), (14.2, 12), (16.2, 5.5)]), line([(18.8, 20.5), (18.4, 15.5), (20.6, 10.5)])]
-    return blades + [cap((3, 20.5), (21, 20.5))]
-
-
-def group_hatching():
-    # a diamond crossed by lines along its sides
-    out = line([(12, 3), (21, 12), (12, 21), (3, 12)], W, True)
-    for a, b in (((15, 6), (6, 15)), ((18, 9), (9, 18)), ((9, 6), (18, 15)), ((6, 9), (15, 18))):
-        out.append(cap(a, b, 0.6))
-    return out
-
-
-def group_ruled_line():
-    # four ruled lines
-    return [cap((3.5, y), (20.5, y), 0.6) for y in (5, 10, 15, 20)]
 
 # the expression colour pictures, each in layers of one colour that the core tints (Color red, green
 # and blue; Gray dark and light; Monochrome light); 18 units across for the tablet's 35 px
@@ -2839,593 +1234,1824 @@ def expression_mono():
 
 # ---- the menus' other lines: Edit > Transform's own, New Correction Layer, File, Window and Help ----
 
-def scale_only():
-    # a small frame in a bigger one's corner marks, an arrow from its corner out to the big one's
-    marks = line([(3.5, 7.0), (3.5, 3.5), (7.0, 3.5)]) + line([(17.0, 20.5), (20.5, 20.5), (20.5, 17.0)])
-    return frame(3.5, 11.0, 13.0, 20.5) + marks + [cap((13.0, 11.0), (18.2, 5.8)), arrowhead((20.5, 3.5), (0.7071, -0.7071), 2.8)]
+# ---- the menus' other lines: View's, Edit's and Layer's last ones ----
 
 
-def rotate_only():
-    # a square turned a little and an arrow turning round it
-    return turned(frame(7.5, 7.5, 16.5, 16.5), 20) + arc_arrow((12, 12), 9.6, 200, 320, W, 2.8)
+# ---- pictures drawn in the interface's own units ----
+# The pictures below are drawn on a 24-unit square whose unit is the interface's (1.5 px at 150 %),
+# their lines a unit thick, then scaled to the grid for the size their slot draws them at.
 
 
-def distort():
-    # an uneven four-sided shape, one corner held and pulled out by an arrow
-    pts = [(3.5, 4.5), (17.0, 3.5), (12.0, 12.5), (3.5, 19.0)]
-    return line(pts, W, True) + [dot((12.0, 12.5), 1.6), cap((14.0, 14.5), (18.4, 18.9)),
-                                 arrowhead((20.5, 21.0), (0.7071, 0.7071), 2.8)]
+LIVE = 22.9  # how far across a drawing may reach: nearly the whole grid, for the few measured that big
 
 
-def skew():
-    # a slanted frame (a square's top slid along) and an arrow over it along its top
-    return line([(9.0, 9.0), (20.5, 9.0), (15.0, 20.5), (3.5, 20.5)], W, True) + [
-        cap((9.0, 4.0), (18.0, 4.0)), arrowhead((20.8, 4.0), (1, 0), 2.6)]
-
-
-def perspective():
-    # a floor going away: a frame narrow at its top, its middle lines meeting far off
-    out = line([(8.0, 4.0), (16.0, 4.0), (21.0, 20.0), (3.0, 20.0)], W, True)
-    return out + [cap((12.0, 4.0), (12.0, 20.0)), cap((5.6, 11.5), (18.4, 11.5)), dot((8.0, 4.0), 1.5), dot((16.0, 4.0), 1.5)]
-
-
-def mesh():
-    # a frame and a net of bent lines across it, points where they cross
-    rows = [line([(3.5, 9.0), (8.5, 7.5), (14.5, 10.0), (20.5, 8.5)]), line([(3.5, 15.0), (9.5, 16.5), (15.0, 14.0), (20.5, 15.5)])]
-    cols = [line([(9.0, 3.5), (7.8, 8.0), (10.0, 15.8), (8.5, 20.5)]), line([(15.0, 3.5), (14.6, 9.8), (16.2, 14.6), (15.0, 20.5)])]
-    return frame(3.5, 3.5, 20.5, 20.5) + rows + cols
-
-
-def puppet_warp():
-    # a bent strip held by three pins (solid dots in gaps of their own) along its middle
-    mid = [(3.6 + 16.8 * t, 15.8 - 8.6 * t + 3.4 * math.sin(math.pi * t * 2)) for t in [k / 24 for k in range(25)]]
-    def off(d):
-        out = []
-        for i, q in enumerate(mid):
-            a, b = mid[max(i - 1, 0)], mid[min(i + 1, len(mid) - 1)]
-            n = math.hypot(b[0] - a[0], b[1] - a[1])
-            out.append((q[0] - (b[1] - a[1]) / n * d, q[1] + (b[0] - a[0]) / n * d))
+def pic(prims, size=18.0, s=1.0):
+    """A picture in the interface's units as its slot (`size` units, drawn 1.35 as big) shows it a unit a
+    unit; `s` for one shown at another scale. The menus' and the command bar's pictures (18 units) stand
+    where they stand in their own square, the palettes' smaller ones in the middle of the grid."""
+    out = scaled(flat([prims]), 24.0 * s / (1.35 * size))
+    if size == 18.0 and s == 1.0:
         return out
-    edge = off(-2.6) + off(2.6)[::-1]
-    pins = [mid[2], mid[12], mid[22]]
-    return line(edge, W, True) + cut([dot(q, 2.4) for q in pins]) + [dot(q, 1.5) for q in pins]
+    x0, y0, x1, y1 = ink_bounds(out)
+    out = moved(out, 12 - (x0 + x1) / 2, 12 - (y0 + y1) / 2)
+    return scaled(out, min(1.0, LIVE / max(x1 - x0, y1 - y0)))
 
 
-def badged(fn, s=0.74):
-    """A New ... line: its kind's own picture made smaller at the upper left, a plus at the lower
-    right with a gap round it, the picture's lines keeping their weight."""
-    def drawn():
-        own = scaled(flat(fn()), s, (2.4, 2.4))
-        own = [dict(q, r=W) if q['k'] in ('cap', 'ring', 'arc') and abs(q['r'] - W * s) < 1e-6 else
-               dict(q, r=T) if q['k'] in ('cap', 'ring', 'arc') and abs(q['r'] - T * s) < 1e-6 else q for q in own]
-        # the picture's corner cleared square round the plus (a round gap left specks of it)
-        c, k = (18.3, 18.3), 3.0
-        return own + cut([box(c[0] - k - 1.4, c[1] - k - 1.4, 24.0, 24.0)]) + plus_at(c, k)
-    return drawn
+def rod(a, b, w=1.0):
+    """A line w thick with square ends."""
+    n = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+    dx, dy = (b[1] - a[1]) / n * w / 2, -(b[0] - a[0]) / n * w / 2
+    return poly([(a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy), (b[0] - dx, b[1] - dy), (a[0] - dx, a[1] - dy)])
 
 
-def new_correction(fn):
-    """A New Correction Layer line: its correction's picture smaller at the upper left, a plus at the
-    lower right."""
-    return badged(fn)
+def path(pts, w=1.0, closed=False):
+    """A line through `pts` w thick, its ends square, its joints round."""
+    if closed or len(pts) < 2:
+        return line(pts, w / 2, closed)
+    if len(pts) < 4:
+        return [rod(a, b, w) for a, b in zip(pts, pts[1:])] + [dot(p, w / 2) for p in pts[1:-1]]
+    return [rod(pts[0], pts[1], w)] + line(pts[1:-1], w / 2) + [rod(pts[-2], pts[-1], w)]
 
 
-def export_sheet(mark):
-    """A file written out: a page with the format's mark, an arrow leaving it at the lower right
-    through the page's corner, cut away round it (no stub of the corner left under the arrow)."""
-    return sheet(3.5, 3.0, 16.0, 20.5) + cut([box(11.3, 15.2, 23.5, 23.5)]) + flat(mark) + [
-        cap((11.0, 17.6), (18.8, 17.6)), arrowhead((21.5, 17.6), (1, 0), 2.8)]
+def bent(c, r, a0, a1, n=8):
+    """Points along a circle's arc from angle a0 to a1 (degrees, clockwise on the screen)."""
+    return [(c[0] + r * math.cos(math.radians(a0 + (a1 - a0) * i / n)),
+             c[1] + r * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
 
 
-def export_craft():
-    # our project file: a brush stroke swept across the page
-    return export_sheet([line([(6.0, 13.0), (7.8, 8.5), (9.8, 11.0), (12.2, 6.5)])])
+def corners(pts, rad, n=5, closed=True):
+    """`pts` with each corner rounded by rad (one radius, or one a corner); open lines keep their ends."""
+    out = []
+    m = len(pts)
+    rads = rad if isinstance(rad, (list, tuple)) else [rad] * m
+    for i, p in enumerate(pts):
+        if not closed and i in (0, m - 1) or rads[i] <= 0:
+            out.append(p)
+            continue
+        a, b = pts[i - 1], pts[(i + 1) % m]
+        la, lb = math.hypot(a[0] - p[0], a[1] - p[1]), math.hypot(b[0] - p[0], b[1] - p[1])
+        ua, ub = ((a[0] - p[0]) / la, (a[1] - p[1]) / la), ((b[0] - p[0]) / lb, (b[1] - p[1]) / lb)
+        ang = math.acos(max(-1.0, min(1.0, ua[0] * ub[0] + ua[1] * ub[1])))
+        d = min(rads[i] / math.tan(ang / 2), la * 0.5, lb * 0.5)
+        s, e = (p[0] + ua[0] * d, p[1] + ua[1] * d), (p[0] + ub[0] * d, p[1] + ub[1] * d)
+        for k in range(n + 1):
+            t = k / n
+            out.append(((1 - t) ** 2 * s[0] + 2 * t * (1 - t) * p[0] + t * t * e[0],
+                        (1 - t) ** 2 * s[1] + 2 * t * (1 - t) * p[1] + t * t * e[1]))
+    return out
+
+
+def edge(x0, y0, x1, y1, rad=1.5, w=1.0):
+    """A round-cornered rectangle's outline, its line's middle on the bounds."""
+    return path(corners([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], rad), w, True)
+
+
+def smooth(pts, sharp=(), n=3, closed=False):
+    """A round curve through `pts` (n steps between two), but for a corner at each place in `sharp`."""
+    m, out = len(pts), []
+    for i in range(m if closed else m - 1):
+        a, b = pts[i], pts[(i + 1) % m]
+        before = a if (i in sharp or (i == 0 and not closed)) else pts[i - 1]
+        after = b if ((i + 1) % m in sharp or (i == m - 2 and not closed)) else pts[(i + 2) % m]
+        for k in range(n):
+            t = k / n
+            out.append(tuple(0.5 * (2 * a[c] + (b[c] - before[c]) * t + (2 * before[c] - 5 * a[c] + 4 * b[c] - after[c]) * t * t
+                                    + (3 * a[c] - before[c] - 3 * b[c] + after[c]) * t ** 3) for c in (0, 1)))
+    return out if closed else out + [pts[-1]]
+
+
+def slab(x0, y0, x1, y1, rad=0.0):
+    """A solid rectangle, its corners rounded by rad."""
+    return box(x0, y0, x1, y1, rad)
+
+
+def tint(pts, share, r=0.0):
+    """A solid polygon laid at a share of the ink."""
+    return shaded(pts, (0, 0), (1, 0), (share, share), r)
+
+
+def tint_disc(c, r, share):
+    return tint(bent(c, r, 0, 360, 32)[:-1], share)
+
+
+def tint_slab(x0, y0, x1, y1, share, rad=0.0):
+    return tint([(x0 + rad, y0 + rad), (x1 - rad, y0 + rad), (x1 - rad, y1 - rad), (x0 + rad, y1 - rad)], share, rad)
+
+
+def tri(a, b, c):
+    return poly([a, b, c])
+
+
+BADGE = 0.77  # how much of the ink a badge's disc lays
+
+
+def plus_disc(c=(18.5, 18.5), r=4.55, arm=3.6, w=1.15, clear=None):
+    """A lighter disc with a plus cut out of it, the drawing round it cleared `clear` wide."""
+    out = cut([dot(c, r + clear)]) if clear else []
+    return out + [tint_disc(c, r, BADGE)] + cut([cap((c[0] - arm + w / 2, c[1]), (c[0] + arm - w / 2, c[1]), w / 2),
+                                                 cap((c[0], c[1] - arm + w / 2), (c[0], c[1] + arm - w / 2), w / 2)])
+
+
+def corner_mark(x=22.05, y=22.0, s=5.9, clear=1.15):
+    """The small solid triangle at a picture's lower right that says it stands for its menu."""
+    return cut([poly([(x - s - clear * 1.6, y + 0.4), (x + 0.4, y - s - clear * 1.6), (x + 0.5, y + 0.5)])]) + \
+        [poly([(x - s, y), (x, y - s), (x, y)])]
+
+
+def fold(x, y, s=5.4, w=1.0):
+    """A page's lower left corner folded up: a solid flap s across, its outer edge at x, its foot at y."""
+    return poly([(x, y - s), (x + s * 0.64, y - s), (x + s * 0.87, y - s * 0.92), (x + s, y - s * 0.74), (x + s, y),
+                 (x + s * 0.77, y), (x, y - s * 0.8)])
+
+
+# ---- files ----
+
+def page_open(x0, y0, x1, y1, right=None, foot=None, f=5.0):
+    """A page's outline with its lower left corner folded; its right side ends at `right`, its foot at `foot`
+    (both its whole length when not given). Bounds are its line's middle."""
+    right_, foot_ = right or y1, foot or x1
+    out = [path(corners([(x0, y1 - f + 0.6), (x0, y0), (x1, y0), (x1, right_)], 1.4, closed=False))]
+    if right is None and foot is None:
+        out = [path(corners([(x0, y1 - f + 0.6), (x0, y0), (x1, y0), (x1, y1), (x0 + f - 0.6, y1)], 1.1, closed=False))]
+    elif foot:
+        out.append(rod((x0 + f - 0.6, y1), (foot_, y1)))
+    return out + [fold(x0 - 0.5, y1 + 0.6, f)]
+
+
+def new_doc():
+    return pic([page_open(6.5, 3.5, 18.6, 19.4, right=12.9, foot=13.1), plus_disc((18.55, 18.5))])
+
+
+def open_folder():
+    back = path(corners([(5.2, 19.4), (4.5, 18.9), (4.5, 4.5), (10.3, 4.5), (11.9, 6.7), (12.9, 6.3)], [0, 0.5, 1.4, 0.8, 0.4, 0], closed=False))
+    arrow_ = path([(12.5, 11.2), (12.5, 9.6)] + bent((15.6, 9.5), 3.1, 180, 270) + [(18.5, 6.6)])
+    return pic([back, arrow_, tri((18.0, 3.95), (21.15, 6.4), (18.2, 8.85)),
+                poly(corners([(8.0, 11.0), (22.2, 11.0), (19.9, 20.1), (4.8, 19.9), (5.3, 18.9)], [1.0, 0.4, 1.2, 0, 0]))])
+
+
+def save():
+    lid = [path(corners([(3.9, 14.8), (7.7, 6.4), (10.4, 6.6)], 1.6, closed=False)), path(corners([(14.6, 6.6), (17.2, 6.4), (21.1, 14.6)], 1.6, closed=False))]
+    base = corners([(3.4, 15.5), (21.7, 15.5), (21.5, 19.6), (3.4, 19.4)], [0.7, 0.7, 1.4, 1.4])
+    return pic([lid, tint(base, 0.56), path(base, 1.0, True), rod((12.5, 2.9), (12.5, 10.1)), tri((9.6, 9.9), (15.4, 9.9), (12.5, 12.9))])
+
+
+def save_as():
+    base = corners([(3.4, 11.6), (10.4, 11.5), (10.5, 15.5), (3.5, 15.5)], [0.5, 0, 0, 1.8])
+    lid = path(corners([(3.5, 11.4), (6.8, 4.5), (15.2, 4.5), (18.3, 9.3)], [0, 1.2, 1.2, 0], closed=False))
+    page = corners([(10.5, 9.5), (19.5, 9.5), (19.5, 20.5), (10.5, 20.5)], 1.2)
+    return pic([tint(base, 0.52), path(base, 1.1, True), lid, cut([poly(page)]), page_open(10.5, 9.5, 19.5, 20.5, f=4.1),
+                rod((11.0, 14.0), (15.3, 14.0)), tri((14.9, 11.4), (18.1, 14.0), (15.1, 16.5))])
+
+
+def pages(stub=7.6, foot=15.0, x=4.0, left_gap=None):
+    """Two pages one behind the other, the front one's right side open from `stub` to `foot` (its left side
+    too, with `left_gap`)."""
+    back = path(corners([(x + 0.4, 15.8), (x + 0.5, 3.3), (x + 11.5, 3.5), (x + 11.5, 5.4)], [0, 1.3, 1.5, 0], closed=False))
+    front = path(corners([(x + 2.5, 16.9), (x + 2.5, 5.3), (x + 13.5, 5.5), (x + 13.5, stub)], [0, 1.4, 1.4, 0], closed=False))
+    low = path(corners([(x + 13.5, foot), (x + 13.5, 20.7), (x + 4.6, 20.5)], 1.4, closed=False))
+    flap = poly([(x, 15.0), (x + 2.2, 15.0), (x + 2.4, 17.0), (x + 4.9, 17.0), (x + 5.6, 17.3), (x + 6.0, 18.0), (x + 6.0, 21.0), (x + 4.9, 21.0), (x, 16.1)])
+    gap = [] if left_gap is None else cut([box(x + 1.9, left_gap[0], x + 3.1, left_gap[1])])
+    return [back, front, gap, low, flap]
+
+
+BASE, TALL, XH = 12.9, 5.0, 3.72  # the letters' foot, their tall strokes' height, their short letters'
+PEN = 1.08  # their strokes
+
+
+def bowl(x, squeeze=0.0):
+    """A round letter's ring, its left edge at x."""
+    return ring((x + 1.87, BASE - 1.76), 1.42, 0.55)
+
+
+def stem(x, top, foot=BASE):
+    return box(x, top, x + PEN, foot)
+
+
+def word(letters):
+    """Small heavy letters for a file's kind: (letter, its left edge) pairs."""
+    out = []
+    top = BASE - XH
+    for ch, x in letters:
+        if ch == 'b':
+            out += [stem(x, BASE - TALL), bowl(x)]
+        elif ch == 'p':
+            out += [stem(x, top, BASE + 1.25), bowl(x)]
+        elif ch == 'd':
+            out += [stem(x + 2.66, BASE - TALL), bowl(x)]
+        elif ch == 'g':
+            out += [bowl(x), path([(x + 3.28, top), (x + 3.28, BASE)] + bent((x + 2.2, BASE - 0.05), 1.08, 0, 90, 4) + [(x + 1.3, BASE + 0.95), (x + 0.45, BASE + 0.55)], PEN)]
+        elif ch == 'a':
+            out += [ring((x + 1.5, BASE - 1.15), 0.72, 0.45), path([(x + 0.35, top + 1.2)] + bent((x + 1.9, top + 1.45), 0.95, 215, 360, 6) + [(x + 2.85, BASE)], PEN)]
+        elif ch == 'e':
+            out += [bowl(x), cut([poly([(x + 1.9, BASE - 1.6), (x + 4.2, BASE - 1.6), (x + 4.2, BASE - 1.1), (x + 2.9, BASE - 1.1)])]), box(x + 0.6, BASE - 2.1, x + 3.6, BASE - 1.45)]
+        elif ch == 's':
+            out += [path([(x + 3.3, top + 1.25), (x + 2.7, top + 0.65), (x + 1.8, top + 0.5), (x + 0.95, top + 0.8), (x + 0.95, top + 1.35), (x + 1.85, top + 1.8),
+                          (x + 2.75, top + 2.15), (x + 3.0, top + 2.75), (x + 2.5, BASE - 0.55), (x + 1.7, BASE - 0.48), (x + 0.9, BASE - 0.65), (x + 0.3, BASE - 1.15)], 1.0)]
+        elif ch == 'n':
+            out += [stem(x, top), path([(x + 0.6, BASE - 2.2)] + bent((x + 1.8, BASE - 2.1), 1.12, 190, 360, 6) + [(x + 2.92, BASE)], PEN)]
+        elif ch == 'm':
+            out += [stem(x, top), path([(x + 0.6, BASE - 2.3)] + bent((x + 1.65, BASE - 2.2), 0.98, 190, 360, 6) + [(x + 2.63, BASE)], PEN),
+                    path([(x + 2.7, BASE - 2.3)] + bent((x + 3.8, BASE - 2.2), 0.98, 190, 360, 6) + [(x + 4.78, BASE)], PEN)]
+        elif ch == 't':
+            out += [path([(x + 1.05, BASE - 4.6), (x + 1.05, BASE - 1.2), (x + 1.35, BASE - 0.6), (x + 2.5, BASE - 0.45)], PEN), box(x, top + 0.05, x + 2.45, top + 0.95)]
+        elif ch == 'f':
+            out += [path([(x + 1.15, BASE), (x + 1.15, BASE - 3.6), (x + 1.45, BASE - 4.3), (x + 2.6, BASE - 4.45)], PEN), box(x, top + 0.05, x + 2.4, top + 0.95)]
+        elif ch == 'i':
+            out += [stem(x, top), box(x, BASE - 5.0, x + PEN, BASE - 4.15)]
+        elif ch == 'j':
+            out += [path([(x + 1.2, top), (x + 1.2, BASE + 0.2), (x + 0.8, BASE + 0.7), (x, BASE + 0.75)], PEN), box(x + 0.66, BASE - 5.0, x + 1.74, BASE - 4.15)]
+        elif ch == 'w':
+            out += [path([(x + 0.5, top), (x + 1.55, BASE)], 1.0), path([(x + 1.55, BASE), (x + 2.65, top)], 1.0), path([(x + 2.65, top), (x + 3.75, BASE)], 1.0),
+                    path([(x + 3.75, BASE), (x + 4.8, top)], 1.0)]
+    return out
 
 
 def export_clip():
-    # a paper clip on the page
-    return export_sheet([line([(7.0, 14.0), (7.0, 6.5), (11.5, 6.5), (11.5, 12.5), (9.25, 12.5), (9.25, 9.0)])])
+    return pic([pages(7.8, 14.1), [dot((x, 11.0), 1.18) for x in (10.0, 14.0, 18.1)]])
 
 
 def export_bmp():
-    # four pixels in a square
-    return export_sheet([box(6.0 + 3.2 * i, 6.5 + 3.2 * j, 8.6 + 3.2 * i, 9.1 + 3.2 * j) for i in range(2) for j in range(2)])
+    return pic([pages(7.5, 15.6), word([('b', 7.55), ('m', 12.13), ('p', 18.5)])])
 
 
 def export_jpeg():
-    # a photo: hills under a sun
-    return export_sheet([poly([(5.5, 13.5), (8.8, 9.0), (10.6, 11.2), (11.8, 10.0), (13.8, 13.5)]), dot((7.4, 6.8), 1.3)])
+    return pic([pages(7.5, 16.1), word([('j', 8.3), ('p', 11.3), ('g', 15.8)])])
 
 
 def export_png():
-    # a see-through checker
-    return export_sheet([box(5.5 + 2.4 * i, 5.5 + 2.4 * j, 7.9 + 2.4 * i, 7.9 + 2.4 * j) for i in range(3) for j in range(3) if (i + j) % 2 == 0])
+    return pic([pages(7.5, 16.1), word([('p', 8.3), ('n', 13.0), ('g', 17.2)])])
 
 
 def export_tiff():
-    # two pages, one behind the other
-    return export_sheet(frame(7.5, 8.5, 13.0, 14.0, T) + line([(6.0, 12.5), (6.0, 6.0), (11.5, 6.0)], T))
+    return pic([pages(6.4, 14.6), word([('t', 8.0), ('i', 11.65), ('f', 13.75), ('f', 16.9)])])
 
 
 def export_tga():
-    # a solid square with a round hole (its clear part)
-    return export_sheet([box(5.8, 5.8, 13.2, 13.2)] + cut([dot((9.5, 9.5), 2.2)]))
+    return pic([pages(6.9, 14.9), word([('t', 8.0), ('g', 11.3), ('a', 16.4)])])
 
 
 def export_webp():
-    # a globe
-    return export_sheet([ring((9.5, 9.5), 3.8, T), cap((5.7, 9.5), (13.3, 9.5), T), cap((9.5, 5.7), (9.5, 13.3), T)])
-
-
-def export_psd():
-    # three layers stacked
-    return export_sheet([line(layer_sheet((9.5, y), 3.9, 1.8), T, True) for y in (7.0, 10.0, 13.0)])
+    return pic([pages(6.9, 15.0, 3.0, (7.9, 14.0)), word([('w', 4.7), ('e', 10.1), ('b', 14.25), ('p', 18.4)])])
 
 
 def export_psb():
-    # two big layers stacked, solid
-    return export_sheet([poly(layer_sheet((9.5, 8.2), 4.4, 2.2), 0.3)] + cut([poly(layer_sheet((9.5, 11.8), 5.6, 3.0))]) +
-                        [poly(layer_sheet((9.5, 12.2), 4.4, 2.2), 0.3)])
+    return pic([pages(6.3, 15.0), word([('p', 7.8), ('s', 12.3), ('b', 17.0)])])
 
 
-def export_pdf():
-    # lines of print
-    return export_sheet([cap((6.0, y), (x, y), T) for y, x in ((7.0, 12.0), (10.0, 13.0), (13.0, 9.5))])
+def export_psd():
+    return pic([pages(6.3, 15.0), word([('p', 8.05), ('s', 12.4), ('d', 17.1)])])
 
 
-def batch_export():
-    # pages one behind another, an arrow leaving them
-    back = line([(5.5, 6.0), (15.5, 6.0), (15.5, 17.0)]) + line([(7.5, 3.5), (18.0, 3.5), (18.0, 14.5)])
-    return frame(3.5, 8.5, 13.5, 20.5) + back + [cap((15.0, 19.5), (19.3, 19.5)), arrowhead((22.0, 19.5), (1, 0), 2.6)]
+def gear():
+    """A thin ring with twelve short teeth, three spokes to its middle."""
+    c = (12.5, 12.5)
+    tooth = [rod(*bent(c, r_, a, a, 1)[:1], *bent(c, 9.55, a, a, 1)[:1]) for r_ in (6.9,) for a in range(0, 360, 30)]
+    return [ring(c, 7.05, 0.5), tooth, [rod(c, bent(c, 6.9, a, a, 1)[0]) for a in (0, 120, 240)]]
 
 
-def new_from_clipboard():
-    # a clipboard with a plus on it
-    return frame(4.5, 5.5, 19.5, 21.0) + [box(8.5, 3.0, 15.5, 7.0, 0.6)] + plus_at((12, 14.0), 3.6)
+def preferences():
+    return pic([gear(), corner_mark()])
 
 
-def quit_app():
-    # a door frame open on its right, an arrow going out through it
-    door = line([(13.0, 7.0), (13.0, 3.5), (3.5, 3.5), (3.5, 20.5), (13.0, 20.5), (13.0, 17.0)])
-    return door + [cap((8.0, 12.0), (18.6, 12.0)), arrowhead((21.4, 12.0), (1, 0), 2.8)]
+def wrench_pts(c=(0.0, 0.0), s=1.0):
+    pts = [(12.4, 11.8), (13.6, 11.2), (14.5, 11.15), (15.6, 11.2), (17.2, 12.3), (17.85, 13.7), (18.0, 15.6), (18.2, 16.3), (20.7, 18.8), (21.0, 19.3),
+           (20.7, 20.1), (19.9, 20.95), (19.5, 21.1), (19.05, 20.9), (16.6, 18.5), (15.4, 18.0), (13.4, 17.8), (12.2, 17.1), (11.3, 15.8), (11.15, 14.5),
+           (11.2, 13.7), (13.9, 15.5), (15.2, 15.45), (15.2, 13.75)]
+    return [(c[0] + (x - 12) * s, c[1] + (y - 12) * s) for x, y in pts]
+
+
+def bar_settings():
+    win = [path(corners([(14.9, 19.6), (4.5, 19.5), (4.5, 4.5), (19.5, 4.5), (19.6, 14.8)], 1.4, closed=False)), slab(4.6, 4.6, 19.8, 7.0, 0.3),
+           cut([cap((5.4, 5.4), (6.5, 5.5), 0.5)])]
+    return pic([win, path(wrench_pts((12, 12)), 1.0, True)])
 
 
 def about():
-    # a ring round a small i
-    return [ring((12, 12), 8.6), dot((12, 7.9), 1.2), cap((12, 11.0), (12, 16.5))]
+    c = (12.0, 12.0)
+    return pic([ring(c, 8.55, 0.5), dot((12, 7.4), 2.05), box(10.5, 11.05, 13.5, 18.0), corner_mark()])
 
 
-def share_log():
-    # a list on a page and an arrow leaving it up to the right
-    rows = [cap((6.5, y), (11.0, y)) for y in (10.0, 13.5, 17.0)]
-    return frame(3.5, 6.5, 13.5, 20.5) + rows + [cap((15.0, 9.0), (18.5, 5.5)), arrowhead((20.5, 3.5), (0.7071, -0.7071), 2.8)]
+def mode_turn(reach=1.4):
+    """Two arrows turning round, one over the top and down the left, the other under the foot and up the right; their
+    heads reach out to `reach` from the square's sides."""
+    over = [path([(4.2, 8.0)] + bent((8.9, 6.5), 4.1, 180, 270, 8) + bent((15.1, 6.6), 4.1, 270, 360, 8) + [(19.8, 8.8)]), tri((reach, 7.9), (8.9 - reach, 7.9), (4.4, 12.0))]
+    return [over, turned(flat(over), 180)]
+
+
+def mode_card():
+    """A card cut from corner to corner, its upper left half solid."""
+    card = corners([(8.45, 6.5), (15.5, 6.5), (15.5, 17.5), (8.4, 17.5)], 1.0)
+    return [path(card, 1.05, True), poly([(8.5, 6.5), (15.0, 6.5), (14.9, 7.2), (9.0, 17.0), (8.5, 17.0)])]
 
 
 def simple_mode():
-    # a screen with one big round button in it (fewer controls)
-    return rounded_frame(3.5, 3.5, 20.5, 20.5, 3.0) + [ring((12, 12), 4.2), dot((12, 12), 1.6)]
+    return pic([mode_turn(), mode_card()])
 
 
-def reset_layout():
-    # a window and an arrow turning back inside it
-    return frame(3.5, 4.0, 20.5, 20.5) + [cap((3.5, 8.0), (20.5, 8.0))] + arc_arrow((12, 14.2), 3.6, 330, 120, W, 2.4)
+def mode_switch():
+    # the tablet's round button: the same picture, its ink as wide as tall there (77 x 78 px, measured)
+    return pic([mode_turn(1.75), mode_card()])
 
 
-def layout_desktop():
-    # a monitor on its stand
-    return frame(3.0, 4.0, 21.0, 16.0) + [cap((12, 16.0), (12, 19.5)), cap((7.5, 20.0), (16.5, 20.0))]
+# ---- editing ----
+
+def cut_icon():
+    return pic([poly(corners([(5.75, 4.9), (6.8, 2.8), (7.2, 3.4), (11.4, 9.7), (9.7, 11.8)], [0.4, 0.6, 0.2, 0.2, 0])),
+                poly(corners([(17.3, 2.6), (18.2, 5.0), (9.7, 19.8), (9.1, 15.1)], [0.8, 0.8, 0, 0])),
+                poly(corners([(14.2, 14.0), (15.1, 15.3), (14.0, 19.2), (12.6, 16.7)], [0.3, 0, 0, 0.4])),
+                cut([dot((7.45, 18), 2.0), dot((16.55, 18), 2.0)]), ring((7.45, 18), 2.45, 0.6), ring((16.55, 18), 2.45, 0.6)])
 
 
-def layout_tablet():
-    # a tablet held upright
-    return rounded_frame(5.5, 3.0, 18.5, 21.0, 2.2) + [cap((10.0, 18.0), (14.0, 18.0))]
+def copy_icon():
+    back = path(corners([(8.4, 16.6), (5.5, 16.5), (5.4, 4.35), (15.5, 4.55), (15.5, 7.2)], 1.9, closed=False))
+    return pic([back, slab(7.9, 6.95, 19.1, 20.0, 2.05), [cut([cap((10.5, y), (16.5, y), 0.52)]) for y in (10.5, 13.5, 16.55)]])
 
 
-def command_bar():
-    # a window with a band of buttons across its top
-    return frame(3.0, 5.0, 21.0, 19.0) + [cap((3.0, 10.0), (21.0, 10.0))] + [dot((x, 7.5), 1.0) for x in (6.5, 9.8, 13.1)]
+def paste_icon():
+    board = [path(corners([(5.5, 6.6), (5.4, 19.4), (9.9, 19.6)], 1.5, closed=False)), path(corners([(18.4, 6.4), (18.5, 6.8), (18.6, 9.9)], 0.5, closed=False))]
+    clip_ = poly(corners([(7.0, 9.0), (6.9, 4.9), (17.15, 4.9), (16.95, 9.0)], [0.2, 2.4, 2.4, 0.2]))
+    return pic([board, clip_, dot((12.05, 5.0), 2.3), cut([dot((12.05, 4.9), 1.45)]), slab(11.05, 11.0, 20.05, 21.15, 1.6),
+                [cut([cap((13.0, y), (18.1, y), 0.45)]) for y in (13.6, 16.0, 18.5)]])
 
 
-def advanced_settings():
-    # three sliders, each with its knob
-    return [cap((4.0, y), (20.0, y)) for y in (6.5, 12.0, 17.5)] + [dot((x, y), 2.0) for x, y in ((15.0, 6.5), (8.0, 12.0), (12.5, 17.5))]
+def clear():
+    c = (12.0, 12.0)
+    return pic([[cap(bent(c, 6.05, a, a, 1)[0], bent(c, 8.5, a, a, 1)[0], 0.61) for a in range(15, 375, 30)]])
 
 
-def hide_title_bar():
-    # a window, its top band dashed away above it, an arrow up
-    dashes = [cap((x, 4.5), (x + 3.0, 4.5)) for x in (3.5, 10.5, 17.5)]
-    return frame(3.5, 8.5, 20.5, 20.5) + dashes + [cap((12, 18.0), (12, 14.0)), arrowhead((12, 11.4), (0, -1), 2.6)]
+def edit_menu():
+    """The Edit menu's own picture: a pencil over a line. The commands without a picture of their own show it."""
+    return pic([poly([(5.65, 15.0), (16.15, 4.55), (19.1, 7.25), (8.5, 17.85)]), dot((17.45, 5.9), 1.9),
+                tri((4.9, 16.0), (7.65, 18.4), (3.75, 19.8)), path([(3.05, 20.6), (17.5, 20.6)]), corner_mark()])
 
 
-def always_tabs():
-    # a window with two tabs on its top, the first solid
-    return frame(3.0, 9.0, 21.0, 20.5) + [box(3.0, 5.0, 10.5, 9.0, 0.4)] + line([(11.5, 9.0), (11.5, 5.0), (19.0, 5.0), (19.0, 9.0)])
+def to_opacity():
+    c = (12.0, 12.0)
+    cells = [[(14, 9.9), (16.5, 7.4), (17, 7.8), (17, 11), (14, 11)], [(17, 7.1), (19, 5.5), (19, 8.0), (17, 7.8)], [(11, 12.9), (13.1, 11), (14, 11), (14, 14), (11, 14)],
+             [(17, 11), (21, 11), (21, 14), (17, 14)], [(7.2, 16.5), (10.3, 14), (11, 14), (11, 17), (7.8, 17)], [(14, 14), (17, 14), (17, 17), (14, 17)],
+             [(11, 17), (14, 17), (14, 21), (11, 21)], [(17, 17), (20, 17), (20, 20), (17, 20)], [(5, 19.5), (7.1, 17), (8.0, 17), (7.8, 20), (5, 20)]]
+    half = [(12 + 8.6 * math.cos(math.radians(a)), 12 + 8.6 * math.sin(math.radians(a))) for a in range(135, 316, 10)]
+    return pic([tint([(p[0] + 0.15, p[1] + 0.15) for p in half], 0.51), [poly(q) for q in cells], cut([ring(c, 12.55, 3.5)]), ring(c, 8.55, 0.5)])
 
 
-def show_tools():
-    # the tool palette: four buttons, one chosen
-    return frame(4.0, 4.0, 11.0, 11.0) + [box(13.0, 4.0, 20.0, 11.0, 0.5)] + frame(4.0, 13.0, 11.0, 20.0) + frame(13.0, 13.0, 20.0, 20.0)
+def page_marks():
+    """A page's four edges drawn on past its corners in thin lines."""
+    return [rod((2, 4.2), (22, 4.2), 0.42), rod((2, 19.8), (22, 19.8), 0.42), rod((4.2, 2), (4.2, 22), 0.42), rod((19.8, 2), (19.8, 22), 0.42)]
 
 
-def show_tool_sliders():
-    # the tool sliders: three bars, each filled part way
-    out = []
-    for y, x in ((4.0, 15.0), (10.25, 9.0), (16.5, 12.5)):
-        out += frame(3.5, y, 20.5, y + 3.5) + [box(3.5, y, x, y + 3.5)]
-    return out
+def image_resolution():
+    return pic([page_marks(), path([(6.45, 4.45), (17.55, 4.45), (17.55, 19.55), (6.45, 19.55)], 0.95, True), tri((7.85, 5.9), (11.35, 6.1), (8.05, 9.4)),
+                tri((16.1, 18.0), (12.55, 18.0), (16.05, 14.5))])
 
 
-def show_brush_size():
-    # the brush size palette: three dots growing up the diagonal (taller than its tab's row)
-    return [dot((5.5, 18.5), 1.6), dot((10.5, 13.0), 2.6), dot((16.8, 7.0), 3.9)]
+def canvas_size():
+    return pic([page_marks(), path([(4.45, 6.45), (19.55, 6.5), (19.55, 17.55), (4.45, 17.5)], 0.95, True), tri((9.4, 7.9), (14.6, 7.9), (12, 10.95)),
+                tri((9.4, 16.1), (14.5, 16.05), (12, 13.0))])
 
 
-# ---- the menus' other lines: View's, Edit's and Layer's last ones ----
-
-def dashed_ring(c, r, n=8):
-    return [arc(c, r, k * 360 / n + 9, (k + 1) * 360 / n - 9) for k in range(n)]
-
-
-def dashed_poly(pts, n=2):
-    out = []
-    for a, b in zip(pts, pts[1:] + pts[:1]):
-        for k in range(n):
-            t0, t1 = (k + 0.2) / n, (k + 0.7) / n
-            out.append(cap((a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0), (a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1)))
-    return out
+def file_menu():
+    """The File menu's own picture: a folder with a page in it. The commands without a picture of their own show it."""
+    back = path(corners([(9.4, 4.4), (4.4, 4.5), (4.5, 19.2), (6.0, 19.4)], [0, 1.6, 0.8, 0], closed=False))
+    page = path(corners([(8.6, 11.1), (10.5, 5.6), (14.5, 4.3), (19.9, 6.3), (18.0, 11.4)], [0, 0.8, 0.7, 1.0, 0], closed=False))
+    flap = poly(corners([(10.4, 6.6), (11.0, 5.2), (14.0, 4.2), (14.1, 6.2), (13.3, 7.5), (12.1, 7.3)], [0, 0.5, 0, 0, 0.5, 0]))
+    return pic([back, page, flap, poly(corners([(8.1, 10.9), (22.4, 11.1), (19.8, 20.05), (4.8, 20.05)], [0.6, 0.5, 0.8, 0])), corner_mark()])
 
 
-def lay(c, hw=7.0, hh=3.3):
-    """A layer's outline seen from above."""
-    return line(layer_sheet(c, hw, hh), W, True)
+def handles(pts, lines, r=1.35):
+    return [path(q) for q in lines] + [dot(p, r) for p in pts]
 
 
-def closed_eye(c, hw=5.0):
-    """A shut eye: its lid's curve and three lashes."""
-    r = hw / math.sin(math.radians(55))
-    o = (c[0], c[1] - r * math.cos(math.radians(55)))
-    lashes = [cap((o[0] + r * math.cos(math.radians(a)), o[1] + r * math.sin(math.radians(a))),
-                  (o[0] + (r + 2.2) * math.cos(math.radians(a)), o[1] + (r + 2.2) * math.sin(math.radians(a)))) for a in (60, 90, 120)]
-    return [arc(o, r, 35, 145)] + lashes
+def scale_rotate():
+    l, m, r, t, y, b = 5.45, 12.0, 18.55, 7.5, 13.5, 19.55
+    return pic(handles([(l, t), (m, t), (r, t), (l, y), (r, y), (l, b), (m, b), (r, b), (m, 3.45)], [[(l, t), (r, t), (r, b), (l, b), (l, t)], [(m, 3.4), (m, t)]]))
 
 
-def x_badge(c, s=2.4):
-    return cut(dot(c, s + 1.8)) + [cap((c[0] - s, c[1] - s), (c[0] + s, c[1] + s)), cap((c[0] + s, c[1] - s), (c[0] - s, c[1] + s))]
+def free_transform():
+    p = [(5.5, 8.5), (11.95, 6.6), (18.5, 5.0), (18.05, 12.45), (17.5, 19.5), (11.5, 19.5), (5.5, 19.5), (5.4, 14.0)]
+    return pic(handles(p, [p + p[:1]]))
 
 
-def minus_badge(c, s=3.2):
-    return cut(dot(c, s + 1.4)) + minus_at(c, s, W)
+def mesh():
+    a = [[(5.0, 5.5), (11.55, 6.95), (19.5, 4.5)], [(6.45, 12.5), (11.55, 13.5), (16.55, 12.5)], [(5.0, 19.5), (11.5, 19.5), (18.0, 19.5)]]
+    return pic(handles(sum(a, []), a + [[r[k] for r in a] for k in range(3)]))
 
 
-def corner_marks(x0=3.5, y0=3.5, x1=20.5, y1=20.5, m=4.0):
-    """A transform's box: its four corners only."""
-    return (line([(x0, y0 + m), (x0, y0), (x0 + m, y0)]) + line([(x1 - m, y0), (x1, y0), (x1, y0 + m)])
-            + line([(x1, y1 - m), (x1, y1), (x1 - m, y1)]) + line([(x0 + m, y1), (x0, y1), (x0, y1 - m)]))
-
-
-def launcher_bar():
-    """A launcher: a short bar of three buttons under what it serves."""
-    return frame(3.5, 16.5, 20.5, 21.0) + [cap((9.2, 16.5), (9.2, 21.0)), cap((14.8, 16.5), (14.8, 21.0))]
-
-
-def zoom_200():
-    # a lens over a square grown to twice its size: the small one solid in the big one's corner
-    return [ring((10.0, 10.0), 6.5), cap((14.8, 14.8), (20.5, 20.5), 1.3)] + frame(6.6, 6.6, 13.2, 13.2) + [box(6.6, 9.9, 9.9, 13.2)]
-
-
-def reset_display():
-    # a lens with an arrow turning back round inside it (the view's zoom and turn put back)
-    return [ring((10.0, 10.0), 6.5), cap((14.8, 14.8), (20.5, 20.5), 1.3)] + arc_arrow((10.0, 10.0), 3.3, 330, 80, W, 2.3)
-
-
-def print_size():
-    # a page over a ruler with its marks
-    ticks = [cap((x, 18.5), (x, 20.0)) for x in (6.5, 9.5, 12.5, 15.5, 18.5)]
-    return sheet(6.5, 3.0, 17.5, 15.5, 3.0) + frame(3.5, 18.0, 20.5, 21.5) + ticks
-
-
-def scroll_bar():
-    # a window with a bar down its right side, its thumb solid
-    return frame(3.5, 3.5, 20.5, 20.5) + [cap((16.0, 3.5), (16.0, 20.5)), box(17.2, 7.0, 19.3, 12.5, 0.4)]
-
-
-def selection_border():
-    # a selection's dashed edge round an open eye
-    eye_ = [arc((12.0, 15.6), 5.6, 225, 315), arc((12.0, 8.4), 5.6, 45, 135), dot((12.0, 12.0), 1.4)]
-    return dashed_ring((12.0, 12.0), 8.5) + eye_
-
-
-def selection_launcher():
-    # a dashed selection over its launcher
-    return dashed_rect(4.5, 3.5, 19.5, 13.5) + launcher_bar()
-
-
-def text_launcher():
-    # a letter over its launcher
-    return scaled(letter_t(), 0.55, (12.0, 3.5)) + launcher_bar()
-
-
-def grid_settings():
-    # a grid with a slider along its foot and one up its side
-    lines_ = [cap((7.2, 3.5), (7.2, 14.5)), cap((10.8, 3.5), (10.8, 14.5)), cap((3.5, 7.2), (14.5, 7.2)), cap((3.5, 10.8), (14.5, 10.8))]
-    sliders = [cap((3.5, 19.0), (20.5, 19.0)), dot((14.0, 19.0), 1.8), cap((19.0, 3.5), (19.0, 15.0)), dot((19.0, 8.0), 1.8)]
-    return frame(3.5, 3.5, 14.5, 14.5) + lines_ + sliders
-
-
-def to_drawing_colour():
-    # an outlined shape turned solid: a ring, an arrow round to a disc
-    return [ring((7.0, 7.0), 4.0), dot((17.0, 17.0), 4.0), cap((12.5, 5.5), (18.0, 5.5)), cap((18.0, 5.5), (18.0, 8.6)),
-            arrowhead((18.0, 11.2), (0, 1), 2.6)]
-
-
-def brightness_to_opacity():
-    # a square half solid, its other half a few see-through squares
-    return frame(3.5, 3.5, 20.5, 20.5) + [poly([(3.5, 3.5), (3.5, 20.5), (20.5, 20.5)]), box(13.0, 4.5, 16.5, 8.0), box(16.5, 8.0, 19.5, 11.5)]
+def puppet_warp():
+    m = (7.4, 16.6)
+    net = [path([(10.4, 10.05), (7.5, 9.0), (3.4, 13.0), (3.4, 20.6), (12.0, 20.6), (15.05, 16.5), (13.95, 13.6)])] + \
+        [path([m, p]) for p in ((3.1, 12.6), (7.5, 8.9), (3.4, 20.6), (12.1, 20.6), (15.2, 16.5))]
+    pin = corners([(11.5, 6.45), (12.4, 5.6), (14.0, 5.7), (18.5, 1.8), (22.2, 5.6), (18.4, 9.8), (18.5, 11.5), (17.5, 12.5)], [0.4, 0.4, 0.8, 2.0, 2.0, 0.8, 0.4, 0.4])
+    return pic([net, cap((10.0, 14.0), (14.7, 9.3), 0.72), poly(pin)])
 
 
 def transform_ok():
-    # a transform's corners and a tick
-    return corner_marks() + line([(7.5, 12.5), (10.8, 15.8), (16.8, 8.2)])
+    return pic([ring((12, 12), 7.55, 0.5), path([(8.25, 11.25), (11.5, 14.55), (18.55, 8.0)], 1.2)])
 
 
 def transform_cancel():
-    # a transform's corners and a cross
-    return corner_marks() + [cap((8.5, 8.5), (15.5, 15.5)), cap((15.5, 8.5), (8.5, 15.5))]
+    return pic([cap((5.5, 5.5), (18.5, 18.5), 0.62), cap((18.5, 5.5), (5.5, 18.5), 0.62)])
 
 
-def pick_screen_colour():
-    # a screen on its stand, a crosshair picking on it
-    aim = [ring((12.0, 10.0), 2.8), cap((12.0, 5.6), (12.0, 7.0)), cap((12.0, 13.0), (12.0, 14.4)), cap((7.6, 10.0), (9.0, 10.0)),
-           cap((15.0, 10.0), (16.4, 10.0))]
-    return frame(3.5, 4.0, 20.5, 16.0) + [cap((12.0, 16.0), (12.0, 19.5)), cap((8.0, 20.0), (16.0, 20.0))] + aim
+# ---- corrections: each in a round-cornered frame ----
+
+L0, L1 = 4.45, 19.5  # the frame's sides, to the middle of its line
 
 
-def new_layer_of(mark):
-    """A New Layer line: the kind's mark at the upper left, a plus at the lower right."""
-    return badged(mark)
+def framed():
+    return edge(L0, L0, L1, L1, 1.5)
 
 
-def new_gradient():
-    # the Gradient tool's picture: a rounded square fading across
-    return tool_gradient()
+def up_mark(y, h=2.9, hw=2.1, gap=0.8):
+    """A small solid triangle pointing up with a clear rim, its tip at (12, y)."""
+    return cut([poly([(12 - hw - gap * 1.5, y + h + 0.1), (12 - gap * 0.35, y - gap * 1.6), (12 + gap * 0.35, y - gap * 1.6), (12 + hw + gap * 1.5, y + h + 0.1)])]) + \
+        [tri((12 - hw, y + h), (12, y), (12 + hw, y + h))]
 
 
-def new_fill():
-    return [box(3.5, 3.5, 20.5, 20.5, 2.0)]
+def brightness_contrast():
+    c = (12.0, 12.0)
+    rays = [rod(bent(c, 5.65 if a % 90 else 5.65, a, a, 1)[0], bent(c, 7.45 if a % 90 else 7.3, a, a, 1)[0]) for a in range(0, 360, 45)]
+    return pic([framed(), rays, ring(c, 4.5, 0.53), poly(bent(c, 4.6, -45, 135, 14))])
 
 
-def new_tone():
-    return rounded_frame(3.5, 3.5, 20.5, 20.5, 2.0) + [dot((x, y), 1.5) for x in (8.0, 12.0, 16.0) for y in (8.0, 12.0, 16.0)]
+def hue_saturation():
+    def band(y, a, b):
+        return shaded([(5, y), (19, y), (19, y + 2), (5, y + 2)], (5, y), (19, y), (a, b))
+    return pic([band(4.95, 0.53, 0.48), band(10.0, -0.01, 0.8), band(15.0, 0.82, -0.02), up_mark(6.1), up_mark(11.15), up_mark(16.25), framed()])
 
 
-def new_text():
-    return letter_t()
+def steps_grid(xs, ys, shares):
+    return [tint_slab(xs[i], ys[j], xs[i + 1], ys[j + 1], shares[j][i]) for j in range(3) for i in range(3) if shares[j][i] > 0]
+
+
+def posterize():
+    return pic([steps_grid([4.7, 10.15, 14.05, 19.2], [4.7, 9.85, 14.1, 19.2], [[1, 0.75, 0.52], [0.75, 0.52, 0.27], [0.52, 0.27, 0]]), framed()])
+
+
+def reverse_gradient():
+    c = (12.0, 12.0)
+    return pic([poly([(19.0, 5.0), (19.8, 19.4), (4.6, 19.4)]), cut([dot(c, 4.5)]), poly(bent(c, 4.55, 135, 315, 14)), framed()])
+
+
+def level_correction():
+    return pic([poly([(4.6, 12.95), (7, 12.95), (7, 14.95), (9, 14.95), (9, 17.05), (11, 17.05), (11, 4.6), (13, 4.6), (13, 9), (15, 9), (15, 12.95), (17, 12.95), (17, 16),
+                      (19.4, 16), (19.4, 19.4), (4.6, 19.4)]), framed()])
+
+
+def tone_curve():
+    bits = [box(x - 0.45, 6.95, x + 0.47, 7.9) for x in (10.5, 12.5, 14.5, 16.55)] + [box(7.0, y - 0.45, 7.9, y + 0.5) for y in (10.5, 12.45, 14.5, 16.5)]
+    curve = [(8.4, 19.6), (8.55, 17.2), (9.0, 15.2), (10.2, 12.6), (12.15, 10.6), (14.2, 9.4), (16.4, 8.55), (19.5, 8.45)]
+    return pic([framed(), cut([box(18.8, 6.9, 20.2, 8.0), box(6.9, 18.8, 8.0, 20.2)]), box(18.0, 6.1, 19.2, 7.9), box(6.0, 18.05, 7.9, 19.2), slab(6.0, 6.0, 9.0, 9.0, 0.4), bits, path(curve, 1.05)])
+
+
+def colour_balance():
+    return pic([[rod((4.6, y), (19.4, y)) for y in (6.45, 11.5, 16.55)], up_mark(6.15), up_mark(11.15), up_mark(16.3), framed()])
+
+
+def binarize():
+    return pic([poly([(4.6, 4.6), (17, 4.6), (17, 9.3), (13, 9.1), (13, 12.95), (9.05, 12.95), (9.05, 17.3), (4.6, 17.2)]), framed()])
+
+
+def gradient_map():
+    top = path(corners([(4.45, 18.4), (4.55, 4.5), (19.5, 4.5), (19.55, 18.4)], 1.4, closed=False))
+    return pic([shaded([(4.6, 4.6), (19.4, 4.6), (19.4, 15.3), (4.6, 15.3)], (4.6, 0), (17.9, 0), (0.85, 0.05)), top, rod((4.6, 15.6), (19.4, 15.5)),
+                cut([tri((3.2, 20.6), (6.3, 15.9), (9.8, 20.6)), tri((14.2, 20.6), (17.7, 15.9), (20.8, 20.6))]), tri((4.45, 20.05), (6.5, 17.0), (8.35, 19.95)),
+                tri((15.65, 20.05), (17.5, 17.0), (19.45, 19.95)), rod((9.2, 19.55), (14.8, 19.55), 0.93)])
+
+
+def colour_match():
+    c = (12.0, 12.0)
+    return pic([tint([(19.2, 5.2), (19.2, 19.2), (5.2, 19.2)], 0.35), cut([poly([(8.6, 19.2), (12, 16.3), (13.9, 18.6), (19.2, 13.9), (19.2, 19.2)])]),
+                tint([(8.8, 19.4), (12, 16.3), (13.9, 18.2), (19.0, 13.9), (19.2, 19.2)], 0.67), rod((19.05, 5.0), (5.05, 19.0), 1.1), cut([dot(c, 3.6)]),
+                tint(bent(c, 3.5, 180, 360, 12), 0.35), tint(bent(c, 3.5, 0, 180, 12), 0.67), ring(c, 3.5, 0.55), framed()])
+
+
+# ---- filters ----
+
+def glint(c, r, inner=0.2):
+    """A four-pointed star with hollow sides."""
+    out = []
+    for k in range(4):
+        a = math.radians(90 * k - 90)
+        b = math.radians(90 * k - 45)
+        out += [(c[0] + r * math.cos(a), c[1] + r * math.sin(a)), (c[0] + r * 0.65 * math.cos(a + 0.33), c[1] + r * 0.45 * math.sin(a + 0.33)),
+                (c[0] + r * 0.54 * math.cos(b), c[1] + r * 0.34 * math.sin(b)), (c[0] + r * 0.65 * math.cos(a + math.pi / 2 - 0.33), c[1] + r * 0.47 * math.sin(a + math.pi / 2 - 0.28))]
+    return poly(out, 0.05)
+
+
+def wand(a, b, c, d, r):
+    """A wand's two parts: the handle from a (round) to b (square), the tip from c (square) to d (round)."""
+    return [rod(a, b, 2 * r), dot(a, r), rod(c, d, 2 * r), dot(d, r)]
+
+
+def filter_menu():
+    """The Filter menu's own picture: a wand and four stars. The filters show it."""
+    return pic([wand((4.95, 19.05), (12.05, 11.95), (13.0, 11.0), (15.05, 8.95), 1.07), glint((10.5, 6.45), 2.65), glint((18.55, 5.45), 2.65), glint((6.45, 11.5), 2.65),
+                glint((18.55, 12.5), 2.65), corner_mark()])
+
+
+def mosaic():
+    grid_ = steps_grid([6, 10, 14, 18], [6, 10, 14, 18], [[0.52, 0.75, 1], [0.26, 0.52, 0.75], [0.75, 0.26, 0]])
+    return pic([framed(), grid_, cut([cap((12.2, 21.2), (17.5, 15.8), 1.3), dot((14.6, 14.6), 2.1), box(13.2, 17.0, 21, 21), box(18.0, 11.6, 21, 21)]),
+                wand((13.5, 20.6), (17.4, 16.7), (17.7, 16.2), (18.55, 15.55), 0.72), glint((15.0, 15.0), 1.25), glint((20.1, 14.0), 1.3), glint((19.1, 19.05), 1.15)])
+
+
+# ---- layers ----
+
+def layers_three(front=False, back=False):
+    """Three sheets one over another, seen on their corner; the top or the lowest one solid."""
+    def low(y):
+        return corners([(6.1, 10.6 + y), (4.5, 12.2 + y), (12, 17.35 + y), (19.8, 12.0 + y), (17.4, 10.4 + y)], [0, 1.0, 2.0, 1.0, 0], closed=False)
+    top = corners([(12, 3.05), (19.75, 8.5), (12, 13.75), (4.25, 8.5)], [2.0, 1.0, 2.0, 1.0])
+    return [poly(top, 0.5) if front else path(top, 1.0, True), path(low(0)), path(low(3.5))]
+
+
+def layer_menu():
+    """The Layer menu's own picture: three sheets. The commands without a picture of their own show it."""
+    return pic([layers_three(), corner_mark()])
+
+
+def convert_layer():
+    sheet_ = path(corners([(12.15, 19.5), (4.5, 19.55), (4.45, 4.45), (19.5, 4.45), (19.6, 13.0)], [0, 1.7, 1.6, 1.6, 0], closed=False))
+    c = (17.5, 17.55)
+    turn = [path(bent(c, 3.55, 195, 318, 10)), tri((18.1, 16.8), (22.0, 16.8), (21.4, 13.0))]
+    return pic([tint([(5, 14.2), (9.8, 19.2), (5, 19.2)], 0.25), sheet_, rod((4.4, 14.0), (9.8, 19.4)), turn, turned(flat(turn), 180, c)])
+
+
+def phone():
+    keys = [(8.95, 5.4), (12.0, 5.4), (15.1, 5.4), (8.95, 8.45), (12.0, 8.45), (8.95, 11.5), (12.0, 11.5), (15.1, 11.5), (8.95, 14.5)]
+    body = corners([(5.95, 2.4), (18.05, 2.4), (18.05, 21.6), (5.95, 21.6)], 1.3)
+    return pic([path(body, 0.93, True), poly(corners([(6.05, 18.5), (17.95, 18.55), (17.95, 21.5), (6.05, 21.5)], [0, 0, 1.0, 1.0])),
+                [box(x - 1.02, y - 1.0, x + 1.0, y + 1.02) for x, y in keys]])
+
+
+# ---- selections: a dashed frame ----
+
+def dashes(x0, y0, x1, y1, skip=(), w=1.0):
+    """A dashed rectangle (bounds: its line's middle): a bent dash at each corner, dashes 2 units long between,
+    evenly spaced. `skip` leaves parts out: 'tl', 'tr', 'br', 'bl' a corner, or a side and a dash's place from
+    its left or top ('t0', 'r2')."""
+    out = []
+    for name, cx, cy, sx, sy in (('tl', x0, y0, 1, 1), ('tr', x1, y0, -1, 1), ('br', x1, y1, -1, -1), ('bl', x0, y1, 1, -1)):
+        if name not in skip:
+            out.append(path(corners([(cx + 1.5 * sx, cy), (cx, cy), (cx, cy + 1.5 * sy)], 1.1, closed=False), w))
+    for side, a, b in (('t', x0, x1), ('b', x0, x1), ('l', y0, y1), ('r', y0, y1)):
+        n = 3 if b - a > 13.5 else 2 if b - a > 8 else 1
+        g = (b - a + 1 - 4 - 2 * n) / (n + 1)
+        for k in range(n):
+            s = a + 1.5 + g + k * (2 + g)
+            if f'{side}{k}' not in skip:
+                at = {'t': y0, 'b': y1, 'l': x0, 'r': x1}[side]
+                out.append(rod((s + 0.000, at), (s + 2.000, at), w) if side in 'tb' else rod((at, s + 0.000), (at, s + 2.000), w))
+    return out
+
+
+S0, S1 = 4.45, 19.55  # a selection's frame
+
+
+def select_all():
+    return pic([dashes(S0, S0, S1, S1), slab(5.95, 5.95, 12.95, 13.0, 0.6), dot((14.0, 14.0), 4.05)])
+
+
+def deselect():
+    return pic([dashes(S0, S0, S1, S1, ('tl', 'br')), rod((3.15, 3.1), (20.85, 20.9), 1.0)])
+
+
+def invert():
+    slant = [((18.7, 4.7), (17.65, 5.9)), ((16.5, 7.0), (15.0, 8.5)), ((13.8, 9.7), (12.3, 11.2)), ((11.15, 12.4), (9.6, 13.85)), ((8.4, 15.1), (6.95, 16.55)), ((5.9, 17.6), (4.7, 18.8))]
+    return pic([dashes(S0, S0, S1, S1, ('tr', 'br', 'bl', 'r0', 'r1', 'r2', 'b0', 'b1', 'b2')), rod((18.0, S0), (19.0, S0)), rod((S0, 18.0), (S0, 19.0)),
+                [rod(a, b) for a, b in slant], poly(corners([(19.95, 6.55), (20.05, 20.05), (6.6, 19.95)], [0, 0.4, 0]))])
+
+
+def expand():
+    return pic([dashes(6.5, 6.5, 17.5, 17.5), rod((17.4, 6.6), (19.6, 4.4), 1.0), rod((6.6, 17.4), (4.4, 19.6), 1.0),
+                tri((17.0, 2.85), (21.15, 2.9), (21.1, 7.0)), tri((2.85, 17.0), (2.9, 21.15), (7.0, 21.15))])
+
+
+def shrink():
+    return pic([dashes(S0, S0, S1, S1), rod((17.8, 6.15), (14.4, 9.65), 1.0), rod((6.1, 17.9), (9.65, 14.4), 1.0),
+                tri((13.0, 7.0), (12.95, 11.0), (17.1, 11.05)), tri((6.9, 12.95), (11.05, 13.0), (11.0, 17.0))])
+
+
+def select_menu():
+    """The Select menu's own picture: a dashed frame. The commands without a picture of their own show it."""
+    return pic([dashes(S0, S0, S1, S1, ('br',)), corner_mark()])
+
+
+def colour_gamut():
+    return pic([dashes(S0, S0, S1, S1), tint_slab(6.0, 6.0, 18.0, 18.0, 0.51, 0.2)])
+
+
+def quick_mask():
+    c = (12.0, 12.0)
+    # its hatching: slanting lines 2 units apart down the side, cut off at the frame
+    lines = []
+    for k in range(13):
+        y0 = 7.4 + 2.0 * k
+        low = max(0.0, y0 - 19.4)
+        high = min(14.8, y0 - 4.6)
+        if high > low + 0.3:
+            lines.append(rod((4.6 + low, y0 - low), (4.6 + high, y0 - high), 0.6))
+    body = path(corners([(S0 + 0.05, S0 + 0.05), (S1, S0 + 0.05), (S1, S1), (S0 + 0.04, S1)], 2.0), 1.0, True)
+    clear_ = cut([poly([(14.3, 15.3), (18.9, 14.7), (18.9, 13.6), (24, 13.6), (24, 24), (13.6, 24), (13.2, 20.0), (15.6, 18.0), (15.6, 17.4), (14.0, 17.4)])])
+    return pic([lines, cut([dot(c, 3.6)]), ring(c, 4.0, 0.5), body, clear_, rod((15.05, 16.55), (20.1, 16.55), 0.95), tri((19.95, 13.95), (23.15, 16.55), (20.05, 19.0)),
+                rod((16.9, 20.6), (21.95, 20.55), 1.15), tri((17.05, 18.0), (13.95, 20.65), (17.05, 22.95))])
+
+
+def small_folder():
+    out = corners([(12.4, 20.7), (12.45, 12.3), (15.9, 12.5), (17.1, 13.4), (20.75, 13.4), (20.75, 20.7)], [0.9, 0.9, 0.4, 0.4, 0.9, 0.9])
+    return [path(out, 0.85, True), poly(corners([(12.45, 15.0), (20.55, 15.0), (20.55, 20.5), (12.45, 20.5)], [0, 0, 0.9, 0.9]))]
+
+
+def to_selection_layer():
+    turn = path([(6.0, S0)] + bent((5.5, 5.55), 1.1, 270, 180, 5) + [(S0, 10.2)] + bent((7.65, 10.25), 3.3, 180, 90, 6) + [(8.3, 13.5)])
+    return pic([dashes(S0, S0, S1, S1, ('tl', 'br', 'l0', 'l1', 'r1', 'r2', 'b1', 'b2')), turn, tri((7.85, 10.9), (10.95, 13.5), (8.05, 15.95)), small_folder()])
+
+
+def selection_layer_to_selection():
+    back = path(corners([(3.25, 11.4), (3.25, 3.2), (6.8, 3.3), (7.8, 4.35), (11.65, 4.35), (11.65, 7.4)], [0, 0.9, 0.4, 0.4, 0.8, 0], closed=False), 0.75)
+    turn = path([(10.5, 11.6), (10.5, 12.0)] + bent((13.85, 12.1), 3.5, 180, 90, 6) + [(15.2, 15.5)])
+    return pic([dashes(S0, S0, S1, S1, ('tl', 't0', 't1', 'l0', 'l1')), back, poly(corners([(5.55, 7.0), (14.05, 6.95), (11.9, 12.05), (3.3, 11.95)], [0.5, 0.3, 0.5, 0.2])), turn,
+                tri((15.0, 13.05), (18.1, 15.5), (14.95, 18.1))])
+
+
+def crop():
+    marks = [rod((2, 4.2), (22, 4.2), 0.42), rod((2, 19.8), (22, 19.8), 0.42)] + [rod((x, a), (x, b), 0.42) for x in (4.2, 19.8) for a, b in ((2, 5.5), (18.5, 22))]
+    return pic([marks, dashes(S0, 6.45, S1, 17.55)])
+
+
+def delete_outside():
+    c = (13.5, 13.5)
+    return pic([tint_slab(4.0, 4.0, 16.0, 16.0, 0.25), dashes(4.5, 4.5, 15.5, 15.5), [cap(bent(c, 5.05, a, a, 1)[0], bent(c, 7.0, a, a, 1)[0], 0.5) for a in range(-45, 136, 30)]])
+
+
+# ---- the view ----
+
+def reset_display():
+    c = (9.5, 9.5)
+    arrow_ = [rod((9.5, 7.0), (9.5, 3.6)), tri((6.95, 4.0), (9.5, 0.95), (12.05, 4.0))]
+    d = (18.05, 18.05)
+    dial = [dot(d, 1.5), path([d, (18.05, 13.2)], 0.85), path([(18.05, 13.6)] + bent(d, 4.55, -90, 182, 24), 0.78), dot((15.5, 14.35), 0.5), dot((14.0, 16.0), 0.5)]
+    return pic([dot(c, 1.5), [turned(flat(arrow_), a, c) for a in (0, 90, 180, 270)], cut([dot(d, 5.4)]), dial])
+
+
+def print_size():
+    b = []
+    for sx in (0, 1):
+        for sy in (0, 1):
+            b.append(path([(abs(24.0 * sx - p[0]), abs(24.0 * sy - p[1])) for p in corners([(6.25, 3.45), (3.45, 3.4), (3.4, 6.25)], 0.3, closed=False)], 1.12))
+    sheet_ = path(corners([(7.4, 11.4), (7.5, 7.1), (9.3, 5.4), (16.6, 5.45), (16.5, 11.4)], [0, 0, 0, 1.0, 0], closed=False))
+    return pic([b, sheet_, poly([(7.4, 7.9), (9.9, 7.9), (9.9, 5.0)]), slab(4.9, 11.0, 19.1, 18.05, 1.2), cut([dot((13.5, 13.0), 0.8), dot((16.55, 13.0), 0.78), slab(5.9, 15.0, 18.1, 17.0, 0.7)]),
+                box(7.0, 16.1, 17.0, 18.0)])
+
+
+def selection_border():
+    return pic([edge(4.45, 4.45, 19.55, 19.55, 1.7), dashes(6.45, 6.45, 17.5, 17.5)])
+
+
+def selection_launcher():
+    g = (17.55, 17.55)
+    teeth = [cap(bent(g, 4.0, a, a, 1)[0], bent(g, 4.9, a, a, 1)[0], 0.65) for a in range(0, 360, 45)]
+    bar_ = [tint_slab(4.7, 16.7, 7.3, 19.2, 0.6), tint_slab(7.8, 16.9, 10.1, 19.2, 0.5), rod((4.07, 16.5), (11.5, 16.55), 0.9), rod((4.07, 19.5), (12.9, 19.5), 1.02),
+            rod((4.5, 16.2), (4.5, 19.9), 1.0), rod((7.65, 16.2), (7.45, 19.9), 0.85), rod((10.3, 16.2), (10.7, 19.9), 1.1)]
+    return pic([dashes(S0, S0, S1, 14.5), bar_, cut([dot(g, 5.2)]), dot(g, 4.0), teeth, cut([dot(g, 2.5)])])
+
+
+def grid_icon():
+    return pic([[rod((a, 3.45), (a, 20.55), 1.15) for a in (6.95, 12.0, 17.05)], [rod((3.45, a), (20.55, a), 1.15) for a in (6.95, 12.0, 17.05)]])
+
+
+def ruler_bar():
+    at = (10.2, 13.25, 16.4, 19.4)
+    return pic([box(2.85, 2.85, 7.0, 6.95), slab(7.7, 2.85, 21.15, 6.95, 0.2), slab(2.85, 7.7, 6.95, 21.15, 0.2), cut([box(a - 0.3, 4.9, a + 0.5, 7.2) for a in at] + [box(4.9, a - 0.3, 7.3, a + 0.5) for a in at])])
+
+
+def view_menu():
+    """The View menu's own picture: rulers along a grid. The commands without a picture of their own show it."""
+    at = (10.4, 13.45, 16.55, 19.55)
+    return pic([box(4.0, 4.0, 7.0, 6.95), slab(7.7, 4.0, 21.1, 6.95, 0.2), slab(4.0, 7.7, 6.95, 21.1, 0.2), cut([box(a - 0.45, 5.95, a + 0.3, 7.2) for a in at] + [box(6.0, a - 0.45, 7.2, a + 0.3) for a in at]),
+                [rod((x, 8.0), (x, y), 0.5) for x, y in ((10.2, 19.8), (14.3, 20.0), (18.3, 18.6))], [rod((8.0, y), (x, y), 0.53) for y, x in ((10.25, 20.0), (14.3, 20.0), (18.25, 18.6))], corner_mark()])
+
+
+def lens(inside):
+    c = (10.5, 10.5)
+    return [ring(c, 7.1, 0.55), rod((15.25, 15.3), (20.55, 20.5), 2.0), cut([dot(c, 6.5)]), ring(c, 7.1, 0.55), inside]
+
+
+def zoom_200():
+    return pic(lens(slab(7.0, 6.95, 14.05, 14.05, 0.9)))
+
+
+def turn_dots(degs):
+    return [dot(bent((11.95, 12.0), 7.55, a, a, 1)[0], 0.78) for a in degs]
+
+
+def turn_arc(to):
+    return path([(12.0, 12.3), (12.0, 4.4)] + bent((11.95, 12.0), 7.6, -90, to, max(6, int((to + 90) / 12))), 1.05)
+
+
+def quarter_mark(x, y, across=True):
+    """The small diamond a turning arrow passes at each quarter."""
+    return poly([(x - 2.05, y), (x, y - 1.45), (x + 1.95, y), (x, y + 1.45)]) if across else poly([(x - 1.4, y), (x, y - 1.95), (x + 1.4, y), (x, y + 1.95)])
+
+
+def rotate_90():
+    return pic([turn_dots([248 - 30.05 * k for k in range(8)]), turn_arc(-22), tri((15.55, 9.05), (22.05, 9.0), (19.1, 13.5))])
+
+
+def rotate_180():
+    return pic([turn_dots([248 - 30.05 * k for k in range(5)]), turn_arc(68), quarter_mark(19.6, 12.0), tri((15.0, 15.55), (14.95, 22.1), (10.55, 19.0))])
+
+
+def rotate_270():
+    return pic([turn_dots([248, 218]), turn_arc(160), quarter_mark(19.6, 12.0), quarter_mark(12.0, 19.6, False), tri((1.9, 15.0), (8.45, 14.95), (5.0, 10.6))])
+
+
+def small_eye(c, s=1.0):
+    """A shut-cornered eye: its upper lid bent in at both ends, its pupil."""
+    lid = [(-3.8, 2.0), (-4.8, 0.8), (-5.1, 0.0), (-4.5, -1.1), (-2.6, -2.4), (0, -3.05), (2.6, -2.4), (4.5, -1.1), (5.1, 0.0), (4.8, 0.9), (3.8, 1.8)]
+    return [path([(c[0] + x * s, c[1] + y * s) for x, y in lid]), dot(c, 2.05 * s)]
+
+
+def snap_guides():
+    return pic([path([(4.45, 21.1), (4.45, 4.45), (21.1, 4.45)], 0.93), rod((17.55, 4.5), (17.5, 12.95), 1.0), rod((4.5, 17.55), (9.9, 17.5), 1.0), small_eye((17.55, 18.45))])
+
+
+def snap_pen():
+    """The pencil the snap commands share, its point at (11.7, 12.4)."""
+    return [rod((13.8, 10.2), (20.0, 4.0), 2.45), dot((20.1, 3.95), 1.33), tri((12.6, 10.0), (14.05, 11.35), (11.65, 12.45))]
+
+
+def snap_rulers():
+    return pic([path([(12.8, 19.6), (4.45, 19.5), (4.5, 5.5), (11.4, 12.45)]), tint([(12.6, 19.4), (18.6, 19.35), (18.6, 19.75), (12.6, 19.75)], 0.75),
+                tint([(11.3, 12.0), (18.6, 19.4), (18.4, 19.7), (11.2, 12.5)], 0.7), snap_pen()])
+
+
+def snap_special():
+    half = [(3.4, 12.5)] + [(12 + 8.75 * math.cos(math.radians(a)), 11.9 + 8.7 * math.sin(math.radians(a))) for a in range(170, 89, -10)]
+    thin = [(12 + 8.7 * math.cos(math.radians(a)), 12.0 + 8.6 * math.sin(math.radians(a))) for a in range(90, 5, -10)] + [(20.6, 12.5), (11.8, 12.55)]
+    return pic([path([(12.0, 12.5)] + half), scaled(flat([path(thin, 0.27)]), 1.0), snap_pen()])
+
+
+def snap_grid():
+    return pic([[rod((x, y0), (x, 21.0), 0.2) for x, y0 in ((6.4, 5.9), (15.4, 11.4))], [rod((3.05, y), (21.0, y), 0.25) for y in (12.55, 18.5)],
+                path([(12.4, 12.45), (6.45, 12.45), (6.5, 18.55), (20.9, 18.55)], 1.05), snap_pen()])
+
+
+def magnet():
+    u = [(17.7, 11.6), (20.3, 14.3)] + bent((17.6, 17.6), 4.25, -38, 135, 14) + [(11.45, 17.55), (13.5, 15.65), (15.8, 17.8)] + bent((17.45, 17.5), 1.5, 130, -45, 10) + [(15.55, 13.5)]
+    return [poly(u), cut([poly([(17.4, 12.25), (16.3, 13.6), (17.55, 14.75), (18.7, 13.25)]), poly([(13.5, 16.3), (12.15, 17.55), (13.45, 18.7), (14.7, 17.4)])])]
+
+
+def snap_canvas():
+    return pic([path([(21.1, 6.5), (6.45, 6.45), (6.5, 21.1)], 1.0), path([(21.1, 9.5), (9.5, 9.5), (9.5, 21.1)], 0.95), rod((9.5, 2.85), (9.5, 6.4), 0.95), rod((2.85, 9.45), (6.5, 9.55), 0.95), magnet()])
+
+
+# ---- more of the layer menu ----
+
+def hide_drafts():
+    nib = [(3.5, 11.2), (3.3, 4.1), (4.1, 3.35), (10.9, 3.4), (11.5, 4.1), (11.5, 11.0), (7.5, 20.6)]
+    top = [(3.2, 3.4), (11.7, 3.4), (11.6, 7.4), (10.8, 8.3), (10.2, 9.6), (8.8, 10.05), (7.8, 9.5), (6.9, 8.1), (6.0, 7.0), (5.3, 6.9), (4.8, 7.2), (4.0, 8.8), (3.2, 10.0)]
+    tail = path([(9.8, 16.4), (12.6, 13.9), (15.5, 12.7), (17.6, 12.4), (17.4, 11.4), (16.7, 10.1), (15.5, 9.4), (17.6, 9.15), (20.6, 9.6), (21.9, 10.8)], 1.0)
+    eye_ = [path([(15.8, 16.15), (18.0, 15.95), (20.7, 16.9), (22.1, 18.4), (22.8, 19.6), (21.6, 21.3)], 0.95), path([(13.6, 17.6), (12.5, 19.2), (12.6, 20.2), (14.2, 21.8)], 1.0),
+            poly([(17.0, 17.3), (19.1, 17.2), (20.0, 18.8), (19.8, 20.0)]), poly([(15.2, 18.9), (15.1, 20.4), (16.0, 21.8), (18.0, 21.8)])]
+    return pic(moved([path(nib, 1.0, True), poly(top), tri((4.9, 14.95), (10.1, 15.0), (7.5, 21.2)), tail, eye_, cap((13.3, 15.35), (20.3, 22.3), 0.5)], -0.35, 0))
+
+
+def rasterize():
+    half = [(12 + 8 * math.cos(math.radians(a)), 12 + 8 * math.sin(math.radians(a))) for a in range(142, 309, 8)]
+    return pic([poly(half), poly([(16.9, 8.0), (18, 8), (18, 15.9), (16, 16.1), (16, 18.1), (7.1, 18.1)]), tint([(18, 10), (20, 10), (20, 14.1), (18, 14.1)], 0.5),
+                tint([(18, 8), (20, 8), (20, 10), (18, 10)], 0.3), tint([(18, 14.1), (20, 14.1), (20, 16.1), (18, 16.1)], 0.28), tint([(16, 16.1), (18, 16.1), (18, 18.1), (16, 18.1)], 0.3),
+                tint([(10, 17.9), (16, 18.1), (16, 20), (10, 20)], 0.5)])
+
+
+def layer_above():
+    return pic(layers_three(front=True))
+
+
+def layer_below():
+    top = corners([(12, 3.05), (19.75, 8.5), (12, 13.85), (4.25, 8.5)], [2.1, 1.0, 2.1, 1.0])
+    mid_ = corners([(6.3, 10.5), (4.4, 12.1), (12, 17.35), (19.7, 12.0), (17.5, 10.5)], [0, 1.0, 1.6, 1.0, 0], closed=False)
+    low = corners([(6.2, 13.3), (4.0, 16.0), (12, 21.45), (20.6, 15.6), (17.6, 13.5), (12, 17.5)], [0, 0.8, 2.0, 1.0, 0, 1.2])
+    return pic([path(top, 1.0, True), path(mid_), poly(low)])
+
+
+CUBE = [(17.55, 13.55), (21.65, 15.4), (21.65, 20.7), (17.55, 22.55), (13.45, 20.7), (13.45, 15.4)]
+
+
+def cube():
+    """The box standing for a layer that keeps its settings, the drawing round it cleared."""
+    halo = [(18.05 + (x - 17.55) * 1.48, 18.35 + (y - 18.05) * 1.4) for x, y in CUBE]
+    return [cut([poly(halo)]), path(corners(CUBE, 0.7), 0.95, True), path([(13.4, 15.6), (17.55, 17.5), (21.7, 15.6)], 0.8), rod((17.55, 17.5), (17.55, 22.4), 0.85)]
+
+
+def new_gradient_layer():
+    return pic([shaded(rounded_pts(4.6, 4.55, 19.4, 19.4, 1.5), (6.1, 17.9), (16.9, 7.4), (1.12, 0.0)), edge(4.5, 4.5, 19.55, 19.5, 1.6), cube()])
+
+
+def new_fill_layer():
+    return pic([dot((12.0, 12.0), 9.05), cube()])
+
+
+def new_tone_layer():
+    xs, ys = [4.95, 8.45, 12.0, 15.55, 19.05], [4.95, 8.45, 12.0, 15.55, 19.05]
+    return pic([[dot((x, y), 1.4) for i, x in enumerate(xs) for j, y in enumerate(ys) if (i + j) % 2 == 0 and (i, j) != (4, 4)], plus_disc((18.55, 18.55), clear=1.02)])
+
+
+def frame_panels():
+    return [edge(4.5, 4.5, 19.6, 19.55, 1.4), rod((4.6, 9.5), (19.4, 9.5), 0.95), rod((4.6, 14.5), (12.4, 14.5), 0.95), rod((13.5, 9.7), (11.5, 19.4), 1.05)]
 
 
 def new_frame_folder():
-    return folder(3.0, 4.5, 21.0, 19.5) + [cap((11.0, 10.0), (11.0, 16.5)), cap((11.0, 13.0), (17.0, 13.0))]
+    return pic([frame_panels(), cube()])
 
 
 def perspective_ruler():
-    # a vanishing point on the horizon, lines running down from it, one across them
-    rays = [cap((12.0, 4.5), (x, 20.5)) for x in (3.5, 12.0, 20.5)]
-    return [cap((3.5, 4.5), (20.5, 4.5)), dot((12.0, 4.5), 1.6), cap((6.7, 15.0), (17.3, 15.0))] + rays
+    square = [poly(corners([(2.85, 2.85), (12.15, 2.85), (12.15, 3.8), (3.9, 12.15), (2.85, 12.15)], [1.2, 0, 0, 0, 0])), cut([tri((4.95, 5.1), (8.7, 4.7), (4.85, 8.45))])]
+    web = [rod((15.05, 2.9), (5.85, 12.1), 1.1), tri((5.2, 12.7), (7.9, 10.0), (8.0, 13.1)), rod((6.9, 11.9), (13.3, 18.4), 1.1), rod((11.4, 6.3), (16.0, 11.0), 1.1), rod((16.3, 11.8), (6.9, 21.1), 1.1),
+           dot((16.55, 11.5), 1.5), rod((7.0, 11.5), (20.3, 11.55), 0.55), rod((11.5, 6.2), (11.55, 20.2), 0.55)]
+    return pic([square, web, plus_disc((18.55, 18.55), clear=0.9)])
 
 
-def group_layer():
-    # a folder holding a layer
-    return folder(3.0, 4.5, 21.0, 20.0) + lay((12.0, 14.5), 5.0, 2.4)
+# ---- the layer palette (its pictures are drawn smaller than the menus') ----
+
+def sheet_open(fold_tint=0.25):
+    """A layer: a sheet with its lower left corner folded, its right side and foot open at the lower right."""
+    return [tint([(4.6, 13.6), (9.0, 18.3), (4.6, 18.3)], fold_tint), path(corners([(11.9, 18.4), (4.3, 18.4), (4.4, 5.5), (17.25, 5.5), (17.35, 13.0)], [0, 1.8, 1.6, 1.6, 0], closed=False), 1.05),
+            rod((4.2, 13.4), (9.3, 18.4), 1.05)]
 
 
-def ungroup_layer():
-    # a layer rising out of a folder
-    return (folder(3.0, 11.0, 21.0, 21.0) + lay((12.0, 4.6), 5.5, 2.4) + cut([cap((12.0, 11.0), (12.0, 15.5), 1.6)])
-            + [cap((12.0, 18.5), (12.0, 12.4)), arrowhead((12.0, 9.6), (0, -1), 2.6)])
+def small_plus(c=(16.4, 17.35)):
+    return plus_disc(c, 3.47, 2.55, 1.05, 0.97)
 
 
-def delete_empty():
-    # an empty layer (its outline only), crossed out
-    return lay((10.5, 9.5), 7.5, 4.0) + x_badge((18.0, 18.0), 2.8)
+def new_raster():
+    return pic([sheet_open(), small_plus()], 16)
 
 
-def delete_hidden():
-    # a hidden layer (a shut eye), crossed out
-    return closed_eye((10.5, 6.6), 7.0) + x_badge((18.0, 18.0), 2.8)
+def new_vector():
+    box_ = corners([(10.85, 7.95), (14.25, 9.8), (14.3, 14.3), (10.55, 15.8), (7.35, 13.9), (7.4, 9.8)], 0.4)
+    return pic([sheet_open(), path(box_, 0.95, True), path([(7.6, 9.9), (10.95, 11.55), (13.9, 9.9)], 0.75), rod((10.95, 11.3), (10.75, 15.5), 0.75), small_plus()], 16)
 
 
-def hide_drafts():
-    # a shut eye over the draft layer's mark (a nib drawing a scribble)
-    return closed_eye((12.0, 3.8), 6.6) + fitted(draft(), 11.0, (12.0, 16.0))
+def new_folder():
+    out = corners([(3.35, 17.4), (3.3, 5.65), (8.0, 5.45), (9.4, 7.45), (16.2, 7.55), (16.1, 13.4)], [0, 0.9, 0.6, 0.4, 0.9, 0], closed=False)
+    return pic([path(out, 1.05), poly(corners([(3.1, 8.95), (16.55, 9.0), (16.55, 18.0), (3.1, 17.9)], [0, 0, 0, 0.8])), cut([box(12.4, 15.0, 17.5, 18.5)]), small_plus((16.2, 17.45))], 16)
 
 
-def mask_outside():
-    # everything round the dashed selection covered
-    return [box(3.5, 3.5, 20.5, 20.5, 1.0)] + cut(dot((12.0, 12.0), 6.2)) + dashed_ring((12.0, 12.0), 4.6, 6)
+def transfer_down():
+    front = corners([(9.4, 4.5), (18.45, 4.55), (18.35, 13.45), (9.5, 13.55)], 1.7)
+    back = path(corners([(9.2, 10.45), (3.45, 10.6), (3.45, 19.55), (12.15, 19.4), (12.35, 17.9)], [0, 1.45, 1.8, 0.8, 0], closed=False), 0.95)
+    turn = path([(13.45, 12.0), (13.4, 13.9)] + bent((10.65, 13.7), 2.7, 0, 90, 6) + [(8.8, 16.6)], 1.0)
+    return pic([back, path(front, 0.95, True), tint_slab(11.95, 7.0, 15.95, 11.0, 0.75), cut([box(11.9, 12.4, 14.85, 14.3)]), turn, tri((9.0, 13.85), (6.0, 16.6), (9.0, 18.85))], 16)
 
 
-def mask_selection():
-    # the dashed selection itself covered
-    return frame(3.5, 3.5, 20.5, 20.5) + [dot((12.0, 12.0), 4.4)] + dashed_ring((12.0, 12.0), 6.4)
+def apply_mask():
+    back = path(corners([(16.1, 8.1), (15.9, 5.55), (4.15, 5.55), (4.15, 18.4), (10.2, 18.5)], [0, 1.4, 1.6, 1.6, 0], closed=False), 1.0)
+    return pic([back, slab(10.6, 9.0, 20.55, 19.0, 2.05), cut([dot((15.6, 14.0), 2.5)]), rod((8.5, 12.5), (10.8, 12.5), 1.05), tri((8.55, 10.15), (5.6, 12.5), (8.55, 14.8))], 16)
 
 
-def edit_mask():
-    # a mask's thumbnail and a pen on it
-    pen = [cap((14.8, 19.2), (20.6, 13.4), 1.3), poly([(12.6, 21.4), (13.4, 18.2), (15.8, 20.6)], 0.2)]
-    return frame(3.5, 3.5, 15.0, 15.0) + [dot((9.25, 9.25), 3.0)] + cut(cap((14.8, 19.2), (20.6, 13.4), 2.5)) + pen
+def mask_slab():
+    return [slab(4.0, 4.0, 20.0, 20.0, 1.1), cut([dot((12.0, 12.0), 4.5)])]
 
 
-def layer_name():
-    # a layer and a typing cursor
-    return lay((10.0, 14.0), 7.0, 3.3) + [cap((18.5, 4.0), (18.5, 16.0)), cap((16.5, 4.0), (20.5, 4.0)), cap((16.5, 16.0), (20.5, 16.0))]
-
-
-def selection_from(badge):
-    """A selection taken from a layer: a solid layer in a dashed edge, a badge saying how."""
-    def drawn():
-        if badge is None:
-            return dashed_rect(3.5, 3.5, 20.5, 20.5, 2) + [poly(layer_sheet((12.0, 12.0), 5.5, 2.6))]
-        return dashed_rect(3.5, 3.5, 17.0, 17.0, 2) + [poly(layer_sheet((10.25, 10.25), 4.5, 2.2))] + badge
-    return drawn
-
-
-def lines_tones():
-    # a drawn line beside a tone's dots
-    return line([(3.5, 18.5), (6.5, 8.0), (9.5, 14.0), (12.0, 5.0)]) + [dot((x, y), 1.1) for x in (15.5, 19.0) for y in (7.5, 12.0, 16.5)]
-
-
-def merge_visible_new():
-    # the visible layers merged into a new solid layer: the eye, the arrow and the layer, a plus
-    return merged_into(open_eye((9.5, 5.8), 5.8), 9.5) + plus_at((19.2, 6.2), 2.6)
-
-
-def layer_moved(up, far):
-    """A layer and an arrow beside it (to the top or bottom: against a bar)."""
-    def drawn():
-        y = 15.0 if up else 9.0
-        out = lay((9.5, y), 6.5, 3.1)
-        a, tip = (19.0, 20.0), (19.0, 4.5) if not far else (19.0, 6.5)
-        if not up:
-            a, tip = (19.0, 4.0), (19.0, 19.5) if not far else (19.0, 17.5)
-        d = (0, -1) if up else (0, 1)
-        out += [cap(a, (tip[0], tip[1] - d[1] * 2.4)), arrowhead(tip, d, 2.8)]
-        if far:
-            yb = 3.5 if up else 20.5
-            out.append(cap((15.5, yb), (21.5, yb)))
-        return out
-    return drawn
-
-
-def pen_at(tip, n=7.0):
-    """A pen up the diagonal, its nib on tip, a knockout round its barrel."""
-    a, b = (tip[0] + 2.2, tip[1] - 2.2), (tip[0] + n, tip[1] - n)
-    nib = poly([tip, (tip[0] + 0.8, tip[1] - 3.2), (tip[0] + 3.2, tip[1] - 0.8)], 0.2)
-    return cut(cap(a, b, 2.5)) + [cap(a, b, 1.3), nib]
-
-
-def outline_selection():
-    # a pen tracing a dashed selection's edge with a solid line
-    return dashed_rect(3.5, 3.5, 18.5, 18.5) + line([(10.5, 18.5), (3.5, 18.5), (3.5, 3.5), (18.5, 3.5)]) + pen_at((11.0, 18.5))
-
-
-def vectors_selected(within):
-    """Vector lines picked by a dashed selection: one lying in it, or one running out of it."""
-    def drawn():
-        if within:
-            path = [(7.0, 16.5), (11.0, 8.5), (16.5, 13.0)]
-            return dashed_rect(3.5, 3.5, 20.5, 20.5) + line(path) + [dot(p, 1.7) for p in path]
-        path = [(6.5, 11.0), (12.5, 8.0), (20.5, 20.5)]
-        return dashed_rect(3.5, 3.5, 15.0, 15.0) + line(path) + [dot(p, 1.7) for p in path]
-    return drawn
-
-
-def selection_layer(to_layer):
-    """A selection kept as a layer (a dashed edge, an arrow down to a layer) or the other way."""
-    def drawn():
-        arrow = [cap((12.0, 9.5), (12.0, 12.0)), arrowhead((12.0, 14.6), (0, 1), 2.2)]
-        if to_layer:
-            return dashed_rect(5.0, 3.0, 19.0, 8.0, 2) + arrow + [poly(layer_sheet((12.0, 18.6), 6.5, 2.6))]
-        return [poly(layer_sheet((12.0, 5.4), 6.5, 2.6))] + arrow + dashed_rect(5.0, 16.0, 19.0, 21.0, 2)
-    return drawn
-
-
-def canvas_turned(a0, a1):
-    """A page turned on the canvas: a page with its corner folded, an arrow round over it."""
-    def drawn():
-        return sheet(8.5, 10.0, 15.5, 20.5, 2.6) + arc_arrow((12.0, 14.5), 8.0, a0, a1, W, 2.8)
-    return drawn
-
-
-def canvas_flipped(across):
-    """A page flipped on the canvas: a page cut by a dashed fold, a two-headed arrow beside it."""
-    def drawn():
-        if across:
-            fold = [cap((12.0, y), (12.0, y + 1.8)) for y in (8.0, 11.6, 15.2, 18.8)]
-            return sheet(5.0, 9.0, 19.0, 20.5, 3.0) + fold + two_way((3.5, 4.0), (20.5, 4.0))
-        fold = [cap((x, 12.0), (x + 1.8, 12.0)) for x in (2.4, 5.8, 9.2, 12.6)]
-        return sheet(3.5, 5.0, 14.5, 19.0, 3.0) + fold + two_way((19.5, 3.5), (19.5, 20.5))
-    return drawn
-
-
-def canvas_properties():
-    """Edit > Canvas Properties: a page with its corner folded, a cog over its lower right corner
-    with a gap round it."""
-    c = (16.4, 16.4)
-    return sheet(3.5, 2.8, 16.0, 20.6, 3.2) + cut(dot(c, 6.7)) + cog(c, 5.4)
-
-
-def divide_equally():
-    # three panels of one width, a line of evenly spaced marks under them
-    panels = []
-    for x in (3.5, 9.5, 15.5):
-        panels += frame(x, 3.5, x + 5.0, 15.0)
-    return panels + [cap((3.5, 19.0), (20.5, 19.0))] + [cap((x, 17.2), (x, 20.8)) for x in (3.5, 9.17, 14.83, 20.5)]
+def mask_command():
+    return pic(mask_slab())
 
 
 def mask_on_off():
-    # a mask over a switch, its knob on
-    return frame(6.5, 3.0, 17.5, 12.5) + [dot((12.0, 7.75), 2.8)] + rounded_frame(5.0, 15.0, 19.0, 21.0, 3.0) + [dot((16.0, 18.0), 1.9)]
-
-
-MASK_SHOWN = 0.45  # how much ink the masked area lays when it is shown (dimmed)
+    c = (18.55, 18.55)
+    return pic([mask_slab(), cut([dot(c, 6.0)]), dot(c, 4.5), cut([path([(16.1, 18.2), (18.6, 20.6), (22.4, 16.2)], 1.3)])])
 
 
 def show_mask_area():
-    # the masked part shown: a frame dimmed round a clear disc
-    return ([shaded([(3.5, 3.5), (20.5, 3.5), (20.5, 20.5), (3.5, 20.5)], alpha=(MASK_SHOWN, MASK_SHOWN))]
-            + cut(dot((12.0, 12.0), 5.6)) + frame(3.5, 3.5, 20.5, 20.5) + [ring((12.0, 12.0), 4.4)])
+    lid = [(13.6, 20.2), (12.55, 19.3), (12.3, 18.4), (13.4, 17.2), (15.1, 15.35), (17.55, 15.45), (20.0, 15.55), (21.7, 17.2), (22.4, 18.4), (22.35, 19.3), (21.5, 20.2)]
+    return pic([mask_slab(), cut([path(lid, 2.7), dot((17.55, 18.45), 3.2), poly(lid)]), small_eye((17.55, 18.45))])
 
 
-def link(c, deg, half=2.6, r=2.2):
-    """A chain's link: a stadium along deg."""
-    t = math.radians(deg)
-    u, n = (math.cos(t), math.sin(t)), (-math.sin(t), math.cos(t))
-    a, b = (c[0] - u[0] * half, c[1] - u[1] * half), (c[0] + u[0] * half, c[1] + u[1] * half)
-    sides = [cap((p[0] + n[0] * s * r, p[1] + n[1] * s * r), (q[0] + n[0] * s * r, q[1] + n[1] * s * r)) for s in (1, -1) for p, q in ((a, b),)]
-    return sides + [arc(b, r, deg - 90, deg + 90), arc(a, r, deg + 90, deg + 270)]
+def delete():
+    return pic([path(corners([(9.65, 8.0), (9.45, 5.55), (14.3, 5.5), (14.6, 7.4)], [0, 1.2, 1.1, 0], closed=False), 1.0), rod((6.2, 7.5), (17.85, 7.55), 1.0),
+                path(corners([(7.5, 7.4), (7.55, 18.5), (16.45, 18.4), (16.5, 7.4)], [0, 1.95, 1.95, 0], closed=False), 1.0), [rod((x, 9.0), (x, 16.75), 0.75) for x in (9.65, 11.97, 14.35)]], 16)
 
 
-def mask_link():
-    # a mask and, off its lower right corner, a chain of two links (each cut clear of what it crosses)
-    a, b = link((13.6, 17.6), -45, 2.2, 1.9), link((17.6, 13.6), -45, 2.2, 1.9)
-    clear = lambda ls: cut([dict(q, r=q['r'] + 1.0) for q in ls])
-    return frame(3.5, 3.5, 12.5, 12.5) + [dot((8.0, 8.0), 2.4)] + clear(a) + a + clear(b) + b
+def layer_colour():
+    front = corners([(4.8, 5.9), (14.65, 6.0), (14.6, 15.85), (4.75, 15.75)], 1.7)
+    back = path(corners([(15.0, 9.0), (17.65, 9.0), (17.65, 18.85), (7.9, 18.85), (7.75, 16.1)], [0, 1.4, 1.6, 1.4, 0], closed=False))
+    return pic([back, tint(front, 0.52), path(front, 1.1, True)], 16)
 
 
-def show_layer():
-    # an open eye over a layer
-    eye_ = [arc((12.0, 13.6), 7.0, 230, 310), arc((12.0, 3.4), 7.0, 50, 130), dot((12.0, 8.5), 1.7)]
-    return eye_ + lay((12.0, 16.5), 8.0, 3.8)
+def border():
+    return pic([ring((12, 12), 6.45, 0.5)], 16)
 
 
-def palette_in_folder():
-    # a folder showing its layer's colour: a solid swatch in it
-    return folder(3.0, 4.5, 21.0, 20.0) + [box(8.5, 10.5, 15.5, 16.5, 0.6)]
+def eye():
+    """An open eye: its upper lid, bent in at both ends, over a solid pupil."""
+    lid = [(6.65, 13.6), (5.8, 12.95), (5.45, 11.4), (7.3, 9.5), (9.5, 8.3), (12.0, 7.85), (14.5, 8.3), (16.7, 9.5), (18.45, 11.3), (18.35, 12.75), (17.4, 13.6)]
+    return pic([path(lid), dot((12.0, 11.9), 3.0)], 16)
 
 
-def palette_on_canvas():
-    # a canvas on an easel, a solid swatch on it
-    legs = [cap((12.0, 15.0), (12.0, 21.0)), cap((8.0, 15.0), (5.5, 21.0)), cap((16.0, 15.0), (18.5, 21.0))]
-    return frame(4.0, 3.5, 20.0, 15.0) + legs + [box(8.5, 6.5, 15.5, 12.0, 0.6)]
+# ---- the sub tool groups ----
+
+def flash():
+    c, pts = (12.0, 12.0), []
+    for k in range(12):
+        for a, r in ((-90 + 30 * k, 8.15), (-90 + 30 * k + 8, 5.9), (-90 + 30 * k + 15, 4.7), (-90 + 30 * k + 22, 5.9)):
+            pts.append(bent(c, r, a, a, 1)[0])
+    return pic([poly(pts)], 15)
 
 
-def intersect_badge(c, s=2.2):
-    """The overlap's sign (an arch on two legs), a knockout round it."""
-    return cut(dot(c, s + 2.0)) + [cap((c[0] - s, c[1] + s), (c[0] - s, c[1])), arc(c, s, 180, 360), cap((c[0] + s, c[1]), (c[0] + s, c[1] + s))]
+def focus_lines():
+    c = (12.0, 12.0)
+    axis = [tri((10.95, 4.0), (13.05, 4.0), (12.0, 9.5))]
+    corner_ = [poly([(3.9, 5.35), (5.3, 3.8), (9.6, 9.6)])]
+    small = [tri((7.85, 4.0), (9.25, 4.0), (9.85, 6.6))]
+    small += [tri((14.8, 4.0), (16.1, 4.0), (14.05, 6.8))]
+    return pic([[turned(axis + corner_ + small, a, c) for a in (0, 90, 180, 270)]], 15)
 
 
-def merge_selected():
-    # the chosen layers (a stack of two, a tick beside them) merged down into one solid layer
-    stack = lay((9.5, 5.2), 6.0, 2.6) + line([(3.5, 7.8), (9.5, 10.4), (15.5, 7.8)])
-    return merged_into(stack, 9.5) + line([(16.4, 5.6), (18.2, 7.6), (21.4, 3.4)])
+def speed_lines():
+    pts = [(4.0, 4.25)]
+    for k in range(3):
+        y = 4.2 + 5.12 * k
+        pts += [(20.8, y + 0.8), (10.0, y + 1.8), (13.75, y + 2.5), (5.4, y + 3.5), (9.15, y + 4.45), (7.0, y + 5.12)]
+    pts[-1] = (4.0, 19.85)
+    return pic([poly(pts)], 15)
 
 
-def modifier_keys():
-    # a key with a shift arrow on it, a pointer pressing in front of its corner (what keys held make
-    # of a press)
-    key = rounded_frame(3, 3, 16.5, 16.5, 2.5)
-    shift = line([(9.75, 5.6), (13.6, 9.6), (11.5, 9.6), (11.5, 13.2), (8.0, 13.2), (8.0, 9.6), (5.9, 9.6)], W, True)
-    pointer = [(14.0, 12.5), (14.0, 20.8), (16.1, 18.8), (17.6, 21.9), (19.2, 21.1), (17.7, 18.1), (20.6, 17.9)]
-    return key + shift + cut([poly(pointer, GAP)]) + [poly(pointer, 0.3)]
+def tail_dots(n_top=8, n_side=3):
+    return [box(x - 0.34, 4.75, x + 0.55, 5.55) for x in [6.4 + 2.02 * k for k in range(n_top)]] + [box(20.2, y - 0.32, 21.05, y + 0.57) for y in [7.02 + 2.02 * k for k in range(n_side)]]
+
+
+def balloon_tail():
+    """A balloon's tail pulled down from its edge, the balloon's other edges dots."""
+    return pic([path([(4.4, 4.8), (4.8, 6.8), (6.0, 8.6), (7.9, 10.1), (10.0, 11.2), (12.55, 12.25), (12.1, 14.3), (10.9, 16.2), (9.1, 18.1), (7.2, 19.4), (5.6, 20.1), (8.6, 20.0),
+                      (11.3, 19.3), (14.0, 18.0), (15.9, 16.2), (17.0, 14.6), (17.6, 13.15), (20.9, 13.15)], 1.05), tail_dots()], 16)
+
+
+def frame_divide():
+    top = path(corners([(5.65, 12.4), (5.65, 4.65), (18.8, 4.65), (18.7, 8.7)], [0, 1.2, 1.2, 0], closed=False), 1.0)
+    low = path(corners([(5.65, 15.8), (5.65, 19.75), (18.7, 19.75), (18.8, 11.9)], [0, 1.2, 1.3, 0], closed=False), 1.0)
+    return pic([top, low, cap((3.4, 13.25), (20.4, 8.3), 0.5), cap((3.6, 16.2), (20.8, 11.2), 0.5)], 16)
+
+
+def group_thick_paint():
+    return pic([poly(corners([(18.35, 2.9), (21.7, 6.2), (20.3, 7.8), (16.8, 14.2), (10.4, 7.4), (14.8, 5.3)], [0.4, 0.4, 0.6, 0, 0, 0.6])),
+                path([(11.4, 7.6), (7.2, 10.3), (4.8, 12.9)], 1.0), path([(16.8, 13.2), (14.0, 17.5), (11.1, 20.0)], 1.0),
+                poly([(3.4, 14.35), (5.0, 12.0), (6.7, 12.5), (7.3, 13.7), (8.8, 14.5), (9.9, 15.9), (11.0, 16.5), (11.7, 17.6), (12.9, 18.1), (11.7, 20.1), (10.1, 21.0)])], 15)
+
+
+def group_background():
+    blades = [[(7.1, 5.75), (9.5, 7.1), (10.9, 8.7), (12.3, 11.4), (13.2, 13.9), (13.95, 20.3), (11.6, 20.3), (9.9, 16.2), (9.0, 12.0), (8.2, 8.0)],
+              [(19.6, 5.75), (17.7, 7.2), (15.7, 9.6), (14.2, 12.7), (14.2, 15.0), (14.8, 17.2), (14.8, 20.3), (15.3, 20.3), (16.2, 17.2), (17.4, 14.8), (17.6, 12.0), (18.2, 9.0)],
+              [(3.85, 11.2), (6.5, 12.4), (8.3, 14.8), (9.4, 17.0), (10.4, 20.3), (7.3, 20.3), (6.7, 16.2), (5.6, 13.2)],
+              [(22.65, 11.2), (20.3, 12.6), (18.4, 14.8), (17.1, 17.4), (16.4, 20.3), (19.4, 20.3), (20.0, 16.2), (21.1, 13.2)]]
+    return pic([poly(b) for b in blades], 15)
+
+
+def group_hatching():
+    one = [rod((11.95, 2.9), (20.95, 11.9), 0.9), rod((7.3, 4.3), (19.85, 16.8), 0.9), rod((4.15, 7.2), (16.85, 19.9), 0.9), rod((2.7, 11.8), (12.35, 21.4), 0.9)]
+    return pic([one, mirrored(one), dot((12, 3.05), 0.55), dot((20.95, 12), 0.5), dot((12, 20.95), 0.5), dot((3.05, 12), 0.5)], 15)
+
+
+def group_ruled_line():
+    return pic([[rod((3.0, y), (21.0, y), 0.95) for y in (5.95, 10.0, 14.0, 18.05)]], 15)
+
+
+# ---- the palettes' pictures ----
+
+TAB_S, STRIP_S = 0.74, 0.877  # the palettes' tabs and the right icon strip show their pictures smaller
+
+
+def big_pen():
+    """The Tool palette's pencil."""
+    return [rod((6.1, 18.1), (19.85, 4.35), 4.8), dot((19.8, 4.45), 2.42), tri((3.65, 17.3), (6.75, 20.5), (1.95, 22.3))]
+
+
+def show_tools():
+    return pic(big_pen(), 18, STRIP_S)
+
+
+def tab_tool_group():
+    tree = [path(corners([(22.6, 14.1), (13.75, 14.15), (13.75, 23.0), (22.6, 23.2)], [0, 2.2, 2.0, 0], closed=False), 1.15), rod((13.75, 18.6), (22.6, 18.6), 1.15), [dot((22.8, y), 1.65) for y in (14.1, 18.6, 23.0)]]
+    return pic([moved(flat(big_pen()), 0.12, 0.07), cut([poly(corners([(26, 13.0), (12.4, 12.6), (12.0, 26), (26, 26)], [0, 3.2, 0, 0]))]), tree], 14, 0.83 * TAB_S)
+
+
+def tab_tool_settings():
+    return pic([rod((1.95, 8.9), (5.2, 9.0), 1.05), rod((9.2, 8.9), (22.05, 9.0), 1.1), dot((9.15, 8.9), 2.85), rod((1.95, 15.65), (12.0, 15.65), 1.1), rod((16, 15.6), (22.05, 15.65), 1.1),
+                dot((16.0, 15.65), 2.85)], 14, TAB_S)
+
+
+def brush_size():
+    """Two rings run together, the second bigger, an arrow both ways across them."""
+    a, b = (6.25, 12.3), (15.4, 12.3)
+    return [path(bent(a, 5.6, 58, 300, 26), 1.15), path(bent(b, 7.95, 198, 502, 36), 1.15), rod((5.5, 12.25), (14.5, 12.35), 1.15), tri((2.85, 12.35), (6.35, 9.5), (6.35, 14.95)),
+            tri((13.7, 7.15), (13.7, 17.4), (19.3, 12.35))]
+
+
+def tab_brush_size():
+    return pic(brush_size(), 14, TAB_S)
+
+
+def show_brush_size():
+    return pic(brush_size(), 18, STRIP_S)
+
+
+def tab_colour_wheel():
+    sq = corners([(6.95, 7.35), (17.1, 7.3), (17.05, 17.45), (6.95, 17.45)], 1.1)
+    return pic([ring((11.95, 12.4), 9.65, 0.63), shaded(sq, (7.7, 16.6), (15.9, 8.5), (1.1, 0.0)), path(sq, 1.2, True)], 14, TAB_S)
+
+
+def tab_colour_slider():
+    out = []
+    for k in range(3):
+        y = 6.75 * k
+        out += [path(corners([(3.65, 7.8 + y), (3.65, 3.95 + y), (20.55, 3.95 + y), (20.45, 7.85 + y)], [0, 1.1, 1.1, 0], closed=False), 1.15),
+                shaded([(9.0, 4.4 + y), (20.0, 4.2 + y), (20.0, 7.95 + y), (9.0 + 1.0, 7.85 + y)], (9.6, 0), (20.6, 0), (0.05, 0.85)), tri((4.75, 9.1 + y), (7.05, 5.6 + y), (9.15, 8.9 + y))]
+    return pic(out, 14, TAB_S)
+
+
+def tab_colour_set():
+    xs, ys = [(4.1, 8.55), (9.7, 14.3), (15.45, 19.85)], [(4.5, 8.95), (10.05, 14.7), (15.85, 20.25)]
+    share = [[0, 1, 0.5], [0.3, 0, 0.3], [1, 0.51, 0]]
+    cells = [tint_slab(xs[i][0], ys[j][0], xs[i][1], ys[j][1], share[j][i]) for j in range(3) for i in range(3) if 0 < share[j][i] < 1]
+    block = [slab(3.0, 3.35, 21.0, 21.4, 1.45), cut([box(a, c, b, d) for j, (c, d) in enumerate(ys) for i, (a, b) in enumerate(xs) if share[j][i] < 1])]
+    return pic([block, cells, box(10.8, 11.2, 13.2, 13.55)], 14, TAB_S)
+
+
+def tab_intermediate():
+    def b(x, y):
+        return corners([(x, y), (x + 6.8, y), (x + 6.9, y + 6.9), (x, y + 6.9)], 1.4)
+    tl, tr, bl, br = b(2.9, 3.2), b(14.3, 3.2), b(2.9, 14.65), b(14.3, 14.65)
+    return pic([rod((10.0, 6.85), (14.0, 6.65), 1.1), rod((10.0, 18.0), (14.0, 18.0), 1.1), rod((6.35, 10.4), (6.35, 14.4), 1.2), rod((17.55, 10.4), (17.75, 14.4), 1.2), path(tl, 1.15, True),
+                tint(tr, 0.5), path(tr, 1.25, True), tint(bl, 0.5), path(bl, 1.15, True), poly(br, 0.5)], 14, TAB_S)
+
+
+def tab_approximate():
+    back = path(corners([(6.65, 8.0), (6.95, 3.9), (20.4, 4.0), (20.4, 8.0)], [0, 1.8, 1.8, 0], closed=False), 1.15)
+    front = corners([(3.45, 7.25), (20.4, 7.25), (20.4, 20.9), (3.45, 20.9)], [1.8, 0.2, 1.8, 1.8])
+    return pic([shaded([(6.6, 7.3), (20.4, 7.3), (20.4, 20.0), (19.5, 20.9), (6.6, 20.9)], (8.7, 18.4), (18.2, 8.8), (1.0, 0.0)), back, path(front, 1.05, True), rod((6.75, 7.0), (6.75, 20.9), 1.0)], 14, TAB_S)
+
+
+def tab_colour_history():
+    sep = [rod((a, y), (b, y), 1.15) for a, b in ((3.6, 7.0), (17.0, 20.4)) for y in (7.3, 10.65, 14.1, 17.5)]
+    return pic([tint_slab(6.9, 3.9, 17.1, 8.95, 0.5), box(6.9, 8.9, 17.1, 15.85), tint_slab(6.9, 15.6, 17.1, 20.9, 0.27), edge(3.5, 3.95, 20.5, 20.8, 1.8, 1.15), rod((6.85, 4.0), (6.95, 20.9), 1.15),
+                rod((17.15, 4.0), (17.05, 20.9), 1.15), sep], 14, TAB_S)
+
+
+def tab_navigator():
+    back = path(corners([(4.4, 7.2), (2.65, 7.8), (2.65, 20.8), (17.9, 20.9), (18.5, 19.0)], [0, 1.4, 1.7, 1.4, 0], closed=False), 1.15)
+    return pic([back, edge(4.85, 3.9, 21.8, 18.65, 1.9, 1.1), tint_slab(6.55, 5.6, 20.05, 17.0, 0.48)], 18, STRIP_S)
+
+
+def tab_sub_view():
+    hills = [(5.8, 15.6), (9.2, 12.6), (11.25, 14.35), (14.75, 10.65), (18.0, 13.9), (18.0, 18.4), (5.8, 18.4)]
+    return pic([tint(hills, 0.53), edge(3.5, 3.95, 20.5, 20.85, 1.8, 1.15), path([(5.85, 4.0), (5.65, 18.7), (18.3, 18.7), (18.3, 4.0)], 1.0)], 18, STRIP_S)
+
+
+def tab_layer():
+    return pic(layers_three(), 14, 1.11 * TAB_S)
+
+
+def tab_layer_property():
+    sheets_ = [path(corners([(15.2, 12.3), (20.8, 8.3), (12, 2.55), (3.3, 8.35), (11.3, 13.95)], [0, 1.2, 2.0, 1.02, 0], closed=False), 1.15), rod((17.8, 10.4), (20.4, 12.1), 1.15),
+               path(corners([(5.8, 10.7), (3.4, 12.4), (11.35, 17.95)], [0, 1.0, 0], closed=False), 1.15), path(corners([(5.6, 14.7), (3.55, 16.45), (11.6, 22.1)], [0, 0.9, 0], closed=False), 1.12)]
+    marks = [ring((15.45, 15.8), 1.85, 0.42), tint_disc((21.1, 15.8), 2.25, 0.74), [dot(p, 0.72) for p in ((14.1, 20.05), (16.8, 20.05), (15.45, 21.4), (14.1, 22.75), (16.8, 22.75))],
+             path([(19.3, 19.55), (22.9, 19.6), (23.0, 23.1), (19.25, 23.1)], 0.9, True)]
+    return pic([sheets_, marks], 14, TAB_S)
+
+
+def tab_history():
+    a = path([(6.0, 5.0), (15.7, 5.05)] + bent((15.55, 10.1), 5.1, -90, 90, 14) + [(8.0, 15.3)], 1.12)
+    b = path([(16.0, 9.5), (8.4, 9.5)] + bent((8.4, 14.65), 5.1, 270, 90, 14) + [(17.9, 19.7)], 1.1)
+    return pic([a, b, dot((8.0, 15.25), 0.55), dot((16.0, 9.5), 0.55), tri((1.9, 4.95), (6.3, 1.85), (6.3, 8.5)), tri((17.65, 16.4), (17.65, 22.9), (22.05, 19.7))], 14, TAB_S)
+
+
+def tab_information():
+    return pic([ring((12.0, 12.3), 9.6, 0.56), dot((12.0, 7.2), 2.25), box(10.3, 11.1, 13.7, 19.1)], 14, TAB_S)
+
+
+def timeline():
+    thin = [tint([(x - 0.28, 4.2), (x + 0.3, 4.2), (x + 0.25, 20.5), (x - 0.3, 20.5)], 0.5) for x in (10.3, 14.85, 18.2)]
+    keys = [poly([(12.6 - 2.3, y), (12.5, y - 2.35), (12.7 + 2.3, y), (12.5, y + 2.1)]) for y in (9.0, 15.75)]
+    return pic([thin, edge(3.55, 3.85, 20.45, 20.75, 1.8, 1.15), rod((6.85, 4.0), (6.95, 20.7), 1.15), keys], 18, STRIP_S)
+
+
+def material_folder():
+    """A folder: a solid tab over its outline."""
+    return [path(corners([(2.45, 4.6), (2.4, 20.8), (21.55, 20.8), (21.55, 6.2), (11.5, 6.2)], [0, 1.6, 1.4, 1.6, 0], closed=False), 1.1),
+            poly(corners([(1.85, 3.4), (10.4, 3.4), (12.8, 6.75), (2.05, 6.75)], [1.5, 0.9, 0.3, 0]))]
+
+
+def material_pattern():
+    share = [[1, 1, 0.5], [0.5, 1, 0.77], [1, 0.77, 1]]
+    return pic([material_folder(), [tint_disc((x, y), 1.3, share[j][i]) for j, y in enumerate((9.0, 13.4, 17.7)) for i, x in enumerate((7.5, 11.8, 16.1))]], 18, STRIP_S)
+
+
+def material_body():
+    body = [(7.7, 12.9), (8.55, 13.1), (9.3, 14.7), (9.8, 16.3), (10.2, 19.0), (6.3, 19.0), (6.3, 16.5), (6.8, 14.9)]
+    side = [(13.2, 11.9), (11.6, 13.6), (11.2, 15.8), (11.3, 17.0), (12.0, 18.8)]
+    return pic([material_folder(), dot((8.1, 11.4), 2.0), poly(body), path(bent((14.1, 10.6), 2.35, 125, 415, 14), 0.9), path(side, 0.95), path([(28.25 - x, y) for x, y in side], 0.85)], 18, STRIP_S)
+
+
+def material_head():
+    skull = [(9.4, 16.0), (6.8, 15.8), (7.6, 13.2), (7.4, 11.4), (8.2, 9.1), (9.9, 7.5), (12.3, 7.1), (14.6, 7.6), (16.3, 9.2), (16.6, 11.0), (16.3, 12.8)]
+    ear = [(14.6, 12.2), (16.9, 12.8), (17.0, 13.9), (16.5, 15.3), (15.5, 16.1), (14.6, 16.4), (14.8, 18.2), (15.5, 20.7)]
+    chin = [(7.9, 16.1), (8.1, 18.2), (8.8, 18.7), (10.4, 18.8), (11.8, 18.4), (13.4, 17.3)]
+    return pic([material_folder(), path(smooth(skull, (1,), 2), 1.1), path(ear, 1.05), path(chin, 1.15), path([(9.1, 13.6), (9.8, 12.5), (12.3, 12.5)], 0.95), tint([(10.5, 19.2), (13.0, 18.1), (12.2, 20.6), (10.6, 20.6)], 0.5)],
+               18, STRIP_S)
+
+
+def material_pose():
+    side = [(12.0, 10.4), (14.2, 10.35), (17.5, 10.15), (17.5, 10.8), (13.5, 12.2), (13.6, 15.3), (15.2, 19.05), (13.3, 18.85), (12.0, 15.85)]
+    return pic([material_folder(), dot((11.8, 8.85), 1.6), poly(side + [(24 - x, y) for x, y in side[::-1]])], 18, STRIP_S)
+
+
+# ---- the tool settings' choices ----
+
+def square_behind():
+    return [slab(5.4, 5.4, 15.4, 15.4, 1.1), cut([slab(9.35, 9.4, 21, 21, 2.1)])]
+
+
+def sel_new():
+    return pic(slab(6.1, 6.1, 17.95, 17.95, 0.7), 15)
+
+
+def sel_add():
+    return pic([square_behind(), slab(10.45, 10.45, 19.4, 19.4, 0.9), cut([cap((12.5, 14.85), (17.3, 14.85), 0.53), cap((14.85, 12.5), (14.85, 17.3), 0.53)])], 15)
+
+
+def sel_remove():
+    return pic([square_behind(), edge(10.9, 10.95, 18.9, 18.9, 0.8), cap((13.0, 14.85), (16.8, 14.85), 0.55)], 15)
+
+
+def sel_intersect():
+    a = path(corners([(14.8, 8.4), (15.0, 5.9), (5.9, 5.9), (5.9, 14.75), (8.4, 14.95)], [0, 1.3, 1.3, 1.1, 0], closed=False))
+    return pic([a, path([(24.8 - x, 24.85 - y) for x, y in corners([(14.8, 8.5), (15.0, 6.1), (5.9, 5.9), (5.9, 14.95), (8.4, 14.95)], [0, 1.3, 1.3, 1.3, 0], closed=False)]), slab(9.35, 9.4, 15.45, 15.4, 0.2)], 15)
+
+
+def lasso_single():
+    loop = [(12.05, 20.1), (10.3, 19.95), (7.75, 19.1), (6.05, 17.15), (5.55, 14.8), (5.95, 13.0), (7.3, 11.25), (9.4, 10.55), (11.0, 10.35), (11.85, 9.25), (12.5, 7.75), (13.05, 6.6), (14.15, 5.5), (16.1, 4.95),
+            (17.8, 5.5), (19.1, 6.8), (19.5, 8.2), (19.5, 12.55)]
+    return pic([path(smooth(loop, (), 2)), [box(x - 0.55, y - 0.67, x + 0.5, y + 0.29) for x, y in ((19.55, 14.2), (18.5, 15.15), (17.5, 16.15), (16.5, 17.15), (15.55, 18.2), (14.6, 19.2), (13.6, 20.2))]], 15)
+
+
+def lasso_multi():
+    loop = [(8.4, 19.45), (6.2, 18.4), (5.1, 16.7), (4.85, 14.9), (5.4, 12.8), (6.8, 11.4), (8.5, 10.8), (10.6, 10.6), (11.4, 9.1), (11.9, 7.9), (12.8, 6.2), (14.4, 5.35), (15.2, 5.15), (17.1, 5.6), (18.4, 6.9), (19.0, 8.8)]
+    return pic([path(smooth(loop, (), 2)), [box(x - 0.55, y - 0.52, x + 0.5, y + 0.52) for x, y in ((18.9, 10.3), (16.9, 11.3), (14.9, 16.25), (9.95, 19.25), (11.9, 19.25), (13.9, 19.25))],
+                slab(12.4, 11.75, 15.4, 14.7, 0.2), slab(15.4, 17.45, 18.3, 20.5, 0.2)], 15)
+
+
+def aspect_ratio():
+    c = (12.25, 12.6)
+    return pic([tint_disc(c, 7.4, 0.26), path(bent(c, 7.2, 180, 270, 10), 1.0), rod((2.65, 12.45), (7.6, 12.4), 1.07), rod((12.05, 3.2), (12.05, 7.9), 1.05),
+                cut([path([(18.75, 11.4), (11.7, 20)], 3.2)]), rod((18.1, 12.3), (11.75, 19.7), 1.0), ring((12.55, 13.9), 1.5, 0.5), ring((17.5, 17.85), 1.45, 0.53)], 15)
+
+
+def aspect_length():
+    c = (9.7, 10.05)
+    p = path([(11.0, 20.1), (11.0, 13.5), (13.9, 13.5)] + bent((13.5, 15.0), 1.5, -90, 90, 6) + [(11.2, 16.5)], 1.02)
+    return pic([tint(rounded_pts(4.5, 5.0, 18.5, 18.6, 3.7), 0.26), path([(4.75, 10.6)] + bent(c, 4.85, 180, 270, 10) + [(10.1, 5.05)], 1.1), rod((2.65, 10.55), (7.5, 10.5), 1.0),
+                rod((10.05, 3.1), (10.0, 8.0), 1.0), p, rod((14.5, 14.9), (18.65, 19.7), 1.0), rod((18.8, 15.1), (14.75, 19.7), 1.0)], 15)
+
+
+def refer_all():
+    # the three sheets flatter and closer together than the menus'
+    top = corners([(12, 5.6), (18.6, 10.3), (12, 15.0), (5.4, 10.3)], [1.4, 0.9, 1.4, 0.9])
+    low = corners([(7.1, 12.2), (5.3, 13.2), (12, 17.9), (18.7, 13.2), (16.9, 12.2)], [0, 0.9, 1.4, 0.9, 0], closed=False)
+    return pic([path(top, 1.0, True), path(low), moved(flat(path(low)), 0, 2.9)], 15)
+
+
+def refer_selected():
+    return pic([tint([(5.6, 14.6), (10.0, 18.9), (5.6, 18.9)], 0.25), edge(5.5, 5.9, 18.5, 18.85, 1.8), rod((5.75, 14.1), (10.5, 18.9), 1.05), path([(8.6, 11.0), (11.25, 13.75), (16.5, 8.1)], 1.2)], 15)
+
+
+def refer_folder():
+    out = corners([(5.8, 18.75), (5.7, 5.5), (11.0, 5.35), (12.6, 7.6), (20.2, 7.7), (20.3, 18.7)], [1.0, 1.0, 0.6, 0.4, 1.0, 1.0])
+    return pic([path(out, 1.2, True), poly(corners([(5.1, 9.3), (20.7, 9.2), (20.9, 19.0), (5.1, 18.8)], [0, 0, 1.0, 1.0]))], 15, 0.89)
+
+
+def scaling(outline_, head, shaft, square, shade_=None):
+    out = [tint(shade_, 0.25)] if shade_ else []
+    x, y = head
+    return pic(out + [path(outline_), tri((x, y), (x + 4.0, y), (x, y + 4.05)), rod((x + 1.6, y + 1.6), shaft, 1.0), slab(*square, 0.2)], 15)
+
+
+def scale_rect():
+    return scaling([(4.7, 19.0), (4.65, 5.5), (18.0, 5.5)], (6.1, 7.0), (13.95, 14.8), (13.1, 13.95, 18.1, 19.0))
+
+
+def scale_round():
+    return scaling([(5.95, 19.0), (5.95, 12.2)] + bent((12.55, 12.2), 6.7, 180, 270, 10) + [(19.35, 5.55)], (8.5, 8.1), (15.3, 14.9), (14.35, 13.95, 19.4, 19.0))
+
+
+def scale_darkest():
+    edge_ = [(8.25, 18.75), (8.2, 11.5), (14.2, 5.5), (21.7, 5.5)]
+    return scaling(edge_, (11.7, 8.9), (17.7, 14.8), (16.65, 13.8, 21.75, 18.9), [(8.9, 18.95), (8.9, 11.5), (14.4, 6.0), (21.8, 6.0), (21.6, 18.85)])
+
+
+def grad_line():
+    half = path(corners([(5.95, 9.9), (5.95, 5.45), (18.85, 5.5), (18.85, 9.9)], [0, 1.55, 1.5, 0], closed=False))
+    return pic([half, path([(x, 24.75 - y) for x, y in corners([(5.95, 9.9), (5.85, 5.4), (18.8, 5.45), (18.85, 9.9)], [0, 1.8, 1.5, 0], closed=False)]), rod((4.45, 12.45), (18.9, 12.35), 0.55),
+                rod((4.6, 12.4), (7.35, 12.35), 0.9), rod((5.95, 10.85), (5.9, 13.95), 1.1), dot((18.9, 12.4), 1.25)], 15)
+
+
+def middle_mark(c):
+    return [rod((c[0] - 1.4, c[1]), (c[0] + 1.5, c[1]), 0.85), rod((c[0], c[1] - 1.5), (c[0], c[1] + 1.6), 1.05)]
+
+
+def grad_circle():
+    c = (12.35, 12.4)
+    return pic([ring(c, 6.95, 0.5), middle_mark(c), rod(c, (19.2, 19.2), 0.5), dot((19.35, 19.35), 1.25)], 15)
+
+
+def grad_ellipse():
+    c = (12.65, 12.4)
+    return pic([path([(c[0] + 7.95 * math.cos(math.radians(a)), c[1] + 5.95 * math.sin(math.radians(a))) for a in range(0, 360, 10)], 1.0, True), middle_mark(c), rod(c, (19.95, 17.7), 0.5), dot((20.15, 17.85), 1.25)], 15)
+
+
+def edge_bars(shares, x=5.05):
+    """Four upright bars, the outer ones round at the outer side, each at its share of the ink."""
+    out = []
+    for k, s in enumerate(shares):
+        a = x + 3.92 * k
+        pts = corners([(a, 4.5), (a + 2.95, 4.6), (a + 2.95, 19.3), (a, 19.3)], [1.6 if k == 0 else 0, 1.6 if k == 3 else 0, 1.6 if k == 3 else 0, 1.6 if k == 0 else 0])
+        out.append(poly(pts) if s >= 1 else tint(pts, s))
+    return pic(out, 15)
+
+
+def edge_none():
+    return edge_bars([0.5, 0.5, 1, 1])
+
+
+def edge_repeat():
+    return edge_bars([0.5, 1, 0.5, 1])
+
+
+def edge_reverse():
+    return edge_bars([0.5, 1, 1, 0.5])
+
+
+def edge_not_draw():
+    cells = [(5.3, 4.6), (7.25, 6.55), (5.3, 8.5), (7.25, 10.5), (5.3, 12.45), (7.25, 14.5), (5.3, 16.5), (16.2, 4.6), (18.1, 6.55), (16.2, 8.5), (18.1, 10.5), (16.15, 12.45), (18.1, 14.5), (16.15, 16.5)]
+    mid_ = tint(corners([(9.15, 4.8), (12.25, 4.6), (12.2, 19.3), (9.2, 19.3)], [1.6, 0, 0, 1.6]), 0.5)
+    return pic([[tint_slab(x, y, x + 1.95, y + 1.95, 0.5) for x, y in cells], cut([box(9.2, 4, 16.2, 20)]), mid_, poly(corners([(13.15, 4.6), (16.15, 4.8), (16.2, 19.2), (13.1, 19.4)], [0, 1.8, 1.6, 0]))], 15)
+
+
+def letter_b():
+    outer = [(6.85, 6.0), (7.5, 5.3), (13.9, 5.3), (16.1, 5.9), (17.5, 7.7), (17.8, 9.9), (17.3, 11.2), (16.6, 11.9), (17.7, 13.2), (18.3, 15.1), (18.0, 17.0), (16.6, 18.6), (14.6, 19.3), (7.5, 19.3), (6.85, 18.6)]
+    return pic([poly(outer), cut([poly(corners([(9.85, 7.1), (14.6, 7.5), (14.6, 11.4), (9.85, 11.2)], [0, 1.6, 1.8, 0])), poly(corners([(9.85, 13.3), (15.1, 13.3), (15.2, 17.3), (9.85, 17.4)], [0, 1.8, 2.0, 0]))])], 15)
+
+
+def letter_i():
+    return pic([cap((10.6, 5.95), (16.45, 5.9), 0.53), cap((7.7, 18.8), (13.3, 18.8), 0.6), poly([(11.9, 5.8), (14.8, 6.2), (12.1, 18.9), (9.2, 18.5)])], 15)
+
+
+def letter_u():
+    return pic([path([(8.75, 5.3), (8.75, 12.6)] + bent((12.8, 12.85), 4.0, 180, 0, 12) + [(16.8, 5.3)], 2.0), cap((6.4, 18.75), (19.2, 18.75), 0.53)], 15)
+
+
+def letter_s():
+    top = [(16.75, 9.1), (16.1, 7.5), (14.5, 6.4), (12.8, 6.15), (10.7, 6.5), (9.1, 7.8), (8.9, 10.2), (10.0, 11.1), (11.6, 11.9)]
+    low = [(8.5, 15.5), (8.95, 17.0), (10.5, 18.25), (13.0, 18.65), (15.3, 18.1), (16.7, 16.6), (16.8, 14.4), (15.3, 14.0)]
+    return pic([path(top, 1.6), path(low, 1.6), rod((4.8, 11.9), (20.6, 11.9), 1.0)], 15)
+
+
+def align_rows(spans):
+    return pic([cap((a + 0.5, y), (b - 0.5, y), 0.47) for (a, b), y in zip(spans, (6.5, 9.5, 12.5, 15.45, 18.5))], 15)
+
+
+def align_left():
+    return align_rows([(6.2, r) for r in (21.1, 13.7, 15.7, 18.6, 11.65)])
+
+
+def align_centre():
+    return align_rows([(12.8 - h, 12.8 + h) for h in (7.95, 3.5, 4.5, 7.0, 2.5)])
+
+
+def align_right():
+    return align_rows([(l, 21.05) for l in (6.1, 13.55, 11.5, 8.6, 15.6)])
+
+
+def letter_a(x, top=9.2, foot=18.6, half=3.85):
+    return [rod((x - 0.12, top), (x - half, foot), 1.35), rod((x + 0.12, top), (x + half, foot), 1.35), rod((x - 2.3, 15.85), (x + 2.3, 15.95), 1.4), dot((x, top + 0.3), 0.75)]
+
+
+def text_horizontal():
+    return pic([rod((5.6, 7.25), (18.0, 7.35), 0.9), tri((17.55, 4.9), (20.45, 7.35), (17.55, 9.7)), rod((5.7, 10.3), (11.7, 10.3), 1.07), rod((5.6, 13.25), (10.6, 13.3), 1.0), rod((5.6, 16.2), (9.3, 16.3), 0.9),
+                letter_a(14.95)], 15)
+
+
+def text_vertical():
+    return pic([letter_a(9.05), rod((8.1, 5.8), (8.0, 7.4), 0.85), rod((11.0, 5.8), (11.05, 8.1), 0.95), rod((14.0, 6.0), (14.0, 14.9), 1.07), rod((17.0, 5.9), (17.0, 18.0), 0.88), tri((14.55, 17.85), (19.4, 17.8), (17.0, 20.75))], 15)
+
+
+def figure_rect():
+    return pic(edge(4.45, 4.35, 19.55, 19.45, 1.1), 15)
+
+
+def figure_ellipse():
+    return pic(ring((12, 12), 8.55, 0.5), 15)
+
+
+def figure_polygon():
+    return pic(path(corners([(12.0, 2.85), (19.5, 7.3), (19.55, 16.5), (12.0, 21.0), (4.45, 16.5), (4.5, 7.3)], 1.85), 1.0, True), 15)
+
+
+def unlocked():
+    return pic([path([(6.75, 10.9), (6.8, 8.5)] + bent((9.3, 8.55), 2.47, 180, 360, 10) + [(11.82, 11.0)]), slab(9.4, 10.6, 17.15, 16.65, 0.9)], 13)
+
+
+# ---- the colour settings' ways of picking ----
+
+def small_ring(c):
+    return [cut([dot(c, 2.0)]), ring(c, 1.5, 0.55)]
+
+
+def pick_square():
+    sq = corners([(6.0, 6.0), (18.85, 6.0), (18.75, 18.8), (6.0, 18.8)], 1.7)
+    return pic([tint(sq, 0.52), path(sq, 1.2, True), small_ring((9.9, 9.9))], 19)
+
+
+def pick_wheel():
+    sq = [(8.8, 8.8), (15.85, 9.0), (15.85, 15.85), (9.0, 15.85)]
+    return pic([ring((12.4, 12.4), 6.95, 0.5), tint(sq, 0.5), path(sq, 0.85, True), small_ring((8.85, 8.9))], 19)
+
+
+def pick_disc():
+    c = (12.3, 12.3)
+    return pic([tint_disc(c, 6.9, 0.5), ring(c, 6.95, 0.5), small_ring((9.8, 9.8))], 19)
+
+
+def pick_grid():
+    xs, ys = [(6.5, 9.8), (10.45, 14.35), (15.0, 18.25)], [(6.5, 10.0), (10.45, 14.35), (14.8, 18.25)]
+    share = [[0, 1, 0.75], [0.5, 0, 0.5], [1, 0.75, 0]]
+    cells = [tint_slab(xs[i][0], ys[j][0], xs[i][1], ys[j][1], share[j][i]) for j in range(3) for i in range(3) if 0 < share[j][i] < 1]
+    return pic([slab(5.4, 5.4, 19.4, 19.4, 1.45), cut([box(a, c, b, d) for j, (c, d) in enumerate(ys) for i, (a, b) in enumerate(xs) if share[j][i] < 1]), cells, box(11.35, 11.35, 13.35, 13.4)], 19)
+
+
+def pick_strip():
+    holes = [box(a, y, a + 1.55, y + 1.5) for a in (6.6, 16.6) for y in (6.6, 9.9, 13.2, 16.5)]
+    return pic([slab(5.4, 5.3, 19.4, 19.3, 1.45), cut([holes, box(9.5, 6.4, 15.25, 10.2), box(9.45, 14.3, 15.35, 18.2)]), tint_slab(9.3, 6.4, 15.5, 10.4, 0.5), tint_slab(9.3, 14.1, 15.5, 18.3, 0.25)], 19)
+
+
+def pick_wheel_hls():
+    c = (12.1, 12.3)
+    return pic([ring(c, 6.7, 0.75), path(corners([(9.7, 7.4), (17.5, 12.3), (9.5, 17.3)], 0.2), 1.0, True)], 19)
+
+
+def wrench():
+    pts = [(7.65, 6.55), (9.0, 5.75), (9.9, 5.7), (11.85, 5.7), (13.8, 7.2), (14.7, 8.7), (14.9, 10.6), (15.3, 12.4), (18.7, 15.85), (19.0, 16.4), (18.4, 17.45), (17.2, 18.5), (16.5, 18.6), (13.0, 15.1), (11.5, 14.5),
+           (10.0, 14.5), (8.1, 13.9), (6.4, 12.15), (5.85, 9.7), (6.1, 9.0), (9.6, 11.3), (10.5, 11.3), (11.45, 10.9), (11.25, 8.95)]
+    return pic(path(smooth(pts, (0, 13, 19, 23), 2, True), 1.0, True), 14)
+
+
+# ---- the rest ----
+
+def clip():
+    """Clip to the layer below: the layer under dimmed, the clipped one solid where it lies over it, the rest of its
+    edge dashed."""
+    under = [tint(corners([(5.0, 9.4), (15.1, 9.4), (14.9, 19.35), (5.0, 19.2)], [2.0, 0, 2.2, 2.2]), 0.5), cut([slab(6.95, 4.0, 21.0, 17.35, 1.9)])]
+    ends = [path(corners([(8.5, 9.7), (8.7, 6.2), (10.0, 5.8)], [0, 1.2, 0], closed=False)), path(corners([(17.0, 5.75), (18.05, 6.2), (18.6, 7.3)], [0, 1.2, 0], closed=False)),
+            path(corners([(18.55, 14.3), (18.05, 15.45), (17.0, 15.85)], [0, 1.2, 0], closed=False))]
+    return pic([under, poly(corners([(8.05, 9.25), (14.9, 9.3), (15.1, 16.2), (8.15, 16.15)], [0, 2.1, 0.2, 0.4])), ends, [rod((x, 5.8), (x + 2.0, 5.8)) for x in (11.0, 13.9)],
+                [rod((18.45, y), (18.45, y + 1.8)) for y in (8.5, 11.45)], rod((15.0, 15.65), (15.8, 15.85))], 16)
+
+
+def lock():
+    return pic([path([(9.7, 10.8), (9.6, 8.5)] + bent((12.05, 8.5), 2.55, 180, 360, 10) + [(14.6, 10.8)]), slab(7.1, 10.45, 17.1, 18.3, 1.45)], 16)
+
+
+def pen_edit():
+    return pic([poly([(7.45, 14.2), (15.5, 6.1), (17.8, 8.2), (9.6, 16.4)]), dot((16.5, 7.3), 1.45), tri((7.0, 15.0), (8.8, 16.9), (5.8, 17.95)), cap((6.0, 18.35), (18.75, 18.4), 0.53)], 15)
+
+
+def refer_reference():
+    return scaled(reference(), 16 / 15)
+
+
+def colour_add():
+    drop_ = [(16.0, 12.8), (14.9, 10.0), (13.3, 7.8), (11.0, 5.2), (8.25, 8.1), (6.4, 11.0), (6.0, 12.9), (6.1, 14.4), (7.1, 16.35), (9.1, 17.8), (11.2, 18.15), (12.95, 17.6)]
+    return pic([path(smooth(drop_, (3,))), plus_disc((17.4, 17.1), 3.47, 2.55, 1.02)], 14)
+
+
+def colour_replace():
+    box_ = [path(corners([(9.95, 8.05), (7.4, 8.45), (7.5, 18.05), (17.35, 18.1), (17.35, 8.35), (14.95, 8.15)], [0, 1.4, 1.55, 1.7, 1.3, 0], closed=False), 1.02)]
+    return pic([box_, path([(5.1, 5.15), (9.6, 5.15)] + bent((9.3, 8.3), 3.15, -90, 0, 6) + [(12.35, 11.2)], 1.05), tri((9.9, 10.6), (14.75, 10.65), (12.45, 13.6))], 14)
+
+
+def select_rectangle():
+    return pic(dashes(4.45, 4.45, 19.55, 19.55, w=0.93), 16)
+
+
+def tone():
+    xs, ys = [7.05, 9.5, 12.0, 14.5, 16.95], [7.05, 9.5, 12.0, 14.5, 16.95]
+    return pic([[dot((x, y), 1.17) for i, x in enumerate(xs) for j, y in enumerate(ys) if (i + j) % 2 == 0]], 16)
+
+
+def open_board():
+    """A clipboard's clip and the foot of its board, the rest behind what lies in front of it."""
+    return [poly(corners([(14.0, 11.6), (14.0, 9.3), (20.05, 9.4), (20.05, 11.7)], [0.2, 0.8, 0.8, 0.2])), dot((17.05, 9.35), 1.85), cut([dot((17.05, 9.15), 0.85)]),
+            path(corners([(12.5, 17.5), (12.7, 19.3), (21.5, 19.1), (21.5, 9.9)], [0, 1.2, 1.1, 0], closed=False), 0.95)]
+
+
+def cut_paste():
+    s = [[(5.9, 4.9), (6.6, 3.0), (7.4, 3.4), (11.4, 9.6), (9.8, 11.8)], [(17.1, 2.8), (18.1, 5.0), (9.8, 19.8), (8.9, 15.6)], [(14.2, 14.1), (15.5, 15.3), (14.6, 18.6), (12.6, 16.6)]]
+    blades = [poly([(6.3 + (x - 7.45) * 0.8, 14.5 + (y - 18.0) * 0.79) for x, y in p]) for p in s]
+    rings = [cut([dot((x, 14.45), 1.9)]) + [ring((x, 14.5), 1.85, 0.5)] for x in (6.4, 13.6)]
+    return pic([open_board(), cut([poly([(14.0, 13.0), (16.6, 13.0), (16.6, 17.0), (12.0, 17.2)])]), blades, rings])
+
+
+def copy_paste():
+    back = path(corners([(6.4, 14.3), (4.7, 13.9), (4.65, 4.15), (12.65, 4.2), (12.65, 7.0)], [0, 1.2, 1.1, 1.1, 0], closed=False), 1.0)
+    return pic([back, open_board(), cut([box(13.0, 8.0, 15.2, 13.0)]), slab(6.2, 6.7, 14.15, 16.65, 1.25), [cut([cap((8.2, y), (12.15, y), 0.47)]) for y in (9.15, 11.65, 14.15)]])
+
+
+def menu():
+    return pic([slab(5.05, y - 1.0, 18.95, y + 1.0, 0.53) for y in (7.0, 12.0, 17.0)])
+
+
+def support():
+    """A round speech balloon's outline open at its upper right, an arrow leaving there, a question mark in it."""
+    c = (12.1, 11.8)
+    balloon = path(bent(c, 7.55, -26, 112, 18) + [(4.5, 20.3), (6.1, 16.4)] + bent(c, 7.55, 158, 302, 18))
+    mark = [(9.15, 9.4), (10.1, 7.8), (11.2, 7.5), (12.0, 7.35), (14.0, 7.8), (14.95, 9.2), (14.7, 10.2), (13.5, 11.4), (12.2, 12.5), (12.2, 13.4)]
+    out = tint([(16.55, 7.8), (16.15, 7.1), (19.3, 3.85), (17.3, 3.75), (17.1, 2.65), (21.2, 2.7), (21.3, 6.55), (20.1, 6.95), (20.1, 4.7)], 0.75)
+    return pic([balloon, path(mark, 1.7), dot((12.1, 15.8), 1.2), out])
+
+
+def flip_v():
+    return pic([tri((7.2, 4.5), (16.9, 4.4), (12.0, 10.9)), rod((5.6, 12.0), (18.4, 12.0), 0.88), path([(12.05, 14.0), (8.1, 19.0), (15.9, 19.0)], 1.1, True)], 14)
+
+
+def rotate_left():
+    c = (12.85, 11.85)
+    return pic([arc(c, 5.5, -165, 89, 0.5), tri((4.85, 10.8), (10.3, 10.85), (7.35, 15.3))], 14)
+
+
+def rotate_right():
+    return mirrored(rotate_left())
+
+
+def reset_rotation():
+    c = (12.35, 12.5)
+    return pic([path([c, (12.3, 5.6)], 0.85), path([(12.7, 6.4)] + bent(c, 6.5, -84, 180, 26), 0.95), dot(c, 2.0), [dot(p, 0.6) for p in ((9.85, 6.5), (7.75, 7.9), (6.3, 10.0))]], 14)
+
+
+# ---- commands the captures don't show: the same lines, corners and badges ----
+
+def delete_command():
+    return pic([path(corners([(9.65, 8.0), (9.45, 5.55), (14.3, 5.5), (14.6, 7.4)], [0, 1.2, 1.1, 0], closed=False), 1.0), rod((6.2, 7.5), (17.85, 7.55), 1.0),
+                path(corners([(7.5, 7.4), (7.55, 18.5), (16.45, 18.4), (16.5, 7.4)], [0, 1.95, 1.95, 0], closed=False), 1.0), [rod((x, 9.0), (x, 16.75), 0.75) for x in (9.65, 11.97, 14.35)]], 17.99)
+
+
+def group_layer():
+    out = corners([(4.45, 18.5), (4.55, 4.5), (10.0, 4.4), (11.6, 6.45), (19.6, 6.5), (19.4, 13.5)], [0, 1.2, 0.8, 0.5, 1.4, 0], closed=False)
+    return pic([path(out, 1.0), poly(corners([(4.05, 8.6), (19.9, 8.6), (19.9, 20.1), (4.05, 19.95)], [0, 0, 0, 1.0])), plus_disc((18.55, 18.55), clear=1.0)])
+
+
+def paper():
+    return pic([path(corners([(6.25, 15.7), (6.3, 3.95), (18.35, 3.9), (18.35, 20.1), (10.3, 20.05)], 1.35, closed=False)), fold(5.75, 20.8)])
+
+
+def export_craft():
+    """Our own file's kind: the pages, a brush's stroke across the front one."""
+    return pic([pages(7.8, 13.9), poly([(8.9, 12.9), (10.4, 10.2), (13.4, 8.7), (19.4, 8.5), (19.6, 9.3), (15.6, 10.3), (13.2, 11.6), (11.2, 13.4), (9.6, 13.8)], 0.15)])
+
+
+def export_pdf():
+    return pic([pages(6.3, 14.8), word([('p', 8.05), ('d', 12.55), ('f', 17.2)])])
+
+
+def new_text_layer():
+    return pic([path(corners([(5.0, 7.6), (5.0, 4.5), (17.0, 4.5), (17.0, 7.6)], 0.2, closed=False), 1.3), rod((11.0, 4.5), (11.0, 18.4), 2.0), rod((8.4, 18.3), (12.9, 18.3), 1.2), plus_disc(clear=1.0)])
+
+
+def edit_mask():
+    return pic([mask_slab(), cut([cap((12.8, 20.2), (20.8, 12.2), 2.9)]), rod((14.7, 18.6), (20.4, 12.9), 2.65), dot((20.5, 12.8), 1.33), tri((13.6, 18.2), (15.15, 19.75), (12.5, 20.9))])
+
+
+def lines_tones():
+    xs = (13.5, 16.0, 18.5)
+    return pic([path([(4.5, 17.4), (5.2, 12.8), (7.2, 9.4), (9.9, 6.6)], 1.1), path([(8.2, 19.4), (8.8, 15.4), (10.4, 12.2)], 1.1), [dot((x + (1.25 if j % 2 else 0), y), 0.95) for j, y in enumerate((5.0, 7.5, 10.0, 12.5, 15.0, 17.5))
+                                                                                                            for x in xs if x + (1.25 if j % 2 else 0) < 20]])
+
+
+def batch_export():
+    turn = path([(13.0, 13.9), (18.4, 13.9)])
+    return pic([pages(7.8, 19.0), cut([box(12.4, 11.2, 24, 16.6)]), turn, tri((18.2, 11.4), (22.2, 13.9), (18.2, 16.4))])
+
+
+def quit_icon():
+    return pic([path(corners([(13.5, 7.4), (13.5, 4.5), (4.5, 4.5), (4.5, 19.5), (13.5, 19.5), (13.5, 16.6)], [0, 1.5, 1.5, 1.5, 1.5, 0], closed=False)), rod((8.6, 12.0), (18.2, 12.0)), tri((18.0, 9.2), (22.0, 12.0), (18.0, 14.8))])
+
+
+def share_log():
+    return pic([page_open(4.5, 4.5, 16.5, 20.4, right=20.4), path([(16.5, 12), (16.5, 18.9), (15.2, 20.4), (9.0, 20.4)]), [rod((7.4, y), (b, y)) for y, b in ((8.4, 11.4), (11.4, 13.4), (14.4, 13.4))],
+                cut([box(12.6, 2.6, 22, 10.6)]), rod((12.8, 10.2), (18.6, 4.4)), tri((15.6, 3.0), (21.0, 3.0), (21.0, 8.4))])
+
+
+def window(band=7.0):
+    return [edge(4.55, 4.5, 19.45, 19.45, 1.3), box(4.3, 4.9, 19.7, band)]
+
+
+def reset_layout():
+    d = (17.6, 17.6)
+    return pic([window(), cut([dot(d, 5.6)]), path([(17.6, 13.2)] + bent(d, 4.4, -90, 182, 20), 0.95), dot(d, 1.45), path([d, (17.6, 13.2)], 0.9), dot((15.1, 13.9), 0.5), dot((13.7, 15.5), 0.5)])
+
+
+def layout_desktop():
+    return pic([edge(3.5, 4.5, 20.5, 16.0, 1.3), rod((12, 16.0), (12, 19.4), 1.6), rod((7.8, 19.5), (16.2, 19.5))])
+
+
+def layout_tablet():
+    return pic([edge(5.5, 3.5, 18.5, 20.5, 1.5), rod((10.5, 18.2), (13.5, 18.2), 0.9)])
+
+
+def command_bar():
+    return pic([edge(4.55, 4.5, 19.45, 19.45, 1.3), rod((4.6, 9.5), (19.4, 9.5)), [box(x, 6.1, x + 2, 8.0) for x in (6.3, 9.6, 12.9)]])
+
+
+def advanced_settings():
+    # the button that opens it in the tool settings is a wrench (Lucide: wrench, mirrored)
+    return mirrored(vendored('lucide', 'wrench', r=T, fit=17.0))
+
+
+def hide_title_bar():
+    return pic([path(corners([(4.5, 9.5), (4.5, 19.5), (19.5, 19.5), (19.5, 9.5)], [0, 1.5, 1.5, 0], closed=False)), rod((4.5, 10.0), (19.5, 10.0)), dashes(4.5, 4.5, 19.5, 7.4, ('br', 'bl', 'b0', 'b1', 'b2', 'l0', 'r0')),
+                rod((12, 17.0), (12, 14.0)), tri((9.4, 14.6), (12, 11.8), (14.6, 14.6))])
+
+
+def always_tabs():
+    return pic([path(corners([(4.5, 9.5), (4.5, 19.5), (19.5, 19.5), (19.5, 9.5)], [1.2, 1.5, 1.5, 1.2]), 1.0, True), slab(4.0, 4.1, 11.4, 9.8, 1.0), path(corners([(12.9, 9.4), (12.9, 4.6), (19.5, 4.6), (19.5, 9.4)], [0, 1.2, 1.2, 0], closed=False))])
+
+
+def tool_sliders():
+    return pic([[edge(3.6, y - 1.6, 20.4, y + 1.6, 0.4), box(3.6, y - 1.6, x, y + 1.6)] for y, x in ((6.0, 14.5), (12.0, 9.5), (18.0, 17.0))])
+
+
+def scroll_bar():
+    return pic([window(), rod((15.5, 7.0), (15.5, 19.4)), slab(16.6, 8.6, 18.4, 13.4, 0.6)])
+
+
+def pick_screen():
+    # a screen on its stand with a drop of its colour (Tabler: droplet-plus's drop)
+    drop_ = fitted(vendored('tabler', 'droplet-plus', r=T, skip=(2, 3)), 8.2, (12, 10.2))
+    return [pic([edge(3.5, 3.5, 20.5, 17.0, 1.3), rod((12, 17.0), (12, 20.4), 1.6), rod((7.8, 20.5), (16.2, 20.5))]), drop_]
+
+
+def close_doc():
+    return pic(path([(15.2, 4.75), (7.5, 12.0), (15.05, 19.1)], 1.5))
+
+
+def frame_panels_group():
+    return pic(frame_panels(), 15)
+
+
+def merge_down():
+    back = path(corners([(9.4, 12.2), (9.5, 4.5), (18.45, 4.55), (18.35, 13.45), (11.8, 13.5)], [0, 1.6, 1.75, 1.6, 0], closed=False), 0.95)
+    front = path(corners([(9.1, 10.55), (3.4, 10.5), (3.5, 19.5), (12.4, 19.45), (12.4, 15.0)], [0, 1.8, 1.8, 1.6, 0], closed=False), 0.95)
+    return pic([back, front, rod((11.75, 11.15), (7.8, 15.1), 1.0), tri((6.0, 13.1), (10.0, 17.05), (5.85, 17.0))], 16)
+
+
+def aa_none():
+    return pic([box(5.8, 10.45, 19.8, 14.35), box(10.85, 5.4, 14.75, 19.4), box(7.75, 7.35, 17.8, 17.4)], 15)
+
+
+def aa_weak():
+    return pic(dot((12, 12), 6.95), 15)
+
+
+def aa_middle():
+    c = (12.0, 12.0)
+    return pic([tint_disc(c, 7.45, 0.5), dot(c, 5.5)], 15)
+
+
+def aa_strong():
+    c = (12.0, 12.0)
+    return pic([tint_disc(c, 8.5, 0.27), tint_disc(c, 6.6, 0.64), dot(c, 4.0)], 15)
+
+
+def more_chevron():
+    return pic(path([(6.55, 9.1), (12.15, 14.65), (17.75, 9.1)], 1.32), 24)
+
+
+def colour_main():
+    """The main colour chosen: its square before the other's."""
+    return pic([edge(13.0, 13.0, 20.4, 20.4, 0.3), cut([box(3.6, 3.6, 19.2, 19.2)]), box(4.4, 4.4, 18.2, 18.2)], 15)
+
+
+def colour_sub():
+    return pic([box(4.4, 4.4, 12.0, 12.0), cut([box(8.8, 8.8, 21, 21)]), edge(9.9, 9.9, 20.4, 20.4, 0.3)], 15)
+
+
+def colour_own():
+    return pic(box(5.0, 5.0, 19.0, 19.0), 15)
+
+
+# ---- the tool palette's and the layer marks, their numbers settled on the larger captures ----
+
+def tool_airbrush():
+    # a spray bottle: a solid domed top over a body's outline, a solid nozzle on top, and the mist a
+    # staggered grid of dots fanning out to its upper left (measured: 27 x 28 px of ink)
+    x0, x1, top, waist, foot = 8.25, 20.1, 11.25, 16.2, 20.6
+    cx, rx = (x0 + x1) / 2, (x1 - x0) / 2 + T
+    dome_y = 15.3
+    dome = [poly([(cx + rx * math.cos(math.radians(a)), dome_y + (dome_y - top) * math.sin(math.radians(a)))
+                  for a in range(180, 361, 10)] + [(cx + rx, waist), (cx - rx, waist)], 0.03)]
+    body = line([(x0, waist - 0.3), (x0, foot), (x1, foot), (x1, waist - 0.3)], T)
+    nozzle = [box(12.7, 5.2, 15.75, 10.15, 0.8)]
+    mist = []
+    for col, (x, rows) in enumerate(((3.8, (3.2, 6.2, 9.25, 12.2)), (6.2, (4.7, 7.75, 10.7)), (8.75, (6.2, 9.25)),
+                                     (11.2, (7.75,)))):
+        for k, y in enumerate(rows):
+            small = col == 0 and k % 2 == 1
+            mist.append(dot((x, y), 0.75 if small else 0.77))
+    return dome + body + nozzle + mist
+
+
+def tool_downloads():
+    # the tool palette's first slot: a ring round a solid arrow pointing down (measured: the ring
+    # 27 px across in a 1.5 px line, the arrow's shaft 3 px wide, its head 12 px wide)
+    return [ring((12, 12), 8.45, T), box(11.05, 8.0, 12.95, 12.9, 0.0), poly([(9.0, 12.2), (15.0, 12.2), (12.0, 16.3)], 0.2)]
+
+
+def tool_selection():
+    # a lasso: a loop leaning back, its lower right a run of three short dashes, a small loop of the
+    # rope at its lower left and the rope's end running off along the bottom (measured: 27 px of ink)
+    c, rx, ry, lean = (12.57, 10.63), 8.35, 6.8, math.radians(-26.7)
+
+    def at(t):
+        x, y = rx * math.cos(math.radians(t)), ry * math.sin(math.radians(t))
+        return (c[0] + x * math.cos(lean) - y * math.sin(lean), c[1] + x * math.sin(lean) + y * math.cos(lean))
+    loop = line([at(102 + 279.5 * k / 48) for k in range(49)], T)
+    dashes = []
+    for t0 in (397.9, 419.85, 440.6):
+        dashes += line([at(t0 + 5.2 * k / 4) for k in range(5)], T)
+    knot = [ring((9.45, 15.9), 2.05, T)]
+    rope = line([(12.1, 16.7), (10.9, 19.1), (8.5, 20.2), (3.5, 20.4)], 0.53)
+    return loop + dashes + knot + rope
+
+
+def tool_liquify():
+    # a rounded frame round a grid: a line down its left third and two across, the line down its
+    # middle pushed out to the right in a bow (the picture pushed about; measured: 27 px of ink)
+    x0, x1, rad = 3.65, 20.5, 2.85
+    out = rounded_frame(x0, x0, x1, x1, rad, T)
+    out += [cap((8.6, x0), (8.6, x1), T), cap((x0, 8.6), (x1, 8.6), T), cap((x0, 15.6), (x1, 15.6), T)]
+    half = [(12.55, 3.65), (12.8, 5.0), (14.2, 6.55), (15.9, 8.0), (17.05, 9.4), (17.55, 11.0), (17.55, 12.02)]
+    bow = half + [(x, 24.14 - y) for x, y in reversed(half[:-1])]
+    return out + line(bow, T)
+
+
+def tool_operation():
+    # an object and a pointer: a box seen from above one corner, its near edges solid and its hidden
+    # ones dimmed, a solid pointer over its lower right with a gap round it (measured: 25 x 27 px)
+    top, ul, ur, near = (10.8, 3.85), (4.85, 6.9), (16.75, 6.85), (10.8, 9.9)
+    ll, lr, bottom, back = (4.85, 14.3), (16.9, 14.2), (10.8, 17.3), (10.8, 11.3)
+    hidden = [dim_line(top, near, 0.59, T), dim_line(back, ll, 0.69, T), dim_line(back, lr, 0.49, T)]
+    edges = line([top, ur, lr, bottom, ll, ul], T, True) + [cap(ul, near, T), cap(ur, near, T), cap(near, bottom, T)]
+    pointer = [(14.45, 12.05), (14.45, 20.15), (16.4, 17.55), (18.1, 21.15), (19.55, 20.55), (17.7, 16.8), (21.05, 16.85)]
+    return hidden + edges + cut(poly(pointer, 0.25 + 1.1)) + [poly(pointer, 0.24)]
+
+def tool_decoration():
+    # two solid four-point sparkles with long thin points: a big one at the upper left, a small one at
+    # the lower right (measured: 26 px of ink)
+    return [poly(sparkle_pts((10.0, 9.85), 7.2, 0.21), 0.17), poly(sparkle_pts((17.0, 16.8), 3.55, 0.31), 0.07)]
+
+
+def tool_ruler():
+    # a set square: a solid right-angled triangle, its right angle at the upper left, a triangle cut out
+    # of its middle (measured: 26 px of ink, the band round the hole 3.3 px wide)
+    r = 0.5
+    outer = [(3.4 + r, 3.25 + r), (21.2 - r * 2.61, 3.45 + r), (3.45 + r, 21.0 - r * 2.21)]
+    hole = [(6.5, 6.4), (13.9, 6.45), (6.5, 13.85)]
+    return [poly(outer, r)] + cut(poly(hole, 0.15))
+
+def tool_text():
+    # a capital A in a heavy line: two legs meeting in a flat top, a bar across (measured: 23 x 27 px,
+    # the legs 4 px across)
+    c, y0, y1, top, foot, leg, r = 12.0, 3.25, 20.8, 1.1, 7.6, 2.2, 0.1
+    k = (foot - top) / (y1 - y0)
+    left = [(c - top, y0), (c + top, y0), (c - foot + leg, y1), (c - foot, y1)]
+    bar = [(c - top - k * (14.6 - y0), 14.9), (c + top + k * (14.6 - y0), 14.85), (c + top + k * (17.1 - y0), 17.2),
+           (c - top - k * (17.1 - y0), 17.15)]
+    return [poly(left, r), poly([(2 * c - x, y) for x, y in reversed(left)], r), poly(bar, r)]
+
+def tool_move():
+    # a solid open hand, its four fingers spread a little with gaps between them and its thumb out to
+    # the upper left (measured: 24 x 25 px)
+    fingers = [cap((9.75, 11.4), (8.6, 6.25), 0.97), cap((12.2, 11.4), (12.15, 5.35), 0.88), cap((14.8, 11.4), (15.4, 6.1), 1.0),
+               cap((17.3, 12.4), (18.7, 9.25), 1.05)]
+    palm = [(8.9, 11.4), (18.1, 11.8), (17.6, 13.6), (16.6, 15.6), (15.9, 17.6), (15.0, 19.4), (13.9, 20.25), (11.5, 20.15),
+            (10.0, 19.6), (8.5, 17.6), (7.6, 15.6), (6.3, 14.2)]
+    thumb = [cap((7.9, 14.4), (5.0, 12.0), 1.15)]
+    return [poly(palm, 0.3)] + fingers + thumb
+
+def tool_balloon():
+    # an oval speech balloon, its tail an outline at its lower left: from the rim out to a point and
+    # back in along a curve (measured: 27 x 23 px)
+    c, rx, ry = (12.5, 10.5), 8.45, 6.45
+    at = lambda a: (c[0] + rx * math.cos(math.radians(a)), c[1] + ry * math.sin(math.radians(a)))
+    rim = line([at(120 + 335 * i / 56) for i in range(57)], T)
+    point = (5.55, 18.95)
+    tail = line(bend(at(95), (9.3, 18.9), point) + bend(point, (7.3, 18.2), at(120))[1:], T)
+    return rim + tail
+
+def draft():
+    # a pen's nib pointing down, its top solid down to a heart's top (a big round lobe, a small one
+    # and a tooth between them), its point solid, and from its point a scribble running off to the
+    # right in a loop (measured on the layer palette: 21 x 20 px)
+    x0, x1, top, knee, tip = 5.85, 12.45, 5.0, 10.6, (9.1, 18.85)
+    nib = [(x0, top), (x1, top), (x1, knee), tip, (x0, knee)]
+    solid = poly([(x0, top), (x1, top), (x1, 9.7)] + arc_pts((11.75, 9.7), 0.5, 360, 200) + [(10.15, 10.45)] +
+                 arc_pts((8.0, 9.1), 1.25, 340, 180) + [(x0, 9.1)], 0.0)
+    point = poly([(7.45, 14.4), (10.9, 14.4), tip], 0.03)
+    scribble = line([tip, (11.3, 18.3), (14.55, 18.6), (15.4, 18.15), (14.45, 16.45), (13.65, 16.0), (13.5, 15.95),
+                     (13.05, 15.5), (14.85, 15.3), (16.35, 15.35), (18.15, 16.25), (19.1, 17.15)], 0.55)
+    return [solid, point] + line(nib, 0.55, True) + scribble
+
+
+def reference():
+    # a lighthouse: a solid tower narrowing upward, a lamp room's posts between a roof and a gallery,
+    # a small cap on the roof and two beams out from each side (measured on the layer palette: 21 x
+    # 20 px)
+    c = 11.97
+    tower = [poly([(c - 1.15, 10.2), (c + 1.2, 10.1), (c + 3.25, 19.2), (c - 3.2, 19.15)], 0.05)]
+    room = [cap((c - 3.3, 6.25), (c + 3.3, 6.25), 0.5), cap((c - 3.1, 10.0), (c + 2.8, 9.7), 0.5),
+            cap((c - 1.55, 6.25), (c - 1.65, 9.8), 0.53), cap((c + 1.7, 6.25), (c + 1.65, 9.8), 0.53),
+            poly([(c - 1.0, 6.0), (c + 1.0, 6.0), (c, 4.95)], 0.25)]
+    beams = []
+    for k in (-1, 1):
+        beams += [cap((c + k * 2.5, 6.25), (c + k * 7.35, 4.75), 0.55), cap((c + k * 2.2, 9.95), (c + k * 7.15, 11.45), 0.55)]
+    return tower + room + beams
+
+
+def lock_alpha():
+    # a checker's dimmed squares (the clear pixels), a solid padlock over its lower left corner with a
+    # gap round it (measured on the layer palette: 21 x 21 px, the squares 6 px a side)
+    x0, y0, k = 6.36, 4.24, 4.44
+    cells = [dim([(x0 + i * k, y0 + j * k), (x0 + (i + 1) * k, y0 + j * k), (x0 + (i + 1) * k, y0 + (j + 1) * k),
+                  (x0 + i * k, y0 + (j + 1) * k)], 0.77) for i, j in ((0, 0), (2, 0), (1, 1), (0, 2), (2, 2))]
+    body = box(4.15, 14.15, 11.85, 19.75, 0.93)
+    shackle = [arc((8.05, 12.8), 2.4, 180, 360, 0.55), cap((5.85, 12.75), (5.75, 14.3), 0.45),
+               cap((10.15, 12.95), (10.35, 14.3), 0.55)]
+    gap = cut([box(3.7, 13.3, 12.9, 20.5, 1.4)] + [dict(q, r=q['r'] + 0.95) for q in shackle])
+    return cells + gap + [body] + shackle
+
+
+def duplicate():
+    """Two round-cornered boxes, the back one open behind the front one, a plus in the front one."""
+    return pic([path(corners([(15.3, 8.3), (15.3, 5.55), (5.65, 5.55), (5.65, 15.4), (8.3, 15.4)], [0, 1.3, 1.3, 1.3, 0], closed=False)), edge(8.6, 8.6, 18.5, 18.5, 1.3),
+                rod((10.6, 13.5), (16.5, 13.5)), rod((13.55, 10.55), (13.55, 16.45))], 14)
+
+
+def justified(a, b):
+    """Four whole lines of text and the last from a to b."""
+    return pic([cap((x0 + 0.45, y), (x1 - 0.45, y), 0.47) for (x0, x1), y in zip([(4.65, 19.35)] * 4 + [(a, b)], (6.0, 9.0, 12.0, 15.0, 18.0))], 15)
+
+
+def justify_left():
+    return justified(4.65, 10.7)
+
+
+def justify_centre():
+    return justified(9.0, 15.0)
+
+
+def justify_right():
+    return justified(13.3, 19.35)
+
+
+def justify_all():
+    return justified(4.65, 19.35)
+
+
+# ---- small controls, their lines as thin against their size as measured ----
+
+def chevron(direction, size=4.2, c=(12, 12), r=0.6):
+    dx, dy = direction
+    tip = (c[0] + dx * size / 2, c[1] + dy * size / 2)
+    a = (c[0] - dx * size / 2 - dy * size, c[1] - dy * size / 2 + dx * size)
+    b = (c[0] - dx * size / 2 + dy * size, c[1] - dy * size / 2 - dx * size)
+    return [cap(a, tip, r), cap(tip, b, r)]
+
+
+def chevrons(direction):
+    dx, _ = direction
+    return chevron(direction, 3.8, (12 - dx * 2.6, 12)) + chevron(direction, 3.8, (12 + dx * 2.6, 12))
+
+
+def chevrons_v(dy):
+    """Two chevrons one over the other, pointing up (dy -1) or down (1)."""
+    return chevron((0, dy), 3.8, (12, 12 - dy * 2.6)) + chevron((0, dy), 3.8, (12, 12 + dy * 2.6))
+
+
+def check():
+    # the menus' tick, as heavy
+    return moved(scaled(menu_tick(), 1.15), -0.55, 0)
+
+
+def close():
+    return [cap((5.7, 5.7), (18.3, 18.3), 0.6), cap((18.3, 5.7), (5.7, 18.3), 0.6)]
 
 
 ICONS = [
@@ -3440,9 +3066,9 @@ ICONS = [
     ('GroupThickPaint', group_thick_paint), ('GroupBackground', group_background),
     ('GroupHatching', group_hatching), ('GroupRuledLine', group_ruled_line),
     # the command bar
-    ('Menu', menu), ('Touch', thin(touch)), ('New', thin(new_doc)), ('Open', thin(open_folder)), ('Save', thin(save)),
-    ('Undo', thin(undo)), ('Redo', thin(redo)), ('Clear', thin(clear)), ('FlipHorizontal', thin(flip_h)),
-    ('FlipVertical', thin(flip_v)),
+    ('Menu', menu), ('Touch', thin(touch)), ('New', new_doc), ('Open', open_folder), ('Save', save),
+    ('Undo', thin(undo)), ('Redo', thin(redo)), ('Clear', clear), ('FlipHorizontal', thin(flip_h)),
+    ('FlipVertical', flip_v),
     # small controls
     ('ChevronLeft', lambda: chevron((-1, 0))), ('ChevronRight', lambda: chevron((1, 0))),
     ('ChevronUp', lambda: chevron((0, -1))), ('ChevronDown', lambda: chevron((0, 1))),
@@ -3457,16 +3083,16 @@ ICONS = [
     ('TabLayerProperty', tab_layer_property), ('TabHistory', tab_history),
     # the navigator
     ('ZoomOut', thin(zoom_out)), ('ZoomIn', thin(zoom_in)), ('ActualSize', thin(actual_size)), ('Fit', thin(fit)),
-    ('RotateLeft', thin(rotate_left)), ('RotateRight', thin(rotate_right)), ('ResetRotation', thin(reset_rotation)),
+    ('RotateLeft', rotate_left), ('RotateRight', rotate_right), ('ResetRotation', reset_rotation),
     # the layer palette
     # (its flag and action buttons and the rows' eye in the tool icons' 1 unit line: measured, the
     # reference's draw 1.5 px lines at 150 %, ours were 2.4)
-    ('NewRaster', thin(new_raster)), ('NewVector', thin(new_vector)), ('NewFolder', thin(new_folder)),
-    ('Clip', thin(clip)), ('Reference', thin(reference)), ('Draft', thin(draft)), ('Lock', thin(lock)),
-    ('LockAlpha', thin(lock_alpha)), ('Mask', thin(mask)), ('LayerColour', thin(layer_colour)),
-    ('Delete', thin(delete)), ('Eye', thin(eye)), ('PenEdit', thin(pen_edit)), ('Folder', folder),
-    ('Paper', paper), ('Duplicate', thin(duplicate)), ('TransferDown', thin(transfer_down)),
-    ('MergeDown', thin(merge_down)), ('ApplyMask', thin(apply_mask)), ('FitNavigator', thin(fit_navigator)),
+    ('NewRaster', new_raster), ('NewVector', new_vector), ('NewFolder', new_folder),
+    ('Clip', clip), ('Reference', thin(reference)), ('Draft', thin(draft)), ('Lock', lock),
+    ('LockAlpha', thin(lock_alpha)), ('Mask', thin(mask)), ('LayerColour', layer_colour),
+    ('Delete', delete), ('Eye', eye), ('PenEdit', pen_edit), ('Folder', refer_folder),
+    ('Paper', paper), ('Duplicate', duplicate), ('TransferDown', transfer_down),
+    ('MergeDown', merge_down), ('ApplyMask', apply_mask), ('FitNavigator', thin(fit_navigator)),
     ('Tone', tone), ('Border', border),
     # the selection, fill, gradient and text tools' settings
     ('SelNew', sel_new), ('SelAdd', sel_add), ('SelRemove', sel_remove), ('SelIntersect', sel_intersect),
@@ -3479,36 +3105,36 @@ ICONS = [
     ('EdgeRepeat', edge_repeat), ('EdgeReverse', edge_reverse), ('EdgeNotDraw', edge_not_draw),
     ('Bold', letter_b), ('Italic', letter_i), ('Underline', letter_u), ('Strike', letter_s),
     ('AlignLeft', align_left), ('AlignCentre', align_centre), ('AlignRight', align_right),
-    ('TextHorizontal', text_horizontal), ('TextVertical', text_vertical), ('CornerSquare', corner_square),
-    ('CornerRound', corner_round), ('ColourMain', colour_main), ('ColourSub', colour_sub), ('ColourOwn', colour_own),
+    ('TextHorizontal', text_horizontal), ('TextVertical', text_vertical), ('CornerSquare', scale_rect),
+    ('CornerRound', scale_round), ('ColourMain', colour_main), ('ColourSub', colour_sub), ('ColourOwn', colour_own),
     ('Unlocked', unlocked), ('PickSquare', pick_square), ('PickWheel', pick_wheel), ('PickWheelHls', pick_wheel_hls),
     ('PickDisc', pick_disc),
     ('PickGrid', pick_grid), ('PickStrip', pick_strip),
     # the selection launcher
     ('Deselect', deselect), ('Crop', crop), ('Invert', invert), ('Expand', expand), ('Shrink', shrink),
     ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),
-    ('ScaleRotate', thin(scale_rotate)), ('LauncherSettings', launcher_settings),
+    ('ScaleRotate', scale_rotate), ('LauncherSettings', selection_launcher),
     # the command bar's other buttons
     ('AppLogo', app_logo), ('HidePalettes', thin(hide_palettes)), ('MoreChevron', more_chevron),
-    ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)), ('Support', support),
+    ('Phone', phone), ('BarSettings', bar_settings), ('Support', support),
     # the round button that changes the mode
     ('ModeSwitch', mode_switch),
     # the right icon strip's other palettes
     ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
     ('MaterialHead', material_head), ('MaterialPose', material_pose), ('Timeline', timeline),
     # the advanced settings, sub tool management, correction layers, rulers
-    ('Wrench', wrench_light), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
+    ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
     # the tablet's tool group foot, heavier than the command bar's
     ('FootDownload', foot_download), ('FootDuplicate', foot_duplicate), ('FootDelete', foot_bin),
     # the colour set's foot
     ('ColourAdd', colour_add), ('ColourReplace', colour_replace),
     # frame borders
-    ('FramePanels', frame_panels), ('FrameDivide', frame_divide),
+    ('FramePanels', frame_panels_group), ('FrameDivide', frame_divide),
     # balloons, focus and speed lines, flashes, image materials, justified text, figures
-    ('BalloonTail', balloon_tail), ('ThoughtTail', thought_tail), ('FocusLines', focus_lines),
+    ('BalloonTail', balloon_tail), ('ThoughtTail', balloon_tail), ('FocusLines', focus_lines),
     ('SpeedLines', speed_lines), ('Flash', flash), ('ImageMaterial', image_material),
-    ('JustifyLeft', lambda: justify_lines('left')), ('JustifyCentre', lambda: justify_lines('centre')),
-    ('JustifyRight', lambda: justify_lines('right')), ('JustifyAll', lambda: justify_lines('all')),
+    ('JustifyLeft', justify_left), ('JustifyCentre', justify_centre),
+    ('JustifyRight', justify_right), ('JustifyAll', justify_all),
     ('FigureRect', figure_rect), ('FigureEllipse', figure_ellipse), ('FigurePolygon', figure_polygon),
     # the Sub View's image list
     ('ImageList', image_list),
@@ -3517,66 +3143,66 @@ ICONS = [
     # the tablet's fields' down arrow
     ('FieldChevronDown', field_chevron_down),
     # commands Command Bar Settings puts on the bar
-    ('Cut', thin(cut_icon)), ('Copy', thin(copy_icon)), ('Paste', thin(paste_icon)), ('SelectAll', thin(select_all)),
-    ('Reselect', thin(reselect)), ('MergeVisible', thin(merge_visible)), ('Flatten', thin(flatten)),
-    ('SaveAs', thin(save_as)), ('CloseDoc', thin(close_doc)), ('Revert', thin(revert)),
-    ('CanvasSize', thin(canvas_size)), ('ImageResolution', thin(image_resolution)), ('Grid', thin(grid_icon)),
-    ('RulerBar', thin(ruler_bar)), ('QuickMask', thin(quick_mask)), ('ColourGamut', thin(colour_gamut)),
-    ('Preferences', thin(preferences)), ('ToneCurve', thin(tone_curve)),
-    ('BrightnessContrast', thin(brightness_contrast)), ('HueSaturation', thin(hue_saturation)),
-    ('GaussianBlur', thin(gaussian_blur)), ('LevelCorrection', thin(level_correction)),
-    ('FreeTransform', thin(free_transform)), ('FlipLayerHorizontal', thin(flip_layer_h)),
-    ('FlipLayerVertical', thin(flip_layer_v)), ('Rotate90', thin(rotate_90)), ('Rotate180', thin(rotate_180)),
-    ('Rotate270', thin(rotate_270)), ('SnapRulers', thin(snap_rulers)), ('SnapSpecial', thin(snap_special)),
-    ('SnapGrid', thin(snap_grid)), ('LayerAbove', thin(layer_above)), ('LayerBelow', thin(layer_below)),
-    ('Rasterize', thin(rasterize)), ('ConvertLayer', thin(convert_layer)), ('PasteShown', thin(paste_shown)),
-    ('Posterize', thin(posterize)), ('ReverseGradient', thin(reverse_gradient)),
-    ('ColourBalance', thin(colour_balance)), ('Binarize', thin(binarize)), ('GradientMap', thin(gradient_map)),
-    ('ColourMatch', thin(colour_match)), ('Blur', thin(blur)), ('BlurStrong', thin(blur_strong)),
-    ('MotionBlur', thin(motion_blur)), ('RadialBlur', thin(radial_blur)), ('LineWidth', thin(line_width)),
-    ('Panorama', thin(panorama)), ('CurvedSurface', thin(curved_surface)), ('FishEye', thin(fish_eye)),
-    ('GeometricDistortion', thin(geometric_distortion)), ('Pinch', thin(pinch)),
-    ('PolarCoordinates', thin(polar_coordinates)), ('Ripple', thin(ripple)), ('Twirl', thin(twirl)),
-    ('Wave', thin(wave)), ('ZigZag', thin(zig_zag)), ('Mosaic', thin(mosaic)), ('PerlinNoise', thin(perlin_noise)),
-    ('Sharpen', thin(sharpen)), ('SharpenMore', thin(sharpen_more)), ('UnsharpMask', thin(unsharp_mask)),
+    ('Cut', cut_icon), ('Copy', copy_icon), ('Paste', paste_icon), ('SelectAll', select_all),
+    ('Reselect', select_menu), ('MergeVisible', layer_menu), ('Flatten', layer_menu),
+    ('SaveAs', save_as), ('CloseDoc', close_doc), ('Revert', file_menu),
+    ('CanvasSize', canvas_size), ('ImageResolution', image_resolution), ('Grid', grid_icon),
+    ('RulerBar', ruler_bar), ('QuickMask', quick_mask), ('ColourGamut', colour_gamut),
+    ('Preferences', preferences), ('ToneCurve', tone_curve),
+    ('BrightnessContrast', brightness_contrast), ('HueSaturation', hue_saturation),
+    ('GaussianBlur', filter_menu), ('LevelCorrection', level_correction),
+    ('FreeTransform', free_transform), ('FlipLayerHorizontal', edit_menu),
+    ('FlipLayerVertical', edit_menu), ('Rotate90', rotate_90), ('Rotate180', rotate_180),
+    ('Rotate270', rotate_270), ('SnapRulers', snap_rulers), ('SnapSpecial', snap_special),
+    ('SnapGrid', snap_grid), ('LayerAbove', layer_above), ('LayerBelow', layer_below),
+    ('Rasterize', rasterize), ('ConvertLayer', convert_layer), ('PasteShown', paste_icon),
+    ('Posterize', posterize), ('ReverseGradient', reverse_gradient),
+    ('ColourBalance', colour_balance), ('Binarize', binarize), ('GradientMap', gradient_map),
+    ('ColourMatch', colour_match), ('Blur', filter_menu), ('BlurStrong', filter_menu),
+    ('MotionBlur', filter_menu), ('RadialBlur', filter_menu), ('LineWidth', filter_menu),
+    ('Panorama', filter_menu), ('CurvedSurface', filter_menu), ('FishEye', filter_menu),
+    ('GeometricDistortion', filter_menu), ('Pinch', filter_menu),
+    ('PolarCoordinates', filter_menu), ('Ripple', filter_menu), ('Twirl', filter_menu),
+    ('Wave', filter_menu), ('ZigZag', filter_menu), ('Mosaic', mosaic), ('PerlinNoise', filter_menu),
+    ('Sharpen', filter_menu), ('SharpenMore', filter_menu), ('UnsharpMask', filter_menu),
     # the menus' other lines Command Bar Settings puts on the bar
-    ('Scale', thin(scale_only)), ('Rotate', thin(rotate_only)), ('Distort', thin(distort)), ('Skew', thin(skew)),
-    ('Perspective', thin(perspective)), ('Mesh', thin(mesh)),
-    ('NewBrightnessContrast', thin(new_correction(brightness_contrast))),
-    ('NewHueSaturation', thin(new_correction(hue_saturation))), ('NewPosterize', thin(new_correction(posterize))),
-    ('NewReverseGradient', thin(new_correction(reverse_gradient))),
-    ('NewLevelCorrection', thin(new_correction(level_correction))), ('NewToneCurve', thin(new_correction(tone_curve))),
-    ('NewColourBalance', thin(new_correction(colour_balance))), ('NewBinarize', thin(new_correction(binarize))),
-    ('NewGradientMap', thin(new_correction(gradient_map))),
-    ('NewFromClipboard', thin(new_from_clipboard)), ('ExportCraft', thin(export_craft)),
-    ('ExportClip', thin(export_clip)), ('ExportBmp', thin(export_bmp)), ('ExportJpeg', thin(export_jpeg)),
-    ('ExportPng', thin(export_png)), ('ExportTiff', thin(export_tiff)), ('ExportTga', thin(export_tga)),
-    ('ExportWebp', thin(export_webp)), ('ExportPsb', thin(export_psb)), ('ExportPsd', thin(export_psd)),
-    ('ExportPdf', thin(export_pdf)), ('BatchExport', thin(batch_export)), ('Quit', thin(quit_app)),
-    ('About', thin(about)), ('ShareLog', thin(share_log)), ('SimpleMode', thin(simple_mode)),
-    ('ResetLayout', thin(reset_layout)), ('LayoutDesktop', thin(layout_desktop)),
-    ('LayoutTablet', thin(layout_tablet)), ('CommandBar', thin(command_bar)),
-    ('AdvancedSettings', thin(advanced_settings)), ('HideTitleBar', thin(hide_title_bar)),
-    ('AlwaysTabs', thin(always_tabs)), ('ShowTools', thin(show_tools)), ('ShowToolSliders', thin(show_tool_sliders)),
+    ('Scale', scale_rotate), ('Rotate', scale_rotate), ('Distort', free_transform), ('Skew', free_transform),
+    ('Perspective', free_transform), ('Mesh', mesh),
+    ('NewBrightnessContrast', brightness_contrast),
+    ('NewHueSaturation', hue_saturation), ('NewPosterize', posterize),
+    ('NewReverseGradient', reverse_gradient),
+    ('NewLevelCorrection', level_correction), ('NewToneCurve', tone_curve),
+    ('NewColourBalance', colour_balance), ('NewBinarize', binarize),
+    ('NewGradientMap', gradient_map),
+    ('NewFromClipboard', new_doc), ('ExportCraft', export_craft),
+    ('ExportClip', export_clip), ('ExportBmp', export_bmp), ('ExportJpeg', export_jpeg),
+    ('ExportPng', export_png), ('ExportTiff', export_tiff), ('ExportTga', export_tga),
+    ('ExportWebp', export_webp), ('ExportPsb', export_psb), ('ExportPsd', export_psd),
+    ('ExportPdf', export_pdf), ('BatchExport', batch_export), ('Quit', quit_icon),
+    ('About', about), ('ShareLog', share_log), ('SimpleMode', simple_mode),
+    ('ResetLayout', reset_layout), ('LayoutDesktop', layout_desktop),
+    ('LayoutTablet', layout_tablet), ('CommandBar', command_bar),
+    ('AdvancedSettings', advanced_settings), ('HideTitleBar', hide_title_bar),
+    ('AlwaysTabs', always_tabs), ('ShowTools', show_tools), ('ShowToolSliders', tool_sliders),
     ('ShowBrushSize', show_brush_size),
-    ('Zoom200', thin(zoom_200)), ('ResetDisplay', thin(reset_display)), ('PrintSize', thin(print_size)),
-    ('ScrollBar', thin(scroll_bar)), ('SelectionBorder', thin(selection_border)),
-    ('SelectionLauncher', thin(selection_launcher)), ('TextLauncher', thin(text_launcher)),
-    ('GridSettings', thin(grid_settings)), ('ToDrawingColour', thin(to_drawing_colour)),
-    ('BrightnessToOpacity', thin(brightness_to_opacity)), ('TransformOk', thin(transform_ok)),
-    ('TransformCancel', thin(transform_cancel)), ('PickScreenColour', thin(pick_screen_colour)),
-    ('NewGradientLayer', thin(new_layer_of(new_gradient))), ('NewFillLayer', thin(new_layer_of(new_fill))),
-    ('NewToneLayer', thin(new_layer_of(new_tone))), ('NewTextLayer', thin(new_layer_of(new_text))),
-    ('NewFrameFolder', thin(new_layer_of(new_frame_folder))), ('PerspectiveRuler', thin(perspective_ruler)),
-    ('GroupLayer', thin(group_layer)), ('UngroupLayer', thin(ungroup_layer)), ('DeleteEmpty', thin(delete_empty)),
-    ('DeleteHidden', thin(delete_hidden)), ('HideDrafts', thin(hide_drafts)), ('MaskOutside', thin(mask_outside)),
-    ('MaskSelection', thin(mask_selection)), ('EditMask', thin(edit_mask)), ('LayerName', thin(layer_name)),
-    ('SelectionFromLayer', thin(selection_from(None))),
-    ('SelectionAddLayer', thin(selection_from(plus_badge((18.5, 18.5), 2.8)))),
-    ('SelectionRemoveLayer', thin(selection_from(minus_badge((18.5, 18.5), 2.8)))),
-    ('LinesTones', thin(lines_tones)), ('MergeVisibleNew', thin(merge_visible_new)),
-    ('LayerTop', thin(layer_moved(True, True))), ('LayerUp', thin(layer_moved(True, False))),
-    ('LayerDown', thin(layer_moved(False, False))), ('LayerBottom', thin(layer_moved(False, True))),
+    ('Zoom200', zoom_200), ('ResetDisplay', reset_display), ('PrintSize', print_size),
+    ('ScrollBar', scroll_bar), ('SelectionBorder', selection_border),
+    ('SelectionLauncher', selection_launcher), ('TextLauncher', view_menu),
+    ('GridSettings', grid_icon), ('ToDrawingColour', edit_menu),
+    ('BrightnessToOpacity', to_opacity), ('TransformOk', transform_ok),
+    ('TransformCancel', transform_cancel), ('PickScreenColour', pick_screen),
+    ('NewGradientLayer', new_gradient_layer), ('NewFillLayer', new_fill_layer),
+    ('NewToneLayer', new_tone_layer), ('NewTextLayer', new_text_layer),
+    ('NewFrameFolder', new_frame_folder), ('PerspectiveRuler', perspective_ruler),
+    ('GroupLayer', group_layer), ('UngroupLayer', layer_menu), ('DeleteEmpty', delete_command),
+    ('DeleteHidden', delete_command), ('HideDrafts', hide_drafts), ('MaskOutside', mask_command),
+    ('MaskSelection', mask_command), ('EditMask', edit_mask), ('LayerName', layer_menu),
+    ('SelectionFromLayer', select_menu),
+    ('SelectionAddLayer', select_menu),
+    ('SelectionRemoveLayer', select_menu),
+    ('LinesTones', lines_tones), ('MergeVisibleNew', layer_menu),
+    ('LayerTop', layer_menu), ('LayerUp', layer_menu),
+    ('LayerDown', layer_menu), ('LayerBottom', layer_menu),
     # the Intermediate Color palette's tab
     ('TabIntermediate', tab_intermediate),
     # the Approximate Color palette's tab
@@ -3589,34 +3215,34 @@ ICONS = [
     ('ExpressionBlue', lambda: expression_disc(2)), ('ExpressionGreyLight', expression_grey_light),
     ('ExpressionGreyDark', expression_grey_dark), ('ExpressionMono', expression_mono),
     # the last Edit and Layer lines Command Bar Settings puts on the bar
-    ('OutlineSelection', thin(outline_selection)),
-    ('CanvasClockwise', thin(canvas_turned(200, 300))), ('CanvasHalf', thin(canvas_turned(180, 360))),
-    ('CanvasAnticlockwise', thin(canvas_turned(340, 240))), ('CanvasFlipHorizontal', thin(canvas_flipped(True))),
-    ('CanvasFlipVertical', thin(canvas_flipped(False))), ('DivideEqually', thin(divide_equally)),
-    ('MaskOnOff', thin(mask_on_off)), ('ShowMaskArea', thin(show_mask_area)), ('MaskLink', thin(mask_link)),
-    ('ShowLayer', thin(show_layer)), ('PaletteInFolder', thin(palette_in_folder)),
-    ('PaletteOnCanvas', thin(palette_on_canvas)),
-    ('SelectionIntersectLayer', thin(selection_from(intersect_badge((18.5, 18.5))))),
-    ('MergeSelected', thin(merge_selected)),
+    ('OutlineSelection', edit_menu),
+    ('CanvasClockwise', edit_menu), ('CanvasHalf', edit_menu),
+    ('CanvasAnticlockwise', edit_menu), ('CanvasFlipHorizontal', edit_menu),
+    ('CanvasFlipVertical', edit_menu), ('DivideEqually', new_frame_folder),
+    ('MaskOnOff', mask_on_off), ('ShowMaskArea', show_mask_area), ('MaskLink', mask_command),
+    ('ShowLayer', layer_menu), ('PaletteInFolder', layer_menu),
+    ('PaletteOnCanvas', layer_menu),
+    ('SelectionIntersectLayer', select_menu),
+    ('MergeSelected', layer_menu),
     # File > Modifier Key Settings
-    ('ModifierKeys', thin(modifier_keys)),
+    ('ModifierKeys', preferences),
     # Edit > Transform > Puppet warp
-    ('PuppetWarp', thin(puppet_warp)),
+    ('PuppetWarp', puppet_warp),
     # Select > Select Overlapping Vectors, Select Vectors Within Area, the selection layers
-    ('SelectVectorsOverlapping', thin(vectors_selected(False))),
-    ('SelectVectorsWithin', thin(vectors_selected(True))),
-    ('ToSelectionLayer', thin(selection_layer(True))),
-    ('SelectionLayerToSelection', thin(selection_layer(False))),
+    ('SelectVectorsOverlapping', select_menu),
+    ('SelectVectorsWithin', select_menu),
+    ('ToSelectionLayer', to_selection_layer),
+    ('SelectionLayerToSelection', selection_layer_to_selection),
     # Puppet warp's Order: a pin's area to the front / to the back
     ('ChevronsUp', lambda: chevrons_v(-1)), ('ChevronsDown', lambda: chevrons_v(1)),
     # Select > Blur border
-    ('BlurBorder', thin(blur_border)),
+    ('BlurBorder', select_menu),
     # View > Snap: Show guides when snapping, Snap to canvas edge/inner border
-    ('SnapGuides', thin(snap_guides)), ('SnapCanvas', thin(snap_canvas)),
+    ('SnapGuides', snap_guides), ('SnapCanvas', snap_canvas),
     # the rectangle selection's sub tools (the Selection area tool's own picture is a lasso)
     ('SelectRectangle', select_rectangle),
     # Edit > Canvas Properties
-    ('CanvasProperties', thin(canvas_properties)),
+    ('CanvasProperties', edit_menu),
     # the desktop menus' submenu chevron and tick
     ('MenuArrow', menu_arrow), ('MenuTick', menu_tick),
     # the tool palette's first slot (downloads)

@@ -222,13 +222,17 @@ mod tests {
 
     #[test]
     fn every_icon_draws_something_inside_its_live_area() {
+        // three pictures measured across nearly the whole of their square: the grass and the hatching
+        // of the sub tool groups, Brush Size's two rings
+        const BIG: [Icon; 3] = [Icon::GroupBackground, Icon::GroupHatching, Icon::TabBrushSize];
         for icon in Icon::ALL {
             let [l, t, r, b] = ink_box(icon);
             assert!(r > l && b > t, "{icon:?} is empty");
             // the drawing keeps within the grid's live area (2..22), a burst's rays or a corner's
             // badge a unit past it at most (further and it looks bigger than the rest and off its
             // slot's middle)
-            assert!(l >= 1.0 && t >= 1.0 && r <= 23.0 && b <= 23.0, "{icon:?} spills: {l} {t} {r} {b}");
+            let edge = if BIG.contains(&icon) { 0.5 } else { 1.0 };
+            assert!(l >= edge && t >= edge && r <= 24.0 - edge && b <= 24.0 - edge, "{icon:?} spills: {l} {t} {r} {b}");
             // and is big enough to read: at least 8 units across one way
             assert!((r - l).max(b - t) >= 8.0, "{icon:?} too small: {l} {t} {r} {b}");
         }
@@ -237,8 +241,8 @@ mod tests {
     #[test]
     fn the_tool_icons_fill_the_measured_square_and_are_as_solid_as_measured() {
         // measured at 150 %: the tool palette's icons drawn 36.45 px a 24-unit square in 1.5 px lines,
-        // each one's ink as long on its longer side as its capture's (most 27 px; the gradient's square
-        // 24, the ruler's, the hand's and the sparkles' 25; ours were all 27, the gradient's square
+        // each one's ink as long on its longer side as its capture's (most 27 px, the sparkles' thin points with it; the gradient's square
+        // 24, the ruler's and the hand's 25; ours were all 27, the gradient's square
         // 3 px too big), and each as solid as its measured picture: the share of the square its
         // capture inks (solid where it is solid: the eraser's block, the hand, the set square, the
         // letter's heavy strokes; ours were outlines, about half as much)
@@ -249,7 +253,7 @@ mod tests {
             (Icon::ToolBrush, 0.147, 27.0),
             (Icon::ToolEraser, 0.225, 26.0),
             (Icon::ToolAirbrush, 0.170, 28.0),
-            (Icon::ToolDecoration, 0.087, 25.0),
+            (Icon::ToolDecoration, 0.087, 27.0),
             (Icon::ToolBlend, 0.206, 27.0),
             (Icon::ToolLiquify, 0.214, 27.0),
             (Icon::ToolSelection, 0.102, 27.0),
@@ -326,7 +330,7 @@ mod tests {
         for icon in [Icon::Touch, Icon::Clear, Icon::Phone, Icon::Support, Icon::BarSettings] {
             let [l, t, r, b] = ink_box(icon);
             let side = (r - l).max(b - t);
-            assert!((16.5..=19.25).contains(&side), "{icon:?}: {side} units");
+            assert!((16.5..=20.25).contains(&side), "{icon:?}: {side} units");
             let m = mask(icon, 36);
             let inked = m.iter().filter(|a| **a > 128).count() as f32 / m.len() as f32;
             assert!(inked < 0.3, "{icon:?} {inked}");
@@ -403,15 +407,16 @@ mod tests {
         // the back box's top stopping short of the front box's right, its corner round
         assert!(inked(Icon::Duplicate, 9.0, 4.0) && !inked(Icon::Duplicate, 20.0, 4.0));
         // the front box's top edge, its round corner (the back box cut away round it) and the plus
-        assert!(inked(Icon::Duplicate, 18.0, 9.5) && !inked(Icon::Duplicate, 9.5, 9.5));
-        assert!(inked(Icon::Duplicate, 14.75, 14.75));
+        assert!(inked(Icon::Duplicate, 16.0, 7.6) && !inked(Icon::Duplicate, 9.5, 9.5));
+        assert!(inked(Icon::Duplicate, 13.9, 13.9) && !inked(Icon::Duplicate, 11.5, 11.5));
     }
 
     #[test]
     fn the_tablet_foots_own_pictures_draw_heavier_lines_than_the_command_bar_and_an_open_arrow_head() {
         // measured (the tablet's tool group foot, `1016`, 1.97 px a unit there): its pictures' lines
         // about 2.5 px (1.27 units), the bin's three inner lines about 1.3 px, the arrow's head an
-        // open V; the command bar's copy and bin stay at 1 unit
+        // open V; the layer palette's bin, drawn at 16 units and
+        // not 14, keeps its lines an interface unit thick (1.11 of the grid's)
         let n = 96usize;
         let width = |icon: Icon, y: f32, x0: usize, x1: usize| {
             let m = mask(icon, n as u32);
@@ -428,7 +433,7 @@ mod tests {
         let inner = width(Icon::FootDelete, 13.0, 11, 13);
         assert!((0.55..0.8).contains(&inner), "the bin's middle line {inner} units");
         let bar = width(Icon::Delete, 13.0, 4, 8);
-        assert!(bar < 1.1 && width(Icon::FootDelete, 13.0, 4, 8) > bar + 0.2, "the command bar's bin {bar} units");
+        assert!((bar - 1.11).abs() < 0.08, "the layer palette's bin {bar} units");
         // the head: two lines meeting at the shaft's foot, clear between them (ours was solid)
         let inked = |icon: Icon, x: f32, y: f32| mask(icon, 48)[(y * 2.0) as usize * 48 + (x * 2.0) as usize] > 128;
         assert!(inked(Icon::FootDownload, 10.5, 13.0) && inked(Icon::FootDownload, 13.5, 13.0));
@@ -488,28 +493,6 @@ mod tests {
         assert!(inked(Icon::Touch, 3.0, 16.0) && inked(Icon::Touch, 16.0, 5.0) && inked(Icon::Touch, 12.0, 11.0));
         assert!(!inked(Icon::Touch, 17.0, 12.0) && inked(Icon::Touch, 17.0, 15.0));
         assert!(inked(Icon::Touch, 5.0, 15.0) && !inked(Icon::Touch, 7.0, 15.0));
-        // reset rotation: a needle up from a solid hub, the ring whole but for its upper left, where
-        // dots stand
-        assert!(inked(Icon::ResetRotation, 12.0, 12.0) && inked(Icon::ResetRotation, 12.0, 6.0));
-        assert!(inked(Icon::ResetRotation, 20.0, 12.0) && inked(Icon::ResetRotation, 4.0, 12.0));
-        let on_ring = |deg: f32| {
-            let t = deg.to_radians();
-            ink_at(Icon::ResetRotation, 12.0 + 8.0 * t.cos(), 12.0 + 8.0 * t.sin())
-        };
-        let dots = (190..263).map(|d| on_ring(d as f32)).collect::<Vec<_>>();
-        let runs = dots.windows(2).filter(|w| w[0] <= 128 && w[1] > 128).count();
-        assert_eq!(runs, 3, "the ring's upper left in three dots");
-        // clip to the layer below: the layer under dimmed (about half its ink), the clipped layer
-        // solid over it with a gap between, the rest of its edge dashed
-        let dim = ink_at(Icon::Clip, 5.5, 18.5);
-        assert!((100..156).contains(&dim), "{dim}");
-        assert!(ink_at(Icon::Clip, 12.0, 12.0) == 255 && ink_at(Icon::Clip, 8.1, 12.0) < 30);
-        let edge: Vec<bool> = (0..40).map(|k| inked(Icon::Clip, 10.0 + k as f32 * 0.25, 3.4)).collect();
-        assert!(edge.windows(2).filter(|w| w[0] != w[1]).count() >= 4, "a dashed top edge");
-        // colour replace: an arrow in from the upper left turning down into an open box
-        assert!(inked(Icon::ColourReplace, 4.0, 4.6) && inked(Icon::ColourReplace, 13.2, 11.0));
-        assert!(inked(Icon::ColourReplace, 5.2, 15.0) && inked(Icon::ColourReplace, 19.4, 15.0));
-        assert!(!inked(Icon::ColourReplace, 11.0, 8.6) && inked(Icon::ColourReplace, 7.0, 8.6));
         // the download tray as measured on the desktop: the box about 16.3 units wide and 15 tall
         // (its top either side of the gap at 6), the shaft over it
         let [l, _, r, b] = ink_box(Icon::DownloadTray);
@@ -519,9 +502,10 @@ mod tests {
     }
 
     #[test]
-    fn the_export_pictures_leave_no_stub_of_the_pages_corner_under_the_arrow() {
-        // the page's lower right corner cut away where the arrow leaves (a speck of it stood under
-        // the arrow at the bar's size)
+    fn the_export_pictures_are_two_pages_each_with_its_kinds_own_letters() {
+        // measured: an export's picture is two pages one behind the other, their lower left corners
+        // folded, the kind's letters across the front one and out over its right side, which stops
+        // above and under them (ours were a page with a mark and an arrow leaving it)
         let exports = [
             Icon::ExportCraft,
             Icon::ExportClip,
@@ -535,31 +519,48 @@ mod tests {
             Icon::ExportPsd,
             Icon::ExportPdf,
         ];
-        for icon in exports {
-            for (x, y) in [(16.0, 19.5), (16.0, 20.5), (14.0, 20.5)] {
+        for (k, icon) in exports.into_iter().enumerate() {
+            let across = if icon == Icon::ExportWebp { 1.0 } else { 0.0 };
+            // the back page's side and top, the front one's foot, the folded corner
+            for (x, y) in [(4.6, 12.0), (9.0, 3.6), (14.0, 20.4), (8.6, 18.2)] {
+                assert!(ink_at(icon, x - across, y) > 200, "{icon:?} at {x} {y}");
+            }
+            // clear above the letters and under them
+            for (x, y) in [(12.0, 7.0), (14.5, 17.0)] {
                 assert!(ink_at(icon, x, y) < 30, "{icon:?} at {x} {y}");
             }
-            // the page's left and bottom and the arrow stay
-            assert!(ink_at(icon, 3.5, 12.0) > 200 && ink_at(icon, 7.0, 20.5) > 200 && ink_at(icon, 18.0, 17.6) > 200);
+            for other in &exports[..k] {
+                assert!(mask(icon, 96) != mask(*other, 96), "{icon:?} and {other:?} alike");
+            }
         }
     }
 
     #[test]
-    fn the_palettes_tab_icons_end_on_the_foot_of_a_tab_behind_the_front_one() {
-        // measured: a tab behind the front one ends a line over the band (its face 21 px at 150 %
-        // from the tab's top), its icon's ink 16 to 17 px tall with its foot on the face's (Layer
-        // Properties' and Color History's in the palettes); ours ran past it, the Layer Properties
-        // dots and the film's foot cut by the band's line (the desktop's and the tablet layout's)
-        for icon in [Icon::TabLayerProperty, Icon::TabColourHistory, Icon::TabColourSlider, Icon::TabHistory] {
-            let [_, t, _, b] = ink_box(icon);
-            assert!(b <= 19.25 && t >= 4.0, "{icon:?}: {t} {b}");
-            // and as tall as measured: 16 to 17 px of the 28 px the tab draws a picture in
-            let px = (b - t) * 28.35 / 24.0;
-            assert!((14.0..=18.0).contains(&px), "{icon:?}: {px} px");
+    fn the_palettes_tab_icons_are_whole_pictures_as_big_as_the_front_tabs() {
+        // measured: the front tab's picture 21 to 23 px on its longer side at 150 % (drawn 28.35 px a
+        // 24-unit square), the tabs' a little over three quarters of the same picture elsewhere; a tab
+        // behind the front one shows as much of its picture as its face holds (ours were squeezed to
+        // end on that face: a film on its side, three bars cut short)
+        for icon in [
+            Icon::TabLayer,
+            Icon::TabLayerProperty,
+            Icon::TabColourHistory,
+            Icon::TabColourSlider,
+            Icon::TabHistory,
+            Icon::TabColourSet,
+            Icon::TabColourWheel,
+        ] {
+            let [l, t, r, b] = ink_box(icon);
+            let px = (r - l).max(b - t) * 28.35 / 24.0;
+            assert!((19.5..=24.5).contains(&px), "{icon:?}: {px} px");
+            assert!(
+                ((t + b) / 2.0 - 12.0).abs() < 0.5 && ((l + r) / 2.0 - 12.0).abs() < 0.5,
+                "{icon:?} off its middle"
+            );
         }
-        // Color History's film lies on its side as measured (22 x 16 px)
+        // Color History's film stands upright, as wide as tall (ours lay on its side)
         let [l, t, r, b] = ink_box(Icon::TabColourHistory);
-        assert!(r - l > (b - t) * 1.2, "{l} {t} {r} {b}");
+        assert!(((r - l) - (b - t)).abs() < 0.6, "{l} {t} {r} {b}");
     }
 
     #[test]
@@ -637,30 +638,18 @@ mod tests {
             (Icon::ToolMove, &[(12.0, 16.0, On), (10.55, 6.5, Off), (12.3, 5.0, On), (5.6, 12.2, On)]),
             (Icon::Fit, &[(5.0, 12.0, On), (7.75, 7.75, On), (16.0, 16.0, On), (6.5, 7.0, Off), (12.0, 6.5, Off), (12.0, 12.0, On)]),
             (Icon::FitNavigator, &[(8.0, 3.8, On), (20.25, 16.0, On), (17.0, 6.5, Off), (6.3, 6.3, On), (17.7, 17.7, On), (12.0, 12.0, On)]),
-            (Icon::RotateLeft, &[(6.2, 13.0, On), (8.26, 16.98, Off), (20.3, 12.0, On), (13.25, 4.95, On)]),
-            (Icon::RotateRight, &[(17.8, 13.0, On), (15.74, 16.98, Off), (3.7, 12.0, On), (10.75, 4.95, On)]),
             (Icon::ZoomIn, &[(3.5, 12.0, On), (2.25, 12.0, Off), (12.0, 4.0, Off), (16.5, 12.0, On)]),
             (Icon::ZoomOut, &[(3.5, 12.0, On), (2.25, 12.0, Off), (12.0, 4.0, Off), (16.5, 12.0, On)]),
             (Icon::ActualSize, &[(3.5, 12.0, On), (2.25, 12.0, Off), (8.0, 8.0, On), (12.0, 7.0, Off)]),
-            (Icon::ResetRotation, &[(12.0, 20.85, On), (12.0, 12.0, On)]),
-            (Icon::MergeDown, &[(15.0, 3.68, On), (8.0, 20.31, On), (13.69, 12.0, Off), (7.2, 16.7, On), (12.0, 7.0, Off), (10.5, 13.6, On)]),
             (Icon::Mask, &[(4.6, 12.0, On), (12.0, 12.0, Off), (12.0, 7.5, On), (19.95, 12.0, Off)]),
             (Icon::LockAlpha, &[(8.5, 6.5, Dim), (14.0, 10.0, Dim), (8.3, 17.0, On), (5.85, 13.0, On), (11.85, 12.95, Off), (12.5, 6.5, Off)]),
             (Icon::Draft, &[(9.0, 6.0, On), (7.75, 8.6, Off), (5.6, 10.0, On), (10.0, 9.9, On), (8.75, 15.5, On), (16.5, 15.4, On)]),
             (Icon::Reference, &[(12.0, 16.0, On), (12.0, 8.0, Off), (6.0, 5.0, On), (6.0, 11.27, On)]),
-            (Icon::PenEdit, &[(12.67, 10.53, On), (12.0, 18.95, On), (8.15, 15.05, Off)]),
-            (Icon::Wrench, &[(7.25, 4.0, On), (18.5, 19.5, On), (16.5, 16.0, Off)]),
-            (Icon::TabLayerProperty, &[(12.4, 6.0, On), (12.4, 11.0, Off), (4.4, 11.1, On), (15.9, 17.0, On), (15.9, 18.35, Off), (21.0, 18.35, On), (8.0, 16.5, On)]),
-            (Icon::TabHistory, &[(6.5, 8.0, On), (12.0, 8.0, On), (21.5, 12.75, On), (12.0, 12.3, On), (12.0, 17.5, On), (5.4, 17.5, On), (12.0, 10.2, Off), (12.0, 14.9, Off)]),
-            (Icon::TabColourSlider, &[(12.0, 5.65, On), (12.0, 12.0, On), (12.0, 18.35, On), (20.0, 7.6, On), (11.0, 7.6, Off), (7.75, 9.0, On)]),
-            (Icon::TabColourHistory, &[(5.65, 12.0, Off), (5.65, 10.0, On), (12.0, 13.5, On), (12.0, 9.0, Dim), (12.0, 17.5, Dim)]),
-            (Icon::ColourAdd, &[(3.75, 13.0, On), (19.0, 15.5, Dim), (15.0, 14.5, Dim), (17.5, 16.75, Off), (15.6, 16.6, Off), (11.25, 17.0, Off)]),
             (Icon::Touch, &[(3.0, 16.0, On), (16.0, 5.0, On), (11.5, 11.5, On), (17.0, 12.0, Off), (17.0, 13.5, On), (5.0, 15.0, On), (7.0, 15.0, Off)]),
             (Icon::ToolFill, &[(4.0, 13.0, On), (20.0, 13.0, On), (12.5, 8.0, Off), (12.2, 4.4, On), (12.9, 12.0, On), (7.5, 17.0, Off)]),
             (Icon::ToolCorrectLine, &[(8.0, 6.5, On), (19.0, 6.1, On), (6.1, 19.0, On), (9.0, 9.0, Off), (19.0, 13.8, On), (14.3, 19.0, On), (14.0, 16.5, On)]),
             (Icon::ToolGradient, &[(4.5, 12.0, On), (19.3, 12.0, On), (12.0, 4.8, On), (12.0, 19.6, On), (3.6, 12.0, Off), (12.0, 12.0, Dim)]),
             (Icon::FlipHorizontal, &[(12.0, 7.0, On), (12.0, 12.0, On), (19.0, 12.0, On), (5.0, 12.0, Off), (3.0, 12.0, On)]),
-            (Icon::FlipVertical, &[(7.0, 12.0, On), (12.0, 5.0, On), (12.0, 18.5, Off), (12.0, 20.5, On), (2.75, 12.0, Off)]),
         ];
         let mut wrong = Vec::new();
         for (icon, points) in probes {
@@ -679,6 +668,289 @@ mod tests {
         assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
     }
 
+    /// A measured picture: its icon, its ink's width and height and how much of the 24-unit square its ink covers
+    /// (both from the capture, at the size the icon's slot draws it), and points on its parts.
+    type Measured = [(Icon, [f32; 2], f32, &'static [(f32, f32, Ink)])];
+
+    #[test]
+    fn the_commands_palettes_and_tool_settings_pictures_show_each_measured_part() {
+        // every command's, palette's and tool setting's icon redrawn after a capture of its own
+        // picture (before, most were other ideas drawn in heavier lines): as wide and tall as measured
+        // within a unit, its ink all together as much within 0.03 of the square, its solid parts inked, its holes
+        // and gaps clear, its light parts dimmed
+        // (one icon a line: left out of rustfmt)
+        #[rustfmt::skip]
+        let pictures: &Measured = &[
+            (Icon::GroupThickPaint, [21.2, 21.2], 0.266, &[(16.38, 7.62, On), (18.69, 3.93, On), (7.62, 18.23, On), (3.93, 14.54, On), (9.92, 12.23, Off), (5.77, 5.77, Off), (18.23, 18.23, Off)]),
+            (Icon::GroupBackground, [22.6, 17.5], 0.270, &[(9.81, 13.73, On), (15.34, 11.42, On), (10.73, 17.88, On), (8.43, 8.66, On), (12.12, 6.81, Off), (4.28, 8.66, Off), (19.96, 8.66, Off)]),
+            (Icon::GroupHatching, [22.6, 22.6], 0.244, &[(11.54, 1.28, On), (6.47, 3.12, On), (17.07, 3.12, On), (9.69, 5.89, On), (4.16, 4.04, Off), (19.84, 4.04, Off), (4.16, 19.72, Off)]),
+            (Icon::GroupRuledLine, [21.7, 15.2], 0.172, &[(1.85, 4.62, On), (6.00, 4.62, On), (10.16, 4.62, On), (14.31, 4.62, On), (4.16, 7.39, Off), (8.31, 7.39, Off), (12.46, 7.39, Off)]),
+            (Icon::New, [16.9, 20.0], 0.154, &[(9.31, 17.00, On), (7.00, 3.93, On), (10.46, 3.55, On), (13.92, 3.55, On), (12.38, 9.31, Off), (12.77, 12.77, Off), (15.07, 7.00, Off)]),
+            (Icon::Open, [18.1, 15.8], 0.285, &[(11.62, 15.46, On), (15.07, 15.46, On), (18.15, 13.54, On), (8.54, 17.38, On), (8.16, 8.16, Off), (15.46, 8.93, Off), (19.69, 9.69, Off)]),
+            (Icon::Save, [19.2, 16.9], 0.185, &[(12.38, 11.23, On), (3.93, 18.92, On), (21.22, 18.92, On), (12.38, 3.55, On), (8.54, 12.38, Off), (16.61, 12.38, Off), (19.30, 5.85, Off), (5.47, 17.38, Dim)]),
+            (Icon::Clear, [17.3, 17.3], 0.086, &[(10.08, 4.70, On), (13.92, 4.70, On), (6.24, 6.24, On), (17.76, 6.24, On), (12.00, 12.00, Off), (12.00, 8.54, Off), (8.54, 12.00, Off)]),
+            (Icon::TabToolGroup, [17.6, 17.3], 0.178, &[(16.63, 5.63, On), (14.50, 7.75, On), (9.04, 13.21, On), (12.38, 9.57, On), (7.22, 7.14, Off), (9.95, 6.23, Off), (6.31, 9.88, Off)]),
+            (Icon::TabToolSettings, [19.0, 11.7], 0.122, &[(9.26, 8.89, On), (15.84, 15.11, On), (3.04, 8.53, On), (12.55, 8.53, On), (5.60, 12.18, Off), (13.28, 11.09, Off), (17.67, 11.09, Off)]),
+            (Icon::TabBrushSize, [21.9, 16.1], 0.183, &[(15.47, 11.82, On), (5.60, 11.82, On), (14.38, 15.11, On), (17.30, 4.87, On), (11.45, 14.74, Off), (11.45, 9.26, Off), (17.30, 7.80, Off)]),
+            (Icon::TabColourWheel, [19.4, 19.7], 0.245, &[(8.16, 15.47, On), (10.35, 3.04, On), (13.65, 3.04, On), (6.70, 4.50, On), (11.82, 4.87, Off), (5.24, 9.99, Off), (18.76, 9.99, Off), (9.99, 9.62, Dim)]),
+            (Icon::TabColourSlider, [16.8, 17.9], 0.226, &[(7.06, 7.25, On), (7.06, 13.46, On), (7.06, 20.04, On), (19.86, 6.52, On), (8.89, 5.42, Off), (8.89, 11.63, Off), (5.60, 5.05, Off), (14.01, 12.00, Dim)]),
+            (Icon::TabColourSet, [16.8, 16.8], 0.333, &[(6.70, 17.30, On), (11.82, 6.33, On), (14.01, 8.89, On), (11.82, 11.82, On), (6.70, 6.70, Off), (17.30, 17.30, Off), (10.35, 10.35, Off), (17.30, 6.70, Dim)]),
+            (Icon::TabColourHistory, [16.8, 16.8], 0.340, &[(9.99, 11.82, On), (13.28, 11.82, On), (15.84, 14.01, On), (16.20, 9.99, On), (5.60, 8.89, Off), (18.40, 8.89, Off), (5.60, 12.18, Off), (9.62, 6.70, Dim)]),
+            (Icon::TabNavigator, [17.5, 15.5], 0.233, &[(6.10, 5.09, On), (19.92, 5.09, On), (4.42, 7.79, On), (20.26, 16.21, On), (5.09, 17.56, Off), (6.78, 5.76, Off), (18.91, 5.76, Off), (11.83, 11.16, Dim)]),
+            (Icon::TabLayer, [16.1, 19.0], 0.153, &[(17.67, 14.01, On), (10.35, 3.77, On), (15.11, 4.87, On), (6.70, 6.33, On), (11.82, 8.16, Off), (15.11, 8.16, Off), (8.53, 8.16, Off)]),
+            (Icon::TabLayerProperty, [18.6, 20.1], 0.174, &[(16.39, 9.81, On), (9.07, 3.22, On), (12.37, 3.22, On), (5.78, 5.42, On), (10.54, 7.61, Off), (13.83, 7.61, Off), (7.25, 7.61, Off)]),
+            (Icon::TabHistory, [19.0, 19.7], 0.160, &[(5.24, 5.24, On), (18.76, 18.76, On), (18.03, 5.97, On), (7.06, 9.62, On), (9.99, 11.82, Off), (13.28, 11.82, Off), (16.94, 11.45, Off)]),
+            (Icon::NewRaster, [17.7, 17.7], 0.151, &[(3.79, 13.30, On), (8.54, 18.05, On), (4.22, 4.22, On), (17.62, 4.22, On), (10.27, 10.27, Off), (13.73, 8.11, Off), (10.70, 14.16, Off)]),
+            (Icon::NewVector, [17.7, 17.7], 0.209, &[(3.79, 13.30, On), (8.54, 18.05, On), (4.22, 4.22, On), (17.62, 4.22, On), (5.95, 5.95, Off), (15.03, 5.95, Off), (16.32, 9.84, Off)]),
+            (Icon::NewFolder, [19.0, 17.7], 0.310, &[(7.35, 12.43, On), (11.24, 11.14, On), (10.38, 15.03, On), (15.13, 9.84, On), (5.62, 5.95, Off), (19.03, 5.51, Off), (19.03, 12.43, Off)]),
+            (Icon::Clip, [15.6, 15.6], 0.171, &[(11.35, 12.65, On), (8.33, 9.62, On), (14.38, 15.24, On), (18.70, 5.30, On), (16.11, 7.46, Off), (10.49, 7.03, Off), (16.97, 11.35, Off), (5.73, 17.40, Dim)]),
+            (Icon::Lock, [11.2, 14.3], 0.191, &[(10.92, 14.49, On), (14.81, 13.19, On), (13.95, 17.08, On), (8.33, 17.51, On), (11.78, 8.43, Off), (15.67, 6.70, Off)]),
+            (Icon::LayerColour, [15.6, 15.6], 0.215, &[(9.19, 4.87, On), (4.87, 13.08, On), (5.30, 5.30, On), (15.24, 5.30, On), (16.97, 16.97, Off), (17.40, 6.16, Off), (17.40, 10.05, Off), (10.49, 10.49, Dim)]),
+            (Icon::Delete, [13.0, 15.6], 0.146, &[(11.78, 4.43, On), (5.73, 7.03, On), (14.81, 7.03, On), (9.19, 9.19, On), (8.33, 8.33, Off), (13.08, 8.33, Off), (15.67, 11.35, Off)]),
+            (Icon::Eye, [15.6, 8.6], 0.104, &[(11.78, 12.65, On), (6.60, 10.49, On), (10.49, 8.33, On), (14.38, 8.76, On), (7.46, 12.65, Off), (16.54, 12.65, Off)]),
+            (Icon::PenEdit, [16.6, 15.7], 0.138, &[(16.84, 6.12, On), (13.61, 8.89, On), (10.39, 12.12, On), (5.77, 17.19, On), (15.46, 14.88, Off), (7.62, 7.96, Off), (17.30, 10.73, Off)]),
+            (Icon::Folder, [16.6, 15.2], 0.350, &[(8.54, 14.31, On), (12.69, 14.31, On), (16.84, 12.92, On), (15.92, 17.07, On), (6.70, 7.39, Off), (10.85, 8.31, Off)]),
+            (Icon::Paper, [13.1, 17.3], 0.106, &[(9.12, 17.38, On), (7.20, 3.93, On), (10.65, 3.93, On), (14.11, 3.93, On), (12.19, 9.69, Off), (13.73, 13.15, Off), (14.88, 7.39, Off)]),
+            (Icon::Duplicate, [17.8, 17.8], 0.196, &[(4.34, 4.34, On), (15.71, 4.34, On), (13.73, 13.73, On), (7.31, 16.20, On), (10.76, 10.76, Off), (16.69, 10.76, Off), (10.76, 16.69, Off)]),
+            (Icon::TransferDown, [18.2, 18.2], 0.166, &[(8.76, 16.97, On), (10.05, 10.05, On), (11.35, 3.57, On), (15.24, 3.57, On), (7.03, 7.03, Off), (17.40, 16.54, Off), (6.60, 13.51, Off)]),
+            (Icon::MergeDown, [18.2, 18.2], 0.143, &[(7.89, 16.11, On), (10.05, 10.05, On), (11.35, 3.57, On), (15.24, 3.57, On), (15.67, 8.33, Off), (7.03, 7.03, Off), (16.97, 16.97, Off)]),
+            (Icon::ApplyMask, [19.0, 15.6], 0.252, &[(12.54, 10.92, On), (19.03, 10.92, On), (19.46, 16.97, On), (12.54, 17.40, On), (6.49, 7.89, Off), (16.00, 14.38, Off), (6.06, 16.54, Off)]),
+            (Icon::Tone, [13.8, 13.8], 0.120, &[(6.60, 6.60, On), (17.40, 6.60, On), (9.19, 14.81, On), (14.81, 14.81, On), (11.78, 9.19, Off), (14.81, 11.78, Off), (9.19, 12.22, Off)]),
+            (Icon::Border, [15.6, 15.6], 0.086, &[(7.89, 6.16, On), (16.11, 6.16, On), (6.16, 16.11, On), (17.84, 16.11, On), (11.78, 11.78, Off), (15.67, 11.78, Off), (11.78, 15.67, Off)]),
+            (Icon::SelNew, [13.8, 13.8], 0.341, &[(11.77, 11.77, On), (15.00, 9.00, On), (15.00, 14.54, On), (9.00, 15.00, On)]),
+            (Icon::SelAdd, [16.6, 16.6], 0.322, &[(6.70, 6.70, On), (10.85, 5.77, On), (5.77, 10.85, On), (11.77, 11.77, On), (17.30, 6.70, Off), (6.70, 17.30, Off), (14.54, 14.54, Off)]),
+            (Icon::SelRemove, [16.6, 16.6], 0.245, &[(6.70, 6.70, On), (10.85, 5.77, On), (5.77, 10.85, On), (15.00, 4.39, On), (17.30, 6.70, Off), (6.70, 17.30, Off), (12.69, 17.30, Off)]),
+            (Icon::SelIntersect, [16.6, 16.6], 0.200, &[(11.77, 11.77, On), (9.46, 19.15, On), (5.77, 3.93, On), (9.92, 3.93, On), (7.16, 7.16, Off), (16.84, 16.84, Off), (11.31, 6.70, Off)]),
+            (Icon::AaNone, [16.6, 16.6], 0.322, &[(11.77, 11.77, On), (11.77, 7.62, On), (7.62, 11.77, On), (15.92, 11.77, On), (5.77, 5.77, Off), (18.23, 5.77, Off), (5.77, 18.23, Off)]),
+            (Icon::AaWeak, [16.6, 16.6], 0.370, &[(11.77, 11.77, On), (15.00, 14.54, On), (10.85, 15.92, On), (15.92, 10.39, On), (5.77, 5.77, Off), (18.23, 5.77, Off), (5.77, 18.23, Off)]),
+            (Icon::AaMiddle, [17.5, 17.5], 0.325, &[(11.77, 11.77, On), (15.92, 11.77, On), (11.77, 15.92, On), (11.77, 7.62, On), (5.31, 5.31, Off), (18.69, 5.31, Off), (5.31, 18.69, Off), (10.85, 4.39, Dim)]),
+            (Icon::AaStrong, [19.8, 20.3], 0.302, &[(11.77, 11.77, On), (15.92, 11.31, On), (11.31, 15.92, On), (10.85, 7.62, On), (4.39, 3.93, Off), (19.15, 3.93, Off), (20.07, 19.15, Off), (11.31, 4.85, Dim)]),
+            (Icon::LassoSingle, [18.0, 19.4], 0.101, &[(10.50, 9.00, On), (5.43, 10.85, On), (4.51, 17.76, On), (14.65, 3.01, On), (10.96, 15.00, Off), (15.11, 11.31, Off), (16.04, 7.16, Off)]),
+            (Icon::LassoMulti, [18.0, 18.9], 0.125, &[(14.19, 12.92, On), (17.88, 19.38, On), (14.65, 3.24, On), (18.80, 4.16, On), (8.66, 14.77, Off), (16.04, 6.93, Off), (6.81, 6.47, Off)]),
+            (Icon::AspectRatio, [20.3, 20.3], 0.174, &[(12.69, 4.74, On), (4.85, 12.58, On), (19.61, 13.50, On), (15.00, 15.80, On), (5.31, 5.20, Off), (19.15, 4.74, Off), (4.85, 19.03, Off), (15.92, 8.43, Dim)]),
+            (Icon::AspectLength, [19.4, 20.3], 0.176, &[(18.92, 19.15, On), (10.62, 4.39, On), (4.62, 10.39, On), (12.46, 14.54, On), (4.62, 4.39, Off), (4.62, 19.61, Off), (18.92, 3.93, Off), (15.23, 8.54, Dim)]),
+            (Icon::ReferAll, [15.7, 18.0], 0.161, &[(10.39, 4.16, On), (16.84, 6.47, On), (5.77, 7.39, On), (6.70, 13.84, On), (11.77, 8.31, Off), (15.92, 8.31, Off), (7.62, 8.31, Off)]),
+            (Icon::ReferReference, [16.6, 16.1], 0.161, &[(11.77, 17.19, On), (11.77, 13.04, On), (11.77, 5.66, On), (3.93, 4.28, On), (7.16, 13.50, Off), (16.38, 13.50, Off), (6.70, 7.96, Off)]),
+            (Icon::ReferSelected, [16.6, 16.6], 0.178, &[(10.85, 13.15, On), (4.85, 4.85, On), (19.15, 4.85, On), (16.38, 8.08, On), (15.46, 15.46, Off), (10.85, 8.08, Off), (10.85, 16.38, Off)]),
+            (Icon::ScaleRect, [16.6, 16.6], 0.169, &[(17.30, 17.30, On), (7.16, 7.62, On), (4.39, 4.39, On), (10.39, 10.39, On), (15.00, 8.54, Off), (8.54, 15.00, Off), (17.30, 12.23, Off)]),
+            (Icon::ScaleRound, [16.6, 16.6], 0.154, &[(17.30, 17.30, On), (8.54, 8.54, On), (11.77, 11.77, On), (11.77, 3.93, On), (15.46, 8.54, Off), (8.54, 15.46, Off), (16.38, 12.69, Off)]),
+            (Icon::ScaleDarkest, [16.6, 16.6], 0.223, &[(17.30, 17.19, On), (9.92, 9.81, On), (10.85, 4.74, On), (5.77, 9.81, On), (6.24, 6.12, Off), (16.38, 8.89, Dim)]),
+            (Icon::GradLine, [18.9, 17.5], 0.136, &[(19.72, 11.77, On), (19.26, 4.39, On), (4.04, 11.77, On), (4.97, 19.61, On), (8.66, 8.08, Off), (12.81, 8.08, Off), (8.66, 15.92, Off)]),
+            (Icon::GradCircle, [18.9, 18.4], 0.137, &[(19.72, 19.61, On), (11.88, 11.77, On), (15.57, 4.39, On), (10.50, 3.01, On), (13.73, 7.62, Off), (8.66, 8.08, Off), (7.73, 14.08, Off)]),
+            (Icon::GradEllipse, [20.3, 15.7], 0.138, &[(12.23, 12.12, On), (20.53, 18.11, On), (18.69, 7.04, On), (4.39, 7.50, On), (6.70, 11.65, Off), (16.84, 10.73, Off), (9.46, 8.43, Off)]),
+            (Icon::EdgeNone, [17.5, 17.5], 0.320, &[(19.15, 6.24, On), (19.15, 10.39, On), (19.15, 14.54, On), (19.15, 18.69, On), (5.31, 4.85, Dim)]),
+            (Icon::EdgeRepeat, [17.5, 17.5], 0.313, &[(19.15, 6.24, On), (19.15, 10.39, On), (19.15, 14.54, On), (19.15, 18.69, On), (4.85, 5.31, Dim)]),
+            (Icon::EdgeReverse, [17.5, 17.5], 0.315, &[(9.46, 4.85, On), (14.08, 4.85, On), (9.46, 9.00, On), (14.08, 9.00, On), (4.85, 5.31, Dim)]),
+            (Icon::EdgeNotDraw, [17.5, 17.5], 0.226, &[(14.54, 6.24, On), (14.54, 10.39, On), (14.54, 14.54, On), (14.54, 18.69, On), (17.30, 6.70, Off), (6.70, 9.00, Off), (17.30, 11.31, Off), (9.46, 6.70, Dim)]),
+            (Icon::Bold, [13.4, 16.6], 0.262, &[(7.27, 11.77, On), (6.81, 5.77, On), (15.11, 11.77, On), (6.81, 15.92, On), (10.96, 8.54, Off), (10.96, 15.46, Off)]),
+            (Icon::Italic, [12.0, 16.6], 0.121, &[(13.15, 6.24, On), (12.23, 10.85, On), (11.31, 15.00, On), (10.39, 19.15, On), (9.00, 6.70, Off), (15.00, 14.54, Off), (15.46, 10.39, Off)]),
+            (Icon::Underline, [16.6, 16.6], 0.170, &[(7.16, 5.31, On), (7.16, 9.46, On), (11.77, 17.30, On), (7.62, 14.54, On), (11.77, 8.08, Off), (11.77, 12.23, Off), (6.24, 17.76, Off)]),
+            (Icon::Strike, [19.4, 16.6], 0.148, &[(15.92, 6.24, On), (8.08, 9.92, On), (16.38, 17.30, On), (8.08, 17.76, On), (11.31, 15.00, Off), (12.23, 8.08, Off), (5.77, 14.08, Off)]),
+            (Icon::AlignLeft, [18.0, 15.2], 0.114, &[(3.81, 4.74, On), (7.96, 4.74, On), (12.12, 4.74, On), (16.27, 4.74, On), (16.27, 8.89, Off), (16.27, 13.04, Off), (5.66, 10.27, Off)]),
+            (Icon::AlignCentre, [19.4, 15.2], 0.114, &[(3.01, 4.74, On), (7.16, 4.74, On), (11.31, 4.74, On), (15.46, 4.74, On), (5.77, 7.96, Off), (18.23, 7.96, Off), (5.31, 13.04, Off)]),
+            (Icon::AlignRight, [18.0, 15.2], 0.112, &[(3.58, 4.74, On), (7.73, 4.74, On), (11.88, 4.74, On), (16.04, 4.74, On), (7.27, 8.89, Off), (5.89, 13.04, Off), (11.42, 10.27, Off)]),
+            (Icon::TextHorizontal, [17.5, 16.1], 0.158, &[(18.46, 6.35, On), (13.84, 9.58, On), (16.15, 13.27, On), (12.00, 14.19, On), (5.54, 8.20, Off), (17.53, 10.50, Off), (7.85, 11.88, Off)]),
+            (Icon::TextVertical, [17.5, 17.5], 0.152, &[(17.65, 18.57, On), (8.43, 7.96, On), (5.66, 14.42, On), (10.73, 12.12, On), (12.12, 7.96, Off), (7.04, 17.65, Off), (6.12, 6.58, Off)]),
+            (Icon::Unlocked, [14.9, 14.9], 0.190, &[(12.80, 15.59, On), (17.59, 13.46, On), (17.06, 18.25, On), (6.41, 6.01, On), (15.46, 8.67, Off), (8.54, 8.67, Off), (7.48, 13.46, Off)]),
+            (Icon::PickSquare, [13.1, 13.1], 0.192, &[(7.81, 5.99, On), (11.09, 5.99, On), (14.37, 5.99, On), (18.01, 7.81, On), (9.63, 9.63, Off), (13.64, 13.64, Dim)]),
+            (Icon::PickWheel, [13.8, 13.8], 0.136, &[(15.82, 6.72, On), (7.45, 7.45, On), (15.09, 15.09, On), (6.72, 15.82, On), (11.45, 7.08, Off), (16.55, 10.36, Off), (7.08, 11.45, Off), (12.18, 12.18, Dim)]),
+            (Icon::PickWheelHls, [13.8, 13.8], 0.138, &[(11.45, 5.63, On), (14.73, 6.36, On), (8.18, 7.08, On), (17.28, 8.54, On), (12.18, 11.82, Off), (7.81, 11.82, Off), (14.00, 15.82, Off)]),
+            (Icon::PickDisc, [13.8, 13.8], 0.169, &[(8.18, 6.72, On), (15.82, 6.72, On), (6.72, 15.82, On), (17.28, 15.82, On), (9.63, 9.63, Off), (6.72, 6.72, Off), (17.28, 6.72, Off), (13.64, 13.64, Dim)]),
+            (Icon::PickGrid, [13.1, 13.1], 0.209, &[(7.81, 16.19, On), (11.82, 7.45, On), (18.01, 7.45, On), (18.01, 10.73, On), (7.81, 7.81, Off), (15.82, 15.82, Off), (10.73, 10.73, Off), (8.18, 11.82, Dim)]),
+            (Icon::PickStrip, [13.1, 13.1], 0.217, &[(9.63, 11.82, On), (12.91, 11.82, On), (6.36, 8.91, On), (15.82, 8.91, On), (7.45, 7.45, Off), (16.55, 7.45, Off), (7.45, 13.64, Off), (10.73, 8.18, Dim)]),
+            (Icon::Deselect, [18.1, 18.1], 0.088, &[(3.55, 3.55, On), (6.24, 6.24, On), (8.93, 8.93, On), (11.62, 11.62, On), (15.07, 8.93, Off), (8.93, 15.07, Off), (11.62, 7.39, Off)]),
+            (Icon::Crop, [19.6, 19.6], 0.087, &[(4.31, 4.31, On), (19.69, 4.31, On), (4.31, 19.69, On), (19.69, 19.69, On), (10.08, 12.00, Off), (13.54, 12.00, Off), (16.23, 9.69, Off)]),
+            (Icon::Invert, [15.8, 15.8], 0.199, &[(16.23, 16.23, On), (17.38, 12.77, On), (12.77, 17.38, On), (18.92, 18.53, On), (8.93, 8.93, Off), (12.38, 7.39, Off), (7.39, 12.38, Off)]),
+            (Icon::Expand, [18.1, 18.1], 0.087, &[(19.69, 4.31, On), (4.31, 19.69, On), (7.77, 6.24, On), (13.15, 6.24, On), (12.00, 12.00, Off), (9.31, 9.31, Off), (14.31, 9.31, Off)]),
+            (Icon::Shrink, [15.8, 15.8], 0.096, &[(13.92, 9.69, On), (9.69, 13.92, On), (17.38, 6.62, On), (7.39, 16.61, On), (8.93, 8.93, Off), (14.69, 14.69, Off), (11.62, 11.62, Off)]),
+            (Icon::DeleteOutside, [16.5, 16.5], 0.134, &[(15.07, 4.70, On), (4.70, 15.07, On), (17.38, 17.38, On), (5.08, 4.31, On), (17.38, 6.62, Off), (6.62, 17.38, Off), (17.00, 13.54, Off)]),
+            (Icon::ScaleRotate, [15.8, 18.4], 0.128, &[(12.00, 3.55, On), (5.47, 7.39, On), (12.00, 7.39, On), (18.53, 7.39, On), (11.62, 13.54, Off), (14.69, 11.23, Off), (14.69, 15.84, Off)]),
+            (Icon::LauncherSettings, [18.8, 18.8], 0.158, &[(17.38, 13.92, On), (13.92, 17.38, On), (20.45, 16.23, On), (20.07, 19.69, On), (10.08, 9.69, Off), (13.54, 9.31, Off), (7.39, 7.39, Off), (8.93, 18.15, Dim)]),
+            (Icon::Phone, [12.7, 20.4], 0.206, &[(7.00, 20.07, On), (10.46, 20.07, On), (13.92, 20.07, On), (8.93, 5.47, On), (13.15, 15.46, Off), (14.69, 8.54, Off), (8.16, 17.00, Off)]),
+            (Icon::BarSettings, [17.3, 17.3], 0.186, &[(8.54, 5.47, On), (12.00, 5.47, On), (15.46, 5.47, On), (18.92, 5.85, On), (8.54, 10.46, Off), (7.77, 13.92, Off), (12.00, 8.93, Off)]),
+            (Icon::Support, [16.9, 18.1], 0.142, &[(12.10, 15.65, On), (10.17, 7.96, On), (14.02, 7.96, On), (12.48, 12.19, On), (8.25, 12.58, Off), (15.94, 13.73, Off), (8.64, 16.04, Off)]),
+            (Icon::ModeSwitch, [20.4, 20.4], 0.229, &[(10.46, 8.54, On), (9.69, 12.00, On), (4.70, 9.31, On), (19.30, 14.69, On), (17.76, 10.08, Off), (6.24, 12.77, Off), (13.15, 13.92, Off)]),
+            (Icon::TabSubView, [15.5, 15.5], 0.192, &[(6.44, 4.75, On), (17.22, 4.75, On), (6.78, 17.22, On), (17.22, 17.22, On), (10.82, 8.80, Off), (13.85, 7.79, Off), (8.46, 6.44, Off), (14.19, 14.19, Dim)]),
+            (Icon::MaterialPattern, [17.5, 15.5], 0.176, &[(5.09, 5.43, On), (8.12, 5.43, On), (8.12, 9.14, On), (11.83, 9.14, On), (18.24, 8.80, Off), (5.76, 10.82, Off), (18.24, 11.83, Off), (15.54, 9.14, Dim)]),
+            (Icon::MaterialBody, [17.5, 15.5], 0.190, &[(8.46, 11.16, On), (5.09, 5.43, On), (8.12, 5.43, On), (8.46, 15.88, On), (13.85, 14.86, Off), (17.90, 9.14, Off), (5.76, 8.80, Off)]),
+            (Icon::MaterialHead, [17.5, 15.5], 0.185, &[(5.09, 5.43, On), (8.12, 5.43, On), (11.16, 6.10, On), (19.58, 6.78, On), (17.56, 16.55, Off), (13.18, 10.15, Off), (6.10, 16.89, Off)]),
+            (Icon::MaterialPose, [17.5, 15.5], 0.181, &[(5.09, 5.43, On), (8.12, 5.43, On), (11.83, 8.80, On), (11.83, 13.18, On), (7.11, 14.19, Off), (16.89, 14.19, Off), (5.76, 8.80, Off)]),
+            (Icon::Timeline, [15.5, 15.5], 0.162, &[(12.51, 8.80, On), (12.51, 14.86, On), (7.45, 4.75, On), (18.91, 5.09, On), (15.88, 6.44, Off), (15.88, 9.47, Off), (15.88, 12.51, Off)]),
+            (Icon::Wrench, [17.8, 17.8], 0.138, &[(6.19, 4.59, On), (13.11, 5.08, On), (3.72, 8.54, On), (5.21, 12.99, On), (12.62, 12.49, Off), (17.06, 6.07, Off), (6.19, 16.94, Off)]),
+            (Icon::ColourAdd, [19.8, 20.3], 0.142, &[(8.66, 3.11, On), (13.11, 7.06, On), (5.70, 17.93, On), (5.21, 6.56, On), (9.16, 12.00, Off), (17.06, 6.07, Off), (9.16, 7.55, Off)]),
+            (Icon::ColourReplace, [16.3, 17.8], 0.143, &[(13.24, 12.25, On), (7.31, 8.29, On), (4.34, 3.35, On), (8.79, 3.35, On), (10.27, 16.20, Off), (15.71, 16.69, Off), (6.32, 5.82, Off)]),
+            (Icon::FramePanels, [18.9, 18.9], 0.202, &[(3.24, 8.77, On), (20.76, 8.77, On), (13.38, 9.23, On), (3.24, 14.77, On), (16.61, 16.61, Off), (16.61, 12.46, Off), (6.00, 6.00, Off)]),
+            (Icon::FrameDivide, [20.3, 17.7], 0.178, &[(19.46, 7.68, On), (19.46, 11.57, On), (5.19, 12.00, On), (4.76, 15.89, On), (8.22, 7.24, Off), (16.00, 16.32, Off), (12.11, 6.81, Off)]),
+            (Icon::BalloonTail, [19.0, 17.7], 0.104, &[(6.16, 19.78, On), (4.00, 6.38, On), (11.78, 11.57, On), (10.49, 15.46, On), (15.24, 8.11, Off), (7.03, 13.73, Off), (11.35, 7.24, Off)]),
+            (Icon::FocusLines, [18.9, 18.9], 0.168, &[(4.16, 4.16, On), (19.84, 4.16, On), (4.62, 19.38, On), (19.38, 19.38, On), (12.00, 12.00, Off), (9.69, 6.93, Off), (14.31, 6.93, Off)]),
+            (Icon::SpeedLines, [19.4, 18.4], 0.259, &[(3.70, 4.74, On), (3.70, 10.27, On), (3.70, 16.27, On), (7.85, 3.81, On), (15.69, 6.58, Off), (15.69, 12.58, Off), (15.23, 18.11, Off)]),
+            (Icon::Flash, [18.0, 18.0], 0.293, &[(12.00, 12.00, On), (12.00, 7.85, On), (7.85, 12.00, On), (16.15, 12.00, On), (6.00, 6.00, Off), (18.00, 6.00, Off), (6.00, 18.00, Off)]),
+            (Icon::FigureRect, [18.9, 18.9], 0.133, &[(3.70, 2.78, On), (7.85, 2.78, On), (12.00, 2.78, On), (16.15, 2.78, On), (12.00, 12.00, Off), (8.77, 8.77, Off), (14.77, 8.77, Off)]),
+            (Icon::FigureEllipse, [21.7, 21.7], 0.134, &[(17.07, 3.24, On), (5.54, 4.16, On), (20.76, 17.07, On), (4.16, 18.46, On), (12.00, 12.00, Off), (12.00, 7.85, Off), (7.85, 12.00, Off)]),
+            (Icon::FigurePolygon, [18.9, 22.6], 0.125, &[(7.85, 3.70, On), (16.15, 3.70, On), (5.54, 18.92, On), (18.46, 18.92, On), (12.00, 12.00, Off), (12.00, 7.85, Off), (12.00, 16.15, Off)]),
+            (Icon::Cut, [15.0, 18.1], 0.162, &[(11.23, 14.31, On), (13.15, 11.23, On), (7.77, 6.24, On), (16.23, 6.24, On), (12.00, 6.24, Off), (7.77, 12.77, Off), (16.23, 12.77, Off)]),
+            (Icon::Copy, [14.2, 15.8], 0.247, &[(10.08, 8.54, On), (13.54, 8.54, On), (17.00, 8.54, On), (10.46, 18.53, On), (7.39, 6.62, Off), (7.00, 10.08, Off), (7.00, 13.54, Off)]),
+            (Icon::Paste, [15.0, 18.4], 0.226, &[(8.93, 7.00, On), (14.69, 7.00, On), (13.15, 12.00, On), (16.61, 12.00, On), (8.54, 11.62, Off), (8.54, 15.07, Off), (17.76, 4.70, Off)]),
+            (Icon::SelectAll, [15.8, 15.8], 0.213, &[(13.92, 13.92, On), (9.31, 9.31, On), (12.00, 7.00, On), (7.00, 12.00, On), (16.23, 7.77, Off), (7.77, 16.23, Off), (17.76, 17.76, Off)]),
+            (Icon::Reselect, [18.1, 18.1], 0.079, &[(20.07, 20.07, On), (5.08, 4.31, On), (8.54, 4.31, On), (12.00, 4.31, On), (12.00, 12.00, Off), (14.69, 9.69, Off), (14.69, 14.31, Off)]),
+            (Icon::MergeVisible, [17.7, 18.8], 0.164, &[(20.07, 20.07, On), (9.31, 5.08, On), (14.69, 5.08, On), (5.47, 7.77, On), (12.00, 8.54, Off), (8.54, 8.54, Off), (15.46, 8.54, Off)]),
+            (Icon::SaveAs, [16.9, 16.9], 0.171, &[(12.38, 18.15, On), (16.23, 13.92, On), (10.46, 11.62, On), (5.85, 15.46, On), (8.54, 7.77, Off), (12.00, 7.00, Off), (17.00, 17.38, Off), (5.47, 13.54, Dim)]),
+            (Icon::CloseDoc, [8.8, 15.8], 0.055, &[(11.62, 8.16, On), (10.85, 15.07, On), (7.77, 12.00, On), (14.69, 5.08, On), (12.38, 12.00, Off), (9.31, 6.62, Off), (9.31, 17.00, Off)]),
+            (Icon::Revert, [18.1, 18.4], 0.315, &[(11.62, 15.46, On), (15.07, 15.46, On), (18.15, 13.54, On), (8.54, 17.38, On), (15.84, 8.16, Off), (7.00, 7.00, Off), (11.62, 8.93, Off)]),
+            (Icon::CanvasSize, [19.6, 19.6], 0.150, &[(12.00, 8.93, On), (12.00, 15.07, On), (4.31, 4.31, On), (19.69, 4.31, On), (8.54, 12.00, Off), (15.46, 12.00, Off), (6.62, 8.54, Off)]),
+            (Icon::ImageResolution, [19.6, 19.6], 0.145, &[(8.93, 7.00, On), (15.07, 17.00, On), (4.31, 4.31, On), (19.69, 4.31, On), (12.00, 12.00, Off), (13.54, 8.54, Off), (10.46, 15.46, Off)]),
+            (Icon::Grid, [17.3, 17.3], 0.177, &[(7.00, 7.00, On), (12.00, 7.00, On), (17.00, 7.00, On), (7.00, 12.00, On), (9.31, 9.31, Off), (14.31, 9.31, Off), (9.31, 14.31, Off)]),
+            (Icon::RulerBar, [18.1, 18.1], 0.194, &[(4.70, 4.70, On), (12.00, 4.31, On), (17.76, 4.31, On), (4.31, 12.00, On), (13.54, 13.54, Off), (10.85, 10.85, Off), (15.84, 10.85, Off)]),
+            (Icon::QuickMask, [18.8, 18.4], 0.226, &[(20.84, 16.23, On), (15.84, 20.45, On), (19.30, 20.45, On), (7.00, 4.70, On), (12.00, 12.00, Off), (18.53, 18.53, Off), (20.84, 5.85, Off)]),
+            (Icon::ColourGamut, [15.8, 15.8], 0.178, &[(5.08, 4.31, On), (8.54, 4.31, On), (12.00, 4.31, On), (15.46, 4.31, On), (5.85, 5.85, Off), (18.15, 5.85, Off), (5.85, 18.15, Off), (12.00, 12.00, Dim)]),
+            (Icon::Preferences, [19.2, 19.2], 0.174, &[(20.07, 20.07, On), (8.93, 18.53, On), (12.38, 5.47, On), (8.93, 6.24, On), (14.69, 15.46, Off), (14.31, 9.31, Off), (8.54, 12.38, Off)]),
+            (Icon::ToneCurve, [15.8, 15.8], 0.152, &[(7.39, 7.39, On), (18.53, 7.00, On), (12.38, 10.46, On), (6.62, 18.53, On), (14.69, 14.69, Off), (16.61, 11.62, Off), (11.62, 16.61, Off)]),
+            (Icon::BrightnessContrast, [15.8, 15.8], 0.201, &[(14.31, 13.15, On), (11.62, 15.46, On), (15.46, 9.69, On), (12.00, 4.70, On), (10.85, 10.46, Off), (8.93, 6.24, Off), (14.31, 6.24, Off)]),
+            (Icon::HueSaturation, [15.8, 15.8], 0.176, &[(12.00, 7.77, On), (12.00, 12.77, On), (12.00, 17.76, On), (5.47, 4.31, On), (6.62, 8.54, Off), (15.46, 8.54, Off), (6.62, 13.15, Off), (6.62, 5.85, Dim)]),
+            (Icon::GaussianBlur, [18.4, 19.2], 0.142, &[(20.07, 20.07, On), (18.53, 5.47, On), (10.46, 6.24, On), (14.69, 9.31, On), (14.69, 17.00, Off), (11.23, 18.15, Off), (18.15, 17.00, Off)]),
+            (Icon::LevelCorrection, [15.8, 15.8], 0.245, &[(13.92, 15.84, On), (6.62, 17.38, On), (12.77, 10.85, On), (17.00, 17.76, On), (8.16, 8.16, Off), (16.61, 7.39, Off), (8.93, 11.62, Off)]),
+            (Icon::FreeTransform, [15.8, 16.9], 0.118, &[(18.15, 5.08, On), (12.00, 6.62, On), (5.47, 8.54, On), (17.76, 12.38, On), (11.62, 12.77, Off), (13.92, 15.46, Off), (9.31, 15.46, Off)]),
+            (Icon::FlipLayerHorizontal, [19.2, 18.1], 0.176, &[(17.00, 6.62, On), (14.31, 9.31, On), (11.62, 12.00, On), (8.93, 14.31, On), (17.00, 15.07, Off), (7.39, 8.54, Off), (13.92, 17.00, Off)]),
+            (Icon::Rotate90, [18.1, 16.1], 0.081, &[(18.92, 10.46, On), (9.31, 5.08, On), (16.23, 5.85, On), (6.24, 7.39, On), (8.54, 12.77, Off), (13.92, 15.07, Off), (10.46, 15.84, Off)]),
+            (Icon::Rotate180, [17.7, 17.7], 0.097, &[(13.54, 18.92, On), (19.30, 12.00, On), (9.31, 5.08, On), (16.23, 5.85, On), (8.54, 12.77, Off), (15.46, 9.69, Off), (8.93, 9.31, Off)]),
+            (Icon::Rotate270, [19.2, 17.3], 0.112, &[(5.08, 13.54, On), (19.30, 12.00, On), (12.00, 19.30, On), (9.31, 5.08, On), (13.92, 15.07, Off), (8.54, 10.08, Off), (15.46, 9.69, Off)]),
+            (Icon::SnapRulers, [17.3, 17.3], 0.104, &[(20.07, 3.93, On), (17.38, 6.62, On), (14.69, 9.31, On), (4.70, 5.85, On), (8.54, 15.46, Off), (10.85, 6.62, Off), (17.38, 13.15, Off)]),
+            (Icon::SnapSpecial, [18.4, 18.4], 0.092, &[(20.07, 3.93, On), (17.38, 6.62, On), (14.69, 9.31, On), (3.55, 12.77, On), (8.16, 7.77, Off), (10.85, 16.23, Off), (14.31, 16.23, Off)]),
+            (Icon::SnapGrid, [18.4, 18.4], 0.104, &[(20.07, 3.93, On), (17.38, 6.62, On), (14.69, 9.31, On), (6.62, 12.77, On), (10.08, 7.00, Off), (9.69, 15.46, Off), (13.15, 15.07, Off)]),
+            (Icon::LayerAbove, [15.0, 17.3], 0.244, &[(12.00, 8.54, On), (8.54, 8.54, On), (15.46, 8.54, On), (12.00, 5.08, On), (12.00, 15.07, Off), (12.00, 18.53, Off), (6.62, 12.00, Off)]),
+            (Icon::LayerBelow, [15.0, 17.3], 0.182, &[(11.62, 18.53, On), (7.39, 15.84, On), (16.61, 15.84, On), (9.31, 5.08, On), (12.00, 8.54, Off), (8.54, 8.54, Off), (15.46, 8.54, Off)]),
+            (Icon::Rasterize, [15.8, 15.8], 0.264, &[(8.93, 8.54, On), (6.62, 12.00, On), (12.00, 6.24, On), (15.84, 12.38, On), (5.85, 5.85, Off), (17.76, 5.85, Off), (12.77, 11.23, Off), (18.92, 8.93, Dim)]),
+            (Icon::ConvertLayer, [17.7, 17.7], 0.131, &[(20.45, 15.46, On), (14.31, 19.30, On), (4.70, 14.31, On), (9.31, 19.30, On), (10.85, 10.85, Off), (14.31, 9.69, Off), (10.46, 14.31, Off), (5.85, 17.38, Dim)]),
+            (Icon::Posterize, [15.8, 15.8], 0.262, &[(7.00, 7.00, On), (9.69, 4.70, On), (4.70, 9.69, On), (13.15, 4.31, On), (16.23, 16.23, Off), (16.61, 7.39, Dim)]),
+            (Icon::ReverseGradient, [15.8, 15.8], 0.260, &[(17.00, 17.00, On), (10.85, 10.08, On), (17.76, 9.31, On), (18.15, 12.77, On), (7.39, 7.39, Off), (13.54, 13.54, Off), (15.07, 6.62, Off)]),
+            (Icon::ColourBalance, [15.8, 15.8], 0.179, &[(12.00, 18.53, On), (12.00, 8.16, On), (12.00, 12.77, On), (4.70, 6.24, On), (7.00, 8.93, Off), (15.84, 8.93, Off), (7.00, 13.92, Off)]),
+            (Icon::Binarize, [15.8, 15.8], 0.260, &[(8.54, 8.54, On), (11.62, 6.62, On), (6.62, 11.62, On), (6.62, 15.07, On), (15.46, 15.07, Off), (12.00, 15.84, Off), (15.07, 11.62, Off)]),
+            (Icon::GradientMap, [15.8, 15.8], 0.216, &[(6.24, 18.92, On), (17.38, 18.92, On), (4.70, 15.46, On), (19.30, 15.46, On), (8.93, 17.38, Off), (12.38, 17.38, Off), (15.84, 17.00, Off), (10.85, 8.54, Dim)]),
+            (Icon::ColourMatch, [15.8, 15.8], 0.226, &[(14.69, 9.31, On), (9.31, 14.69, On), (18.53, 4.70, On), (10.46, 8.93, On), (7.39, 7.39, Off), (10.85, 6.62, Off), (14.31, 6.62, Off), (12.00, 12.00, Dim)]),
+            (Icon::Mosaic, [16.9, 16.9], 0.223, &[(15.84, 7.77, On), (16.23, 17.76, On), (20.07, 13.92, On), (13.54, 20.07, On), (18.53, 12.77, Off), (14.69, 17.00, Off), (19.30, 17.00, Off), (11.23, 12.00, Dim)]),
+            (Icon::Mesh, [16.9, 17.3], 0.156, &[(19.30, 4.70, On), (5.08, 5.47, On), (11.23, 7.00, On), (6.62, 12.38, On), (8.93, 9.69, Off), (8.93, 16.23, Off), (14.31, 16.23, Off)]),
+            (Icon::ExportClip, [15.0, 18.1], 0.155, &[(8.54, 18.53, On), (5.85, 16.23, On), (10.08, 10.85, On), (13.92, 10.85, On), (13.15, 15.84, Off), (9.69, 14.69, Off), (12.00, 8.16, Off)]),
+            (Icon::ExportBmp, [18.1, 18.1], 0.196, &[(8.54, 18.53, On), (5.85, 16.23, On), (8.16, 10.08, On), (15.46, 5.47, On), (13.54, 16.23, Off), (8.93, 15.07, Off), (11.23, 7.77, Off)]),
+            (Icon::ExportJpeg, [15.4, 18.1], 0.186, &[(8.54, 18.53, On), (5.85, 16.23, On), (18.92, 10.08, On), (15.46, 5.47, On), (13.92, 17.00, Off), (15.07, 7.77, Off), (10.46, 15.84, Off)]),
+            (Icon::ExportPng, [16.9, 18.1], 0.190, &[(8.54, 18.53, On), (5.85, 16.23, On), (8.93, 10.08, On), (13.54, 10.08, On), (13.54, 16.23, Off), (12.00, 7.77, Off), (8.54, 7.39, Off)]),
+            (Icon::ExportTiff, [15.4, 18.1], 0.179, &[(8.54, 18.53, On), (5.85, 16.23, On), (15.46, 5.47, On), (8.93, 9.69, On), (13.54, 16.23, Off), (10.08, 15.07, Off), (8.16, 7.00, Off)]),
+            (Icon::ExportTga, [15.8, 18.1], 0.184, &[(8.54, 18.53, On), (5.85, 16.23, On), (15.46, 5.47, On), (8.93, 9.69, On), (12.77, 17.00, Off), (9.69, 15.07, Off), (11.23, 7.77, Off)]),
+            (Icon::ExportWebp, [18.8, 18.1], 0.200, &[(7.39, 18.53, On), (4.70, 16.23, On), (7.39, 10.08, On), (18.92, 10.08, On), (12.38, 16.61, Off), (18.92, 5.85, Off), (7.77, 14.69, Off)]),
+            (Icon::ExportPsb, [16.5, 18.1], 0.187, &[(8.54, 18.53, On), (5.85, 16.23, On), (8.54, 10.08, On), (15.46, 5.47, On), (13.54, 16.61, Off), (12.00, 7.77, Off), (10.08, 15.46, Off)]),
+            (Icon::ExportPsd, [16.5, 18.1], 0.189, &[(8.54, 18.53, On), (5.85, 16.23, On), (15.46, 5.47, On), (8.93, 10.08, On), (13.54, 16.61, Off), (12.00, 7.77, Off), (15.84, 7.77, Off)]),
+            (Icon::About, [19.2, 19.2], 0.179, &[(12.00, 7.39, On), (20.07, 20.07, On), (12.00, 12.38, On), (12.00, 15.84, On), (7.39, 10.46, Off), (16.61, 10.46, Off), (7.39, 13.92, Off)]),
+            (Icon::SimpleMode, [20.4, 20.4], 0.229, &[(10.46, 8.54, On), (9.69, 12.00, On), (4.31, 9.31, On), (19.30, 14.69, On), (17.76, 10.08, Off), (6.24, 12.77, Off), (13.15, 13.92, Off)]),
+            (Icon::ShowTools, [17.9, 17.9], 0.147, &[(18.07, 5.93, On), (15.71, 8.29, On), (13.35, 10.65, On), (10.99, 13.01, On), (7.62, 7.62, Off), (16.38, 16.04, Off), (10.65, 6.61, Off)]),
+            (Icon::ShowBrushSize, [20.2, 14.8], 0.155, &[(15.20, 11.83, On), (6.10, 11.83, On), (14.19, 14.86, On), (16.89, 5.43, On), (11.49, 14.53, Off), (11.49, 9.47, Off), (16.89, 8.12, Off)]),
+            (Icon::Zoom200, [18.1, 18.1], 0.182, &[(10.46, 10.46, On), (17.00, 17.00, On), (19.69, 19.30, On), (8.16, 7.77, On), (10.46, 5.47, Off), (18.15, 5.47, Off), (15.46, 9.69, Off)]),
+            (Icon::ResetDisplay, [21.9, 21.9], 0.131, &[(9.31, 3.16, On), (3.16, 9.31, On), (9.31, 9.31, On), (16.23, 9.69, On), (18.53, 5.47, Off), (5.47, 18.53, Off), (4.70, 4.70, Off)]),
+            (Icon::PrintSize, [18.1, 18.1], 0.214, &[(7.39, 12.77, On), (10.85, 12.77, On), (8.93, 7.00, On), (8.16, 17.00, On), (12.77, 8.54, Off), (5.85, 5.85, Off), (18.53, 5.47, Off)]),
+            (Icon::SelectionBorder, [15.8, 15.8], 0.142, &[(5.85, 4.31, On), (9.31, 4.31, On), (12.77, 4.31, On), (16.23, 4.31, On), (12.00, 12.00, Off), (9.31, 9.31, Off), (14.31, 9.31, Off)]),
+            (Icon::TextLauncher, [18.1, 18.1], 0.225, &[(20.07, 20.07, On), (5.47, 5.47, On), (12.00, 5.47, On), (17.76, 5.47, On), (8.54, 8.54, Off), (12.00, 8.54, Off), (15.84, 8.54, Off)]),
+            (Icon::BrightnessToOpacity, [18.1, 18.1], 0.271, &[(18.53, 12.38, On), (15.46, 15.46, On), (12.38, 18.53, On), (15.84, 10.08, On), (15.46, 12.38, Off), (12.38, 15.46, Off), (18.15, 9.31, Off), (9.69, 8.93, Dim)]),
+            (Icon::TransformOk, [15.8, 15.8], 0.107, &[(18.15, 8.16, On), (7.77, 5.85, On), (15.46, 10.85, On), (8.93, 12.00, On), (11.62, 8.54, Off), (15.46, 15.07, Off), (8.54, 15.46, Off)]),
+            (Icon::TransformCancel, [14.2, 14.2], 0.077, &[(12.00, 12.00, On), (5.85, 5.85, On), (18.15, 5.85, On), (8.54, 8.54, On), (12.00, 8.16, Off), (8.16, 12.00, Off), (15.84, 12.00, Off)]),
+            (Icon::NewGradientLayer, [18.1, 18.8], 0.264, &[(6.62, 17.38, On), (5.08, 13.92, On), (10.08, 18.92, On), (5.08, 5.08, On), (17.00, 7.00, Off), (19.69, 18.53, Off), (15.46, 18.92, Off), (8.16, 7.77, Dim)]),
+            (Icon::NewFillLayer, [19.2, 20.0], 0.407, &[(10.85, 8.93, On), (8.16, 11.23, On), (14.31, 8.16, On), (7.77, 14.69, On), (19.69, 18.53, Off), (15.46, 18.92, Off), (5.47, 20.45, Off)]),
+            (Icon::NewToneLayer, [19.2, 19.2], 0.178, &[(12.00, 12.00, On), (8.54, 8.54, On), (15.46, 8.54, On), (8.54, 15.46, On), (19.69, 8.54, Off), (8.54, 19.69, Off), (15.46, 12.38, Off)]),
+            (Icon::NewFrameFolder, [18.1, 18.8], 0.177, &[(4.70, 9.31, On), (19.30, 9.31, On), (13.15, 9.69, On), (4.70, 14.31, On), (7.00, 7.00, Off), (10.46, 7.00, Off), (13.92, 7.00, Off)]),
+            (Icon::PerspectiveRuler, [20.0, 20.0], 0.245, &[(4.31, 9.69, On), (9.69, 4.31, On), (16.23, 11.62, On), (5.08, 3.93, On), (18.53, 7.39, Off), (6.62, 16.23, Off), (15.07, 6.62, Off)]),
+            (Icon::GroupLayer, [18.8, 18.8], 0.326, &[(8.93, 13.92, On), (12.00, 12.00, On), (7.00, 17.00, On), (10.46, 17.38, On), (6.62, 6.62, Off), (20.84, 6.24, Off), (10.08, 7.39, Off)]),
+            (Icon::DeleteEmpty, [11.5, 13.8], 0.116, &[(11.42, 5.27, On), (14.50, 7.20, On), (6.43, 7.58, On), (9.50, 9.50, On), (8.73, 8.73, Off), (12.96, 8.73, Off), (15.27, 11.42, Off)]),
+            (Icon::HideDrafts, [20.0, 20.0], 0.236, &[(8.54, 5.85, On), (4.70, 4.70, On), (7.00, 17.00, On), (8.54, 9.31, On), (14.31, 6.62, Off), (7.00, 12.38, Off), (17.76, 6.24, Off)]),
+            (Icon::MaskOutside, [15.8, 15.8], 0.321, &[(7.00, 7.00, On), (17.00, 7.00, On), (7.00, 17.00, On), (17.00, 17.00, On), (12.00, 12.00, Off), (12.00, 8.54, Off), (8.54, 12.00, Off)]),
+            (Icon::TabIntermediate, [18.3, 18.3], 0.298, &[(17.21, 17.30, On), (19.77, 19.50, On), (15.02, 19.86, On), (15.02, 14.74, On), (11.73, 11.82, Off), (6.61, 6.33, Off), (15.02, 11.82, Off), (17.21, 6.70, Dim)]),
+            (Icon::TabApproximate, [16.8, 16.8], 0.272, &[(8.89, 18.40, On), (7.43, 15.11, On), (12.18, 19.86, On), (7.80, 4.50, On), (5.60, 5.60, Off), (9.26, 5.60, Off), (12.55, 5.60, Off), (10.72, 10.35, Dim)]),
+            (Icon::TabInformation, [19.0, 19.0], 0.169, &[(11.82, 7.06, On), (11.82, 12.18, On), (11.82, 15.47, On), (7.06, 4.50, On), (7.06, 10.72, Off), (16.94, 10.72, Off), (7.06, 14.01, Off)]),
+            (Icon::MaskOnOff, [18.8, 18.8], 0.336, &[(7.00, 7.00, On), (17.00, 7.00, On), (7.00, 17.00, On), (18.53, 16.23, On), (12.00, 12.00, Off), (20.84, 6.24, Off), (20.84, 9.69, Off)]),
+            (Icon::ShowMaskArea, [18.8, 16.5], 0.299, &[(7.00, 7.00, On), (17.00, 7.00, On), (7.00, 17.00, On), (10.46, 5.85, On), (12.00, 12.00, Off), (12.38, 15.46, Off), (20.84, 6.24, Off)]),
+            (Icon::PuppetWarp, [18.4, 18.4], 0.206, &[(16.61, 7.39, On), (18.92, 4.70, On), (13.15, 7.00, On), (13.54, 10.46, On), (6.62, 6.24, Off), (17.76, 15.07, Off), (10.08, 5.47, Off)]),
+            (Icon::ToSelectionLayer, [16.9, 16.9], 0.170, &[(15.46, 18.15, On), (18.92, 17.38, On), (8.93, 13.15, On), (12.77, 15.84, On), (10.85, 8.54, Off), (14.31, 8.54, Off), (7.39, 7.39, Off)]),
+            (Icon::SelectionLayerToSelection, [16.9, 16.9], 0.158, &[(10.08, 9.69, On), (6.62, 9.69, On), (16.23, 15.46, On), (11.23, 14.31, On), (15.84, 10.46, Off), (8.16, 15.84, Off), (15.84, 7.00, Off)]),
+            (Icon::SnapGuides, [18.8, 16.9], 0.125, &[(17.38, 18.53, On), (4.70, 4.70, On), (17.38, 4.70, On), (4.70, 17.38, On), (10.85, 10.85, Off), (13.54, 8.54, Off), (8.54, 13.54, Off)]),
+            (Icon::SnapCanvas, [18.8, 18.8], 0.170, &[(18.92, 15.07, On), (20.07, 18.53, On), (15.07, 18.92, On), (9.31, 6.24, On), (12.77, 12.77, Off), (15.46, 15.46, Off), (5.08, 5.08, Off)]),
+            (Icon::SelectRectangle, [17.7, 17.7], 0.068, &[(4.22, 3.35, On), (8.11, 3.35, On), (12.00, 3.35, On), (15.89, 3.35, On), (12.00, 12.00, Off), (8.97, 8.97, Off), (14.59, 8.97, Off)]),
+        ];
+        let mut wrong = Vec::new();
+        for (icon, [w, h], share, points) in pictures {
+            let [l, t, r, b] = ink_box(*icon);
+            if ((r - l) - w).abs() > 1.05 || ((b - t) - h).abs() > 1.05 {
+                wrong.push(format!("{icon:?}: {} x {} units, measured {w} x {h}", r - l, b - t));
+            }
+            let m = mask(*icon, 96);
+            let inked = m.iter().map(|a| f32::from(*a)).sum::<f32>() / 255.0 / m.len() as f32;
+            if (inked - share).abs() > 0.03 {
+                wrong.push(format!("{icon:?}: {inked:.3} inked, measured {share}"));
+            }
+            for &(x, y, want) in *points {
+                let got = ink_at(*icon, x, y);
+                let right = match want {
+                    On => got >= 160,
+                    Off => got <= 60,
+                    Dim => (40..=215).contains(&got),
+                };
+                if !right {
+                    wrong.push(format!("{icon:?} at ({x}, {y}): {got}, wanted {want:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn commands_measured_with_one_picture_share_one_drawing() {
+        // measured: a command without a picture of its own shows its menu's (a pencil over a line for
+        // Edit, three sheets for Layer, a dashed frame for Select, rulers and a grid for View, a wand
+        // for Filter, a folder for File, a gear for the settings), and kin share one (Scale and Rotate,
+        // a correction and its new layer); ours drew each its own
+        #[rustfmt::skip]
+        let shared: &[&[Icon]] = &[
+            &[Icon::New, Icon::NewFromClipboard],
+            &[Icon::Preferences, Icon::ModifierKeys],
+            &[Icon::Paste, Icon::PasteShown],
+            &[Icon::FlipLayerHorizontal, Icon::FlipLayerVertical, Icon::ToDrawingColour, Icon::OutlineSelection, Icon::CanvasClockwise, Icon::CanvasHalf, Icon::CanvasAnticlockwise, Icon::CanvasFlipHorizontal, Icon::CanvasFlipVertical, Icon::CanvasProperties],
+            &[Icon::ScaleRotate, Icon::Scale, Icon::Rotate],
+            &[Icon::FreeTransform, Icon::Distort, Icon::Skew, Icon::Perspective],
+            &[Icon::BrightnessContrast, Icon::NewBrightnessContrast],
+            &[Icon::HueSaturation, Icon::NewHueSaturation],
+            &[Icon::Posterize, Icon::NewPosterize],
+            &[Icon::ReverseGradient, Icon::NewReverseGradient],
+            &[Icon::LevelCorrection, Icon::NewLevelCorrection],
+            &[Icon::ToneCurve, Icon::NewToneCurve],
+            &[Icon::ColourBalance, Icon::NewColourBalance],
+            &[Icon::Binarize, Icon::NewBinarize],
+            &[Icon::GradientMap, Icon::NewGradientMap],
+            &[Icon::GaussianBlur, Icon::Blur, Icon::BlurStrong, Icon::MotionBlur, Icon::RadialBlur, Icon::LineWidth, Icon::Panorama, Icon::CurvedSurface, Icon::FishEye, Icon::GeometricDistortion, Icon::Pinch, Icon::PolarCoordinates, Icon::Ripple, Icon::Twirl, Icon::Wave, Icon::ZigZag, Icon::PerlinNoise, Icon::Sharpen, Icon::SharpenMore, Icon::UnsharpMask],
+            &[Icon::MergeVisible, Icon::Flatten, Icon::UngroupLayer, Icon::LayerName, Icon::MergeVisibleNew, Icon::LayerTop, Icon::LayerUp, Icon::LayerDown, Icon::LayerBottom, Icon::ShowLayer, Icon::PaletteInFolder, Icon::PaletteOnCanvas, Icon::MergeSelected],
+            &[Icon::DeleteEmpty, Icon::DeleteHidden],
+            &[Icon::NewFrameFolder, Icon::DivideEqually],
+            &[Icon::MaskOutside, Icon::MaskSelection, Icon::MaskLink],
+            &[Icon::Reselect, Icon::SelectionFromLayer, Icon::SelectionAddLayer, Icon::SelectionRemoveLayer, Icon::SelectionIntersectLayer, Icon::SelectVectorsOverlapping, Icon::SelectVectorsWithin, Icon::BlurBorder],
+            &[Icon::LauncherSettings, Icon::SelectionLauncher],
+            &[Icon::Grid, Icon::GridSettings],
+            &[Icon::BalloonTail, Icon::ThoughtTail],
+        ];
+        for group in shared {
+            let first = mask(group[0], 96);
+            for icon in &group[1..] {
+                assert!(mask(*icon, 96) == first, "{icon:?} is not {:?}'s picture", group[0]);
+            }
+        }
+        // the menus' own pictures differ from one another
+        let menus = [
+            Icon::Revert,
+            Icon::CanvasProperties,
+            Icon::ShowLayer,
+            Icon::BlurBorder,
+            Icon::TextLauncher,
+            Icon::Blur,
+            Icon::Preferences,
+        ];
+        for (k, a) in menus.iter().enumerate() {
+            assert!(menus[..k].iter().all(|b| mask(*a, 96) != mask(*b, 96)), "{a:?}");
+        }
+    }
+
     #[test]
     fn the_navigators_and_layer_palettes_redrawn_icons_are_as_big_as_measured() {
         // each one's ink as wide and tall as its capture's, within a unit (measured at 150 %: the
@@ -686,18 +958,13 @@ mod tests {
         let sizes = [
             (Icon::Fit, 19.0, 19.0, 28.35),
             (Icon::FitNavigator, 21.0, 21.0, 28.35),
-            (Icon::RotateLeft, 21.0, 19.0, 28.35),
-            (Icon::RotateRight, 21.0, 19.0, 28.35),
             (Icon::ZoomIn, 23.0, 23.0, 28.35),
             (Icon::ZoomOut, 23.0, 23.0, 28.35),
             (Icon::ActualSize, 23.0, 23.0, 28.35),
-            (Icon::ResetRotation, 21.0, 21.0, 28.35),
-            (Icon::MergeDown, 25.0, 25.0, 32.4),
             (Icon::Mask, 21.0, 21.0, 32.4),
             (Icon::LockAlpha, 21.0, 21.0, 32.4),
             (Icon::Reference, 21.0, 20.0, 32.4),
             (Icon::Draft, 20.0, 21.0, 32.4),
-            (Icon::PenEdit, 21.0, 20.0, 32.4),
         ];
         let mut off = Vec::new();
         for (icon, w, h, px) in sizes {
@@ -760,9 +1027,9 @@ mod tests {
 
     #[test]
     fn cuts_take_away_and_redo_mirrors_undo() {
-        // the lock's keyhole is cut out of its body
-        let m = mask(Icon::Lock, 24);
-        assert!(m[15 * 24 + 12] < 40 && m[18 * 24 + 8] > 200);
+        // the mask's hole is cut out of its square
+        let m = mask(Icon::Mask, 24);
+        assert!(m[12 * 24 + 12] < 40 && m[18 * 24 + 6] > 200);
         // redo is undo mirrored left to right
         let (u, r) = (mask(Icon::Undo, 48), mask(Icon::Redo, 48));
         for y in 0..48 {

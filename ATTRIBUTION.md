@@ -21,5 +21,5 @@ them.
 
 Each interface icon (`Icon` in `crates/core/src/ui/icon_data.rs`) drawn from an open set's icon:
 
-- Lucide: `Wrench` (`wrench`, mirrored)
-- Tabler Icons: `ColourAdd` (`droplet-plus`'s drop, with our own disc and plus)
+- Lucide: `AdvancedSettings` (`wrench`, mirrored)
+- Tabler Icons: `PickScreenColour` (`droplet-plus`'s drop, in our own screen)
