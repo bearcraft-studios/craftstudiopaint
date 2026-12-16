@@ -3159,19 +3159,7 @@ fn value_box(
         out.line(x0, y0, x1, y1, th.track, r.h);
     }
     out.unclip();
-    let (rim, corner) = (th.value_rim, th.value_corner);
-    let (across, down) = (r.w - 2.0 * one, r.h - 2.0 * one);
-    for side in [
-        R::new(r.x + one, r.y, across, one),
-        R::new(r.x + one, r.bottom() - one, across, one),
-        R::new(r.x, r.y + one, one, down),
-        R::new(r.right() - one, r.y + one, one, down),
-    ] {
-        out.rect_a(side, rim, 0.0);
-    }
-    for (x, y) in [(r.x, r.y), (r.right() - one, r.y), (r.x, r.bottom() - one), (r.right() - one, r.bottom() - one)] {
-        out.rect_a(R::new(x, y, one, one), corner, 0.0);
-    }
+    value_rim(out, r, one, th);
     if ui.field.as_ref().is_none_or(|f| f.0 != field) {
         let (side, past) = if t < 0.5 { (Align::Right, NUMBER_PAST_BOX) } else { (Align::Left, 0.0) };
         let at = R::new(r.x + px(3.0), r.y, r.w - px(3.0) + past, r.h);
@@ -3185,6 +3173,24 @@ fn value_box(
     let [knob_rim, knob_fill] = if lit { th.knob_lit } else { th.knob };
     out.rimmed(knob, knob_rim, knob_fill, one, one, 0.0);
     out.hit(r, Hit::Slider(slider));
+}
+
+/// The value boxes' rim round `r`: `one` thick of the theme's see-through light grey over what is
+/// under it, its corner pixels fainter (the colour slider's tracks take it too, measured).
+pub(super) fn value_rim(out: &mut Out, r: R, one: f32, th: &Theme) {
+    let (rim, corner) = (th.value_rim, th.value_corner);
+    let (across, down) = (r.w - 2.0 * one, r.h - 2.0 * one);
+    for side in [
+        R::new(r.x + one, r.y, across, one),
+        R::new(r.x + one, r.bottom() - one, across, one),
+        R::new(r.x, r.y + one, one, down),
+        R::new(r.right() - one, r.y + one, one, down),
+    ] {
+        out.rect_a(side, rim, 0.0);
+    }
+    for (x, y) in [(r.x, r.y), (r.right() - one, r.y), (r.x, r.bottom() - one), (r.right() - one, r.bottom() - one)] {
+        out.rect_a(R::new(x, y, one, one), corner, 0.0);
+    }
 }
 
 /// The selection border's dashes and the step they march by, screen pixels (measured: 4 black,

@@ -305,23 +305,67 @@ const TABLET_THUMB_INSET: f32 = 1.0 / 2.5;
 /// where its share would be 3).
 pub(crate) const TABLET_THUMB_LEAST: f32 = 10.0 / 2.5;
 
+/// How a palette draws the main and sub colours' discs and the clear colour's chip, px at 150 %.
+struct ColourIcons {
+    /// The main disc's radius; the sub disc's middle right of and under the main one's, its radius.
+    main: f32,
+    sub: [f32; 3],
+    /// Each ring's outside from its disc's edge, the ring of the colour in use and the other's.
+    ring: f32,
+    focus: f32,
+    other: f32,
+    /// The chip's outline: its middle right of and under the main disc's, its width and height, the
+    /// line's width.
+    chip: [f32; 5],
+    /// The checker's pill inside it (width, height) and the checker's width: six cells across and two
+    /// down, centred on the chip, cut to the pill.
+    pill: [f32; 3],
+}
+
+/// The tool palette's (measured at 150 %: the main colour's disc 19.75 px in radius, the sub colour's
+/// 14.5 px with its middle 18 px right of and 15 px under the main one's; a ring round each 5.5 px out
+/// from its disc, 4 px of the focus colour for the colour in use, 1.5 px of grey for the other; the
+/// chip a pill 54 x 23 px outlined in grey, its middle 6 px right of and 47.5 px under the main disc's,
+/// holding a white and grey checker 45 x 13 px, six cells across and two down).
+const TOOL_ICONS: ColourIcons = ColourIcons {
+    main: 19.75,
+    sub: [18.0, 15.0, 14.5],
+    ring: 5.5,
+    focus: 4.0,
+    other: 1.5,
+    chip: [6.0, 47.5, 54.4, 23.0, 1.3],
+    pill: [45.0, 13.0, 45.0],
+};
+
+/// The colour wheel's (measured at 150 % over two captures, within a tenth of a pixel: the main disc
+/// 17.14 px in radius in a ring 22.5 px out, 3.82 px of the focus colour; the sub disc 12.32 px with
+/// its middle 15.76 px right of and 12.74 px under the main one's, its grey ring 1.54 px, as far out;
+/// the chip's outline 49 x 21 px, 1.5 px of grey, its middle 5 px right of and 42 px under the main
+/// disc's; the checker's pill 37.8 x 10.4 px inside it, its cells 7.5 px across as the tool
+/// palette's, the checker 45 px across cut to the pill).
+const WHEEL_ICONS: ColourIcons = ColourIcons {
+    main: 17.14,
+    sub: [15.76, 12.74, 12.32],
+    ring: 5.36,
+    focus: 3.82,
+    other: 1.54,
+    chip: [5.0, 42.0, 49.0, 21.0, 1.5],
+    pill: [37.8, 10.4, 45.0],
+};
+
 /// The main and sub colour icons, the main one's middle at (x, y); the clear colour's chip under
-/// them (measured at 150 %: the main colour's disc 19.75 px in radius, the sub colour's 14.5 px with
-/// its middle 18 px right of and 15 px under the main one's; a ring round each 5.5 px out from its
-/// disc, 4 px of the focus colour for the colour in use, 1.5 px of grey for the other; the chip a pill
-/// 54 x 23 px outlined in grey, its middle 6 px right of and 47.5 px under the main disc's, holding a
-/// white and grey checker 45 x 13 px, six cells across and two down); `scale` makes all but the
-/// rings' widths smaller (measured: the colour wheel's main disc 17 px in radius, its rings as wide).
-fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), scale: f32, th: &Theme) {
+/// them, as `look` has them; `scale` makes all but the rings' widths smaller.
+fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), look: &ColourIcons, scale: f32, th: &Theme) {
     let (main, sub) = ui.shown_colours(e);
     let ring_px = 1.0 / 1.5;
     let px = ring_px * scale;
-    let (mr, sr) = (19.75 * px, 14.5 * px);
-    let (sx, sy) = (x + 18.0 * px, y + 15.0 * px);
+    let [sdx, sdy, sub_r] = look.sub;
+    let (mr, sr) = (look.main * px, sub_r * px);
+    let (sx, sy) = (x + sdx * px, y + sdy * px);
     let draw_disc = |out: &mut Out, cx: f32, cy: f32, r: f32, c: Rgba, active: bool| {
         let px = ring_px;
-        let outer = r + 5.5 * px;
-        let (ring, width) = if active { (th.focus, 4.0 * px) } else { (TOOL_LINE, 1.5 * px) };
+        let outer = r + look.ring * px;
+        let (ring, width) = if active { (th.focus, look.focus * px) } else { (TOOL_LINE, look.other * px) };
         out.disc(cx, cy, outer, ring);
         out.disc(cx, cy, outer - width, th.bar);
         out.disc(cx, cy, r, c.rgb_hex());
@@ -338,32 +382,32 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), scale: f
     out.hit(R::new(x - mr, y - mr, 2.0 * mr, 2.0 * mr), Hit::MainColour);
     // the sub colour's part showing below and right of the main one's
     out.hit(R::new(sx - sr * 0.2, sy - sr * 0.2, sr * 1.2, sr * 1.2), Hit::SubColour);
-    let (cx, cy) = (x + 6.0 * px, y + 47.5 * px);
-    let chip = R::new(cx - 27.2 * px, cy - 11.5 * px, 54.4 * px, 23.0 * px);
+    let [cdx, cdy, cw, ch, line] = look.chip;
+    let (cx, cy) = (x + cdx * px, y + cdy * px);
+    let chip = R::new(cx - cw / 2.0 * px, cy - ch / 2.0 * px, cw * px, ch * px);
     if clear {
-        // in use: 4 px of the focus colour, as the discs' ring (ours: the chip's isn't measured)
-        out.outline(chip, th.focus, 4.0 * ring_px, chip.h / 2.0);
+        // in use: the focus colour as the discs' ring (ours: the chip's isn't measured)
+        out.outline(chip, th.focus, look.focus * ring_px, chip.h / 2.0);
     } else {
-        out.outline(chip, TOOL_LINE, 1.3 * ring_px, chip.h / 2.0);
+        out.outline(chip, TOOL_LINE, line * ring_px, chip.h / 2.0);
     }
     out.hit(chip, Hit::ClearColour);
-    let inner = R::new(cx - 22.5 * px, cy - 6.5 * px, 45.0 * px, 13.0 * px);
+    let [pw, ph, checker] = look.pill;
+    let inner = R::new(cx - pw / 2.0 * px, cy - ph / 2.0 * px, pw * px, ph * px);
     out.round(inner, 0xFFFFFF, inner.h / 2.0);
-    let (cell_w, cell_h) = (inner.w / 6.0, inner.h / 2.0);
+    let (cell_w, cell_h) = (checker * px / 6.0, inner.h / 2.0);
+    let left = cx - checker * px / 2.0;
     for row in 0..2u8 {
         for col in 0..6u8 {
             if (row + col) % 2 == 1 {
                 // a grey cell: the pill's own shape cut to the cell, so the ends stay round
-                out.clip(R::new(inner.x + f32::from(col) * cell_w, inner.y + f32::from(row) * cell_h, cell_w, cell_h));
+                out.clip(R::new(left + f32::from(col) * cell_w, inner.y + f32::from(row) * cell_h, cell_w, cell_h));
                 out.round(inner, CHIP_GREY, inner.h / 2.0);
                 out.unclip();
             }
         }
     }
 }
-
-/// The colour wheel's colour icons against the tool palette's (measured: discs 17 against 19.75 px).
-const WHEEL_ICONS: f32 = 17.0 / 19.75;
 
 /// A palette coloured row's marks (the official help's pictures: `#4D4D4D` on the colour).
 const PALETTE_MARK: u32 = 0x4D4D4D;
@@ -474,7 +518,7 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // foot's top; the tablet app's a little smaller, as far under it)
     out.rect(R::new(r.x, y, r.w, (r.bottom() - y).max(0.0) + 400.0), th.bar);
     let s = if tablet { TABLET_COLOUR_ICONS } else { 1.0 };
-    colour_icons(out, ui, e, (r.x + 25.5 * px * s, y + 24.5 * px), s, th);
+    colour_icons(out, ui, e, (r.x + 25.5 * px * s, y + 24.5 * px), &TOOL_ICONS, s, th);
     let _ = e;
 }
 
@@ -1963,63 +2007,68 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // the palette's tabs; smaller only when the palette can't hold it
     let size = 183.0f32.min(r.w - 10.0).min(r.h - 12.0).max(40.0);
     let ring = R::new(r.x + (r.w - size) / 2.0, r.y + (183.0 - size).max(0.0) / 2.0, size, size);
-    // measured: the band 23 px wide at 150 % (a share of the ring's radius)
-    let thickness = 28.0 / 183.0;
-    let v = ui.images.want(images::RING, ring.w, ring.h, ui.density, 1, thickness);
-    out.image(ring, images::RING, v);
+    // the hues between the ring's two outlines (measured), all of it a share of the ring's size
+    let k = size / 183.0;
+    let (cx, cy) = (ring.x + size / 2.0, ring.y + size / 2.0);
+    let (outer, inner) = (RING_OUTER * k, RING_INNER * k);
+    let band = R::new(cx - outer, cy - outer, 2.0 * outer, 2.0 * outer);
+    let v = ui.images.want(images::RING, band.w, band.h, ui.density, 1, 1.0 - inner / outer);
+    out.image(band, images::RING, v);
+    out.ring(cx, cy, outer, th.splitter, RING_LINE);
+    out.ring(cx, cy, inner, th.splitter, RING_LINE);
     out.hit(ring, Hit::ColourRing);
     let side = size * 100.0 / 183.0;
     let square = ring.centred(side, side);
     let hue = ui.hue;
     if ui.wheel_hls {
         // the triangle (measured): as far round as the square's corners, its point at the right, the
-        // greys down its left side
+        // greys down its left side, in the ring's line
         let (cx, cy, rad) = (square.x + side / 2.0, square.y + side / 2.0, side / std::f32::consts::SQRT_2);
         let tri = R::new(cx - rad / 2.0, cy - rad * 0.866_025_4, rad * 1.5, rad * 1.732_050_8);
         let v = ui.images.want(images::TRIANGLE, tri.w, tri.h, ui.density, (hue * 10.0) as u64, hue);
         out.image(tri, images::TRIANGLE, v);
+        let corners = [(tri.x, tri.y), (tri.right(), tri.y + tri.h / 2.0), (tri.x, tri.bottom())];
+        for (p, q) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+            out.line(p.0, p.1, q.0, q.1, th.splitter, RING_LINE);
+        }
         out.hit(tri, Hit::ColourSquare);
         let (_, l, s) = crate::spaces::to_hls(e.colour());
         let (mx, my) = (tri.x + s * (1.0 - (2.0 * l - 1.0).abs()) * tri.w, tri.y + (1.0 - l) * tri.h);
-        out.ring(mx, my, 4.5, 0x000000, 1.0);
-        out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
+        colour_mark(out, mx, my);
     } else {
         let v = ui.images.want(images::SQUARE, square.w, square.h, ui.density, (hue * 10.0) as u64, hue);
         out.image(square, images::SQUARE, v);
+        out.outline(square, th.splitter, RING_LINE, 0.0);
         out.hit(square, Hit::ColourSquare);
     }
-    // the markers: the hue on the ring, the colour in the square
+    // the markers: the hue across the ring, the colour in the square
     let (_, s, val) = e.colour().to_hsv();
     let a = images::hue_angle(hue).to_radians();
-    let mid = size / 2.0 * (1.0 - thickness / 2.0);
-    let (hx, hy) = (ring.x + size / 2.0 + mid * a.cos(), ring.y + size / 2.0 + mid * a.sin());
-    // measured: a small box across the ring (22 x 12 px at 150 %), black then white
+    let [mid, hl, hw, black, white] = HUE_BOX.map(|v| v / 1.5 * k);
     let (u, v) = (Vec2::new(a.cos(), a.sin()), Vec2::new(-a.sin(), a.cos()));
-    let c = Vec2::new(hx, hy);
-    let (hl, hw) = (size * 7.3 / 183.0, size * 3.9 / 183.0);
-    let box_corners = [c - u * hl - v * hw, c + u * hl - v * hw, c + u * hl + v * hw, c - u * hl + v * hw];
-    for (colour, width) in [(0x000000, 2.8), (0xFFFFFF, 1.3)] {
-        for (p, q) in box_corners.iter().zip(box_corners.iter().cycle().skip(1)) {
-            out.line(p.x, p.y, q.x, q.y, colour, width);
-        }
-    }
+    let c = Vec2::new(cx, cy) + u * mid;
+    box_rim(out, c, (u, v), (hl, hw), black, 0x000000);
+    box_rim(out, c, (u, v), ((hl - black).max(0.0), (hw - black).max(0.0)), white, 0xFFFFFF);
     if !ui.wheel_hls {
-        let (mx, my) = (square.x + s * square.w, square.y + (1.0 - val) * square.h);
-        out.ring(mx, my, 4.5, 0x000000, 1.0);
-        out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
+        colour_mark(out, square.x + square_place(s, square.w), square.y + square_place(1.0 - val, square.h));
     }
-    colour_icons(out, ui, e, (r.x + 15.7, r.bottom() - 39.3), WHEEL_ICONS, th);
+    let [main_in, main_up] = WHEEL_MAIN;
+    colour_icons(out, ui, e, (r.x + main_in, r.bottom() - main_up), &WHEEL_ICONS, 1.0, th);
     // the colour space switch at the bottom right (measured): a triangle in its ring while the square
     // shows, a square while the triangle does
-    let switch = R::new(r.right() - 26.0, r.bottom() - 26.0, 22.0, 22.0);
-    let (tx, ty) = (switch.x + 11.0, switch.y + 11.0);
-    out.ring(tx, ty, 7.3, th.icon, 1.0);
+    let [inset, ring_r, ring_w, glyph_w] = WHEEL_SWITCH;
+    let (tx, ty) = (r.right() - inset, r.bottom() - inset);
+    let switch = R::new(tx - 11.0, ty - 11.0, 22.0, 22.0);
+    out.ring(tx, ty, ring_r, th.icon, ring_w);
     if ui.wheel_hls {
-        out.outline(R::new(tx - 3.7, ty - 3.7, 7.4, 7.4), th.icon, 1.0, 1.0);
+        let half = WHEEL_SWITCH_SQUARE / 2.0;
+        out.outline(R::new(tx - half, ty - half, 2.0 * half, 2.0 * half), th.icon, glyph_w, 0.0);
     } else {
-        out.line(tx - 2.0, ty - 4.0, tx + 3.5, ty, th.icon, 1.0);
-        out.line(tx + 3.5, ty, tx - 2.0, ty + 4.0, th.icon, 1.0);
-        out.line(tx - 2.0, ty + 4.0, tx - 2.0, ty - 4.0, th.icon, 1.0);
+        let [left, up, tip] = WHEEL_SWITCH_TRIANGLE;
+        let corners = [(tx + left, ty - up), (tx + tip, ty), (tx + left, ty + up)];
+        for (p, q) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+            out.line(p.0, p.1, q.0, q.1, th.icon, glyph_w);
+        }
     }
     out.hit(switch, Hit::Act(Action::WheelSpace));
     // H, S and V under the wheel (H, L and S with the triangle; measured)
@@ -2037,20 +2086,108 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let mut x = r.x + 118.0 * px;
     let y = r.bottom() - 16.0;
     for (letter, value) in numbers {
-        let b = R::new(x, y, 12.0 * px, 12.0 * px);
-        out.round(b, th.icon, 1.5);
-        out.text(b, letter, 7.0, th.bar, Align::Centre);
+        hsv_tag(out, R::new(x, y + HSV_TAG_DOWN, 12.0 * px, 12.0 * px), letter, th);
         let text = format!("{value:.0}");
         let end = x + (38.0 + 2.5 * text.len().saturating_sub(1) as f32) * px;
-        out.text(R::new(end - 30.0, b.y - 3.0, 30.0, b.h + 6.0), text, TEXT, th.text, Align::Right);
+        out.text(R::new(end - 30.0, y - 3.0, 30.0, 12.0 * px + 6.0), text, TEXT, th.text, Align::Right);
         x += 48.0 * px;
+    }
+}
+
+/// The colour wheel's ring (measured at 150 % over two captures, within a tenth of a pixel, the ring
+/// laid out 183 units across): its outer and inner outlines' middles 138.03 and 114.70 px from its
+/// middle, each line 1.35 px of the splitters' grey (`#313131`, `#B8B8B8` in the light theme), the
+/// hues filling the band between them. The square's edge and the triangle's sides take the same line.
+pub(crate) const RING_OUTER: f32 = 138.03 / 1.5;
+pub(crate) const RING_INNER: f32 = 114.70 / 1.5;
+pub(crate) const RING_LINE: f32 = 1.35 / 1.5;
+
+/// The hue marker (measured at 150 % at hues 0 and 345, px): a box across the ring, its middle 126.56
+/// px from the ring's, 24.5 px along the radius and 14.8 px across it, 1.32 px of black round 2.24
+/// px of white, the ring showing through inside.
+pub(crate) const HUE_BOX: [f32; 5] = [126.56, 12.26, 7.42, 1.32, 2.24];
+
+/// The colour's marker in the square and the triangle (measured at 150 % over two captures, px): 7.95
+/// px out to its edge, 1.42 px of black round 1.65 px of white, the colour showing through inside.
+pub(crate) const COLOUR_MARK: [f32; 3] = [7.95, 1.42, 1.65];
+
+/// Where the colour's marker stands in the square (measured at 150 %, saturation 0 and 0.8, value 0
+/// and 1, the square 150 px): its middle 0.27 px in from the square's edge at none and 1.33 px short
+/// of the far edge at full, units.
+pub(crate) const SQUARE_MARK: [f32; 2] = [0.27 / 1.5, 1.33 / 1.5];
+
+/// The colour wheel's main colour's middle (measured at 150 % over two captures): 22.49 px from the
+/// palette's left, 0.47 px under where 39.3 units over its foot put it; units.
+const WHEEL_MAIN: [f32; 2] = [22.49 / 1.5, 39.3 - 0.47 / 1.5];
+
+/// The colour space switch (measured at 150 % in both its looks): its middle 24.5 px in from the
+/// palette's right and over the foot its numbers stand by (21.5 px over the booth's line); its ring's
+/// middle 10.13 px out, 2.3 px of the icons' grey; the glyph's lines 1.5 px; units.
+const WHEEL_SWITCH: [f32; 4] = [24.5 / 1.5, 10.13 / 1.5, 2.3 / 1.5, 1.0];
+/// Its triangle with the square shown: its left side 3.75 px left of the middle, its corners 7.4 px
+/// over and under it, its point 7.55 px right of it; units.
+const WHEEL_SWITCH_TRIANGLE: [f32; 3] = [-3.75 / 1.5, 7.4 / 1.5, 7.55 / 1.5];
+/// Its square with the triangle shown: 12 px across its outside, square-cornered; units.
+const WHEEL_SWITCH_SQUARE: f32 = 12.0 / 1.5;
+
+/// The H, S and V tags under the wheel (measured at 150 %): a pixel lower than ours stood, their
+/// corners rounded 1.5 px, the letters 9 px tall with 2 px stems (ours the interface's face, 8.4
+/// units, twice 0.6 px apart).
+const HSV_TAG_DOWN: f32 = 1.0 / 1.5;
+const HSV_TAG_ROUND: f32 = 1.0;
+const HSV_TAG_TEXT: f32 = 8.4;
+const HSV_TAG_BOLD: f32 = 0.6 / 1.5;
+
+/// A marker's place along the square `side` units across at `t` (0 to 1) of its way, units from the
+/// square's edge.
+pub(crate) fn square_place(t: f32, side: f32) -> f32 {
+    let [from, short] = SQUARE_MARK;
+    from + t.clamp(0.0, 1.0) * (side - from - short).max(0.0)
+}
+
+/// The share of the square's way a press `d` units from its edge stands at (the marker's place
+/// turned back).
+pub(crate) fn square_share(d: f32, side: f32) -> f32 {
+    let [from, short] = SQUARE_MARK;
+    let room = side - from - short;
+    if room > 0.0 { ((d - from) / room).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// The colour's marker at (x, y).
+fn colour_mark(out: &mut Out, x: f32, y: f32) {
+    let [outside, black, white] = COLOUR_MARK.map(|v| v / 1.5);
+    out.ring(x, y, outside - black / 2.0, 0x000000, black);
+    out.ring(x, y, outside - black - white / 2.0, 0xFFFFFF, white);
+}
+
+/// A box's rim `width` thick inside its edge, the box `hl` along `u` and `hw` along `v` from its
+/// middle `c` (both ways): four lines, each across the whole side it runs along, so the corners are
+/// square.
+fn box_rim(out: &mut Out, c: Vec2, (u, v): (Vec2, Vec2), (hl, hw): (f32, f32), width: f32, rgb: u32) {
+    let (l, w) = ((hl - width / 2.0).max(0.0), (hw - width / 2.0).max(0.0));
+    for (p, q) in [
+        (c - u * hl - v * w, c + u * hl - v * w),
+        (c - u * hl + v * w, c + u * hl + v * w),
+        (c - u * l - v * hw, c - u * l + v * hw),
+        (c + u * l - v * hw, c + u * l + v * hw),
+    ] {
+        out.line(p.x, p.y, q.x, q.y, rgb, width);
+    }
+}
+
+/// A letter's tag under the colour wheel: the icons' grey with the letter in the palette's, bold.
+fn hsv_tag(out: &mut Out, b: R, letter: &str, th: &Theme) {
+    out.round(b, th.icon, HSV_TAG_ROUND);
+    for dx in [-HSV_TAG_BOLD / 2.0, HSV_TAG_BOLD / 2.0] {
+        out.text(R::new(b.x + dx, b.y, b.w, b.h), letter, HSV_TAG_TEXT, th.bar, Align::Centre);
     }
 }
 
 /// The colour pills under the colour sliders (measured at 150 %, 36 px tall): the main colour's twice
 /// as wide as the sub colour's and the clear colour's (151, 75 and 75 px across a 313 px palette, 5 and
-/// 7 px between); the one in use in a 4 px rim of the focus colour a pixel out, the others in a 2 px
-/// grey rim 3 px out; the clear colour a checker of 7 px squares, white and `#7F7F7F`.
+/// 7 px between); each colour 5.36 px in from its pill's edge, the one in use in a 3.82 px rim of the
+/// focus colour, the others in a 1.54 px grey rim, as the colour wheel's discs; the clear colour a
+/// checker of 7 px squares, white and `#7F7F7F`.
 fn colour_pills(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
     let px = 1.0 / 1.5;
     let (main, sub) = ui.shown_colours(e);
@@ -2062,7 +2199,9 @@ fn colour_pills(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
         R::new(r.x + wide + small + 12.0 * px, r.y, small, r.h),
     ];
     let rim = |out: &mut Out, p: R, active: bool| {
-        let (width, gap) = if active { (4.0 * px, px) } else { (2.0 * px, 3.0 * px) };
+        let look = &WHEEL_ICONS;
+        let width = px * if active { look.focus } else { look.other };
+        let gap = look.ring * px - width;
         out.round(p, if active { th.focus } else { th.separator }, r.h / 2.0);
         out.round(p.inset(width), th.bar, r.h / 2.0 - width);
         p.inset(width + gap)
@@ -2175,36 +2314,47 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let shorter = if page == SliderPage::Lab { 9.0 * px } else { 0.0 };
     ui.images.set_inks(inks);
     let ink_key = inks.iter().fold(0u64, |k, v| k.wrapping_mul(131).wrapping_add((v * 1000.0).round() as u64));
-    // measured at 150 %: the letters 31 px in, the tracks from 55 px in to 82 px short of the right,
-    // the numbers' right edge 42.5 px short of it, the spin arrows' middle 15 px short of it
+    // measured at 150 %: the letters 31 px in, the tracks from 55 px in to 81 px short of the right,
+    // the numbers' right edge 42.5 px short of it, the spin arrows' middle 14.5 px short of it
     let left = r.x + 31.0 * px;
     for (i, (t, letter, id, slider, shown, percent)) in rows.into_iter().enumerate() {
         let y = first_track - 7.0 + i as f32 * row_pitch;
         out.text(R::new(left, y, 14.0, 22.0), letter, TEXT, th.text, Align::Left);
         let track_x = r.x + 55.0 * px;
-        let track_w = (r.right() - 82.0 * px - track_x - shorter).max(10.0);
+        let track_w = (r.right() - 81.0 * px - track_x - shorter).max(10.0);
         let track = R::new(track_x, y + 7.0, track_w, 28.0 / 3.0);
         let key = if page == SliderPage::Cmyk { ink_key } else { (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64) };
         let ver = ui.images.want(id, track.w, track.h, ui.density, key, 0.0);
         out.image(track, id, ver);
-        out.outline(track, th.splitter, 1.0, 0.0);
-        // the marker: a small wedge under the track
+        // its rim a pixel of the value boxes' see-through grey over the colours (measured)
+        super::build::value_rim(out, track, px, th);
+        // the marker: a caret under the track at the value (measured: `#8F8F8F`, its arms 1.7 px
+        // thick at a right angle, their middles meeting half a pixel under the track, cut level 7.14
+        // px under it)
         let mx = track.x + track.w * t.clamp(0.0, 1.0);
-        out.line(mx - 3.0, track.bottom() + 5.0, mx, track.bottom() + 1.0, th.text, 1.0);
-        out.line(mx, track.bottom() + 1.0, mx + 3.0, track.bottom() + 5.0, th.text, 1.0);
+        let [down, thick, cut] = SLIDER_CARET.map(|v| v * px);
+        let apex = track.bottom() + down;
+        out.clip(R::new(mx - 12.0 * px, track.bottom(), 24.0 * px, cut));
+        for sign in [-1.0f32, 1.0] {
+            // from a half thickness past the meeting point, so its outer corner is square
+            let back = thick / 2.0 * std::f32::consts::FRAC_1_SQRT_2;
+            let reach = cut + thick;
+            out.line(mx - sign * back, apex - back, mx + sign * reach, apex + reach, SLIDER_CARET_INK, thick);
+        }
+        out.unclip();
         out.hit(R::new(track.x, y, track.w, 22.0), Hit::Slider(slider));
         let number = R::new(r.right() - 42.5 * px - 30.0, y, 30.0, 22.0);
         out.text(number, format!("{shown:.0}"), TEXT, th.text, Align::Right);
         if percent {
             out.text(R::new(number.right() + 2.0 * px, y, 10.0, 22.0), "%", TEXT, th.text, Align::Left);
         }
-        // the spin arrows (measured): thin chevrons 11 px wide and 6 tall, their tips 9 px either side
-        // of the track's middle, `#BFBFBF`
-        let (cx, cy) = (r.right() - 15.0 * px, track.y + track.h / 2.0);
+        // the spin arrows (measured): chevrons 12 px wide and 6 tall at a right angle, their tips'
+        // middles 8.63 px either side of the track's middle, 1.35 px of `#BFBFBF`
+        let (cx, cy) = (r.right() - 14.5 * px, track.y + track.h / 2.0);
         for (sign, up) in [(-1.0f32, true), (1.0, false)] {
-            let (tip, foot) = (cy + sign * 9.0 * px, cy + sign * 3.0 * px);
-            out.line(cx - 5.5 * px, foot, cx, tip, SPIN_INK, px);
-            out.line(cx, tip, cx + 5.5 * px, foot, SPIN_INK, px);
+            let (tip, foot) = (cy + sign * 8.63 * px, cy + sign * 2.63 * px);
+            out.line(cx - 6.0 * px, foot, cx, tip, SPIN_INK, 1.35 * px);
+            out.line(cx, tip, cx + 6.0 * px, foot, SPIN_INK, 1.35 * px);
             let hit = R::new(cx - 9.0 * px, if up { cy - 12.0 * px } else { cy }, 18.0 * px, 12.0 * px);
             out.hit(hit, Hit::Spin(slider, up));
         }
@@ -2214,6 +2364,12 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 
 /// The colour slider's spin arrows (measured `#BFBFBF`).
 const SPIN_INK: u32 = 0xBFBFBF;
+
+/// The colour slider's caret under each track (measured at 150 %, px): its arms' middles meeting 0.5
+/// px under the track, 1.7 px thick, cut level 7.14 px under the track.
+const SLIDER_CARET: [f32; 3] = [0.5, 1.7, 7.14];
+/// Its grey (measured in the dark theme; the light theme's not measured: the same).
+const SLIDER_CARET_INK: u32 = 0x8F8F8F;
 
 /// The colour slider's menu arrow box (measured at 150 %: 24 x 26 px, its rim `#979797`, its fill
 /// `#676767`).
@@ -2670,10 +2826,20 @@ const FIELD_CHEVRON_ACROSS: f32 = 20.0 / 24.0;
 /// The tablet app's colour tiles' rows (measured: 60 px apart, 2.5 px a unit).
 const TABLET_SWATCH_PITCH: f32 = 60.0 / 2.5;
 
+/// The chosen tile's frame round tile `b` (lines `px` wide): red on the grid's line round it, white
+/// and grey inside it.
+fn chosen_tile_frame(out: &mut Out, b: R, px: f32) {
+    out.outline(b.inset(-px), 0xFF0000, px, 0.0);
+    out.outline(b, 0xFFFFFF, px, 0.0);
+    out.outline(b.inset(px), 0x7F7F7F, px, 0.0);
+}
+
 /// A grid of colour tiles, eight to a row, the chosen one framed (measured at 150 %: on the list's
 /// grey, a 1 px grey line round every tile, the grid from 1 px in to 14 px short of the right
 /// where the 12 px scroll track stands, shown though nothing scrolls; the column lines on whole
-/// pixels as the tablet's, 67 + 0, 37, 74, 112 .. 298 px; rows 37 px apart; the chosen tile 1 px red, 1 px white, 1 px grey inside). The tablet app's on
+/// pixels as the tablet's, 67 + 0, 37, 74, 112 .. 298 px; rows 37 px apart; the chosen tile red on
+/// the grey lines round it, then 1 px white and 1 px grey inside it, the colour set's and the
+/// history's alike). The tablet app's on
 /// whole pixels (measured, 2.5 px a unit): the list from 2111 px, its track 590-602 a pixel inside
 /// its top and foot, the grid's lines a device pixel from 104 x 2112, a line at 104 + the floor of
 /// k * 486 / 8 px for the k-th column and the last at 589 (the track's left less a pixel), rows
@@ -2740,9 +2906,7 @@ fn swatches(
             out.rect(b, *c);
         }
         if chosen == Some(i) {
-            out.outline(b, 0xFF0000, px, 0.0);
-            out.outline(b.inset(px), 0xFFFFFF, px, 0.0);
-            out.outline(b.inset(2.0 * px), 0x7F7F7F, px, 0.0);
+            chosen_tile_frame(out, b, px);
         }
         out.hit(b, hit(i.min(u16::MAX as usize) as u16));
     }

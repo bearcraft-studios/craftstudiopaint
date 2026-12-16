@@ -5369,6 +5369,11 @@ impl Ui {
                 let s = if span > 1e-4 { (tx / span).clamp(0.0, 1.0) } else { 0.0 };
                 e.set_colour(crate::spaces::from_hls(self.hue, l, s));
             }
+            // the colour wheel's square: the colour whose marker stands at the press
+            Hit::ColourSquare if !self.simple => {
+                let (s, down) = (palettes::square_share(x - r.x, r.w), palettes::square_share(y - r.y, r.h));
+                e.set_colour(Rgba::from_hsv(self.hue, s, 1.0 - down, 1.0));
+            }
             Hit::ColourSquare => e.set_colour(Rgba::from_hsv(self.hue, tx, 1.0 - ty, 1.0)),
             Hit::PickSquare => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
