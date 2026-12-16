@@ -39,7 +39,7 @@ const fn slot(icon: Icon, name: &'static str, tool: Option<&'static str>, mode: 
 
 /// The tool palette, top to bottom, as measured (the first slot, downloads, isn't built: greyed).
 pub const SLOTS: [Slot; 21] = [
-    slot(Icon::Save, "Downloads", None, ToolMode::Draw, true),
+    slot(Icon::ToolDownloads, "Downloads", None, ToolMode::Draw, true),
     slot(Icon::ToolPen, "Pen", Some("Pen"), ToolMode::Draw, false),
     slot(Icon::ToolPencil, "Sketch", Some("Sketch"), ToolMode::Draw, false),
     slot(Icon::ToolBrush, "Brush", Some("Brush"), ToolMode::Draw, false),

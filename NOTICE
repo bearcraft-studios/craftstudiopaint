@@ -11,7 +11,7 @@ text in it (the Android app carries it as an asset). Every asset added goes in
 ATTRIBUTION.md with its author, source and licence.
 
 Some interface icons are redrawn from openly licensed icon sets: Lucide (ISC; its icons derived
-from Feather also MIT, Cole Bemis), Tabler Icons (MIT, Paweł Kuna) and Iconoir (MIT, Luca Burgio).
+from Feather also MIT, Cole Bemis) and Tabler Icons (MIT, Paweł Kuna).
 The SVGs used and each set's licence are in assets/icons/third_party; ATTRIBUTION.md lists which
 icons they are. Each set's licence is also built into the app (shown under About > Licenses) and
 ships beside it: in the desktop bundles as LICENSE-<set>.txt, in the Android app's assets.

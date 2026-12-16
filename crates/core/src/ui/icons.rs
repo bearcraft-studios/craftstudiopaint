@@ -235,40 +235,48 @@ mod tests {
     }
 
     #[test]
-    fn the_tool_icons_are_thin_outlines_filling_the_measured_square() {
+    fn the_tool_icons_fill_the_measured_square_and_are_as_solid_as_measured() {
         // measured at 150 %: the tool palette's icons 27 px of ink each way in 1.5 px lines; ours
-        // drawn at 36 px for a 24-unit square, so 17.8 units
+        // drawn at 36 px for a 24-unit square, so 17.8 units. Each as solid as its measured picture:
+        // the share of the square its capture inks (solid where it is solid: the eraser's block, the
+        // hand, the set square, the letter's heavy strokes; ours were outlines, about half as much)
         let tools = [
-            Icon::ToolPen,
-            Icon::ToolPencil,
-            Icon::ToolBrush,
-            Icon::ToolEraser,
-            Icon::ToolAirbrush,
-            Icon::ToolDecoration,
-            Icon::ToolBlend,
-            Icon::ToolLiquify,
-            Icon::ToolSelection,
-            Icon::ToolAutoSelect,
-            Icon::ToolFill,
-            Icon::ToolGradient,
-            Icon::ToolOperation,
-            Icon::ToolFigure,
-            Icon::ToolText,
-            Icon::ToolBalloon,
-            Icon::ToolRuler,
-            Icon::ToolCorrectLine,
-            Icon::ToolMove,
-            Icon::ToolEyedropper,
+            (Icon::ToolDownloads, 0.140),
+            (Icon::ToolPen, 0.157),
+            (Icon::ToolPencil, 0.151),
+            (Icon::ToolBrush, 0.147),
+            (Icon::ToolEraser, 0.225),
+            (Icon::ToolAirbrush, 0.170),
+            (Icon::ToolDecoration, 0.087),
+            (Icon::ToolBlend, 0.206),
+            (Icon::ToolLiquify, 0.214),
+            (Icon::ToolSelection, 0.102),
+            (Icon::ToolAutoSelect, 0.128),
+            (Icon::ToolFill, 0.280),
+            (Icon::ToolGradient, 0.262),
+            (Icon::ToolOperation, 0.156),
+            (Icon::ToolFigure, 0.059),
+            (Icon::ToolText, 0.175),
+            (Icon::ToolBalloon, 0.089),
+            (Icon::ToolRuler, 0.202),
+            (Icon::ToolCorrectLine, 0.175),
+            (Icon::ToolMove, 0.227),
+            (Icon::ToolEyedropper, 0.122),
         ];
-        for icon in tools {
+        let mut off = Vec::new();
+        for (icon, measured) in tools {
             let [l, t, r, b] = ink_box(icon);
             let side = (r - l).max(b - t);
-            assert!((16.5..=19.0).contains(&side), "{icon:?}: {side} units");
-            // mostly line: under a third of the square inked
             let m = mask(icon, 36);
             let inked = m.iter().filter(|a| **a > 128).count() as f32 / m.len() as f32;
-            assert!(inked < 0.3, "{icon:?} {inked}");
+            if !(16.5..=19.0).contains(&side) || (inked - measured).abs() > 0.04 {
+                off.push(format!("{icon:?}: {side} units, {inked:.3} inked for {measured}"));
+            }
         }
+        assert!(off.is_empty(), "{off:#?}");
+        // the palette's first slot (downloads) shows its own picture, a ring round an arrow (ours
+        // showed the command bar's save tray)
+        assert_eq!(crate::ui::palettes::SLOTS[0].icon, Icon::ToolDownloads);
     }
 
     #[test]
@@ -333,11 +341,9 @@ mod tests {
     #[test]
     fn the_turning_arrows_turn_the_way_their_buttons_turn() {
         // Rotate left turns the view anticlockwise and Rotate right clockwise (the navigator's and
-        // the Sub View's buttons, the Rotate sub tool); the History tab's clock turns back (ours
-        // turned the other way, all three)
+        // the Sub View's buttons, the Rotate sub tool; ours turned the other way, both)
         assert!(turns_anticlockwise(Icon::RotateLeft), "Rotate left");
         assert!(!turns_anticlockwise(Icon::RotateRight), "Rotate right");
-        assert!(turns_anticlockwise(Icon::TabHistory), "History");
     }
 
     #[test]
@@ -540,6 +546,116 @@ mod tests {
             (coverage(&dim, 5.0, 9.0, 0.25) - 0.5).abs() < 1e-6
                 && (coverage(&dim, 18.0, 15.0, 0.25) - 0.5).abs() < 1e-6
         );
+    }
+
+    /// How a probe of an icon's picture should read.
+    #[derive(Clone, Copy, Debug)]
+    enum Ink {
+        /// Inked: a part of the picture.
+        On,
+        /// Clear: a hole, a gap or the space round a part.
+        Off,
+        /// Laid at a share of the ink: a part shown dimmed or a fade.
+        Dim,
+    }
+    use Ink::{Dim, Off, On};
+
+    /// Icons, each with points on its grid and how they should read.
+    type Probes = [(Icon, &'static [(f32, f32, Ink)])];
+
+    #[test]
+    fn the_palettes_icons_redrawn_after_the_captures_show_each_part() {
+        // the tool palette's, navigator's, layer palette's and palette tabs' icons redrawn after the
+        // captures (at 150 %): points on each of their parts and in their gaps, on the 24-unit grid
+        // (ours were other ideas or other shapes: outlines where the pictures are solid, the turning
+        // arrows open at the wrong corner, a clock for the history's lines, a tray in the first slot)
+        // (one icon a line: left out of rustfmt)
+        #[rustfmt::skip]
+        let probes: &Probes = &[
+            (Icon::ToolDownloads, &[(12.0, 3.6, On), (3.6, 12.0, On), (20.4, 12.0, On), (12.0, 9.5, On), (12.0, 14.0, On), (7.0, 12.0, Off), (12.0, 5.6, Off)]),
+            (Icon::ToolEyedropper, &[(18.5, 5.0, On), (13.0, 6.5, On), (8.25, 12.0, On), (10.0, 11.5, Off), (5.5, 17.0, Dim)]),
+            (Icon::ToolPen, &[(16.5, 6.0, On), (10.5, 12.5, On), (8.0, 12.5, Off), (4.0, 19.5, On), (5.5, 14.0, On)]),
+            (Icon::ToolPencil, &[(14.1, 7.0, On), (16.0, 7.5, On), (13.0, 11.0, On), (11.0, 11.5, Off), (4.5, 19.0, On), (9.0, 13.5, Off)]),
+            (Icon::ToolBrush, &[(17.0, 5.5, On), (12.0, 10.5, Off), (6.0, 17.5, On), (5.75, 11.5, On)]),
+            (Icon::ToolEraser, &[(14.0, 9.0, On), (7.0, 14.0, Off), (3.75, 12.5, On), (14.0, 20.0, On)]),
+            (Icon::ToolAirbrush, &[(14.0, 13.0, On), (14.0, 18.5, Off), (14.0, 20.7, On), (14.5, 7.5, On), (6.4, 4.75, On), (5.1, 4.1, Off)]),
+            (Icon::ToolDecoration, &[(10.1, 9.9, On), (10.1, 5.0, On), (13.5, 6.5, Off), (16.9, 16.75, On), (14.9, 14.75, Off)]),
+            (Icon::ToolBlend, &[(5.5, 15.3, On), (12.0, 15.3, Dim), (17.5, 15.3, Off), (20.4, 15.3, On), (12.0, 9.0, Off)]),
+            (Icon::ToolLiquify, &[(17.55, 12.0, On), (8.6, 12.0, On), (12.55, 12.0, Off), (12.0, 15.6, On)]),
+            (Icon::ToolSelection, &[(20.0, 11.0, On), (19.75, 13.5, Off), (18.5, 15.0, On), (7.0, 15.0, On), (8.5, 14.5, Off), (5.0, 19.75, On)]),
+            (Icon::ToolAutoSelect, &[(14.0, 9.75, On), (13.6, 5.0, On), (16.0, 5.0, Off), (4.75, 18.5, On)]),
+            (Icon::ToolOperation, &[(16.0, 15.5, On), (4.7, 10.0, On), (10.35, 6.5, Dim), (10.35, 14.0, On), (16.0, 10.5, On), (13.6, 14.85, Off), (11.5, 15.75, On)]),
+            (Icon::ToolText, &[(12.0, 15.85, On), (12.0, 11.0, Off), (12.0, 3.8, On), (5.3, 20.3, On), (12.0, 19.5, Off)]),
+            (Icon::ToolBalloon, &[(12.0, 4.35, On), (12.0, 10.9, Off), (7.6, 17.8, On)]),
+            (Icon::ToolRuler, &[(4.5, 12.0, On), (8.0, 8.0, Off), (12.0, 4.5, On), (14.5, 8.5, On)]),
+            (Icon::ToolMove, &[(12.0, 16.0, On), (10.55, 6.5, Off), (12.3, 5.0, On), (5.6, 12.2, On)]),
+            (Icon::Fit, &[(4.75, 12.0, On), (7.3, 7.3, On), (16.7, 16.7, On), (12.0, 6.5, Off), (12.0, 12.0, On)]),
+            (Icon::FitNavigator, &[(8.0, 3.8, On), (20.25, 16.0, On), (17.0, 6.5, Off), (6.3, 6.3, On), (17.7, 17.7, On), (12.0, 12.0, On)]),
+            (Icon::RotateLeft, &[(6.2, 13.0, On), (8.26, 16.98, Off), (20.3, 12.0, On), (13.25, 4.95, On)]),
+            (Icon::RotateRight, &[(17.8, 13.0, On), (15.74, 16.98, Off), (3.7, 12.0, On), (10.75, 4.95, On)]),
+            (Icon::ZoomIn, &[(12.0, 2.9, On), (12.0, 4.0, Off), (16.8, 12.0, On)]),
+            (Icon::ZoomOut, &[(12.0, 2.9, On), (12.0, 4.0, Off), (16.8, 12.0, On)]),
+            (Icon::ActualSize, &[(12.0, 2.9, On), (8.0, 8.0, On), (12.0, 7.0, Off)]),
+            (Icon::ResetRotation, &[(12.0, 20.85, On), (12.0, 12.0, On)]),
+            (Icon::MergeDown, &[(15.0, 3.68, On), (8.0, 20.31, On), (13.69, 12.0, Off), (7.2, 16.7, On), (12.0, 7.0, Off), (10.5, 13.6, On)]),
+            (Icon::Mask, &[(4.6, 12.0, On), (12.0, 12.0, Off), (12.0, 7.5, On), (19.95, 12.0, Off)]),
+            (Icon::LockAlpha, &[(8.5, 6.5, Dim), (14.0, 10.0, Dim), (8.3, 17.0, On), (5.85, 13.0, On), (11.85, 12.95, Off), (12.5, 6.5, Off)]),
+            (Icon::Draft, &[(9.0, 6.0, On), (7.75, 8.6, Off), (5.6, 10.0, On), (16.3, 15.5, On)]),
+            (Icon::Reference, &[(12.0, 16.0, On), (12.0, 8.0, Off), (6.0, 5.0, On), (6.0, 11.27, On)]),
+            (Icon::PenEdit, &[(12.67, 10.53, On), (12.0, 18.95, On), (8.15, 15.05, Off)]),
+            (Icon::Wrench, &[(7.25, 4.0, On), (18.5, 19.5, On), (16.5, 16.0, Off)]),
+            (Icon::TabLayerProperty, &[(12.4, 6.0, On), (12.4, 11.0, Off), (4.4, 11.1, On), (15.9, 17.0, On), (15.9, 18.35, Off), (21.0, 18.35, On), (8.0, 16.5, On)]),
+            (Icon::TabHistory, &[(6.5, 8.0, On), (12.0, 8.0, On), (21.5, 12.75, On), (12.0, 12.3, On), (12.0, 17.5, On), (5.4, 17.5, On), (12.0, 10.2, Off), (12.0, 14.9, Off)]),
+            (Icon::TabColourSlider, &[(12.0, 5.65, On), (12.0, 12.0, On), (12.0, 18.35, On), (20.0, 7.6, On), (11.0, 7.6, Off), (7.75, 9.0, On)]),
+            (Icon::TabColourHistory, &[(5.65, 12.0, Off), (5.65, 10.0, On), (12.0, 13.5, On), (12.0, 9.0, Dim), (12.0, 17.5, Dim)]),
+            (Icon::ColourAdd, &[(13.5, 14.5, On), (15.6, 16.6, Off), (4.6, 13.0, On), (11.25, 17.0, Off)]),
+        ];
+        let mut wrong = Vec::new();
+        for (icon, points) in probes {
+            for &(x, y, want) in *points {
+                let got = ink_at(*icon, x, y);
+                let right = match want {
+                    On => got >= 160,
+                    Off => got <= 60,
+                    Dim => (40..=215).contains(&got),
+                };
+                if !right {
+                    wrong.push(format!("{icon:?} at ({x}, {y}): {got}, wanted {want:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn the_navigators_and_layer_palettes_redrawn_icons_are_as_big_as_measured() {
+        // each one's ink as wide and tall as its capture's, within a unit (measured at 150 %: the
+        // navigator's buttons drawn 28.35 px a 24-unit square, the layer palette's 32.4)
+        let sizes = [
+            (Icon::Fit, 19.0, 19.0, 28.35),
+            (Icon::FitNavigator, 21.0, 21.0, 28.35),
+            (Icon::RotateLeft, 21.0, 19.0, 28.35),
+            (Icon::RotateRight, 21.0, 19.0, 28.35),
+            (Icon::ZoomIn, 23.0, 23.0, 28.35),
+            (Icon::ZoomOut, 23.0, 23.0, 28.35),
+            (Icon::ActualSize, 23.0, 23.0, 28.35),
+            (Icon::ResetRotation, 21.0, 21.0, 28.35),
+            (Icon::MergeDown, 25.0, 25.0, 32.4),
+            (Icon::Mask, 21.0, 21.0, 32.4),
+            (Icon::LockAlpha, 21.0, 21.0, 32.4),
+            (Icon::Reference, 21.0, 20.0, 32.4),
+            (Icon::Draft, 20.0, 21.0, 32.4),
+            (Icon::PenEdit, 21.0, 20.0, 32.4),
+        ];
+        let mut off = Vec::new();
+        for (icon, w, h, px) in sizes {
+            let [l, t, r, b] = ink_box(icon);
+            let (mw, mh) = (w * 24.0 / px, h * 24.0 / px);
+            if ((r - l) - mw).abs() > 1.0 || ((b - t) - mh).abs() > 1.0 {
+                off.push(format!("{icon:?}: {} x {} units, measured {mw:.2} x {mh:.2}", r - l, b - t));
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
     }
 
     #[test]

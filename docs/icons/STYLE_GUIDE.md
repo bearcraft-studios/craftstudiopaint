@@ -13,7 +13,7 @@ set, redrawn in our line.
   as an idea, and the icon is whichever of these looks closest to it at its shown size: an icon of
   that idea from an openly licensed set, one adapted from such a set, or our own drawing of it.
 - **Open sets, permissive licences only** (ISC, MIT, Apache-2.0; never GPL, non-commercial or
-  personal-use licences). Used so far: Lucide (ISC), Tabler (MIT) and Iconoir (MIT). Only the SVGs
+  personal-use licences). Used so far: Lucide (ISC) and Tabler (MIT). Only the SVGs
   used are kept, in `assets/icons/third_party/<set>/` beside the set's licence; `draw_icons.py`
   reads them (`vendored()`) and redraws every stroke in this guide's line weights, so the whole
   set reads as one family; the tables below name each one's source.
@@ -39,7 +39,9 @@ set, redrawn in our line.
   corners. **Line icons**: outlines and strokes 1.6 units thick, with small solid parts where a
   part is the point of the idea (a bristle tuft, a nib, a lead). **The tool palette's and the
   command bar's icons** are thinner, as measured there: outlines 1 unit thick (1.5 px at 150 %), each
-  drawing about 17.8 units square (27 px), small solid parts only where they are the point; so are
+  drawing about 17.8 units square (27 px), solid where the measured picture is (the eraser's block,
+  the hand, the set square, the letter's heavy strokes), and where a part is shown dimmed (a box's
+  hidden edges, the colour in the dropper, a checker's clear squares) a ramp at a share of the ink; so are
   the layer palette's flag and action buttons, the rows' eye and the colour settings dialog's ways of
   picking (measured: 1.5 px lines there too).
 - Details are knockouts 1.2 units wide (a cut takes away from everything drawn before it).
@@ -50,26 +52,27 @@ set, redrawn in our line.
 
 | Tool | Idea |
 |---|---|
-| Pen | a nib's outline with its slit and breather hole (Iconoir: `design-nib`) |
-| Pencil | a pencil's outline, its cone open, the lead solid, a band of two lines near its end |
-| Brush | a round brush: a bristle tuft's outline with a solid point, a ferrule with a crimp, a handle |
-| Eraser | an eraser block on the slant, its worn end solid, a sleeve line, on a line |
-| Airbrush | a spray can's outline with its shoulder, a solid nozzle and a few dots of mist |
-| Decoration | a four-point sparkle's outline and a small solid one |
-| Blend | two drops, one solid, the other its outline overlapping it |
-| Liquify | a rounded frame round a grid whose lines bend away from a point |
-| Selection area | a lasso: a loop, its tail and its knot (Lucide: `lasso`); its Rectangle sub tool a dashed rectangle |
-| Auto select | a wand with a burst of short rays at its tip (Lucide: `wand`) |
+| Pen | a nib's outline swelling from its solid point, a slit up its middle ending in a longer slot, a solid holder |
+| Pencil | a pencil sharpened along its whole length: two straight sides from a solid lead to a solid end, the end's foot running down to a point between them |
+| Brush | a round brush: a solid point of paint, its top slanting with a dip, the bristles' swelling outline, a solid end of the handle |
+| Eraser | an eraser block on the slant, solid but for its working end's outline, its lowest corner on a line |
+| Airbrush | a spray bottle: a solid domed top over a body's outline, a solid nozzle, the mist a staggered grid of dots |
+| Decoration | two solid four-point sparkles with long thin points, a big one at the upper left, a small one at the lower right |
+| Blend | two drops run together: one outline round both, colour fading inside from the left one into the right (a ramp) |
+| Liquify | a rounded frame round a grid: a line down its left third and two across straight, the line down its middle bowed out to the right |
+| Selection area | a lasso: a loop leaning a little, its lower right dashed, a small loop of rope at its lower left and the rope's end along the bottom; its Rectangle sub tool a dashed rectangle |
+| Auto select | a solid star of thin rays, a wand from its middle to the lower left in place of one ray |
 | Fill | a bucket tipped over, a square stood on its corner: its upper half an outline, solid paint lying level across its lower half and running out over its left corner and down |
 | Gradient | a rounded square, its inside a smooth fade (a ramp) from nearly solid at its lower left to clear at its upper right |
-| Operation | a box seen from its corner and a pointer over its lower right (Lucide: `box`, `mouse-pointer-2`) |
+| Operation | a box seen from above a corner, its hidden edges dimmed, a solid pointer over its lower right with a gap round it |
 | Figure | a straight line |
-| Text | a capital A |
-| Comic (balloon) | an oval speech balloon, its tail at its lower left |
-| Ruler | a set square: a right-angled triangle (Lucide: `triangle-right`), a triangle cut out of its middle |
+| Text | a capital A in heavy strokes, its top flat |
+| Comic (balloon) | an oval speech balloon, a solid tail at its lower left |
+| Ruler | a set square: a solid right-angled triangle, its right angle at the upper left, a triangle cut out of its middle |
 | Correct line | a control point: a solid square, its two lines running off along the top and down the left, a pointer's solid head at its lower right aimed at it |
-| Move | an open hand (Tabler: `hand-stop`) |
-| Eyedropper | a dropper: tube, collar, bulb |
+| Move | a solid open hand, its fingers a little apart, its thumb out to the upper left |
+| Eyedropper | a dropper: a glass tube's outline tapering to a fine tip with a little colour dimmed in it, a solid collar wider than the tube, a solid round bulb |
+| Downloads (the palette's first slot) | a ring round a solid arrow pointing down |
 
 ## The command bar
 
@@ -129,7 +132,7 @@ set, redrawn in our line.
 | Transform OK / Cancel | a box's four corners with a tick / with a cross |
 | New gradient, fill, tone and text layer / Frame border folder | the kind's mark smaller at the upper left (the Gradient tool's square, a solid square, a frame of dots, a T, a folder with a cross of lines), a plus at the lower right with a gap round it |
 | Create perspective ruler / Create folder and insert / Ungroup | a point on a horizon, three lines running down from it, one across them / a folder holding a layer / a layer rising out of a folder |
-| Delete empty / hidden layers / Hide draft layers | an empty layer's outline, crossed out / a shut eye, crossed out / a shut eye over the Draft layer's scribble (Lucide: `signature`) |
+| Delete empty / hidden layers / Hide draft layers | an empty layer's outline, crossed out / a shut eye, crossed out / a shut eye over the Draft layer's mark |
 | Mask outside selection / Mask selection / Edit mask | a solid square with a dashed round hole / a frame with a solid disc in a dashed ring / a framed disc with a pen on it |
 | Change layer name / Convert to lines and tones / Merge visible to new layer | a layer and a typing cursor / a drawn line beside a tone's dots / Merge visible layers' eye, arrow and solid layer, a plus at the upper right |
 | Selection from layer: create / add / delete | a solid layer in a frame of long dashes / the same smaller with a plus / with a minus |
@@ -173,38 +176,38 @@ those tabs' icons 16 to 17 px tall at 150 %, their foot on the tab's), so none r
 | Tool Settings tab | two sliders, their knobs rings |
 | Brush Size tab | three dots growing |
 | Color Wheel tab | a ring round a solid square (the wheel itself) |
-| Color Slider tab | three sliders with square knobs, close together |
+| Color Slider tab | colour bars stacked, each a top line and a left edge over a colour fading in to the right (a ramp) with a small solid mark pointing up, the third's top only |
 | Color Set tab | nine swatches in a grid |
-| Color History tab | a strip of film on its side, wider than tall: a rounded frame, the picture between two strips of sprocket holes |
+| Color History tab | a solid strip of film on its side, wider than tall, its sprocket holes cut out, its middle frames in shades (ramps): half, whole, a quarter |
 | Navigator tab | a frame with a smaller solid frame inside |
 | Layer tab | three stacked sheets, the top one's outline |
-| Layer Properties tab | two stacked sheets (the top one's outline), three dots at their lower right |
-| History tab | a clock's hands in a ring turning back (anticlockwise) to an arrowhead at its upper left, a little smaller |
+| Layer Properties tab | a layer (a wide diamond's outline) over the next one's lower edges, a ring and a solid dot at their lower right, ending on the tab's foot |
+| History tab | a line back to a solid head at the upper left, turning round at the right and back along the bottom, a line across the middle bending down at the left |
 | Palette menu, collapse / expand, grip | three bars; double chevrons; three thin upright lines |
-| Zoom out / in / 100 % | in the thin line: a ring with a minus / a plus / a solid square |
-| Fit | a rounded frame with a two-headed arrow corner to corner |
-| Rotate left / right | a ring turning anticlockwise / clockwise to its arrowhead (Lucide: `rotate-ccw` / `rotate-cw`) |
+| Zoom out / in / 100 % | a ring in the navigator's line (1.25 units) with a thin minus / a thin plus / a solid square |
+| Fit | a rounded frame with a two-headed arrow from its upper left to its lower right, the heads solid right angles |
+| Rotate left / right | a ring open at its lower left / right, turning anticlockwise / clockwise to a solid head at its side pointing down |
 | Reset rotation | a dial back at its start: a ring, its upper left quarter only three dots, a needle up from a solid hub |
 | Flip vertical | Flip horizontal turned a quarter |
 | New raster layer / vector layer / folder | a page / a curve between two nodes / a folder, each with a plus |
 | Clip to layer below | the layer under dimmed (a ramp at half its ink) at the lower left, the clipped layer's square at the upper right solid where it lies over it, a gap between, the rest of its edge dashed |
-| Reference layer | a lighthouse (Lucide: `lighthouse`) |
-| Draft layer | a loose scribble on a line (Lucide: `signature`) |
+| Reference layer | a lighthouse: a solid tower, a lamp room's posts between a roof and a gallery, two beams out from each side |
+| Draft layer | a nib pointing down, its top solid with a heart's lobes cut into its foot, a scribble from its point |
 | Lock | a padlock, its keyhole cut out |
 | Lock mark (the tablet's layer rows) | the padlock taller, its shackle standing high, a keyhole with its slot |
 | A field's list arrow (the tablet's colour set field) | a thin V, its arms at 45 degrees with round ends, meeting in a sharp point |
-| Lock transparency | a checker with a small padlock at its lower left |
-| Mask | a solid rounded square with a round hole |
+| Lock transparency | a checker's dimmed squares (ramps), a solid padlock over its lower left with a gap round it |
+| Mask | a solid square, its corners barely round, with a round hole |
 | Layer colour | a solid square behind an outlined one |
 | Delete | a bin with its lid and two slots |
 | Visible | an eye: two arcs and a pupil |
-| Editing target | a pencil over a line (Lucide: `pencil-line`) |
+| Editing target | a solid pencil, its point a little apart, over a line |
 | Folder / Paper | a folder / a page |
 | Duplicate | two sheets, a plus in the front one |
 | Transfer to lower layer | a page with an arrow down out of it to a line |
-| Merge with layer below | an outlined sheet, an arrow from its side turning down into a solid one |
+| Merge with layer below | two round-cornered squares, the back one up to the right, their meeting corners open, an arrow down into the front one |
 | Apply mask to layer | a frame with a disc, an arrow out of it, a line under |
-| Fit to navigator | a frame and an arrow from a small square in it out to its corner (Lucide: `scaling`) |
+| Fit to navigator | two round-cornered squares overlapping at their corners as one outline, a two-headed arrow across both, its heads solid right angles |
 | Set ruler range | the Ruler tool's ruler |
 | Tone (effect) | a grid of dots growing across it |
 | Border (effect) | a disc inside a ring |
@@ -231,7 +234,7 @@ those tabs' icons 16 to 17 px tall at 150 %, their foot on the tab's), so none r
 | Cut and paste / Copy and paste | scissors and a page / two frames and a page |
 | Scale/Rotate | a frame with eight handles |
 | Launcher settings | a dashed frame and a cog |
-| Wrench (a list's settings beside its field) | an open-ended wrench (Lucide: `wrench`) |
-| Add a colour (the colour set's foot) | a drop with a plus (Tabler: `droplet-plus`) |
+| Wrench (a list's settings beside its field) | an open-ended wrench, its head at the upper left (Lucide: `wrench`, mirrored) |
+| Add a colour (the colour set's foot) | a drop (Tabler: `droplet-plus`'s), a solid disc at its lower right with a plus cut out |
 | Replace a colour (the colour set's foot) | an arrow in from the upper left, turning down into a box open at its top |
 | Add from downloads (the tool group's foot, the colour set's field) | an arrow with an open head down into a round-cornered box through a gap in its top, in a 1.27-unit line (measured on the desktop: the box about 16.3 units wide and 15 tall) |

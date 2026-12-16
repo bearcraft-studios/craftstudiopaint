@@ -1,3 +1,3 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor">
-  <path d="M12.000,4.194 A7.806,7.806 0 1,1 4.194,12.000" fill="none" stroke-width="1.000" stroke-linecap="round"/><path d="M6.154,6.570 A8.457,8.457 0 0,1 12.000,4.194" fill="none" stroke-width="1.000" stroke-linecap="round"/><line x1="6.154" y1="6.570" x2="4.194" y2="8.531" stroke-width="1.000" stroke-linecap="round"/><line x1="4.194" y1="4.194" x2="4.194" y2="8.531" stroke-width="1.000" stroke-linecap="round"/><line x1="4.194" y1="8.531" x2="8.531" y2="8.531" stroke-width="1.000" stroke-linecap="round"/>
+  <path d="M6.227,11.386 A7.050,7.050 0 1,1 12.881,19.040" fill="none" stroke-width="1.240" stroke-linecap="round"/><polygon points="3.150,11.400 9.250,11.400 6.200,16.000" stroke-width="0.400" stroke-linejoin="round"/>
 </svg>

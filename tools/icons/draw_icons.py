@@ -659,45 +659,88 @@ def capsule_outline(u0, u1, h, r=T):
     return [cap((u0, -h), (u1, -h), r), cap((u0, h), (u1, h), r), cap((u0, -h), (u0, h), r), arc((u1, 0), h, -90, 90, r)]
 
 
+def sym(side):
+    """A shape along +x, mirrored about it: its upper side's (x, y) points from one end to the other
+    (y up from the axis), as a polygon's points."""
+    return [(u, -h) for u, h in side] + [(u, h) for u, h in reversed(side)]
+
+
+def dim(prims_or_pts, share, r=0.0):
+    """A polygon's points laid at `share` of the ink (a part shown dimmed)."""
+    return shaded(prims_or_pts, alpha=(share, share), r=r)
+
+
+def dim_line(a, b, share, w=0.5):
+    """A straight line w each side laid at `share` of the ink (a hidden edge)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = math.hypot(dx, dy) or 1.0
+    nx, ny = -dy / n * w, dx / n * w
+    return dim([(a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny), (b[0] - nx, b[1] - ny), (a[0] - nx, a[1] - ny)], share)
+
+
 def tool_pen():
-    # a pen's nib, its slit and breather hole (Iconoir: design-nib)
-    return vendored('iconoir', 'design-nib', fit=17.8)
+    # a nib on the diagonal, its point at the lower left: its outline swelling from the point and
+    # running straight to a solid holder, the point itself solid, a slit up its middle ending in a
+    # longer breather slot (measured on the tool palette: 28 px of ink, the holder as wide as the nib)
+    side = [(0, 0), (1.2, 0.7), (2.6, 1.35), (4.6, 2.15), (6.8, 2.95), (8.8, 3.6), (10.6, 4.0), (17.4, 4.05)]
+    nib = outline(sym(side))
+    point = [poly(sym([(0, 0), (1.2, 0.7), (2.6, 1.35), (3.2, 1.6)]), 0.0)]
+    slit = [cap((3.0, 0), (9.0, 0), 0.42), cap((9.2, 0), (12.6, 0), 0.95)]
+    holder = [box(17.2, -4.55, 21.2, 4.55, 0.5)]
+    return fitted(along(nib + point + slit + holder, (3.6, 20.4)), 18.4)
 
 
 def tool_pencil():
-    cone = [cap((0, 0), (6.4, -3.0), T), cap((0, 0), (6.4, 3.0), T)]
-    lead = [poly([(0, 0), (2.4, -1.1), (2.4, 1.1)], 0.3)]
-    body = outline([(6.4, -3.0), (21.6, -3.0), (21.6, 3.0), (6.4, 3.0)])
-    mid = [cap((6.4, 0), (21.6, 0), T * 0.8)]
-    band = [cap((18.0, -3.0), (18.0, 3.0), T), cap((19.4, -3.0), (19.4, 3.0), T)]
-    return along(cone + lead + body + mid + band, (3.6, 20.4))
+    # a pencil sharpened along its whole length on the diagonal, its point at the lower left: two
+    # straight sides from the point to a solid end a little wider than them, the lead solid, the end's
+    # lower edge running down to a point between the sides (measured: 28 px of ink)
+    sides = outline(sym([(0, 0), (16.6, 4.15)]))
+    lead = [poly(sym([(0, 0), (5.2, 1.3)]), 0.0)]
+    end = [box(16.4, -5.3, 21.2, 5.3, 0.45)]
+    tongue = [poly([(16.6, -3.0), (16.6, 3.0), (13.5, 0)], 0.2)]
+    return fitted(along(sides + lead + end + tongue, (3.6, 20.4)), 18.4)
 
 
 def tool_brush():
-    tuft = [cap((0, 0), (3.5, -2.6), T), cap((3.5, -2.6), (7.6, -3.0), T), cap((0, 0), (3.5, 2.6), T), cap((3.5, 2.6), (7.6, 3.0), T)]
-    tip = [poly([(0, 0), (2.2, -1.1), (2.2, 1.1)], 0.3)]
-    ferrule = outline([(7.6, -3.0), (11.6, -2.4), (11.6, 2.4), (7.6, 3.0)])
-    crimp = [cap((9.6, -2.7), (9.6, 2.7), T)]
-    handle = [cap((11.6, -2.0), (19.4, -1.3), T), cap((11.6, 2.0), (19.4, 1.3), T), arc((19.4, 0), 1.3, -90, 90, T)]
-    return scaled(along(tuft + tip + ferrule + crimp + handle, (3.6, 20.4)), 1.07)
+    # a round brush on the diagonal, its point at the lower left: a solid point of paint, its top edge
+    # slanting with a dip in it, the bristles' swelling outline above it and a solid end of the handle
+    # (measured: 27 px of ink)
+    tip = [poly([(0, 0), (1.1, 0.95), (2.2, 1.75), (3.9, 3.0), (5.9, 3.85), (7.4, 4.05), (8.8, 3.6), (8.2, 1.6),
+                 (7.2, 0.4), (6.6, -0.2), (6.9, -1.6), (6.3, -3.3), (5.4, -3.2), (3.9, -2.55), (2.2, -1.55),
+                 (1.1, -0.85)], 0.15)]
+    bulb = outline(sym([(6.0, 3.9), (8.0, 4.25), (10.6, 4.35), (12.8, 4.2), (14.6, 3.8), (16.4, 3.1)]))
+    handle = [box(17.4, -3.0, 22.0, 3.0, 0.7)]
+    return fitted(along(tip + bulb + handle, (3.6, 20.4)), 17.8)
 
 
 def tool_eraser():
-    block = outline([(0, -4.2), (15.4, -4.2), (15.4, 4.2), (0, 4.2)])
-    worn = [box(0, -4.2, 4.6, 4.2, 0.5)]
-    sleeve = [cap((10.4, -4.2), (10.4, 4.2), T)]
-    shape = moved(turned(moved(block + worn + sleeve, -7.4, 0), -45, (0, 0)), 12.8, 10.4)
-    shape = scaled(shape, 0.9, (12.8, 10.4))
-    return shape + [cap((4.4, 20.2), (19.6, 20.2), T)]
+    # an eraser block on the slant, its working end at the lower left an outline, the rest solid, its
+    # lowest corner on a line along the floor (measured: the block 18 by 23 px, a third of it outline)
+    w, ln, rad = 5.95, 15.1, 0.9
+    block = turned(rounded_frame(T, -w + T, 7.0, w - T, rad, T) + [box(5.4, -w, ln, w, rad)], -45, (0, 0))
+    _, _, _, low = ink_bounds(block)
+    cx, _ = turned([dot((T + rad, w - T - rad), 0.1)], -45, (0, 0))[0]['p']
+    floor = [cap((cx - 1.6, low + T - 0.25), (cx + 9.0, low + T - 0.25), T)]
+    return fitted(block + floor, 17.8)
 
 
 def tool_airbrush():
-    can = outline([(9.0, 10.0), (20.0, 10.0), (20.0, 20.4), (9.0, 20.4)])
-    shoulder = outline([(10.6, 6.8), (18.4, 6.8), (18.4, 10.0), (10.6, 10.0)])
-    nozzle = [box(12.8, 3.6, 16.2, 6.8, 0.4), cap((12.8, 4.9), (9.6, 4.9), 0.7)]
-    band = [cap((9.0, 14.2), (20.0, 14.2), T)]
-    mist = [dot((6.0, 3.9), 0.8), dot((4.3, 6.0), 0.8), dot((6.6, 7.6), 0.75), dot((3.8, 9.3), 0.7), dot((5.6, 11.4), 0.65)]
-    return can + shoulder + nozzle + band + mist
+    # a spray bottle: a solid domed top over a body's outline, a solid nozzle on top, and the mist a
+    # staggered grid of dots fanning out to its upper left (measured: 27 x 28 px of ink)
+    x0, x1, top, waist, foot = 7.85, 20.1, 11.05, 16.3, 20.7
+    cx, rx = (x0 + x1) / 2, (x1 - x0) / 2 + T
+    dome_y = 15.2
+    dome = [poly([(cx + rx * math.cos(math.radians(a)), dome_y + (dome_y - top) * math.sin(math.radians(a)))
+                  for a in range(180, 361, 10)] + [(cx + rx, waist), (cx - rx, waist)], 0.0)]
+    body = line([(x0, waist - 0.3), (x0, foot), (x1, foot), (x1, waist - 0.3)], T)
+    nozzle = [box(13.05, 5.4, 15.9, 10.2, 0.55)]
+    mist = []
+    for col, (x, rows) in enumerate(((3.8, (3.45, 6.1, 9.05, 12.0)), (6.4, (4.75, 7.4, 10.7)), (9.0, (6.1, 9.05)),
+                                     (11.0, (7.65,)))):
+        for k, y in enumerate(rows):
+            small = col == 0 and k % 2 == 1
+            mist.append(dot((x, y), 0.55 if small else 0.82))
+    return dome + body + nozzle + mist
 
 
 def sparkle_pts(c, r, inner=0.28):
@@ -710,29 +753,69 @@ def sparkle_pts(c, r, inner=0.28):
 
 
 def tool_decoration():
-    big = outline(sparkle_pts((10.6, 13.0), 6.9, 0.26))
-    return big + [sparkle((17.8, 6.4), 2.8)]
+    # two solid four-point sparkles with long thin points: a big one at the upper left, a small one at
+    # the lower right (measured: 26 px of ink)
+    return [poly(sparkle_pts((10.1, 9.9), 6.9, 0.2), 0.15), poly(sparkle_pts((16.9, 16.75), 3.4, 0.26), 0.12)]
 
 
-def tool_blend():
-    back = drop((9.2, 15.0), 5.0, 10.6)
-    front = drop((15.4, 15.6), 4.7, 9.6)
-    return [poly(back, 0.3)] + cut(poly(front, 1.2)) + outline(front)
-
-
-def tool_liquify():
-    # a rounded frame round a grid whose lines bend away from a point at its lower right (the
-    # picture pushed about)
-    out = rounded_frame(3.6, 3.6, 20.4, 20.4, 3.2, T)
-    for k, bow in ((9.2, 1.0), (14.8, 2.0)):
-        out += line([(k + bow * math.sin(math.pi * t), 3.6 + 16.8 * t) for t in [i / 16 for i in range(17)]], T)
-        out += line([(3.6 + 16.8 * t, k + bow * math.sin(math.pi * t)) for t in [i / 16 for i in range(17)]], T)
+def outline_outside(pts, others, r=T):
+    """A closed polygon's outline, its stretches inside any of `others` left out (the outline of
+    shapes laid together)."""
+    inside = lambda q: any(_inside(q, o) for o in others)
+    out = []
+    n = len(pts)
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        at = lambda t: (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        ia, ib = inside(a), inside(b)
+        if ia and ib:
+            continue
+        if not ia and not ib:
+            out.append(cap(a, b, r))
+            continue
+        lo, hi = 0.0, 1.0
+        for _ in range(30):
+            mid = (lo + hi) / 2
+            if inside(at(mid)) == ia:
+                lo = mid
+            else:
+                hi = mid
+        out.append(cap(at(hi), b, r) if ia else cap(a, at(lo), r))
     return out
 
 
+def tool_blend():
+    # two drops side by side, run together: the outline round both (a notch between their round
+    # ends), inside them colour fading from the left drop into the right one (measured: 27 x 25 px)
+    left = teardrop((8.0, 4.1), (8.0, 15.3), 4.4, 24)
+    right = teardrop((16.0, 4.1), (16.0, 15.3), 4.4, 24)
+    fade = [shaded(left, (3.9, 12), (18.2, 12), (0.85, 0.0)), shaded(right, (3.9, 12), (18.2, 12), (0.85, 0.0))]
+    return fade + outline_outside(left, [right]) + outline_outside(right, [left])
+
+
+def tool_liquify():
+    # a rounded frame round a grid: a line down its left third and two across, the line down its
+    # middle pushed out to the right in a bow (the picture pushed about; measured: 27 px of ink)
+    x0, x1, rad = 3.65, 20.4, 2.3
+    out = rounded_frame(x0, x0, x1, x1, rad, T)
+    out += [cap((8.6, x0), (8.6, x1), T), cap((x0, 8.6), (x1, 8.6), T), cap((x0, 15.6), (x1, 15.6), T)]
+    half = [(12.55, 3.65), (13.4, 5.0), (14.5, 6.55), (15.9, 8.0), (16.85, 9.4), (17.35, 10.6), (17.55, 12.02)]
+    bow = half + [(x, 24.04 - y) for x, y in reversed(half[:-1])]
+    return out + line(bow, T)
+
+
 def tool_selection():
-    # a lasso: a loop, its tail and the knot where they meet (Lucide: lasso)
-    return vendored('lucide', 'lasso', fit=17.8)
+    # a lasso: a loop leaning a little, its lower right a run of dashes, a small loop of the rope at
+    # its lower left and the rope's end running off along the bottom (measured: 27 px of ink)
+    c, rx, ry = (12.65, 10.7), 8.25, 6.9
+    at = lambda t: (c[0] + rx * math.cos(math.radians(t)), c[1] + ry * math.sin(math.radians(t)))
+    loop = line([at(72 + (354 - 72) * k / 48) for k in range(49)], T)
+    dashes = []
+    for t0, t1 in ((-2, 7), (22, 31), (46, 55)):
+        dashes += line([at(t0 + (t1 - t0) * k / 4) for k in range(5)], T)
+    knot = [arc((10.2, 15.95), 2.15, -10, 330, T)]
+    rope = line([(12.2, 17.2), (12.0, 18.6), (10.35, 19.65), (8.4, 20.35), (3.8, 20.5)], 0.6)
+    return fitted(turned(loop + dashes + knot, 11, c) + rope, 17.8)
 
 
 def select_rectangle():
@@ -747,8 +830,16 @@ def select_rectangle():
 
 
 def tool_auto_select():
-    # a wand, a burst of short rays at its tip (Lucide: wand)
-    return vendored('lucide', 'wand', fit=17.8)
+    # a magic wand: a solid star of eight thin rays, the wand running from its middle to the lower
+    # left in place of its eighth ray (measured: 27 px of ink)
+    c, inner = (14.2, 9.2), 2.1
+    rays = {-90: 7.1, -45: 6.9, 0: 7.4, 45: 6.9, 90: 6.8, 135: inner, 180: 7.4, 225: 6.9}
+    pts = []
+    for a in range(-90, 270, 45):
+        rr = rays[a]
+        pts.append((c[0] + rr * math.cos(math.radians(a)), c[1] + rr * math.sin(math.radians(a))))
+        pts.append((c[0] + inner * math.cos(math.radians(a + 22.5)), c[1] + inner * math.sin(math.radians(a + 22.5))))
+    return fitted([poly(pts, 0.2), cap(c, (3.4, 20.0), T)], 17.8)
 
 
 def tool_fill():
@@ -790,12 +881,14 @@ def tool_gradient():
 
 
 def tool_operation():
-    # an object (a box seen from its corner) and a pointer over its lower right, a gap round the
-    # pointer (Lucide: box, mouse-pointer-2)
-    box_ = fitted(vendored('lucide', 'box'), 12.6, (9.3, 9.3))
-    pointer = fitted(vendored('lucide', 'mouse-pointer-2'), 9.6, (16.2, 16.2))
-    return box_ + cut([dict(q, r=q['r'] + GAP) for q in pointer]) + pointer
-
+    # an object and a pointer: a box seen from above one corner, its near edges solid and its hidden
+    # ones dimmed, a solid pointer over its lower right with a gap round it (measured: 25 x 27 px)
+    top, ul, ur, near = (10.35, 3.8), (4.7, 7.1), (16.0, 7.1), (10.35, 9.4)
+    ll, lr, bottom, back = (4.7, 13.6), (16.0, 13.6), (10.35, 16.3), (10.35, 11.1)
+    hidden = [dim_line(top, near, 0.5, T), dim_line(back, ll, 0.5, T), dim_line(back, lr, 0.5, T)]
+    edges = line([top, ur, lr, bottom, ll, ul], T, True) + [cap(ul, near, T), cap(ur, near, T), cap(near, bottom, T)]
+    pointer = [(14.3, 11.3), (14.3, 19.4), (15.9, 17.95), (17.45, 20.85), (19.35, 20.05), (17.9, 17.15), (20.95, 16.6)]
+    return hidden + edges + cut(poly(pointer, 0.25 + 0.9)) + [poly(pointer, 0.25)]
 
 def tool_figure():
     # a straight line
@@ -803,31 +896,29 @@ def tool_figure():
 
 
 def tool_text():
-    # a capital A
-    return [cap((4.6, 20.2), (12, 3.9), 0.8), cap((12, 3.9), (19.4, 20.2), 0.8), cap((7.7, 14.2), (16.3, 14.2), 0.75)]
-
+    # a capital A in a heavy line: two legs meeting in a flat top, a bar across (measured: 23 x 27 px,
+    # the legs 4 px across)
+    c, y0, y1, top, foot, leg, r = 12.0, 3.3, 20.75, 1.15, 7.4, 2.35, 0.15
+    k = (foot - top) / (y1 - y0)
+    left = [(c - top, y0), (c + top, y0), (c - foot + leg, y1), (c - foot, y1)]
+    bar = [(c - top - k * (14.6 - y0), 14.6), (c + top + k * (14.6 - y0), 14.6), (c + top + k * (17.1 - y0), 17.1),
+           (c - top - k * (17.1 - y0), 17.1)]
+    return [poly(left, r), poly([(2 * c - x, y) for x, y in reversed(left)], r), poly(bar, r)]
 
 def tool_balloon():
-    # an oval speech balloon, its tail at its lower left
-    c, rx, ry = (12.0, 10.6), 8.4, 6.7
+    # an oval speech balloon, a solid tail at its lower left pointing down and out (measured: 27 x 25 px)
+    c, rx, ry = (12.0, 10.9), 8.4, 6.55
     at = lambda a: (c[0] + rx * math.cos(math.radians(a)), c[1] + ry * math.sin(math.radians(a)))
-    rim = [at(110 + 335 * i / 48) for i in range(49)]
-    return line(rim, T) + line([at(110), (5.0, 20.4), at(145)], T)
-
+    rim = line([at(360 * i / 64) for i in range(65)], T)
+    return rim + [poly([at(101), (5.4, 19.9), at(127)], T)]
 
 def tool_ruler():
-    # a set square: a right-angled triangle (Lucide: triangle-right) and the triangle cut out of
-    # its middle
-    outer = vendored('lucide', 'triangle-right', fit=17.8)
-    x0, y0, x1, y1 = ink_bounds(outer)
-    a, b, c = (x0 + T, y1 - T), (x1 - T, y1 - T), (x1 - T, y0 + T)
-    # the outline's own shape scaled about its inner circle's middle, 2.6 units in from it
-    leg = b[0] - a[0]
-    r_in = leg * (2 - math.sqrt(2)) / 2
-    m, k = (b[0] - r_in, b[1] - r_in), (r_in - 2.6) / r_in
-    inner = [(m[0] + (q[0] - m[0]) * k, m[1] + (q[1] - m[1]) * k) for q in (a, b, c)]
-    return outer + line(inner, T, True)
-
+    # a set square: a solid right-angled triangle, its right angle at the upper left, a triangle cut out
+    # of its middle (measured: 26 px of ink, the band round the hole 3.3 px wide)
+    r = 0.35
+    outer = [(3.45 + r, 3.45 + r), (20.6 - r * 2.414, 3.45 + r), (3.45 + r, 20.6 - r * 2.414)]
+    hole = [(6.75, 6.75), (13.65, 6.75), (6.75, 13.65)]
+    return [poly(outer, r)] + cut(poly(hole, 0.0))
 
 def tool_correct_line():
     # a line's control point: a solid square, its two lines running off along the top and down the
@@ -839,15 +930,32 @@ def tool_correct_line():
 
 
 def tool_move():
-    # an open hand (Tabler: hand-stop)
-    return vendored('tabler', 'hand-stop', fit=17.8)
-
+    # a solid open hand, its four fingers spread a little with gaps between them and its thumb out to
+    # the upper left (measured: 24 x 25 px)
+    fingers = [cap((9.45, 11.4), (8.75, 6.1), 1.0), cap((12.3, 11.4), (12.3, 5.15), 1.0), cap((15.1, 11.4), (15.3, 6.1), 1.0),
+               cap((17.1, 12.4), (18.7, 8.75), 0.95)]
+    palm = [(8.3, 11.2), (18.1, 11.6), (18.0, 13.6), (17.0, 15.6), (16.3, 17.6), (15.0, 19.6), (13.9, 20.25), (10.9, 20.25),
+            (9.4, 19.6), (8.3, 17.6), (7.4, 15.6), (6.0, 14.2)]
+    thumb = [cap((7.9, 14.4), (5.0, 11.6), 1.15)]
+    return [poly(palm, 0.3)] + fingers + thumb
 
 def tool_eyedropper():
-    tube = [cap((0.6, -0.9), (8.6, -1.2), T), cap((0.6, 0.9), (8.6, 1.2), T), cap((0, 0), (0.6, -0.9), T), cap((0, 0), (0.6, 0.9), T)]
-    collar = outline([(8.6, -2.6), (11.0, -2.6), (11.0, 2.6), (8.6, 2.6)])
-    bulb = capsule_outline(11.0, 18.8, 2.5)
-    return along(tube + collar + bulb, (3.6, 20.4))
+    # a dropper on the diagonal, its tip at the lower left: a glass tube's outline tapering to a fine
+    # tip, a little colour dimmed in it at the tip, a solid collar wider than the tube and a solid
+    # rubber bulb with a round end (measured on the tool palette: the bulb 6 px across, the collar 11,
+    # the tube 9, the whole 27 px of ink)
+    tube = outline(sym([(0, 0), (5.3, 2.3), (14.8, 2.3)]))
+    colour = [dim(sym([(0, 0), (5.3, 2.3), (7.2, 2.3)]), 0.45)]
+    collar = [box(14.5, -3.6, 16.9, 3.6, 0.35)]
+    bulb = [cap((18.4, 0), (21.1, 0), 2.0)]
+    return fitted(along(colour + tube + collar + bulb, (3.6, 20.4)), 17.8)
+
+
+def tool_downloads():
+    # the tool palette's first slot: a ring round a solid arrow pointing down (measured: the ring
+    # 27 px across in a 1.5 px line, the arrow's shaft 3 px wide, its head 12 px wide)
+    return [ring((12, 12), 8.4, T), box(11.0, 7.6, 13.0, 12.9, 0.0), poly([(8.6, 12.6), (15.4, 12.6), (12.0, 16.9)], 0.15)]
+
 
 def pencil_solid():
     """The pencil drawn solid (the layer row's editing mark)."""
@@ -1016,10 +1124,17 @@ def tab_colour_wheel():
 
 
 def tab_colour_slider():
-    # three sliders with square knobs, as short as the measured tab icons
+    # three colour bars stacked, each a top line and a left edge over a colour fading in to the right,
+    # a small solid mark pointing up at its left; the third's top only, the rest under a back tab's
+    # foot (measured: 21 px wide, 7.5 px apart)
     out = []
-    for y, x in ((7.0, 8), (12.0, 15), (17.0, 11)):
-        out += [cap((4, y), (20, y), 0.6), box(x - 1.4, y - 1.9, x + 1.4, y + 1.9, 0.5)]
+    for k, top in enumerate((5.65, 12.0, 18.35)):
+        out.append(cap((4.5, top), (20.4, top), 0.55))
+        if k == 2:
+            continue
+        out += [cap((3.96, top + 0.5), (3.96, top + 3.2), 0.55),
+                shaded([(6.0, top + 0.5), (20.95, top + 0.5), (20.95, top + 3.5), (6.0, top + 3.5)], (10.5, 0), (20.95, 0), (0.0, 0.95)),
+                poly([(7.75, top + 1.75), (9.7, top + 4.05), (5.8, top + 4.05)], 0.15)]
     return out
 
 
@@ -1134,11 +1249,14 @@ def info_l():
 
 
 def tab_colour_history():
-    # a strip of film on its side, wider than tall as measured (22 x 16 px at 150 %): a rounded frame,
-    # the picture between two strips of sprocket holes
-    x0, y0, x1, y1 = 3.0, 4.8, 21.0, 18.2
-    strips = [cap((x0, y), (7.4, y)) for y in (9.5, 13.9)] + [cap((16.6, y), (x1, y)) for y in (9.5, 13.9)]
-    return rounded_frame(x0, y0, x1, y1, 1.8) + [cap((7.4, y0), (7.4, y1)), cap((16.6, y0), (16.6, y1))] + strips
+    # a strip of film on its side, solid, its sprocket holes cut out down both sides and its middle
+    # frames shown in shades: the upper one half, the middle one whole, the lower one a quarter (the
+    # colours used); ending on a back tab's foot (measured: 21 x 16 px at 150 %)
+    x0, x1, y0, y1, w0, w1 = 3.13, 20.9, 5.2, 18.8, 8.2, 15.8
+    holes = [box(x - 0.85, y - 0.85, x + 0.85, y + 0.85) for x in (5.65, 18.4) for y in (7.77, 12.0, 16.2)]
+    windows = [(6.9, 11.1, 0.5), (16.2, y1, 0.25)]
+    out = [box(x0, y0, x1, y1, 1.0)] + cut(holes + [box(w0, a, w1, b) for a, b, _ in windows])
+    return out + [dim([(w0, a), (w1, a), (w1, b), (w0, b)], share) for a, b, share in windows]
 
 
 def tab_navigator():
@@ -1160,55 +1278,77 @@ TAB_FACE_FOOT = 19.25  # where a tab behind the front one ends, on an icon's gri
 
 
 def tab_layer_property():
-    # two stacked sheets (the top one's outline), a row of three dots at their lower right; as short
-    # as the measured tab icons (16 px at 150 %), ending on a back tab's foot
-    top = line([(9.8, 5.6), (16.8, 9.2), (9.8, 12.8), (2.8, 9.2)], W, True)
-    mid = line([(2.8, 12.8), (9.8, 16.4), (16.8, 12.8)])
-    return top + mid + [dot((x, 17.9), 1.1) for x in (14.6, 17.6, 20.6)]
+    # a layer (a wide diamond's outline) over the next one's lower edges, a ring and a dot at their
+    # lower right, all ending on a back tab's foot (measured: 22 px wide at 150 %)
+    w, foot = 0.55, TAB_FACE_FOOT
+    top = line([(12.4, 5.8), (20.4, 11.1), (12.4, 16.4), (4.3, 11.1)], w, True)
+    under = line([(4.3, 14.1), (12.4, 19.4), (14.0, 18.35)], w)
+    marks = [ring((15.9, 18.35), 1.35, w), dot((21.0, 18.35), 1.75)]
+    gap = cut([dot((15.9, 18.35), 2.5), dot((21.0, 18.35), 2.55)])
+    return top + under + gap + marks + cut([box(0, foot, 24, 24)])
 
 
 def tab_history():
-    # a clock's hands in a ring that turns back (anticlockwise) to an arrowhead at its upper left,
-    # small enough to end on a back tab's foot (measured: 17 px at 150 %)
-    clock = arc_arrow((12, 12), 8.0, 520, 212, W, 3.4) + [cap((12, 12), (12, 7.6)), cap((12, 12), (15.2, 13.8))]
-    return [dict(q, r=W) if q['k'] in ('cap', 'arc') else q for q in scaled(clock, 0.8, (12.0, 10.4))]
+    # going back over what was done: a line from a solid head at the upper left pointing back, turning
+    # round at the right and running back along the bottom, a line across the middle from the turn
+    # bending down at the left; ending on a back tab's foot (measured: 17 px tall at 150 %)
+    w = 0.55
+    return [poly([(4.65, 8.0), (8.6, 4.95), (8.6, 11.05)], 0.15), cap((8.4, 8.0), (16.75, 8.0), w),
+            arc((16.75, 12.75), 4.75, -90, 90, w), cap((16.75, 17.5), (9.05, 17.5), w), cap((17.5, 12.3), (7.6, 12.3), w),
+            arc((7.6, 14.5), 2.2, 180, 270, w), cap((5.4, 14.5), (5.4, 18.55), w)]
+
+
+# the navigator's buttons: lines 1.25 units thick (measured: 1.5 px where it draws its pictures 28 px
+# a side), the zoom buttons' ring 23 px across
+NAV = 0.62
 
 
 def zoom_out():
-    return [ring((12, 12), 8.5)] + [cap((8, 12), (16, 12))]
+    return [ring((12, 12), 9.1, NAV), cap((7.0, 12), (17.0, 12), 0.45)]
 
 
 def zoom_in():
-    return [ring((12, 12), 8.5)] + plus_at((12, 12), 4)
+    return [ring((12, 12), 9.1, NAV)] + plus_at((12, 12), 5.2, 0.45)
 
 
 def actual_size():
     # a ring round a solid square
-    return [ring((12, 12), 8.5), box(8.4, 8.4, 15.6, 15.6, 1.0)]
+    return [ring((12, 12), 9.1, NAV), box(7.75, 7.75, 16.25, 16.25, 0.8)]
+
+
+def corner_head(apex, dx, dy, leg=4.4):
+    """A solid arrowhead with a right angle at `apex`, its legs `leg` long back along x by dx and
+    along y by dy (each 1 or -1): an arrow along a diagonal ending in a box's corner."""
+    return poly([apex, (apex[0] + dx * leg, apex[1]), (apex[0], apex[1] + dy * leg)], 0.15)
 
 
 def fit():
-    # a rounded frame with a two-headed arrow across it, corner to corner
-    body = [cap((9.4, 14.6), (14.6, 9.4))]
-    return rounded_frame(3.5, 3.5, 20.5, 20.5, 3.0) + body + [arrowhead((7.6, 16.4), (-1, 1), 2.4), arrowhead((16.4, 7.6), (1, -1), 2.4)]
+    # a rounded square with a two-headed arrow across it from its upper left to its lower right, the
+    # heads solid right angles in its corners (measured on the navigator: 19 px of ink)
+    x0, x1 = 4.75, 19.25
+    return (rounded_frame(x0, x0, x1, x1, 1.6, NAV) + [cap((8.4, 8.4), (15.6, 15.6), NAV)]
+            + [corner_head((6.55, 6.55), 1, 1), corner_head((17.45, 17.45), -1, -1)])
 
 
 def rotate_right():
-    # a ring turning clockwise to an arrowhead at its upper right (Lucide: rotate-cw)
-    return vendored('lucide', 'rotate-cw', r=W, fit=17.0)
+    # Rotate left mirrored: a ring turning clockwise, a solid head at its right pointing down
+    return mirrored(rotate_left())
 
 
 def rotate_left():
-    # a ring turning anticlockwise to an arrowhead at its upper left (Lucide: rotate-ccw)
-    return vendored('lucide', 'rotate-ccw', r=W, fit=17.0)
+    # a ring turning anticlockwise: open at its lower left, from its bottom up round its right and
+    # over its top to a solid head at its left pointing down (measured on the navigator: 21 x 19 px)
+    c, r = (13.25, 12.0), 7.05
+    head = poly([(c[0] - r - 3.05, c[1] - 0.6), (c[0] - r + 3.05, c[1] - 0.6), (c[0] - r, c[1] + 4.0)], 0.2)
+    return [arc(c, r, 185, 453, NAV), head]
 
 
 def reset_rotation():
     # a dial back at its start: a ring, its last quarter (the upper left) only dots, a needle up from
     # a solid hub to where the ring starts
-    c, r = (12.0, 12.0), 8.0
-    dots = [dot((c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a))), 0.75) for a in (204, 229, 254)]
-    return [arc(c, r, -90, 180), cap(c, (c[0], c[1] - r)), dot(c, 2.0)] + dots
+    c, r = (12.0, 12.0), 8.3
+    dots = [dot((c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a))), 0.8) for a in (204, 229, 254)]
+    return [arc(c, r, -90, 180, NAV), cap(c, (c[0], c[1] - r), NAV), dot(c, 2.0)] + dots
 
 
 def new_raster():
@@ -1244,13 +1384,29 @@ def clip():
 
 
 def reference():
-    # a lighthouse (Lucide: lighthouse)
-    return vendored('lucide', 'lighthouse', r=W, fit=17.0)
+    # a lighthouse: a solid tower narrowing upward, a lamp room's posts between a roof and a gallery,
+    # a small cap on the roof and two beams out from each side (measured on the layer palette: 21 x
+    # 20 px)
+    c = 11.97
+    tower = [poly([(c - 1.45, 10.3), (c + 1.45, 10.3), (c + 2.95, 19.15), (c - 2.95, 19.15)], 0.1)]
+    room = [cap((c - 3.3, 6.25), (c + 3.3, 6.25), 0.5), cap((c - 3.3, 9.8), (c + 3.3, 9.8), 0.5),
+            cap((c - 1.65, 6.25), (c - 1.65, 9.8), 0.5), cap((c + 1.65, 6.25), (c + 1.65, 9.8), 0.5),
+            poly([(c - 1.0, 6.0), (c + 1.0, 6.0), (c, 4.75)], 0.25)]
+    beams = []
+    for k in (-1, 1):
+        beams += [cap((c + k * 3.0, 6.05), (c + k * 7.25, 4.6), 0.45), cap((c + k * 2.2, 9.95), (c + k * 7.05, 11.65), 0.45)]
+    return tower + room + beams
 
 
 def draft():
-    # a loose scribble on a line (Lucide: signature)
-    return vendored('lucide', 'signature', r=W, fit=17.0)
+    # a pen's nib pointing down, its top solid with a heart's two lobes cut into its foot, and from its
+    # point a scribble running off to the right in a loop (measured on the layer palette: 21 x 20 px)
+    nib = [(5.6, 4.6), (12.35, 4.6), (12.35, 10.3), (8.75, 18.9), (5.6, 11.4)]
+    solid = poly([(5.6, 4.6), (12.35, 4.6), (12.35, 9.9), (5.6, 8.6)], 0.0)
+    heart = cut([dot((7.75, 9.6), 1.25), dot((10.15, 10.3), 1.25), poly([(6.6, 10.1), (11.3, 10.9), (8.7, 14.3)], 0.0)])
+    scribble = line([(8.75, 18.9), (11.5, 19.05), (13.6, 18.75), (14.6, 17.9), (14.3, 16.7), (13.3, 16.2), (12.5, 16.8),
+                     (13.0, 15.75), (14.5, 15.2), (16.3, 15.5), (17.8, 16.5), (18.9, 17.7)], 0.5)
+    return [solid] + heart + line(nib, 0.5, True) + scribble
 
 
 def lock():
@@ -1268,22 +1424,22 @@ def lock_mark():
 
 
 def lock_alpha():
-    # a checker (the clear pixels) with a small padlock at its lower left, a gap round it
-    out = []
-    for i in range(4):
-        for j in range(4):
-            if (i + j) % 2 == 0:
-                x, y = 4 + i * 4, 4 + j * 4
-                out.append(box(x, y, x + 4, y + 4))
-    body = box(3.0, 14.2, 11.6, 21.0, 0.9)
-    shackle = arc((7.3, 14.2), 2.6, 180, 360, 0.75)
-    clear = cut([box(1.6, 12.8, 13.0, 22.4, 1.2), dot((7.3, 13.4), 4.6)])
-    return out + clear + [body, shackle] + cut([dot((7.3, 17.4), 1.0)])
+    # a checker's dimmed squares (the clear pixels), a solid padlock over its lower left corner with a
+    # gap round it (measured on the layer palette: 21 x 21 px, the squares 6 px a side)
+    x0, y0, k = 6.31, 4.24, 4.44
+    cells = [dim([(x0 + i * k, y0 + j * k), (x0 + (i + 1) * k, y0 + j * k), (x0 + (i + 1) * k, y0 + (j + 1) * k),
+                  (x0 + i * k, y0 + (j + 1) * k)], 0.72) for i, j in ((0, 0), (2, 0), (1, 1), (0, 2), (2, 2))]
+    body = box(4.45, 14.05, 12.15, 19.75, 0.7)
+    shackle = [arc((8.3, 12.75), 2.45, 180, 360, 0.55), cap((5.85, 12.75), (5.85, 14.3), 0.55),
+               cap((10.75, 12.75), (10.75, 14.3), 0.55)]
+    gap = cut([box(3.7, 13.3, 12.9, 20.5, 1.4)] + [dict(q, r=q['r'] + 0.75) for q in shackle])
+    return cells + gap + [body] + shackle
 
 
 def mask():
-    # a solid rounded square with a round hole (what the mask leaves showing)
-    return [box(4, 4, 20, 20, 2.6)] + cut(dot((12, 12), 4.8))
+    # a solid square, its corners barely round, with a round hole (what the mask leaves showing;
+    # measured: 21 px a side, the hole 11.5 px across)
+    return [box(4.22, 4.22, 19.78, 19.78, 1.4)] + cut(dot((12, 12), 4.25))
 
 
 def layer_colour():
@@ -1301,8 +1457,10 @@ def eye():
 
 
 def pen_edit():
-    # a pencil over a line (Lucide: pencil-line)
-    return vendored('lucide', 'pencil-line', r=W, fit=17.0)
+    # a solid pencil on the diagonal, its point at the lower left a little apart from its body, over a
+    # line along the bottom (measured on the layer rows: 21 x 20 px)
+    pencil = along([poly([(0, 0), (3.3, -1.85), (3.3, 1.85)], 0.0), box(3.85, -1.85, 16.3, 1.85, 0.8)], (5.6, 17.6))
+    return pencil + [cap((5.0, 18.95), (19.4, 18.95), 0.55)]
 
 
 def paper():
@@ -1320,9 +1478,22 @@ def transfer_down():
 
 
 def merge_down():
-    # an outlined sheet over a solid one, an arrow turning down from the first and on into the second
-    return (frame(3.5, 3.5, 13.5, 10.5) + [box(10.0, 14.0, 20.5, 20.5, 0.8)]
-            + line([(13.5, 7.0), (17.0, 7.0), (17.0, 9.6)]) + [arrowhead((17.0, 12.6), (0, 1), 3.0)])
+    # two round-cornered squares, one up to the right behind one down to the left, their corners
+    # where they meet left open, an arrow from the back one down into the front one (measured on the
+    # layer palette: 25 px of ink)
+    rad = 1.5
+    f0, f1 = (3.72, 10.35), (13.69, 20.31)
+    b0, b1 = (10.39, 3.68), (20.35, 13.65)
+    front = [cap((f0[0] + rad, f0[1]), (b0[0], f0[1]), T), arc((f0[0] + rad, f0[1] + rad), rad, 180, 270, T),
+             cap((f0[0], f0[1] + rad), (f0[0], f1[1] - rad), T), arc((f0[0] + rad, f1[1] - rad), rad, 90, 180, T),
+             cap((f0[0] + rad, f1[1]), (f1[0] - rad, f1[1]), T), arc((f1[0] - rad, f1[1] - rad), rad, 0, 90, T),
+             cap((f1[0], f1[1] - rad), (f1[0], 15.3), T)]
+    back = [cap((b0[0], f0[1]), (b0[0], b0[1] + rad), T), arc((b0[0] + rad, b0[1] + rad), rad, 180, 270, T),
+            cap((b0[0] + rad, b0[1]), (b1[0] - rad, b0[1]), T), arc((b1[0] - rad, b0[1] + rad), rad, 270, 360, T),
+            cap((b1[0], b0[1] + rad), (b1[0], b1[1] - rad), T), arc((b1[0] - rad, b1[1] - rad), rad, 0, 90, T),
+            cap((b1[0] - rad, b1[1]), (13.6, b1[1]), T)]
+    arrow = [cap((12.85, 11.35), (8.3, 15.7), T), corner_head((6.46, 17.54), 1, -1, 3.9)]
+    return fitted(front + back + arrow, 18.5)
 
 
 def apply_mask():
@@ -1330,8 +1501,17 @@ def apply_mask():
 
 
 def fit_navigator():
-    # a frame and an arrow from a small square inside it out to its corner (Lucide: scaling)
-    return vendored('lucide', 'scaling', r=W, fit=17.0)
+    # two round-cornered squares overlapping at their corners drawn as one outline, a two-headed arrow
+    # across both from the upper left to the lower right, its heads solid right angles (measured on
+    # the navigator: 21 px of ink)
+    a0, a1, b0, b1, rad = 3.8, 13.9, 10.15, 20.25, 1.3
+    w = NAV
+    rim = [cap((a0 + rad, a0), (a1 - rad, a0), w), arc((a1 - rad, a0 + rad), rad, 270, 360, w), cap((a1, a0 + rad), (a1, b0), w),
+           cap((a1, b0), (b1 - rad, b0), w), arc((b1 - rad, b0 + rad), rad, 270, 360, w), cap((b1, b0 + rad), (b1, b1 - rad), w),
+           arc((b1 - rad, b1 - rad), rad, 0, 90, w), cap((b1 - rad, b1), (b0 + rad, b1), w), arc((b0 + rad, b1 - rad), rad, 90, 180, w),
+           cap((b0, b1 - rad), (b0, a1), w), cap((b0, a1), (a0 + rad, a1), w), arc((a0 + rad, a1 - rad), rad, 90, 180, w),
+           cap((a0, a1 - rad), (a0, a0 + rad), w), arc((a0 + rad, a0 + rad), rad, 180, 270, w)]
+    return rim + [cap((7.5, 7.5), (16.55, 16.55), w), corner_head((5.67, 5.67), 1, 1), corner_head((18.37, 18.37), -1, -1)]
 
 
 def tone():
@@ -2390,8 +2570,8 @@ def wrench():
 
 
 def wrench_light():
-    """The wrench in a palette's small buttons (Lucide: wrench)."""
-    return vendored('lucide', 'wrench', r=W, fit=17.0)
+    """The wrench in a palette's small buttons, its head at the upper left (Lucide: wrench, mirrored)."""
+    return mirrored(vendored('lucide', 'wrench', r=W, fit=17.0))
 
 
 def download_tray():
@@ -2438,8 +2618,11 @@ def select_check():
 
 
 def colour_add():
-    # a drop of colour with a plus at its lower right (Tabler: droplet-plus)
-    return vendored('tabler', 'droplet-plus', r=W, fit=17.0)
+    # a drop of colour (Tabler: droplet-plus's drop), a solid disc at its lower right with a gap round
+    # it and a plus cut out of it
+    c = (18.0, 18.0)
+    drop_ = vendored('tabler', 'droplet-plus', r=W, skip=(2, 3))
+    return fitted(drop_ + cut(dot(c, 5.7)) + [dot(c, 4.6)] + cut(plus_at(c, 2.5, 0.55)), 17.0)
 
 
 def colour_replace():
@@ -2996,8 +3179,8 @@ def delete_hidden():
 
 
 def hide_drafts():
-    # a shut eye over the draft layer's mark (a loose scribble on a line: Lucide signature)
-    return closed_eye((12.0, 3.8), 6.6) + fitted(vendored('lucide', 'signature', r=W), 11.0, (12.0, 16.0))
+    # a shut eye over the draft layer's mark (a nib drawing a scribble)
+    return closed_eye((12.0, 3.8), 6.6) + fitted(draft(), 11.0, (12.0, 16.0))
 
 
 def mask_outside():
@@ -3381,6 +3564,8 @@ ICONS = [
     ('CanvasProperties', thin(canvas_properties)),
     # the desktop menus' submenu chevron and tick
     ('MenuArrow', menu_arrow), ('MenuTick', menu_tick),
+    # the tool palette's first slot (downloads)
+    ('ToolDownloads', tool_downloads),
 ]
 
 

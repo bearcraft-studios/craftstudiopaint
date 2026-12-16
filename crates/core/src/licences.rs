@@ -31,12 +31,6 @@ pub const THIRD_PARTY: &[Licence] = &[
         text: include_str!("../../../assets/icons/third_party/tabler/LICENSE"),
     },
     Licence {
-        name: "Iconoir",
-        used_for: "interface icons",
-        kind: "MIT",
-        text: include_str!("../../../assets/icons/third_party/iconoir/LICENSE"),
-    },
-    Licence {
         name: "Inter",
         used_for: "the interface's and text layers' font",
         kind: "SIL Open Font License 1.1",
@@ -108,7 +102,7 @@ mod tests {
         // the ISC and MIT licences ask for their text in every copy: each set's licence in full in
         // the library and on About's Licenses page, every word in its order
         let sets = vendored_sets();
-        assert!(sets.len() >= 3, "{sets:?}");
+        assert!(sets.len() >= 2, "{sets:?}");
         let shown = paragraphs();
         let words: Vec<&str> = shown.iter().flat_map(|p| p.split_whitespace()).collect();
         for (set, text) in &sets {
@@ -121,15 +115,48 @@ mod tests {
         let grant = shown
             .iter()
             .filter(|p| p.starts_with("Permission is hereby granted") && p.ends_with("following conditions:"));
-        assert!(grant.count() >= 2, "Tabler's and Iconoir's grants each one paragraph");
+        assert!(grant.count() >= 1, "Tabler's grant one paragraph");
         assert!(shown.iter().any(|p| p == "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."));
         // their names and licences headed, and the notice naming them first
-        for name in ["Lucide", "Tabler Icons", "Iconoir"] {
+        for name in ["Lucide", "Tabler Icons"] {
             assert!(shown.iter().any(|p| p.starts_with(name) && (p.contains("ISC") || p.contains("MIT"))), "{name}");
             assert!(NOTICE.contains(name), "{name} in the notice");
         }
         assert!(shown.iter().any(|p| p.contains("Copyright (c) 2026 Lucide Icons and Contributors")));
-        assert!(shown.iter().any(|p| p.contains("Paweł Kuna")) && shown.iter().any(|p| p.contains("Luca Burgio")));
+        assert!(shown.iter().any(|p| p.contains("Paweł Kuna")));
+    }
+
+    #[test]
+    fn the_vendored_icons_are_exactly_those_the_icon_script_draws_from() {
+        // only the icons used are kept (ATTRIBUTION.md): every SVG in a set's folder is one
+        // tools/icons/draw_icons.py reads, and every one it reads is there (redrawn icons left
+        // their sets' SVGs, and a set none of whose icons were used left its licence, behind)
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script = std::fs::read_to_string(root.join("tools/icons/draw_icons.py")).expect("draw_icons.py");
+        let mut read: Vec<String> = script
+            .split("vendored('")
+            .skip(1)
+            .filter_map(|rest| {
+                let (set, rest) = rest.split_once('\'')?;
+                let name = rest.strip_prefix(", '")?.split_once('\'')?.0;
+                Some(format!("{set}/{name}.svg"))
+            })
+            .collect();
+        read.sort();
+        read.dedup();
+        let mut kept: Vec<String> = Vec::new();
+        for (set, _) in vendored_sets() {
+            let dir = root.join("assets/icons/third_party").join(&set);
+            for e in std::fs::read_dir(dir).expect("a set's folder").filter_map(Result::ok) {
+                let file = e.file_name().to_string_lossy().into_owned();
+                if file.ends_with(".svg") {
+                    kept.push(format!("{set}/{file}"));
+                }
+            }
+        }
+        kept.sort();
+        assert!(!read.is_empty());
+        assert_eq!(kept, read, "the vendored SVGs against those the icon script reads");
     }
 
     #[test]
