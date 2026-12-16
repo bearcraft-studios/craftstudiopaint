@@ -1016,9 +1016,10 @@ def tab_colour_wheel():
 
 
 def tab_colour_slider():
+    # three sliders with square knobs, as short as the measured tab icons
     out = []
-    for y, x in ((6, 8), (12, 15), (18, 11)):
-        out += [cap((4, y), (20, y), 0.6), box(x - 1.4, y - 2.2, x + 1.4, y + 2.2, 0.5)]
+    for y, x in ((7.0, 8), (12.0, 15), (17.0, 11)):
+        out += [cap((4, y), (20, y), 0.6), box(x - 1.4, y - 1.9, x + 1.4, y + 1.9, 0.5)]
     return out
 
 
@@ -1133,8 +1134,11 @@ def info_l():
 
 
 def tab_colour_history():
-    # a strip of film (Lucide: film)
-    return vendored('lucide', 'film', r=W, fit=17.6)
+    # a strip of film on its side, wider than tall as measured (22 x 16 px at 150 %): a rounded frame,
+    # the picture between two strips of sprocket holes
+    x0, y0, x1, y1 = 3.0, 4.8, 21.0, 18.2
+    strips = [cap((x0, y), (7.4, y)) for y in (9.5, 13.9)] + [cap((16.6, y), (x1, y)) for y in (9.5, 13.9)]
+    return rounded_frame(x0, y0, x1, y1, 1.8) + [cap((7.4, y0), (7.4, y1)), cap((16.6, y0), (16.6, y1))] + strips
 
 
 def tab_navigator():
@@ -1152,16 +1156,22 @@ def tab_layer():
     return sheets() + line([(3.5, 16.5), (12, 21), (20.5, 16.5)])
 
 
+TAB_FACE_FOOT = 19.25  # where a tab behind the front one ends, on an icon's grid (its icons stop there)
+
+
 def tab_layer_property():
-    # two stacked sheets (the top one's outline) over a row of three dots, clear of them
-    top = line([(12, 2.8), (20.5, 7.3), (12, 11.8), (3.5, 7.3)], W, True)
-    mid = line([(3.5, 11.0), (12, 15.5), (20.5, 11.0)])
-    return top + mid + [dot((x, 20.0), 1.5) for x in (6.5, 12.0, 17.5)]
+    # two stacked sheets (the top one's outline), a row of three dots at their lower right; as short
+    # as the measured tab icons (16 px at 150 %), ending on a back tab's foot
+    top = line([(9.8, 5.6), (16.8, 9.2), (9.8, 12.8), (2.8, 9.2)], W, True)
+    mid = line([(2.8, 12.8), (9.8, 16.4), (16.8, 12.8)])
+    return top + mid + [dot((x, 17.9), 1.1) for x in (14.6, 17.6, 20.6)]
 
 
 def tab_history():
-    # a clock's hands in a ring that turns back (anticlockwise) to an arrowhead at its upper left
-    return arc_arrow((12, 12), 8.0, 520, 212, W, 3.4) + [cap((12, 12), (12, 7.6)), cap((12, 12), (15.2, 13.8))]
+    # a clock's hands in a ring that turns back (anticlockwise) to an arrowhead at its upper left,
+    # small enough to end on a back tab's foot (measured: 17 px at 150 %)
+    clock = arc_arrow((12, 12), 8.0, 520, 212, W, 3.4) + [cap((12, 12), (12, 7.6)), cap((12, 12), (15.2, 13.8))]
+    return [dict(q, r=W) if q['k'] in ('cap', 'arc') else q for q in scaled(clock, 0.8, (12.0, 10.4))]
 
 
 def zoom_out():

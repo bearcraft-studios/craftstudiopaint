@@ -164,19 +164,22 @@ set, redrawn in our line.
 
 ## Palettes
 
+The palettes' tab icons stop where a tab behind the front one ends (unit 19.25 of the grid; measured:
+those tabs' icons 16 to 17 px tall at 150 %, their foot on the tab's), so none runs past it.
+
 | Control | Idea |
 |---|---|
 | Tool Group tab | a list: three dots with lines |
 | Tool Settings tab | two sliders, their knobs rings |
 | Brush Size tab | three dots growing |
 | Color Wheel tab | a ring round a solid square (the wheel itself) |
-| Color Slider tab | three sliders with square knobs |
+| Color Slider tab | three sliders with square knobs, close together |
 | Color Set tab | nine swatches in a grid |
-| Color History tab | a strip of film (Lucide: `film`) |
+| Color History tab | a strip of film on its side, wider than tall: a rounded frame, the picture between two strips of sprocket holes |
 | Navigator tab | a frame with a smaller solid frame inside |
 | Layer tab | three stacked sheets, the top one's outline |
-| Layer Properties tab | two stacked sheets (the top one's outline) over three dots |
-| History tab | a clock's hands in a ring turning back (anticlockwise) to an arrowhead at its upper left |
+| Layer Properties tab | two stacked sheets (the top one's outline), three dots at their lower right |
+| History tab | a clock's hands in a ring turning back (anticlockwise) to an arrowhead at its upper left, a little smaller |
 | Palette menu, collapse / expand, grip | three bars; double chevrons; three thin upright lines |
 | Zoom out / in / 100 % | in the thin line: a ring with a minus / a plus / a solid square |
 | Fit | a rounded frame with a two-headed arrow corner to corner |

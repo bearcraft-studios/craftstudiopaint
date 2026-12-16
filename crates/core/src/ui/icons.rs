@@ -498,6 +498,24 @@ mod tests {
     }
 
     #[test]
+    fn the_palettes_tab_icons_end_on_the_foot_of_a_tab_behind_the_front_one() {
+        // measured: a tab behind the front one ends a line over the band (its face 21 px at 150 %
+        // from the tab's top), its icon's ink 16 to 17 px tall with its foot on the face's (Layer
+        // Properties' and Color History's in the palettes); ours ran past it, the Layer Properties
+        // dots and the film's foot cut by the band's line (the desktop's and the tablet layout's)
+        for icon in [Icon::TabLayerProperty, Icon::TabColourHistory, Icon::TabColourSlider, Icon::TabHistory] {
+            let [_, t, _, b] = ink_box(icon);
+            assert!(b <= 19.25 && t >= 4.0, "{icon:?}: {t} {b}");
+            // and as tall as measured: 16 to 17 px of the 28 px the tab draws a picture in
+            let px = (b - t) * 28.35 / 24.0;
+            assert!((14.0..=18.0).contains(&px), "{icon:?}: {px} px");
+        }
+        // Color History's film lies on its side as measured (22 x 16 px)
+        let [l, t, r, b] = ink_box(Icon::TabColourHistory);
+        assert!(r - l > (b - t) * 1.2, "{l} {t} {r} {b}");
+    }
+
+    #[test]
     fn a_ramp_fades_its_ink_along_its_line() {
         // the ramp shape: a polygon whose ink goes from one share at a point to another at a second
         // point, and stays so before and past them
