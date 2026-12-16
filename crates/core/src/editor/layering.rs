@@ -397,6 +397,7 @@ impl Editor {
 
     /// Layer › Layer Settings › Change Layer Name...: the chosen layer called `name` (measured: one
     /// undo step). False when the name is the same or empty (ours: an empty name keeps the old one).
+    /// The Quick Mask's layer ends Quick Mask first (read: it becomes an ordinary selection layer).
     pub fn rename_layer(&mut self, name: &str) -> bool {
         let id = self.layer;
         let name: String = name.chars().filter(|c| !c.is_control()).collect();
@@ -404,7 +405,10 @@ impl Editor {
             return false;
         }
         self.name_step("Change Layer Name");
-        self.edit_document(None, move |e| e.document.layer_mut(id).map(|l| l.name = name).is_some())
+        self.edit_document(None, move |e| {
+            e.quick_mask_to_selection_layer(id);
+            e.document.layer_mut(id).map(|l| l.name = name).is_some()
+        })
     }
 
     /// Layer › Delete layers › Empty layers (`empty`: those with nothing on them) or Hidden layers

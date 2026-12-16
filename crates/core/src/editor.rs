@@ -1101,10 +1101,12 @@ impl Editor {
 
     /// Deletes the chosen layer, or the paper when it is chosen (something always stays: see
     /// [`Editor::can_delete_layer`]); the next one down the list is chosen (else the one above,
-    /// else the paper, measured); the paper gone, the bottom row.
+    /// else the paper, measured); the paper gone, the bottom row. The Quick Mask's layer ends Quick
+    /// Mask first (read: it becomes an ordinary selection layer, then goes).
     pub fn delete_layer(&mut self) -> bool {
         self.name_step("Delete Layer");
         self.edit_document(None, |e| {
+            e.quick_mask_to_selection_layer(e.layer);
             if e.layer == PAPER {
                 if !e.document.delete(PAPER) {
                     return false;
@@ -1233,6 +1235,8 @@ impl Editor {
     }
 
     /// Turns one of the chosen layer's flags over (a folder has no locked transparency or draft).
+    /// Locking the Quick Mask's layer or its transparent pixels ends Quick Mask first (read: it
+    /// becomes an ordinary selection layer).
     pub fn toggle_layer_flag(&mut self, flag: LayerFlag) -> bool {
         let id = self.layer;
         self.name_step(match flag {
@@ -1243,6 +1247,9 @@ impl Editor {
             LayerFlag::Draft => "Set as Draft Layer",
         });
         self.edit_document(None, |e| {
+            if matches!(flag, LayerFlag::Lock | LayerFlag::LockAlpha) {
+                e.quick_mask_to_selection_layer(id);
+            }
             let Some(l) = e.document.layer_mut(id) else { return false };
             let raster = !l.is_folder();
             // a selection layer is never made a draft (read: the draft setters leave it as it is)

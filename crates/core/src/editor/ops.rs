@@ -412,9 +412,9 @@ impl Editor {
         self.quick_mask.is_some()
     }
 
-    /// Quick Mask on: the selection becomes a layer of its own ("Quick Mask", at the selection
-    /// layers' opacity (read: made as one), 50 % at first, its layer colour red: the selected area
-    /// shows red), chosen to paint more of it or erase some, and
+    /// Quick Mask on: the selection becomes a selection layer of its own ("Quick Mask", at the
+    /// selection layers' opacity (read: made as one), 50 % at first, its layer colour red: the
+    /// selected area shows red), chosen to paint more of it or erase some, and
     /// nothing is selected meanwhile; off: the layer's pixels become the selection again and the
     /// layer goes (measured). Each an undo step.
     pub fn toggle_quick_mask(&mut self) -> bool {
@@ -430,6 +430,7 @@ impl Editor {
                 let id = self.document.add_above(Some(self.layer), LayerKind::Raster);
                 if let Some(l) = self.document.layer_mut(id) {
                     l.name = "Quick Mask".to_owned();
+                    l.selection = true;
                     l.opacity = opacity;
                     l.colour.on = true;
                     l.colour.main = Rgba::new(1.0, 0.0, 0.0, 1.0);
@@ -474,6 +475,36 @@ impl Editor {
         true
     }
 
+    /// The Quick Mask's layer `id` turned into an ordinary selection layer in place (read: Delete
+    /// Layer, Change Layer Name, Lock Layer and Lock transparent pixels do so before acting on it):
+    /// Quick Mask ends, nothing becomes selected, the layer takes the selection layers' colour and
+    /// the next free "Selection n" name (GUESS: New Selection Layer's). Nothing for another layer.
+    pub(crate) fn quick_mask_to_selection_layer(&mut self, id: LayerId) {
+        if self.quick_mask.is_none_or(|(q, _)| q != id) {
+            return;
+        }
+        self.quick_mask = None;
+        let name = self.next_selection_name();
+        if let Some(l) = self.document.layer_mut(id) {
+            l.selection = true;
+            l.colour.on = true;
+            l.colour.main = SELECTION_LAYER_COLOUR;
+            l.name = name;
+        }
+    }
+
+    /// The first "Selection n" no layer is called (read: New Selection Layer's names).
+    fn next_selection_name(&self) -> String {
+        let mut names = Vec::new();
+        let mut walk = self.document.layers.iter().collect::<Vec<_>>();
+        while let Some(l) = walk.pop() {
+            names.push(l.name.clone());
+            walk.extend(l.children.iter());
+        }
+        let n = (1..).find(|n| !names.contains(&format!("Selection {n}"))).unwrap_or(1);
+        format!("Selection {n}")
+    }
+
     /// Whether the chosen layer is a selection layer.
     pub fn on_selection_layer(&self) -> bool {
         self.document.layer(self.layer).is_some_and(|l| l.selection)
@@ -489,13 +520,7 @@ impl Editor {
         let Some(sel) = self.selection.clone() else { return false };
         self.name_step("Convert to Selection Layer");
         let (w, h) = self.canvas_size();
-        let mut names = Vec::new();
-        let mut walk = self.document.layers.iter().collect::<Vec<_>>();
-        while let Some(l) = walk.pop() {
-            names.push(l.name.clone());
-            walk.extend(l.children.iter());
-        }
-        let n = (1..).find(|n| !names.contains(&format!("Selection {n}"))).unwrap_or(1);
+        let name = self.next_selection_name();
         let opacity = selection_layer_opacity(self.prefs.selection_opacity);
         self.add_with(
             |e| {
@@ -517,7 +542,7 @@ impl Editor {
                     e.document.move_to(id, at, craftstudiopaint_engine::document::Drop::Into);
                 }
                 if let Some(l) = e.document.layer_mut(id) {
-                    l.name = format!("Selection {n}");
+                    l.name = name;
                     l.selection = true;
                     l.opacity = opacity;
                     l.colour.on = true;
@@ -3668,5 +3693,61 @@ mod tests {
         e.deselect();
         assert!(e.select_colour_gamut(Vec2::new(150.0, 50.0), 0.0, SelectMode::New, Some(Refer::Selected)));
         assert_eq!(selected(&e), 100 * 100, "its clear half");
+    }
+
+    #[test]
+    fn delete_rename_and_lock_on_the_quick_mask_make_it_an_ordinary_selection_layer_first() {
+        // read: the Quick Mask is made as a selection layer; Delete Layer, Change Layer Name, Lock
+        // Layer and Lock transparent pixels on it first turn it into an ordinary selection layer in
+        // place (Quick Mask over, its colour and name a selection layer's), in the same step
+        use crate::editor::LayerFlag;
+        let start = |e: &mut Editor| {
+            take(e, "Selection area", 1);
+            drag(e, (20.0, 20.0), (60.0, 50.0));
+            assert!(e.toggle_quick_mask());
+            let q = e.layer();
+            let l = e.document().layer(q).unwrap();
+            assert!(l.selection && l.name == "Quick Mask" && l.colour.main.rgb_hex() == 0xFF0000);
+            (q, e.history_done())
+        };
+        let ordinary = |e: &Editor, q: LayerId, name: &str| {
+            let l = e.document().layer(q).expect("kept in place");
+            assert!(!e.quick_mask_on() && e.selection().is_none());
+            assert!(l.selection && l.name == name && l.colour.on && l.colour.main == SELECTION_LAYER_COLOUR);
+            assert!(l.pixels.pixel(30, 30)[3] == 255 && l.pixels.pixel(100, 80)[3] == 0, "its pixels kept");
+        };
+        for flag in [LayerFlag::Lock, LayerFlag::LockAlpha] {
+            let mut e = editor();
+            let (q, steps) = start(&mut e);
+            assert!(e.toggle_layer_flag(flag));
+            ordinary(&e, q, "Selection 1");
+            let l = e.document().layer(q).unwrap();
+            assert!(if flag == LayerFlag::Lock { l.locked } else { l.lock_alpha }, "{flag:?}");
+            assert_eq!(e.history_done(), steps + 1, "one step");
+            assert!(e.undo() && e.quick_mask_on());
+            assert_eq!(e.document().layer(q).unwrap().name, "Quick Mask");
+        }
+        let mut e = editor();
+        let (q, _) = start(&mut e);
+        assert!(e.rename_layer("Mine"));
+        ordinary(&e, q, "Mine");
+        // a selection layer already there: the next number
+        let mut e = editor();
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (20.0, 20.0), (60.0, 50.0));
+        assert!(e.to_selection_layer());
+        let (q, _) = start(&mut e);
+        assert!(e.toggle_layer_flag(LayerFlag::Lock));
+        ordinary(&e, q, "Selection 2");
+        // deleted: Quick Mask over, the layer gone, nothing selected; undone, back
+        let mut e = editor();
+        let (q, _) = start(&mut e);
+        assert!(e.delete_layer());
+        assert!(!e.quick_mask_on() && e.document().layer(q).is_none() && e.selection().is_none());
+        assert!(e.undo() && e.quick_mask_on() && e.document().layer(q).is_some());
+        // the other flags leave it the Quick Mask
+        assert!(e.select_layer(q) && e.toggle_layer_flag(LayerFlag::Reference));
+        assert!(e.quick_mask_on());
+        assert_eq!(e.document().layer(q).unwrap().name, "Quick Mask");
     }
 }
