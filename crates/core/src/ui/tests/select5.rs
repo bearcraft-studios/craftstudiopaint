@@ -218,8 +218,8 @@ fn expand_and_shrink_are_laid_out_as_read_and_measured() {
 /// The open dialog's width pop-up (units from the dialog's corner) and width.
 fn popup_now(r: &Rig) -> (Option<(f32, f32)>, f32) {
     match &r.ui.dialog {
-        Some(Dialog::Selection(c)) => (c.popup, c.width),
-        Some(Dialog::BlurBorder(w, _, popup)) => (*popup, *w),
+        Some(Dialog::Selection(c)) => (c.popup.map(|p| p.at), c.width),
+        Some(Dialog::BlurBorder(w, _, popup)) => (popup.map(|p| p.at), *w),
         d => panic!("{d:?}"),
     }
 }

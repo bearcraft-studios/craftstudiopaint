@@ -142,5 +142,5 @@ pub fn draw(out: &mut Out, r: R, x: &ExportSettings) {
     let Some((n, (left, top))) = x.popup else { return };
     let steps = [0u8, 1, 2, 3].map(|k| Hit::Toggle(ToggleId::Export(STEP + k)));
     let (outside, track) = (Hit::Toggle(ToggleId::Export(CLOSE)), Hit::Slider(SliderId::ExportPopup));
-    super::dialog::popup_slider(out, r, (left * 1.5, top * 1.5), place(x, n), outside, track, steps);
+    super::dialog::popup_slider(out, r, (left * 1.5, top * 1.5), place(x, n), outside, track, Some(steps));
 }

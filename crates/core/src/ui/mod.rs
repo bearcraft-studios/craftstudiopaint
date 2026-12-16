@@ -28,6 +28,7 @@ pub mod menus;
 pub(crate) mod modifier_keys;
 pub mod output_curve;
 mod palettes;
+mod popup_hold;
 mod prefs;
 pub mod simple;
 pub mod size_dialogs;
@@ -562,6 +563,8 @@ pub struct Ui {
     pub(crate) ants: u64,
     /// A spin arrow held down, repeating (none: no arrow that repeats is pressed).
     spin_hold: Option<SpinHold>,
+    /// A pop-up slider's ">" or step button held down.
+    popup_hold: Option<popup_hold::PopupHold>,
     /// Interface Scaling (with the touch sizes on the desktop).
     pub(crate) scaling: Scaling,
     /// Pixels a unit as the app gave them (the interface's units are these times the scaling).
@@ -755,6 +758,7 @@ impl Ui {
             size: InterfaceSize::Touch,
             ants: 0,
             spin_hold: None,
+            popup_hold: None,
             scaling: Scaling::Default,
             app_density: 1.0,
             pending: None,
@@ -864,6 +868,7 @@ impl Ui {
             }
             self.clock = now;
             self.spin_held(now);
+            self.popup_held(now);
             self.refresh_tip();
         }
     }
@@ -978,7 +983,7 @@ impl Ui {
         });
         // the work time's next minute
         let work = self.work_time_shows().then(|| (60.0 - (now - self.work_from).rem_euclid(60.0)).clamp(0.01, 60.0));
-        [ants, tip, hold, work].into_iter().flatten().reduce(f64::min)
+        [ants, tip, hold, self.popup_wake(now), work].into_iter().flatten().reduce(f64::min)
     }
 
     /// Whether the Information palette shows, with its work time.
@@ -1879,8 +1884,11 @@ impl Ui {
                         self.spin(e, SliderId::DisplayDpi, up);
                         self.spin_hold = Some(SpinHold { up, since: None, done: 0 });
                     }
-                    h if h.drags() => self.drag(e, t, x, y),
-                    _ => {}
+                    h if h.drags() => {
+                        self.popup_press(h, y);
+                        self.drag(e, t, x, y);
+                    }
+                    h => self.popup_press(h, y),
                 }
                 self.bump();
                 true
@@ -1890,6 +1898,7 @@ impl Ui {
                 if p.id != ev.id {
                     return true;
                 }
+                self.popup_press_moved(x, y);
                 if p.hit.drags() {
                     self.drag(e, t, x, y);
                 } else if let Hit::SubTool(i) = p.hit
@@ -1958,8 +1967,9 @@ impl Ui {
                 }
                 self.press = None;
                 self.release = (x, y);
-                // an arrow that stepped at its press doesn't step again when let go
-                let held = self.spin_hold.take().is_some();
+                // an arrow or a step button that stepped at its press doesn't step again when let go
+                let stepped = self.popup_press_done();
+                let held = self.spin_hold.take().is_some() || stepped;
                 if let Some((from, _)) = self.reorder.take() {
                     let to = self.drop_slot(y);
                     e.tools_mut().move_sub_tool(from, to);
@@ -2005,6 +2015,7 @@ impl Ui {
             Phase::Cancel => {
                 let took = self.press.is_some_and(|p| p.id == ev.id);
                 if took {
+                    self.popup_press_done();
                     self.press = None;
                     self.spin_hold = None;
                     self.reorder = None;
@@ -5986,13 +5997,13 @@ impl Ui {
                 }
             }
             ToggleId::ShowCategory => self.show_category = !self.show_category,
-            // the width's ">" (or a press beside its open pop-up): the pop-up opens at the release
-            // point (read) or closes
-            ToggleId::WidthPopup => {
+            // a pop-up slider's ">" (or a press beside its open pop-up): the pop-up opens at the
+            // release point (read) or closes
+            ToggleId::WidthPopup | ToggleId::GamutPopup => {
                 let (lift, tablet, (x, y)) = (self.dialog_lift(), !self.desktop, self.release);
                 if let Some(d) = self.dialog.as_mut() {
                     let r = d.rect_on(self.area, lift, tablet);
-                    d.flip_width_popup((x - r.x, y - r.y));
+                    d.flip_slider_popup((x - r.x, y - r.y));
                 }
             }
             ToggleId::Target(t) => {
@@ -6053,7 +6064,6 @@ impl Ui {
             | ToggleId::GamutMode(_)
             | ToggleId::GamutRefer
             | ToggleId::GamutReset
-            | ToggleId::GamutPopup
             | ToggleId::GamutStep(_)
             | ToggleId::WidthStep(_)
             | ToggleId::LineTone(_) => {

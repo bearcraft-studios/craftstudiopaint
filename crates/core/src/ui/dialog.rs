@@ -296,8 +296,35 @@ pub struct SelectionChange {
     pub round: bool,
     /// Shrinks from the canvas's edge too.
     pub at_edge: bool,
-    /// The width's pop-up slider while open: its top left, units from the dialog's corner.
-    pub popup: Option<(f32, f32)>,
+    /// The width's pop-up slider while open.
+    pub popup: Option<SliderPopup>,
+}
+
+/// A pop-up slider while open (read): its top left, units from its dialog's corner, and its kind:
+/// the tap kind (opened by a press let go, its step buttons beside the track, open until a press
+/// beside it) or the hold kind (opened by a press held half a second, no buttons, open while that
+/// press lasts).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderPopup {
+    pub at: (f32, f32),
+    pub hold: bool,
+}
+
+impl SliderPopup {
+    /// Opened at the point `at` (units from the dialog's corner: the release for the tap kind, the
+    /// press for the hold kind) with its knob at `place` (0 the least, 1 the most): its left 9 units
+    /// before the point and its knob level with it (read).
+    pub fn opened(at: (f32, f32), place: f32, hold: bool) -> SliderPopup {
+        let (top, track) = WIDTH_POPUP_TRACK;
+        SliderPopup { at: (at.0 - 9.0, at.1 - (top + track) + place.clamp(0.0, 1.0) * track), hold }
+    }
+
+    /// Where its track takes presses, units from the dialog's corner (the track and 6 units either
+    /// side of it).
+    pub fn track(&self) -> R {
+        let (top, track) = WIDTH_POPUP_TRACK;
+        R::new(self.at.0 + WIDTH_POPUP_KNOB_X - 8.0, self.at.1 + top, 16.0, track)
+    }
 }
 
 /// The Select Color Gamut dialog's values (measured: a margin of 10.00 at first, a new selection,
@@ -312,10 +339,9 @@ pub struct ColourGamut {
     pub refer: craftstudiopaint_engine::optools::Refer,
     /// The selection changes the canvas presses made while it was open (Cancel undoes them).
     pub steps: u32,
-    /// The margin's ">" popup while open: its top, in the dialog's pixels at 150 % from the
-    /// dialog's top (measured: set so its thumb is level with the margin field as it opens, then
-    /// left there while the value moves).
-    pub popup: Option<f32>,
+    /// The margin's ">" pop-up slider while open (measured: its thumb level with the margin field
+    /// as it opens, then left there while the value moves; read: as the selection dialogs' one).
+    pub popup: Option<SliderPopup>,
 }
 
 impl Default for ColourGamut {
@@ -331,38 +357,45 @@ impl Default for ColourGamut {
     }
 }
 
-/// The margin popup (measured at 150 %, pixels): its size and left edge in the dialog, the
-/// track's ends (100 at the top) and the step buttons' middles.
-pub const GAMUT_POPUP: (f32, f32, f32) = (57.0, 114.0, 347.0);
-pub const GAMUT_TRACK: (f32, f32) = (12.0, 102.0);
-pub const GAMUT_STEPS: [f32; 4] = [19.0, 43.0, 68.0, 93.0];
+/// The margin's pop-up slider (read: the box's range and value in hundredths, as for a box with
+/// decimals): the least and the most, the big and the small step (measured: 50 up 51, double up
+/// 60, down 59, double down 50).
+pub const GAMUT_SLIDER: (i64, i64, i64, i64) = (0, 10_000, 1000, 100);
+
+/// A pop-up slider's value after step button `k` (0 up by the `big` step, 1 up by the `small`
+/// one, 2 down by the small one, 3 down by the big one): the next whole step above or below (read:
+/// 137 by 10 goes to 140 or 130), within `lo..=hi`.
+pub fn slider_step(v: i64, k: u8, big: i64, small: i64, lo: i64, hi: i64) -> i64 {
+    let step = if k == 0 || k == 3 { big.max(1) } else { small.max(1) };
+    let to = if k < 2 { (v.div_euclid(step) + 1) * step } else { (v + step - 1).div_euclid(step) * step - step };
+    to.clamp(lo, hi)
+}
+
+/// A pop-up slider's value with the pointer `t` of the way down its track (0 its top, the most; 1
+/// its foot, the least): linear in whole slider steps, cut down (read; a hundredth of a step over,
+/// so the knob's own place gives its own value whatever the rounding).
+pub fn slider_at(t: f32, lo: i64, hi: i64) -> i64 {
+    (lo + ((hi - lo) as f32 * (1.0 - t.clamp(0.0, 1.0)) + 0.01) as i64).clamp(lo, hi)
+}
 
 impl ColourGamut {
-    /// The margin popup opened (its thumb level with the field's middle, 71 px down) or closed.
-    pub fn flip_popup(&mut self) {
-        let (top, bottom) = GAMUT_TRACK;
-        self.popup = match self.popup {
-            Some(_) => None,
-            None => Some(71.0 - top - (100.0 - self.margin) / 100.0 * (bottom - top)),
-        };
+    /// The margin's place on its pop-up slider (0 the least, 1 the most).
+    pub fn place(&self) -> f32 {
+        let (lo, hi, ..) = GAMUT_SLIDER;
+        (((self.margin * 100.0).round() - lo as f32) / (hi - lo) as f32).clamp(0.0, 1.0)
     }
 
-    /// A step button: double up to the next ten above, up one, down one, double down to the next
-    /// ten below (measured: 50 up 51, double up 60, down 59, double down 50), within 0..100.
+    /// A step button of the margin's pop-up slider (see [`slider_step`]), within 0..100.
     pub fn step(&mut self, k: u8) {
-        let m = self.margin;
-        let to = match k {
-            0 => ((m / 10.0).floor() + 1.0) * 10.0,
-            1 => m + 1.0,
-            2 => m - 1.0,
-            _ => ((m / 10.0).ceil() - 1.0) * 10.0,
-        };
-        self.margin = to.clamp(0.0, 100.0);
+        let (lo, hi, big, small) = GAMUT_SLIDER;
+        self.margin = slider_step((self.margin * 100.0).round() as i64, k, big, small, lo, hi) as f32 / 100.0;
     }
 
-    /// The popup's track pressed or dragged, `t` from its top (100) to its foot (0).
+    /// The pop-up's track pressed or dragged, `t` from its top (100) to its foot (0): hundredths
+    /// (see [`slider_at`]).
     pub fn slide(&mut self, t: f32) {
-        self.margin = ((1.0 - t.clamp(0.0, 1.0)) * 100.0).round();
+        let (lo, hi, ..) = GAMUT_SLIDER;
+        self.margin = slider_at(t, lo, hi) as f32 / 100.0;
     }
 
     /// The layers a press looks at: none for the chosen layer alone.
@@ -444,18 +477,18 @@ pub fn width_slider(blur: bool, unit: LengthUnit) -> (f32, i64, i64, i64, i64) {
     }
 }
 
-/// A selection dialog's width as its pop-up changes it: the number, its unit, whether it is Blur
-/// border's, and the pop-up's place while open.
+/// A selection dialog's width as its pop-up changes it: the number, its unit and whether it is
+/// Blur border's.
 struct WidthParts<'a> {
     w: &'a mut f32,
     unit: LengthUnit,
     blur: bool,
-    popup: &'a mut Option<(f32, f32)>,
 }
 
-/// The pop-up slider's sizes (read, units: the tablet layout's tap kind): 38 x 76, its track 60
-/// long from 8 down, the knob's middle 12 across.
+/// The pop-up slider's sizes (read, units: the tablet layout's tap kind): 38 x 76 (the hold kind
+/// 18 wide), its track 60 long from 8 down, the knob's middle 12 across.
 pub const WIDTH_POPUP: (f32, f32) = (38.0, 76.0);
+pub const WIDTH_POPUP_HOLD: f32 = 18.0;
 pub const WIDTH_POPUP_TRACK: (f32, f32) = (8.0, 60.0);
 pub const WIDTH_POPUP_KNOB_X: f32 = 12.0;
 /// Blur border's window and its controls, units from its corner (read: its resource's client
@@ -611,7 +644,7 @@ pub enum Dialog {
     OutputCurve(super::output_curve::OutputCurve),
     /// Select › Blur border: its width as its box shows it (fractional), in the preferences' length
     /// unit (read).
-    BlurBorder(f32, LengthUnit, Option<(f32, f32)>),
+    BlurBorder(f32, LengthUnit, Option<SliderPopup>),
     /// A colour correction or filter (drawn and run by `adjust`).
     Adjust(Box<AdjustDialog>),
     About,
@@ -1542,14 +1575,12 @@ impl Dialog {
         Dialog::About
     }
 
-    /// A selection dialog's width, its unit, whether it is Blur border's and its pop-up (none for
-    /// the other dialogs).
+    /// A selection dialog's width, its unit and whether it is Blur border's (none for the other
+    /// dialogs).
     fn width_parts(&mut self) -> Option<WidthParts<'_>> {
         match self {
-            Dialog::BlurBorder(w, unit, popup) => Some(WidthParts { w, unit: *unit, blur: true, popup }),
-            Dialog::Selection(c) => {
-                Some(WidthParts { w: &mut c.width, unit: c.unit, blur: false, popup: &mut c.popup })
-            }
+            Dialog::BlurBorder(w, unit, _) => Some(WidthParts { w, unit: *unit, blur: true }),
+            Dialog::Selection(c) => Some(WidthParts { w: &mut c.width, unit: c.unit, blur: false }),
             _ => None,
         }
     }
@@ -1565,15 +1596,54 @@ impl Dialog {
         Some((((w * scale).round() - lo as f32) / (hi - lo).max(1) as f32).clamp(0.0, 1.0))
     }
 
-    /// The width's ">" pressed: its pop-up slider opens (read: the tap kind, at the release point
-    /// `at`, units from the dialog's corner: its left 9 units before it and its knob level with
-    /// it), or closes when open.
-    pub fn flip_width_popup(&mut self, at: (f32, f32)) {
-        let place = self.width_place().unwrap_or(0.0);
-        if let Some(WidthParts { popup, .. }) = self.width_parts() {
-            let (top, track) = WIDTH_POPUP_TRACK;
-            let open = Some((at.0 - 9.0, at.1 - (top + track) + place * track));
-            *popup = if popup.is_some() { None } else { open };
+    /// The open dialog's pop-up slider (the selection dialogs' width's, Color Gamut's margin's)
+    /// and its knob's place (0 the least, 1 the most); none for the other dialogs.
+    pub fn slider_popup(&self) -> Option<(Option<SliderPopup>, f32)> {
+        match self {
+            Dialog::BlurBorder(_, _, popup) => Some((*popup, self.width_place().unwrap_or(0.0))),
+            Dialog::Selection(c) => Some((c.popup, self.width_place().unwrap_or(0.0))),
+            Dialog::ColourGamut(g) => Some((g.popup, g.place())),
+            _ => None,
+        }
+    }
+
+    fn slider_popup_mut(&mut self) -> Option<&mut Option<SliderPopup>> {
+        match self {
+            Dialog::BlurBorder(_, _, popup) => Some(popup),
+            Dialog::Selection(c) => Some(&mut c.popup),
+            Dialog::ColourGamut(g) => Some(&mut g.popup),
+            _ => None,
+        }
+    }
+
+    /// A pop-up slider's ">" let go at `at` (units from the dialog's corner): the tap kind opens
+    /// there (read: its left 9 units before the point and its knob level with it), or a press
+    /// beside the open one closes it.
+    pub fn flip_slider_popup(&mut self, at: (f32, f32)) {
+        let place = self.slider_popup().map_or(0.0, |p| p.1);
+        if let Some(popup) = self.slider_popup_mut() {
+            *popup = if popup.is_some() { None } else { Some(SliderPopup::opened(at, place, false)) };
+        }
+    }
+
+    /// A pop-up slider's ">" held half a second at `at` (read): the hold kind opens there, its
+    /// knob under the press. Its track's press place, units from the dialog's corner.
+    pub fn hold_slider_popup(&mut self, at: (f32, f32)) -> Option<R> {
+        let place = self.slider_popup().map(|p| p.1)?;
+        let popup = self.slider_popup_mut()?;
+        let open = SliderPopup::opened(at, place, true);
+        *popup = Some(open);
+        Some(open.track())
+    }
+
+    /// The press holding the hold kind open let go: it closes (read). Whether it was open.
+    pub fn end_held_popup(&mut self) -> bool {
+        match self.slider_popup_mut() {
+            Some(popup) if popup.is_some_and(|p| p.hold) => {
+                *popup = None;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1582,22 +1652,16 @@ impl Dialog {
     pub fn slide_width(&mut self, t: f32) {
         if let Some(WidthParts { w, unit, blur, .. }) = self.width_parts() {
             let (scale, lo, hi, ..) = width_slider(blur, unit);
-            let v = lo + ((hi - lo) as f32 * (1.0 - t.clamp(0.0, 1.0))) as i64;
-            *w = selection_width(v.clamp(lo, hi) as f32 / scale, blur, unit);
+            *w = selection_width(slider_at(t, lo, hi) as f32 / scale, blur, unit);
         }
     }
 
-    /// A step button of the width's pop-up slider (0 up by the big step, 1 up by the small one, 2
-    /// down by the small one, 3 down by the big one): the next whole step above or below (read:
-    /// 137 by 10 goes to 140 or 130), within the range.
+    /// A step button of the width's pop-up slider (see [`slider_step`]).
     pub fn step_width(&mut self, k: u8) {
         if let Some(WidthParts { w, unit, blur, .. }) = self.width_parts() {
             let (scale, lo, hi, big, small) = width_slider(blur, unit);
-            let step = if k == 0 || k == 3 { big } else { small };
-            let v = (*w * scale).round() as i64;
-            let to =
-                if k < 2 { (v.div_euclid(step) + 1) * step } else { (v + step - 1).div_euclid(step) * step - step };
-            *w = selection_width(to.clamp(lo, hi) as f32 / scale, blur, unit);
+            let to = slider_step((*w * scale).round() as i64, k, big, small, lo, hi);
+            *w = selection_width(to as f32 / scale, blur, unit);
         }
     }
 
@@ -2130,7 +2194,6 @@ impl Dialog {
             (Dialog::ColourGamut(g), ToggleId::GamutReset) => {
                 *g = ColourGamut { steps: g.steps, ..ColourGamut::default() }
             }
-            (Dialog::ColourGamut(g), ToggleId::GamutPopup) => g.flip_popup(),
             (Dialog::ColourGamut(g), ToggleId::GamutStep(k)) => g.step(k),
             (Dialog::LinesTones(d), ToggleId::LineTone(t)) => d.toggle(t),
             (Dialog::Adjust(a), id) => a.toggle(id),
@@ -5528,13 +5591,21 @@ pub(super) fn pick_triangle(inner: R) -> R {
     R::new(cx - rad / 2.0, cy - rad * 0.866_025_4, rad * 1.5, rad * 1.732_050_8)
 }
 
-/// A selection dialog's width pop-up slider over the dialog `r` when open at `popup` (units from
-/// its corner), its knob at `place` (0 the least, 1 the most): the [`popup_slider`].
-fn width_popup(out: &mut Out, r: R, popup: Option<(f32, f32)>, place: Option<f32>) {
-    let Some((left, top)) = popup else { return };
+/// A selection dialog's width pop-up slider over the dialog `r` when open (`popup`), its knob at
+/// `place` (0 the least, 1 the most): the [`popup_slider`].
+fn width_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: Option<f32>) {
     let steps = [0u8, 1, 2, 3].map(|k| Hit::Toggle(ToggleId::WidthStep(k)));
     let (outside, track) = (Hit::Toggle(ToggleId::WidthPopup), Hit::Slider(SliderId::WidthPopup));
-    popup_slider(out, r, (left * 1.5, top * 1.5), place.unwrap_or(0.0), outside, track, steps);
+    slider_popup(out, r, popup, place.unwrap_or(0.0), (outside, track, steps));
+}
+
+/// An open [`SliderPopup`] over the dialog `r`, its knob at `place`: the [`popup_slider`], the tap
+/// kind with its step buttons (`hits`: a press beside it, the track, the steps), the hold kind
+/// without.
+fn slider_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: f32, hits: (Hit, Hit, [Hit; 4])) {
+    let Some(SliderPopup { at: (left, top), hold }) = popup else { return };
+    let (outside, track, steps) = hits;
+    popup_slider(out, r, (left * 1.5, top * 1.5), place, outside, track, (!hold).then_some(steps));
 }
 
 /// A field's stepper (measured at 150 %, px / 1.5, beside the H field): a [`popup_slider`] its
@@ -5544,21 +5615,32 @@ fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
     let (lo, hi) = ColourPick::number_range(usize::from(k));
     let t = ((now - lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
     let steps = [10i8, 1, -1, -10].map(|by| Hit::Act(Action::PickStepBy(k, by)));
-    popup_slider(out, r, (left, field_top - 28.0), t, Hit::Act(Action::PickStepper(u8::MAX)), Hit::PickStep(k), steps);
+    let outside = Hit::Act(Action::PickStepper(u8::MAX));
+    popup_slider(out, r, (left, field_top - 28.0), t, outside, Hit::PickStep(k), Some(steps));
 }
 
 /// A pop-up slider at `at` (its top left in the dialog `r`'s pixels at 150 %; measured beside the
 /// colour settings' fields): a popup 57 x 114 px in a 1 px `#313131` rim with a 4 px shadow; a
 /// slider (a 6 x 90 px `#313131` track 15 px in and 12 px down, a round 18 px `#BFBFBF` knob `t` of
 /// the way up from its foot) and four buttons down its right side (two chevrons up, one up, one
-/// down, two down, 10 px wide, `#BFBFBF`), pressed as `steps` in that order. A press elsewhere in
-/// the dialog is `outside` (it closes the popup).
-pub(super) fn popup_slider(out: &mut Out, r: R, at: (f32, f32), t: f32, outside: Hit, track: Hit, steps: [Hit; 4]) {
+/// down, two down, 10 px wide, `#BFBFBF`), pressed as `steps` in that order; without `steps` (the
+/// hold kind, read: 18 units wide) only the slider, 27 px wide. A press elsewhere in the dialog is
+/// `outside` (it closes the popup).
+pub(super) fn popup_slider(
+    out: &mut Out,
+    r: R,
+    at: (f32, f32),
+    t: f32,
+    outside: Hit,
+    track: Hit,
+    steps: Option<[Hit; 4]>,
+) {
     let p = 1.0 / 1.5;
     let (left, top) = at;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + (left + x) * p, r.y + (top + y) * p, w * p, h * p);
     out.hit(r, outside);
-    let panel = at(0.0, 0.0, 57.0, 114.0);
+    let wide = if steps.is_some() { WIDTH_POPUP.0 } else { WIDTH_POPUP_HOLD };
+    let panel = at(0.0, 0.0, wide * 1.5, 114.0);
     for (d, a) in [(4.0, 0x1800_0000u32), (3.0, 0x2000_0000), (2.0, 0x2800_0000), (1.0, 0x3000_0000)] {
         out.rect_a(R::new(panel.x + d * p, panel.y + d * p, panel.w, panel.h), a, 0.0);
     }
@@ -5570,6 +5652,7 @@ pub(super) fn popup_slider(out: &mut Out, r: R, at: (f32, f32), t: f32, outside:
     out.round(bar, STEPPER_RIM, 3.0 * p);
     out.disc(bar.x + bar.w / 2.0, bar.bottom() - t.clamp(0.0, 1.0) * bar.h, 9.0 * p, STEPPER_INK);
     out.hit(R::new(bar.x - 9.0 * p, bar.y, bar.w + 18.0 * p, bar.h), track);
+    let Some(steps) = steps else { return };
     // the buttons: their chevrons' tops (px from the popup's top)
     let chevron = |out: &mut Out, y: f32, up: bool| {
         let (x0, x1, xm) = (r.x + (left + 35.0) * p, r.x + (left + 45.0) * p, r.x + (left + 40.0) * p);
@@ -5688,39 +5771,13 @@ fn colour_gamut(out: &mut Out, area: R, r: R, g: &ColourGamut, th: &Theme, field
     button(out, at(18.0, 208.0, 119.0, 37.0), "Reset", Hit::Toggle(ToggleId::GamutReset), false);
     button(out, at(438.0, 50.0, 119.0, 38.0), "OK", Hit::Act(Action::DialogOk), true);
     button(out, at(438.0, 97.0, 119.0, 36.0), "Cancel", Hit::Act(Action::DialogCancel), false);
-    if let Some(top) = g.popup {
+    if g.popup.is_some() {
         // a press anywhere else only closes the popup (measured)
         out.hit(area, Hit::Toggle(ToggleId::GamutPopup));
-        let (w, h, left) = GAMUT_POPUP;
-        let box_ = at(left, top, w, h);
-        out.rect_a(R::new(box_.x + 2.0, box_.y + 2.0, box_.w, box_.h), 0x5000_0000, 2.0);
-        out.rect(box_, th.bar);
-        out.outline(box_, th.menu_rim, 1.0, 0.0);
-        out.hit(box_, Hit::Block);
-        let (t0, t1) = GAMUT_TRACK;
-        let track = at(left + 4.0, top + t0, 26.0, t1 - t0);
-        let cx = box_.x + 17.0 * p;
-        out.line(cx, track.y, cx, track.bottom(), th.field, 4.0 * p);
-        let ty = track.y + (1.0 - g.margin.clamp(0.0, 100.0) / 100.0) * track.h;
-        out.disc(cx, ty, 9.0 * p, th.text);
-        out.hit(track, Hit::Slider(SliderId::GamutMargin));
-        for (k, mid) in GAMUT_STEPS.iter().enumerate() {
-            let b = at(left + 28.0, top + mid - 12.0, 20.0, 24.0);
-            let (icon, double) = match k {
-                0 => (Icon::ChevronUp, true),
-                1 => (Icon::ChevronUp, false),
-                2 => (Icon::ChevronDown, false),
-                _ => (Icon::ChevronDown, true),
-            };
-            if double {
-                out.icon(R::new(b.x, b.y - 2.5, b.w, b.h), icon, 9.0, th.icon);
-                out.icon(R::new(b.x, b.y + 2.5, b.w, b.h), icon, 9.0, th.icon);
-            } else {
-                out.icon(b, icon, 9.0, th.icon);
-            }
-            out.hit(b, Hit::Toggle(ToggleId::GamutStep(k as u8)));
-        }
     }
+    let steps = [0u8, 1, 2, 3].map(|k| Hit::Toggle(ToggleId::GamutStep(k)));
+    let hits = (Hit::Toggle(ToggleId::GamutPopup), Hit::Slider(SliderId::GamutMargin), steps);
+    slider_popup(out, r, g.popup, g.place(), hits);
 }
 
 #[cfg(test)]
@@ -5786,17 +5843,23 @@ mod tests {
             g.step(k);
             assert_eq!(g.margin, to, "{from} by {k}");
         }
-        // the popup's top: 14 px down at 50, 22 px above the dialog at 10 (measured)
+        // the popup's top: 14 px down at 50, 22 px above the dialog at 10, its left at 347 px
+        // (measured, the ">" let go at its middle, 360 x 71 px: read, 9 units left of the release
+        // and the knob level with it)
         for (m, top) in [(50.0, 14.0), (10.0, -22.0)] {
             g.margin = m;
-            g.popup = None;
-            g.flip_popup();
-            assert!(g.popup.is_some_and(|t| (t - top).abs() < 0.01), "{m}: {:?}", g.popup);
+            let open = SliderPopup::opened((360.0 / 1.5, 71.0 / 1.5), g.place(), false);
+            assert!((open.at.1 * 1.5 - top).abs() < 0.01, "{m}: {open:?}");
+            assert!((open.at.0 * 1.5 - 347.0).abs() <= 0.5, "{m}: {open:?}");
         }
-        g.flip_popup();
-        assert_eq!(g.popup, None);
+        // read: hundredths, the track linear
         g.slide(0.25);
         assert_eq!(g.margin, 75.0);
+        g.slide(0.5 / 90.0);
+        assert!((g.margin - 99.44).abs() < 1e-4, "{}", g.margin);
+        g.margin = 37.37;
+        g.step(1);
+        assert_eq!(g.margin, 38.0);
     }
 
     #[test]

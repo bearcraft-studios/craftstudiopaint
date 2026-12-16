@@ -21,6 +21,7 @@ mod select2;
 mod select3;
 mod select4;
 mod select5;
+mod select6;
 mod text1;
 mod tools10;
 mod tools2;
@@ -4507,14 +4508,16 @@ fn select_colour_gamut_keeps_what_ok_left_and_its_popup_steps_the_margin() {
     r.click(Hit::Act(Action::DialogCancel));
     r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
     assert_eq!(margin(&r), Some((50.0, SelectMode::Add)));
-    // the ">" opens the popup with its thumb level with the field; its buttons step the margin
+    // the ">" opens the popup with its thumb level with the field (measured; read: level with
+    // the release, its left 9 units before it); its buttons step the margin
     let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
     let p = 1.0 / 1.5;
     r.click_at(dialog.x + 360.0 * p, dialog.y + 71.0 * p);
     let Some(Dialog::ColourGamut(g)) = r.ui.dialog.clone() else { panic!("the gamut dialog") };
-    assert_eq!(g.popup, Some(14.0));
+    let at = g.popup.map(|o| (o.at.0 * 1.5, o.at.1 * 1.5)).expect("open");
+    assert!((at.0 - 346.5).abs() < 1e-3 && (at.1 - 14.0).abs() < 1e-3, "{at:?}");
     let step = |r: &mut Rig, k: usize| {
-        let mid = dialog::GAMUT_STEPS[k];
+        let mid = [19.0, 43.0, 68.0, 93.0][k];
         r.click_at(dialog.x + (347.0 + 38.0) * p, dialog.y + (14.0 + mid) * p);
     };
     let mut seen = vec![];
@@ -4523,9 +4526,9 @@ fn select_colour_gamut_keeps_what_ok_left_and_its_popup_steps_the_margin() {
         seen.push(margin(&r).map(|m| m.0));
     }
     assert_eq!(seen, [Some(51.0), Some(60.0), Some(59.0), Some(50.0)]);
-    // the track's top is 100; a press elsewhere (Cancel) only closes the popup
+    // the track's top is 100, in hundredths (read); a press elsewhere (Cancel) only closes the popup
     r.click_at(dialog.x + (347.0 + 17.0) * p, dialog.y + (14.0 + 12.5) * p);
-    assert_eq!(margin(&r).map(|m| m.0), Some(99.0));
+    assert_eq!(margin(&r).map(|m| m.0), Some(99.44));
     r.click_at(dialog.x + 497.0 * p, dialog.y + 115.0 * p);
     assert!(matches!(&r.ui.dialog, Some(Dialog::ColourGamut(g)) if g.popup.is_none()));
     r.click_at(dialog.x + 497.0 * p, dialog.y + 115.0 * p);
