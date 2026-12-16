@@ -70,7 +70,7 @@ pub fn draw(out: &mut Out, r: R, th: &Theme, ui: Option<&mut Ui>) {
     out.outline(page, th.splitter, 1.0, 0.0);
     let view = page.inset(1.0);
     let width = line_width(view);
-    let text = lines(width);
+    let text = lines_in(r);
     let content = text.len() as f32 * LINE + 12.0;
     let offset = match ui {
         Some(ui) => super::palettes::scroll_list(out, ui, ScrollId::Licences, view, content, th),
