@@ -3136,6 +3136,12 @@ impl Ui {
                 let (w, h) = e.canvas_size();
                 self.dialog = Some(Dialog::Resolution(dialog::Resolution::new(w, h, e.document().dpi)));
             }
+            Action::CanvasProperties => {
+                let (w, h) = e.canvas_size();
+                let d = e.document();
+                let paper = d.paper.visible && d.paper.present;
+                self.dialog = Some(Dialog::canvas_properties(w, h, d.dpi, paper, d.basic.index()));
+            }
             Action::TurnCanvas(i) => {
                 // measured: asked first when text layers would become raster layers
                 if e.turn_asks() {
@@ -4184,6 +4190,10 @@ impl Ui {
                     *c = d.colours;
                     changed
                 });
+            }
+            Dialog::NewCanvas(n) if n.properties => {
+                let basic = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
+                e.canvas_properties(n.width, n.height, n.dpi, basic, n.paper);
             }
             Dialog::NewCanvas(n) => {
                 self.last_new = Some(n.clone());

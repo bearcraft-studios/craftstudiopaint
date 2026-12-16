@@ -15,6 +15,7 @@ mod export6;
 mod licences;
 mod menutext1;
 mod new1;
+mod props1;
 mod select2;
 mod select3;
 mod select4;
@@ -11867,7 +11868,7 @@ fn command_bar_settings_adds_a_chosen_menu_command_our_pictures_draw() {
     // a line the app has nothing for yet (every working line has its picture): Add greyed
     let edit = at(&r, "Edit");
     r.click(Hit::BarRow(u16::try_from(edit).unwrap_or_default()));
-    let off = at(&r, "Canvas Properties");
+    let off = at(&r, "Smart Smoothing");
     choose(&mut r, off);
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none());
     // closed: the new button runs its command
@@ -11917,7 +11918,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 208);
+    assert_eq!(addable.len(), 209);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

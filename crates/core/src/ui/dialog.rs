@@ -104,6 +104,10 @@ pub struct NewCanvas {
     /// The screen's pixels for the Preset list's screen size and square (the window's, set as the
     /// dialog opens; not kept).
     pub screen: [u32; 2],
+    /// Edit › Canvas Properties: the open canvas's settings in the dialog's change layout (read
+    /// from the tablet app's library: the project settings dialog's second layout, no file name or
+    /// preset rows, the unit and the canvas block higher), OK changing that canvas; else New.
+    pub properties: bool,
 }
 
 /// A length to hundredths, as the dialog shows it (read: its messages give the range in other
@@ -126,6 +130,7 @@ impl NewCanvas {
             unit: NEW_UNIT_PX,
             lengths: None,
             screen: [0, 0],
+            properties: false,
         }
     }
 
@@ -1484,6 +1489,17 @@ impl Dialog {
         Dialog::NewCanvas(n)
     }
 
+    /// Edit › Canvas Properties: the open canvas's size, resolution, paper and basic expression
+    /// colour (0 Color, 1 Gray, 2 Monochrome) in px, the size list on Custom.
+    pub fn canvas_properties(width: u32, height: u32, dpi: u32, paper: bool, expression: usize) -> Dialog {
+        Dialog::NewCanvas(NewCanvas {
+            paper,
+            expression: expression.min(2),
+            properties: true,
+            ..NewCanvas::sized(String::new(), width, height, dpi)
+        })
+    }
+
     pub fn preferences(
         theme: ThemeKind,
         kind: LayoutKind,
@@ -2338,6 +2354,7 @@ impl Dialog {
     /// The dialog's title.
     pub(crate) fn title(&self) -> &'static str {
         match self {
+            Dialog::NewCanvas(n) if n.properties => "Canvas Properties",
             Dialog::NewCanvas(_) => "New",
             Dialog::Preferences { .. } => "Preferences",
             Dialog::Selection(c) if c.shrink => "Shrink selected area",
@@ -3926,8 +3943,12 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let px = |v: f32| v / 1.5;
     // the tablet's title bar is shorter: what stands under the project row moves up by as much
     let dy = if tablet { TABLET_TITLE - px(38.0) } else { 0.0 };
+    // Canvas Properties: the change layout's rows higher than New's by `lift` units while they are
+    // drawn (see [`PROPERTIES_UP`])
+    let props = n.properties;
+    let lift = std::cell::Cell::new(0.0_f32);
     let head = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
-    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y) + dy, px(w), px(h));
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y) + dy - lift.get(), px(w), px(h));
     // the tablet's lines one device pixel; its fields on the canvas block darker (measured)
     let rim = if tablet { super::layout::DEVICE_LINE } else { 1.0 / 1.5 };
     let block_field = if tablet { th.segment } else { th.field };
@@ -3954,14 +3975,15 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.outline(r, th.menu_rim, if tablet { TABLET_FRAME } else { 1.0 }, 0.0);
     let title = if tablet { R::new(r.x, r.y, r.w, TABLET_TITLE) } else { at(0.0, 0.0, 1006.0 - short, 38.0) };
     out.rect(title, th.header);
-    out.text(title, "New", if tablet { TABLET_TITLE_TEXT } else { TEXT }, th.text_dim, Align::Centre);
+    let words = if props { "Canvas Properties" } else { "New" };
+    out.text(title, words, if tablet { TABLET_TITLE_TEXT } else { TEXT }, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
     out.clip(r);
     let label = |out: &mut Out, right: f32, cy: f32, text: &str, live: bool| {
         let w = super::build::text_width(text, ts) + 4.0;
-        let b = R::new(r.x + px(right) - w, r.y + px(cy) + dy - 9.0, w, 18.0);
+        let b = R::new(r.x + px(right) - w, r.y + px(cy) + dy - lift.get() - 9.0, w, 18.0);
         out.text(b, text, ts, if live { th.text } else { th.text_disabled }, Align::Right);
     };
     let button = |out: &mut Out, b: R, text: &str, action: Action, chosen: bool| {
@@ -4016,7 +4038,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         let b = if tablet {
             let [left, top] = tablet_box.map(|v| v / 2.5);
             let [_, size] = super::palettes::SUB_CHECK;
-            R::new(r.x + left, r.y + top, size, size)
+            R::new(r.x + left, r.y + top - lift.get(), size, size)
         } else {
             words_by
         };
@@ -4039,19 +4061,30 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), press);
         }
     };
-    let rule =
-        |out: &mut Out, x0: f32, x1: f32, y: f32| out.hline(r.x + px(x0), r.x + px(x1), r.y + px(y) + dy, th.separator);
+    let rule = |out: &mut Out, x0: f32, x1: f32, y: f32| {
+        out.hline(r.x + px(x0), r.x + px(x1), r.y + px(y) + dy - lift.get(), th.separator)
+    };
     // the project kinds: the illustration chosen (the others: pages and animation aren't built)
-    // (the project row and OK and Cancel stand where the desktop's do, under either title bar)
-    label(out, 127.0, 90.0 - dy * 1.5, "Project:", true);
+    // (the project row and OK and Cancel stand where the desktop's do, under either title bar;
+    // Canvas Properties' label and list 10 units further right, the list narrower: see
+    // [`PROPERTIES_KINDS`])
+    let kinds_in = if props { PROPERTIES_KINDS_IN } else { 0.0 };
+    label(out, 127.0 + kinds_in * 1.5, 90.0 - dy * 1.5, "Project:", true);
     let (kind, chevron, chosen) = if tablet {
         let [x, y, w, h] = TABLET_KINDS;
-        (R::new(r.x + x, r.y + y, w, h), TABLET_KINDS_CHEVRON, th.segment_chosen)
+        (R::new(r.x + x + kinds_in, r.y + y, w, h), TABLET_KINDS_CHEVRON, th.segment_chosen)
     } else {
-        (head(150.0, 52.0, 64.0, 74.0), px(21.0), th.default_button)
+        (head(150.0 + kinds_in * 1.5, 52.0, 64.0, 74.0), px(21.0), th.default_button)
     };
+    let kinds: Vec<Icon> = NEW_KINDS
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !props || PROPERTIES_KINDS.contains(k))
+        .map(|(_, icon)| *icon)
+        .collect();
+    let across = kinds.len() as f32 * kind.w;
     let line = if tablet { rim } else { 0.0 };
-    let strip = R::new(kind.x - line, kind.y - line, 6.0 * kind.w + chevron + 2.0 * line, kind.h + 2.0 * line);
+    let strip = R::new(kind.x - line, kind.y - line, across + chevron + 2.0 * line, kind.h + 2.0 * line);
     if tablet {
         // the chosen kind's blue reaches under the strip's rim to its outer edge, and the rim's inside
         // corners show the blue, not the strip's grey (measured: the corner pixel #6B7280, its
@@ -4071,7 +4104,6 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     } else {
         boxed(out, strip, th.field);
     }
-    let kinds = [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
     for (k, icon) in kinds.iter().enumerate() {
         let b = R::new(kind.x + kind.w * k as f32, kind.y, kind.w, kind.h);
         if k == 0 && !tablet {
@@ -4083,7 +4115,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         let (ink, inset) = TABLET_KINDS_MARK;
         super::bar_settings::list_chevron(out, strip.right() - inset / 2.5, strip.y + strip.h / 2.0, 1.0, ink);
     } else {
-        let more = R::new(kind.x + 6.0 * kind.w, kind.y, chevron, kind.h);
+        let more = R::new(kind.x + across, kind.y, chevron, kind.h);
         out.icon(more, Icon::ChevronDown, 11.0, th.icon_disabled);
     }
     // OK and Cancel (the tablet's on whole pixels as measured, see [`TABLET_NEW_BUTTONS`])
@@ -4125,38 +4157,48 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             at(908.0 - short, 226.0, 75.0, 37.0),
         ]
     };
-    // the file's name
-    label(out, 127.0, 154.0, "File name:", true);
-    value_box(out, name_r, n.name.clone(), Some(FieldId::DialogName), th.field);
-    // the preset: the one the values match, else Custom (see [`NewCanvas::preset`])
-    label(out, 127.0, 245.0, "Preset:", true);
-    let preset = n.preset().and_then(|i| n.preset_names().into_iter().nth(i));
-    let preset = preset.unwrap_or_else(|| "Custom".to_owned());
-    dropdown(out, preset_r, &preset, Some(Hit::Choice(ChoiceId::NewPreset)), th.field, lit_mark);
-    boxed(out, save_r, th.field);
-    out.icon(save_r, Icon::DownloadTray, 14.0, th.icon);
-    // (Add to presets, lit as measured: registering a preset isn't built, a press says so)
-    out.hit(save_r, Hit::Act(Action::NotYet));
-    // (the greyed delete button: the tablet's a flat face with no rim, measured)
-    if tablet {
-        out.round(delete_r, th.tablet_greyed, super::layout::TABLET_CORNER);
-    } else {
-        out.rect(delete_r, th.field);
-        out.outline(delete_r, rim_of(th.field), rim, 0.0);
+    // (Canvas Properties has neither the file name nor the preset rows)
+    if !props {
+        // the file's name
+        label(out, 127.0, 154.0, "File name:", true);
+        value_box(out, name_r, n.name.clone(), Some(FieldId::DialogName), th.field);
+        // the preset: the one the values match, else Custom (see [`NewCanvas::preset`])
+        label(out, 127.0, 245.0, "Preset:", true);
+        let preset = n.preset().and_then(|i| n.preset_names().into_iter().nth(i));
+        let preset = preset.unwrap_or_else(|| "Custom".to_owned());
+        dropdown(out, preset_r, &preset, Some(Hit::Choice(ChoiceId::NewPreset)), th.field, lit_mark);
+        boxed(out, save_r, th.field);
+        out.icon(save_r, Icon::DownloadTray, 14.0, th.icon);
+        // (Add to presets, lit as measured: registering a preset isn't built, a press says so)
+        out.hit(save_r, Hit::Act(Action::NotYet));
+        // (the greyed delete button: the tablet's a flat face with no rim, measured)
+        if tablet {
+            out.round(delete_r, th.tablet_greyed, super::layout::TABLET_CORNER);
+        } else {
+            out.rect(delete_r, th.field);
+            out.outline(delete_r, rim_of(th.field), rim, 0.0);
+        }
+        out.icon(delete_r, Icon::Delete, 14.0, th.icon_disabled);
     }
-    out.icon(delete_r, Icon::Delete, 14.0, th.icon_disabled);
-    // the unit (the fields' lengths shown in it)
+    // the unit (the fields' lengths shown in it); Canvas Properties' higher (the tablet's on whole
+    // pixels)
+    let [unit_up, block_up] = if props { PROPERTIES_UP } else { [0.0, 0.0] };
+    let unit_up = if tablet { (unit_up * 2.5).round() / 2.5 } else { unit_up };
+    lift.set(unit_up);
+    let unit_r = R::new(unit_r.x, unit_r.y - unit_up, unit_r.w, unit_r.h);
     label(out, 900.0 - short, 245.0, "Unit:", true);
     let unit = NEW_UNITS.get(n.unit).map_or("px", |u| u.0);
     dropdown(out, unit_r, unit, Some(Hit::Choice(ChoiceId::NewUnit)), th.field, mark);
     // the canvas block on its darker panel (the tablet's: its own measured top and foot, as far in
-    // from either side)
+    // from either side); Canvas Properties' from higher to the same foot, all in it higher
+    lift.set(block_up);
     let block = if tablet {
         let (top, foot) = TABLET_NEW_BLOCK;
         let x = TABLET_NEW_BLOCK_IN;
-        R::new(r.x + x, r.y + top, r.w - 2.0 * x, foot - top)
+        R::new(r.x + x, r.y + top - block_up, r.w - 2.0 * x, foot - top + block_up)
     } else {
-        at(22.0, 274.0, 960.0 - short, 732.0)
+        let b = at(22.0, 274.0, 960.0 - short, 732.0);
+        R::new(b.x, b.y, b.w, b.h + block_up)
     };
     out.rect(block, th.list);
     let track = R::new(block.right() - NEW_TRACK, block.y, NEW_TRACK, block.h);
@@ -4176,7 +4218,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         // (the tablet's edges on whole pixels: measured, Width 403-614 and its list 702-926)
         let snap = |v: f32| (v / p).round() * p;
         match TABLET_NEW_FIELDS.get(k) {
-            Some(top) if tablet => R::new(snap(b.x), r.y + top * p, snap(b.right()) - snap(b.x), TABLET_NEW_BOX * p),
+            Some(top) if tablet => {
+                R::new(snap(b.x), r.y + top * p - lift.get(), snap(b.right()) - snap(b.x), TABLET_NEW_BOX * p)
+            }
             _ => b,
         }
     };
@@ -4234,7 +4278,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     // the canvas's shape
     let p = if short > 0.0 {
         let x = r.x + 374.8;
-        R::new(x, r.y + px(318.0) + dy, (track.x - 19.6 - x).max(1.0), px(264.0))
+        R::new(x, r.y + px(318.0) + dy - lift.get(), (track.x - 19.6 - x).max(1.0), px(264.0))
     } else {
         at(575.0, 318.0, 352.0, 264.0)
     };
@@ -4255,8 +4299,12 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
     }
     // the template, the colour profile and the animated illustration lit, as measured; what they do
-    // isn't built (no templates, sRGB only, no animation): a press on one says so
-    check(out, 46.0, 595.5, false, "Template", not_yet, TABLET_NEW_CHECKS[1]);
+    // isn't built (no templates, sRGB only, no animation): a press on one says so. Canvas Properties
+    // hides the template's row (read: the canvas panel hides it when changing a project), its room
+    // left empty (GUESS)
+    if !props {
+        check(out, 46.0, 595.5, false, "Template", not_yet, TABLET_NEW_CHECKS[1]);
+    }
     // the colour profile (ours sRGB: shown, not changeable)
     check(out, 31.0, 643.5, true, "Color profile", not_yet, TABLET_NEW_CHECKS[2]);
     rule(out, 160.0, 954.0 - short, 643.0);
@@ -4274,7 +4322,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let embed = "Embedded profile:";
     let ets = ts * embed_label_fit;
     let w = super::build::text_width(embed, ets) + 4.0;
-    let b = R::new(r.x + px(249.0) - w, r.y + px(728.0 - embed_up * 1.5) + dy - 9.0, w, 18.0);
+    let b = R::new(r.x + px(249.0) - w, r.y + px(728.0 - embed_up * 1.5) + dy - lift.get() - 9.0, w, 18.0);
     out.text(b, embed, ets, th.text, Align::Right);
     let value = at(300.0, 716.0 - embed_up * 1.5, 286.0, 24.0);
     out.text(value, "sRGB IEC61966-2.1", ts * embed_value_fit, th.text, Align::Centre);
@@ -4286,7 +4334,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let link_w = super::build::text_width(link_text, ts);
     if tablet {
         let [_, top, thick, from] = TABLET_NEW_LINK;
-        out.rect_a(R::new(r.x + from, r.y + top, link_w, thick), 0xFF00_0000 | NEW_LINK, 0.0);
+        out.rect_a(R::new(r.x + from, r.y + top - lift.get(), link_w, thick), 0xFF00_0000 | NEW_LINK, 0.0);
     } else {
         out.rect(R::new(link.x, link.bottom() - 2.0, link_w, 1.0 / 1.5), NEW_LINK);
     }
@@ -4296,9 +4344,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     rule(out, 265.0, 954.0 - short, 843.0);
     if tablet {
         let [left, top, size, words, first, pitch] = TABLET_NEW_NOTE.map(|v| v / 2.5);
-        super::bar_settings::info_mark(out, R::new(r.x + left, r.y + top, size, size), th.list);
+        super::bar_settings::info_mark(out, R::new(r.x + left, r.y + top - lift.get(), size, size), th.list);
         for (k, line) in NEW_ANIMATION_NOTE.iter().enumerate() {
-            let b = R::new(r.x + words, r.y + first + pitch * k as f32, r.w - words, pitch);
+            let b = R::new(r.x + words, r.y + first - lift.get() + pitch * k as f32, r.w - words, pitch);
             out.text(b, *line, ts, th.text, Align::Left);
         }
     } else {
@@ -4308,7 +4356,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
     }
     // the timelapse: its list lit, Off ours (no recording yet: the others say so); the tablet's words
-    // at the block's left and the list 20 units tall, both measured
+    // at the block's left and the list 20 units tall, both measured (read: where New's stands in
+    // Canvas Properties too)
+    lift.set(0.0);
     let timelapse = Some(Hit::Choice(ChoiceId::NewTimelapse));
     if tablet {
         let (y, h) = TABLET_NEW_TIMELAPSE;
@@ -4334,6 +4384,21 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
 /// units, the scroll tracks' grey).
 pub const NEW_SIZE: (f32, f32) = (1006.0 / 1.5, 1066.0 / 1.5);
 const NEW_TRACK: f32 = 5.2;
+
+/// The project kinds' pictures in the New dialog's strip, in the reference's order (read: 1
+/// Illustration, 2 Comic, 3 Printing of fanzine, 4 Show all comic settings, 5 Animation, 6 Webtoon).
+pub const NEW_KINDS: [Icon; 6] =
+    [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
+/// Canvas Properties' kinds (places in [`NEW_KINDS`]). Read: its layout's kinds list is 230 units
+/// wide from 100 against New's 280 from 90, its label 90 units wide against 80; GUESS: five kinds
+/// fit it at the tablet's kind width, the fanzine's (set up when a fanzine is made) left out.
+pub const PROPERTIES_KINDS: [usize; 5] = [0, 1, 3, 4, 5];
+/// How much further right Canvas Properties' kinds label and list stand (read, units).
+const PROPERTIES_KINDS_IN: f32 = 10.0;
+/// How much higher than New's Canvas Properties' unit row and its canvas block start (read from
+/// the tablet app's interface resource, units: the unit row from 70 against 125, the block's frame
+/// from 105 against 155 down to the same 635; Record timelapse where New's is).
+pub const PROPERTIES_UP: [f32; 2] = [55.0, 50.0];
 
 /// The tablet app's dialogs (measured on its New dialog, 2.5 px a unit): a frame 13 px thick all
 /// round and a title bar 60 px tall over it, both the title bar's grey (`#383838`).

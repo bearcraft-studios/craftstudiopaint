@@ -377,11 +377,12 @@ pub enum Icon {
     SnapGuides,
     SnapCanvas,
     SelectRectangle,
+    CanvasProperties,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 368] = [
+    pub const ALL: [Icon; 369] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -750,6 +751,7 @@ impl Icon {
         Icon::SnapGuides,
         Icon::SnapCanvas,
         Icon::SelectRectangle,
+        Icon::CanvasProperties,
     ];
 }
 
@@ -5276,6 +5278,23 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.600, 15.344, 3.600, 13.444] },
         Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.600, 11.544, 3.600, 9.644] },
         Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.600, 7.744, 3.600, 5.844] },
+        ],
+        Icon::CanvasProperties => &[
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.500, 2.800, 12.800, 2.800] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[12.800, 2.800, 16.000, 6.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.000, 6.000, 16.000, 20.600] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.000, 20.600, 3.500, 20.600] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.500, 20.600, 3.500, 2.800] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[12.800, 2.800, 12.800, 6.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[12.800, 6.000, 16.000, 6.000] },
+        Prim { kind: Kind::Disc, cut: true, r: 6.700, v: &[16.400, 16.400] },
+        Prim { kind: Kind::Ring, cut: false, r: 0.864, v: &[16.400, 16.400, 3.348] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[19.640, 17.318, 21.800, 17.134, 21.800, 15.666, 19.640, 15.482] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[17.225, 19.665, 18.464, 21.444, 19.736, 20.709, 18.815, 18.747] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[13.985, 18.747, 13.064, 20.709, 14.336, 21.444, 15.575, 19.665] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[13.160, 15.482, 11.000, 15.666, 11.000, 17.134, 13.160, 17.318] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[15.575, 13.135, 14.336, 11.356, 13.064, 12.091, 13.985, 14.053] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.270, v: &[18.815, 14.053, 19.736, 12.091, 18.464, 11.356, 17.225, 13.135] },
         ],
     }
 }

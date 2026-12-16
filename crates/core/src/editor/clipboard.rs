@@ -10,6 +10,7 @@
 use craftstudiopaint_engine::canvas::{self, Turn};
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, Layer, LayerKind};
+use craftstudiopaint_engine::fills::Expression;
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::transform::Interp;
 
@@ -187,6 +188,29 @@ impl Editor {
         }
         let doc = canvas::resized(&self.document, w, h, (anchor.0.min(2), anchor.1.min(2)));
         self.replace_canvas(doc, "Change Canvas Size")
+    }
+
+    /// Edit › Canvas Properties: the canvas `width` × `height` from its middle (GUESS, as Change
+    /// Canvas Size's first reference point), at `dpi` with its pixels kept (GUESS), its basic
+    /// expression colour and its paper shown or hidden. One "Canvas Properties" step (GUESS: the
+    /// command's name); nothing changed, no step.
+    pub fn canvas_properties(&mut self, width: u32, height: u32, dpi: u32, basic: Expression, paper: bool) -> bool {
+        let (w, h) = clamp_size(width, height);
+        let dpi = dpi.clamp(1, 9_999);
+        let d = &self.document;
+        let paper = paper && d.paper.present;
+        // (the same kind keeps its own settings: a monochrome's threshold)
+        let basic = if basic.index() == d.basic.index() { d.basic } else { basic };
+        if (w, h) == d.size() && dpi == d.dpi && basic == d.basic && paper == (d.paper.visible && d.paper.present) {
+            return false;
+        }
+        let mut doc = if (w, h) == d.size() { d.clone() } else { canvas::resized(d, w, h, (1, 1)) };
+        doc.dpi = dpi;
+        doc.basic = basic;
+        if doc.paper.present {
+            doc.paper.visible = paper;
+        }
+        self.replace_canvas(doc, "Canvas Properties")
     }
 
     /// Edit › Change Image Resolution: every picture resampled to `width` × `height` at `dpi`

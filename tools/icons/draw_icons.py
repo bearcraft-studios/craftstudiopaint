@@ -3033,6 +3033,13 @@ def canvas_flipped(across):
     return drawn
 
 
+def canvas_properties():
+    """Edit > Canvas Properties: a page with its corner folded, a cog over its lower right corner
+    with a gap round it."""
+    c = (16.4, 16.4)
+    return sheet(3.5, 2.8, 16.0, 20.6, 3.2) + cut(dot(c, 6.7)) + cog(c, 5.4)
+
+
 def divide_equally():
     # three panels of one width, a line of evenly spaced marks under them
     panels = []
@@ -3295,6 +3302,8 @@ ICONS = [
     ('SnapGuides', thin(snap_guides)), ('SnapCanvas', thin(snap_canvas)),
     # the rectangle selection's sub tools (the Selection area tool's own picture is a lasso)
     ('SelectRectangle', select_rectangle),
+    # Edit > Canvas Properties
+    ('CanvasProperties', thin(canvas_properties)),
 ]
 
 

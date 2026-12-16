@@ -446,7 +446,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                     .map(|(i, t)| item(t.label(), "", Action::TurnCanvas(i as u8), !e.transforming()))
                     .collect(),
             ),
-            off("Canvas Properties...", ""),
+            item("Canvas Properties...", "", Action::CanvasProperties, !e.transforming()),
             sep(),
             off_sub("Clear work history(M)"),
             sep(),

@@ -2475,6 +2475,7 @@ const ADDABLE: &[CommandButton] = &[
     button("canvasAnticlockwise", Icon::CanvasAnticlockwise, Action::TurnCanvas(2)),
     button("canvasFlipHorizontal", Icon::CanvasFlipHorizontal, Action::TurnCanvas(3)),
     button("canvasFlipVertical", Icon::CanvasFlipVertical, Action::TurnCanvas(4)),
+    button("canvasProperties", Icon::CanvasProperties, Action::CanvasProperties),
     button("divideEqually", Icon::DivideEqually, Action::DivideEqually),
     button("maskOnOff", Icon::MaskOnOff, Action::Layer(LayerAction::MaskOnOff)),
     button("showMaskArea", Icon::ShowMaskArea, Action::Layer(LayerAction::ShowMaskArea)),
@@ -2792,7 +2793,7 @@ fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         Action::Layer(LayerAction::Duplicate) => e.document().layer(e.layer()).is_some(),
         Action::Layer(LayerAction::MergeSelected) => e.can_merge_selected(),
         Action::OutlineSelection | Action::Layer(LayerAction::SelectionIntersect) => e.selection().is_some(),
-        Action::TurnCanvas(_) => !e.transforming(),
+        Action::TurnCanvas(_) | Action::CanvasProperties => !e.transforming(),
         Action::DivideEqually => e.document().frame_folder_of(e.layer()).is_some(),
         Action::Layer(LayerAction::MaskOnOff | LayerAction::ShowMaskArea | LayerAction::MaskLink) => {
             e.document().layer(e.layer()).is_some_and(|l| l.mask.is_some())

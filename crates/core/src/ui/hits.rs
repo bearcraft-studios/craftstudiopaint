@@ -369,6 +369,8 @@ pub enum Action {
     /// Edit › Change Canvas Size... and Change Image Resolution... (their dialogs).
     CanvasSize,
     ImageResolution,
+    /// Edit › Canvas Properties... (the project settings dialog for the open canvas).
+    CanvasProperties,
     /// Edit › Rotate/Flip canvas: the turn's place in its list (asked first with text layers).
     TurnCanvas(u8),
     /// The canvas size dialog's Reset.
