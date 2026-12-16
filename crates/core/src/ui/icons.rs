@@ -604,4 +604,52 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_apps_logo_sits_in_a_rounded_frame_as_measured() {
+        // measured at 150 % on the command bar's companion button: a rounded square 27 px across in
+        // a 1.5 px line, its corners about 3 px round outside, the mark 1.5 px in from the line at
+        // its sides; ours the frame 3 to 21 units in a 1-unit line, 2.1 round outside, a gap inside
+        let ink = |x: f32, y: f32| ink_at(Icon::AppLogo, x, y);
+        for t in [6.0, 9.0, 12.0, 15.0, 18.0] {
+            for (x, y) in [(3.5, t), (20.5, t), (t, 3.5), (t, 20.5)] {
+                assert_eq!(ink(x, y), 255, "the frame's line at ({x}, {y})");
+            }
+            for (x, y) in [(2.6, t), (21.4, t), (t, 2.6), (t, 21.4), (4.6, t), (19.4, t), (t, 4.6), (t, 19.4)] {
+                assert_eq!(ink(x, y), 0, "clear either side of the frame's line at ({x}, {y})");
+            }
+        }
+        // its corners round: the square's own corners clear, the arcs through them inked
+        for (x, y, ax, ay) in
+            [(3.1, 3.1, 4.0, 4.0), (20.9, 3.1, 20.0, 4.0), (3.1, 20.9, 4.0, 20.0), (20.9, 20.9, 20.0, 20.0)]
+        {
+            assert_eq!(ink(x, y), 0, "the corner at ({x}, {y})");
+            assert!(ink(ax, ay) > 200, "the corner's arc at ({ax}, {ay})");
+        }
+        // the frame is the logo's ink: 18 units across (27 px at 150 %)
+        let [l, t, r, b] = ink_box(Icon::AppLogo);
+        assert!([l - 3.0, t - 3.0, r - 21.0, b - 21.0].iter().all(|d| d.abs() < 0.3), "{l} {t} {r} {b}");
+    }
+
+    #[test]
+    fn the_apps_logo_is_the_app_icons_bear_with_its_ears_eyes_cheeks_and_nose() {
+        // the app icon's bear (assets/icons/app/craftstudiopaint.svg) in one line: the head's
+        // outline over two ears, each with its hollow; under it two eyes, the snout's cheeks curling
+        // up into them, each cheek round a hollow of its own; the nose between them on a short stem;
+        // clear between the parts
+        let inked = |x: f32, y: f32| ink_at(Icon::AppLogo, x, y) > 200;
+        let clear = |x: f32, y: f32| ink_at(Icon::AppLogo, x, y) < 30;
+        for side in [-1.0f32, 1.0] {
+            let x = |dx: f32| 12.0 + side * dx;
+            assert!(inked(x(4.68), 5.82) && clear(x(4.68), 7.31), "an ear, side {side}");
+            assert!(inked(x(6.4), 13.37), "the head's side, side {side}");
+            assert!(inked(x(2.47), 11.09), "an eye, side {side}");
+            assert!(clear(x(1.29), 12.11) && clear(x(3.34), 12.27), "clear beside the eye, side {side}");
+            assert!(inked(x(2.99), 13.69) && clear(x(1.53), 14.32) && inked(x(1.45), 15.89), "a cheek, side {side}");
+        }
+        // the head's line over the top and under the chin, clear inside it
+        assert!(inked(12.0, 6.6) && clear(12.0, 8.02) && inked(12.0, 18.1) && clear(12.0, 16.96));
+        // the nose on its stem, clear between the eyes over it
+        assert!(inked(12.0, 13.53) && inked(12.0, 15.4) && clear(12.0, 11.33));
+    }
 }

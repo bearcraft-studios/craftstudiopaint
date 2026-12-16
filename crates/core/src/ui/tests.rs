@@ -7179,7 +7179,7 @@ fn the_apps_mark_is_at_every_logo_spot_as_measured() {
     // measured: the maker's logo at the tablet's menu bar's left (43 px of ink across at 2.5 px a
     // unit), on the companion app's button at the command bar's left (27 px at 150 % on the
     // desktop; the tablet's the same button) and on Simple Mode's top left button (53 px at 2.5 px
-    // a unit, the button's middle at 38, 69.2); ours the app's mark at each, as wide
+    // a unit, the button's middle at 38, 69.2); ours the app's logo at each, its frame as wide
     let companion = |r: &mut Rig, shapes: &[Shape]| {
         let bar = r.ui.work.metrics().command_bar;
         let marks = glyphs_of(shapes, Icon::AppLogo);

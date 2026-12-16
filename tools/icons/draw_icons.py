@@ -1,9 +1,9 @@
 """Draws Craft Studio Paint's own interface icons from plain geometry (docs/icons/STYLE_GUIDE.md) and
 puts them in place: an SVG master per icon (assets/icons/craftstudiopaint/<name>.svg, a 24-unit
 grid) and the core's table of the same shapes (crates/core/src/ui/icon_data.rs), which both apps
-draw through the core. The app's logo (AppLogo) is the app's flat mark,
-assets/icons/app/craftstudiopaint-mark.svg, which tools/icons/app_icon.py makes: run that first
-when the app's icon changes. Needs nothing beyond Python 3. Run from anywhere:
+draw through the core. The app's logo (AppLogo) is the app icon's bear in a rounded frame, read
+from the icon's master, assets/icons/app/craftstudiopaint.svg: run this again when it changes.
+Needs nothing beyond Python 3. Run from anywhere:
 
     python tools/icons/draw_icons.py
 """
@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ElementTree
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MASTERS = os.path.join(ROOT, 'assets', 'icons', 'craftstudiopaint')
 TABLE = os.path.join(ROOT, 'crates', 'core', 'src', 'ui', 'icon_data.rs')
-MARK = os.path.join(ROOT, 'assets', 'icons', 'app', 'craftstudiopaint-mark.svg')
+APP_ICON = os.path.join(ROOT, 'assets', 'icons', 'app', 'craftstudiopaint.svg')
 # openly licensed icon sets' SVGs used here, each set in its own folder with its licence
 VENDORED = os.path.join(ROOT, 'assets', 'icons', 'third_party')
 
@@ -2146,39 +2146,100 @@ def launcher_settings():
     return [q for q in dashed_rect(3, 3.5, 14.5, 13, 2) if near(q) > 7.2] + cog(c, 5.5)
 
 
-LOGO_INK = 17.8  # the mark's width: as far as the command bar's icons reach (17.8 units)
+# The app's logo, measured at 150 % on the companion button (the command bar's): a rounded square
+# 27 px across in a 1.5 px line, its corners about 3 px round outside, the mark in it 1.5 px in from
+# the line at its sides. Ours as measured, in units: the frame 18 across (as far as the command bar's
+# icons reach) in the bar's 1-unit line, its corners 2.1 round outside; in it the app icon's bear in
+# the same line, a margin of 1.04 from the frame's line at its sides (13.92 across, centred).
+LOGO_FRAME = 18.0
+LOGO_ROUND = 2.1
+LOGO_MARGIN = 1.04
+
+
+def _outline_area(pts):
+    """The shoelace area: more than 0 for an outline running clockwise on the screen (y down)."""
+    return 0.5 * sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))
+
+
+def _outline_length(pts):
+    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:] + pts[:1]))
+
+
+def _outline_moved(pts, d):
+    """A closed outline (smooth, its points close together) moved d out from its inside, or in
+    where d is less than 0: each point along its corner's normal."""
+    s = 1.0 if _outline_area(pts) > 0 else -1.0
+    out = []
+    for a, b, c in zip(pts[-1:] + pts[:-1], pts, pts[1:] + pts[:1]):
+        nx = ny = 0.0
+        for p, q in ((a, b), (b, c)):
+            n = math.dist(p, q) or 1.0
+            nx, ny = nx + s * (q[1] - p[1]) / n, ny - s * (q[0] - p[0]) / n
+        n = math.hypot(nx, ny) or 1.0
+        out.append((b[0] + d * nx / n, b[1] + d * ny / n))
+    return out
+
+
+def _thinned(pts, tol):
+    """A polyline with the points it can lose while staying within tol of them left out."""
+    if len(pts) < 3:
+        return list(pts)
+    (ax, ay), (bx, by) = pts[0], pts[-1]
+    n = math.hypot(bx - ax, by - ay)
+    far, k = -1.0, 0
+    for i in range(1, len(pts) - 1):
+        x, y = pts[i]
+        d = abs((bx - ax) * (ay - y) - (by - ay) * (ax - x)) / n if n else math.hypot(x - ax, y - ay)
+        if d > far:
+            far, k = d, i
+    if far <= tol:
+        return [pts[0], pts[-1]]
+    return _thinned(pts[:k + 1], tol)[:-1] + _thinned(pts[k:], tol)
+
+
+def _outline_thinned(pts, tol):
+    far = max(range(len(pts)), key=lambda i: math.dist(pts[0], pts[i]))
+    return _thinned(pts[:far + 1], tol)[:-1] + _thinned(pts[far:] + pts[:1], tol)[:-1]
+
+
+def _app_icon_outlines(clip, step=4.0):
+    """The outlines of the clip path `clip` of the app icon's master, as points about `step` of its
+    units apart."""
+    with open(APP_ICON, encoding='utf-8') as fh:
+        text = fh.read()
+    d = re.search(r'<clipPath id="%s">\s*<path d="([^"]*)"' % clip, text).group(1)
+    out = []
+    for segs, _ in _path_segments(d):
+        pts = [segs[0][1]]
+        for seg in segs:
+            pts += _seg_points(seg, step)[1:]
+        out.append(pts[:-1] if math.dist(pts[0], pts[-1]) < 1e-6 else pts)
+    return out
 
 
 def app_logo():
-    # the app's mark (assets/icons/app/craftstudiopaint-mark.svg, the bear's head outline with a
-    # nose and a mouth) in the middle of the grid, LOGO_INK across: the head's outer outline, its
-    # hole cut out, the nose, the mouth's lines
-    with open(MARK, encoding='utf-8') as fh:
-        text = fh.read()
-
-    def outlines(d):
-        return [[(float(x), float(y)) for x, y in re.findall(r'([-\d.]+) ([-\d.]+)', part)]
-                for part in re.findall(r'M([^MZ]*)', d)]
-
-    head = outlines(re.search(r'<path id="head"[^>]* d="([^"]*)"', text).group(1))
-    nose = outlines(re.search(r'<path id="nose"[^>]* d="([^"]*)"', text).group(1))
-    mouth = re.search(r'<g id="mouth"[^>]*stroke-width="([\d.]+)"[^>]*>(.*?)</g>', text, re.S)
-    lines = [o for d in re.findall(r'd="([^"]*)"', mouth.group(2)) for o in outlines(d)]
-    xs = [x for x, _ in head[0]]
-    ys = [y for _, y in head[0]]
-    k = LOGO_INK / (max(xs) - min(xs))
+    # the app icon's bear (assets/icons/app/craftstudiopaint.svg, read as drawn) in a rounded
+    # frame: the head's outline with its ears, the snout's two cheeks curling up at the top and the
+    # nose over them; its lines made the command bar's weight, each outline moved out (or in) by as
+    # much, and placed in the middle of the frame
+    head, hole = _app_icon_outlines('clip-head')
+    snout, = _app_icon_outlines('clip-face')
+    # the head's line is as wide all round: the ring's area over its middle's length
+    ring = abs(_outline_area(head)) - abs(_outline_area(hole))
+    band = ring / ((_outline_length(head) + _outline_length(hole)) / 2)
+    xs, ys = [x for x, _ in head], [y for _, y in head]
+    weight = 2 * T
+    k = (LOGO_FRAME - 2 * weight - 2 * LOGO_MARGIN - weight) / (max(xs) - min(xs) - band)
+    grow = (weight / k - band) / 2
     cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
 
-    def placed(pts):
-        return [(12 + (x - cx) * k, 12 + (y - cy) * k) for x, y in pts]
+    def placed(pts, d):
+        edge = _outline_moved(pts, d)
+        return _outline_thinned([(12 + (x - cx) * k, 12 + (y - cy) * k) for x, y in edge], 0.01)
 
-    outer, hole = head
-    out = [poly(placed(outer))] + cut(poly(placed(hole))) + [poly(placed(n)) for n in nose]
-    half = float(mouth.group(1)) / 2 * k
-    for pts in lines:
-        p = placed(pts)
-        out += [cap(a, b, half) for a, b in zip(p, p[1:])]
-    return out
+    bear = [poly(placed(head, grow))] + cut(poly(placed(hole, -grow))) + [poly(placed(snout, grow))]
+    a, b = 12 - LOGO_FRAME / 2 + T, 12 + LOGO_FRAME / 2 - T
+    return bear + rounded_frame(a, a, b, b, LOGO_ROUND - T, T)
 
 
 def hide_palettes():
