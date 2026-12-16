@@ -412,6 +412,11 @@ impl Editor {
         self.quick_mask.is_some()
     }
 
+    /// The Quick Mask's layer while Quick Mask is on.
+    pub fn quick_mask_layer(&self) -> Option<LayerId> {
+        self.quick_mask.map(|(id, _)| id)
+    }
+
     /// Quick Mask on: the selection becomes a selection layer of its own ("Quick Mask", at the
     /// selection layers' opacity (read: made as one), 50 % at first, its layer colour red: the
     /// selected area shows red), chosen to paint more of it or erase some, and

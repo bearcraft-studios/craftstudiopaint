@@ -1606,18 +1606,20 @@ impl Editor {
     /// Whether the pointer at screen point `at` at `time` (seconds) drags what the press held
     /// took (read): nothing within 1 screen pixel of the press (across and down added), unless a
     /// move inside is snapping; a press inside or on a side's band without Alt (the move by whole
-    /// pixels) waits as the watermark's frame does ([`export_watermark::drag_starts`]) and then
-    /// drags from the press. A mesh's and Puppet warp's drags go as they were (ours).
+    /// pixels) waits as the watermark's frame does, with Minimum drag distance for its distance
+    /// ([`canvas_drag_starts`]), and then drags from the press. A mesh's and Puppet warp's drags
+    /// go as they were (ours).
     fn transform_drag_starts(&mut self, at: Vec2, time: f64) -> bool {
         let unit = 1.0 / self.viewport.density.max(0.1);
         let snapping = self.snapping_now();
+        let x = self.prefs.min_drag as f32;
         let Some(t) = self.transform.as_mut() else { return true };
         let (Some(grab), Some((from, when)), None, None) = (t.grab, t.held_from, &t.mesh, &t.puppet) else {
             return true;
         };
         let whole = matches!(grab, Grab::Move { whole: true, .. });
         if whole && !t.moving {
-            if !export_watermark::drag_starts((from.x * unit, from.y * unit), (at.x * unit, at.y * unit), time - when) {
+            if !canvas_drag_starts((from.x * unit, from.y * unit), (at.x * unit, at.y * unit), time - when, x) {
                 return false;
             }
             t.moving = true;
@@ -1630,6 +1632,20 @@ impl Editor {
     pub(super) fn transform_held(&self) -> bool {
         self.transform.as_ref().is_some_and(|t| t.grab.is_some())
     }
+}
+
+/// Whether a press at `from` with the pointer now at `to` (units: screen pixels over the display's
+/// scale), held `held` seconds, has become a drag on the canvas, drags starting at `x` units
+/// (read: the canvas tools' drag start is the watermark frame's, [`export_watermark::drag_starts`],
+/// with the tool manager's distance, Preferences › Tool › Minimum drag distance, for its 3): under
+/// a unit nothing; from `x` a drag; between, once the time held (milliseconds) times the way gone
+/// times [`export_watermark::DRAG_HOLD`] reaches `x`.
+pub(crate) fn canvas_drag_starts(from: (f32, f32), to: (f32, f32), held: f64, x: f32) -> bool {
+    let d = (to.0 - from.0).abs() + (to.1 - from.1).abs();
+    if d.is_nan() || d < export_watermark::DRAG_START.0 {
+        return false;
+    }
+    d >= x || held.max(0.0) * 1000.0 * f64::from(d) * export_watermark::DRAG_HOLD >= f64::from(x)
 }
 
 /// The corners `q` (top left, top right, bottom right, bottom left) after handle `i` is dragged by
@@ -2962,6 +2978,43 @@ mod tests {
         drag(&mut e, 20.0);
         let d = off(&e) - was;
         assert!((d.x - (pb.x - pa.x)).abs() < 1e-3 && (d.y - (pb.y - pa.y)).abs() < 1e-3, "{d:?}");
+    }
+
+    #[test]
+    fn a_press_inside_waits_for_the_minimum_drag_distance_set() {
+        // measured: Preferences › Tool › Minimum drag distance, 3 at first, 1 to 10; read: the
+        // canvas tools' drag start at that many units (the time test against it too)
+        use crate::editor::{PenState, Viewport};
+        assert!(canvas_drag_starts((0.0, 0.0), (2.0, 1.0), 0.0, 3.0));
+        assert!(!canvas_drag_starts((0.0, 0.0), (2.0, 1.0), 0.0, 6.0));
+        assert!(!canvas_drag_starts((0.0, 0.0), (4.0, 0.0), 0.2, 6.0));
+        assert!(canvas_drag_starts((0.0, 0.0), (4.0, 0.0), 0.26, 6.0));
+        assert!(canvas_drag_starts((0.0, 0.0), (1.0, 0.0), 0.0, 1.0));
+        assert!(!canvas_drag_starts((0.0, 0.0), (0.9, 0.0), 100.0, 1.0));
+        let mut e = boxed();
+        e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 2.0, insets: [0.0; 4] });
+        e.set_prefs(crate::prefs::Prefs { min_drag: 6, ..e.prefs().clone() });
+        assert!(e.transform_begin((false, false)));
+        e.set_ctrl(true);
+        let (c, _) = e.transform_frame().unwrap();
+        let mid = (c[0] + c[2]) * 0.5 + Vec2::new(60.0, 13.0);
+        let off = |e: &Editor| e.transform_state().unwrap().0.offset;
+        let x = |px: f32| Vec2::new(px, 0.0);
+        // 3.5 units at once: moved with 3, not with 6; 6.5 units: it moves
+        let was = off(&e);
+        assert!(e.stroke_begin(mid, PenState::new(1.0, 1.0)));
+        e.stroke_to(mid + x(7.0), PenState::new(1.0, 1.01));
+        assert_eq!(off(&e), was);
+        e.stroke_to(mid + x(13.0), PenState::new(1.0, 1.02));
+        assert_ne!(off(&e), was);
+        e.stroke_end();
+        // 1 at the least: two units and a half move at once (with 3 they wait)
+        e.set_prefs(crate::prefs::Prefs { min_drag: 1, ..e.prefs().clone() });
+        let was = off(&e);
+        assert!(e.stroke_begin(mid, PenState::new(1.0, 5.0)));
+        e.stroke_to(mid + x(5.0), PenState::new(1.0, 5.0));
+        assert_ne!(off(&e), was);
+        e.stroke_end();
     }
 
     #[test]

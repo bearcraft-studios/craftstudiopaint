@@ -126,6 +126,8 @@ struct Writer {
     styles: Vec<vector::Style>,
     width: u32,
     height: u32,
+    /// The Quick Mask's layer, while Quick Mask is on.
+    quick_mask: Option<LayerId>,
 }
 
 const LAYER_COLUMNS: &[(&str, &str)] = &[
@@ -183,8 +185,10 @@ const LAYER_COLUMNS: &[(&str, &str)] = &[
     ("SelectAreaQuickMask", "INTEGER"),
 ];
 
-/// A selection layer's type bit (read: set beside the raster bit).
+/// A selection layer's type bit (read: set beside the raster bit), and the Quick Mask's beside it
+/// (read: the Quick Mask's type holds both).
 const SELECTION_TYPE: i64 = 0x200;
+const QUICK_MASK_TYPE: i64 = 0x400;
 
 /// A layer row's column `name`'s place.
 fn col(name: &str) -> usize {
@@ -676,7 +680,10 @@ impl Writer {
         let masked = l.mask.is_some();
         // a vector layer's type has no raster bit (as the app's files)
         let kind = if folder || lines { 0 } else { 1 } + if masked { 2 } else { 0 };
-        let kind = if l.selection && !folder && !lines { kind | SELECTION_TYPE } else { kind };
+        let selection = l.selection && !folder && !lines;
+        let quick = selection && self.quick_mask == Some(l.id);
+        let kind = if selection { kind | SELECTION_TYPE } else { kind };
+        let kind = if quick { kind | QUICK_MASK_TYPE } else { kind };
         let mut row = self.layer_row(id, &l.name, kind);
         let set = |row: &mut Vec<Value>, c: &str, v: i64| {
             if let Some(slot) = row.get_mut(col(c)) {
@@ -710,12 +717,12 @@ impl Writer {
         if l.draft {
             set(&mut row, "OutputAttribute", 1);
         }
-        if l.selection && !folder && !lines {
-            // read: a selection layer's marks, its output attribute 2 and its layer colour; other
-            // layers leave the two selection columns empty
+        if selection {
+            // read: a selection layer's marks (the Quick Mask's 1 beside them), its output
+            // attribute 2 and its layer colour; other layers leave the two selection columns empty
             set(&mut row, "OutputAttribute", 2);
             set(&mut row, "SelectAreaLayerInfo", 1);
-            set(&mut row, "SelectAreaQuickMask", 0);
+            set(&mut row, "SelectAreaQuickMask", i64::from(quick));
             let c = l.colour.main;
             set(&mut row, "DrawColorEnable", 1);
             set(&mut row, "DrawColorMainRed", channel(c.r));
@@ -1060,6 +1067,12 @@ fn create(name: &str, columns: &[(&str, &str)]) -> String {
 
 /// `doc` as a `.clip` file (`chosen`: the layer chosen).
 pub fn write(doc: &Document, chosen: LayerId) -> Vec<u8> {
+    write_with(doc, chosen, None)
+}
+
+/// `doc` as a `.clip` file (`chosen`: the layer chosen), `quick_mask` the Quick Mask's layer while
+/// Quick Mask is on (read: marked as such).
+pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) -> Vec<u8> {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64)
@@ -1078,6 +1091,7 @@ pub fn write(doc: &Document, chosen: LayerId) -> Vec<u8> {
         styles: Vec::new(),
         width: doc.width,
         height: doc.height,
+        quick_mask,
     };
     // the root folder first (it holds the tree), then the paper, then the layers bottom to top
     let root = w.ids.take("Layer");
@@ -1835,8 +1849,9 @@ fn set(t: &Rows, row: &[Value], c: &str) -> bool {
 /// a correction or a 3D model.
 fn plain(t: &Rows, row: &[Value]) -> bool {
     let kind = t.int(row, "LayerType") & !2;
-    // a selection layer's own bit (the paper's type holds the same bit)
+    // a selection layer's own bit and the Quick Mask's (the paper's type holds the same bits)
     let kind = if set(t, row, "SelectAreaLayerInfo") { kind & !SELECTION_TYPE } else { kind };
+    let kind = if set(t, row, "SelectAreaQuickMask") { kind & !QUICK_MASK_TYPE } else { kind };
     let folder = t.int(row, "LayerFolder") & 1 == 1;
     let kept_else = [
         "TextLayerString",
@@ -2137,10 +2152,12 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         l.lock_alpha = lock & 16 != 0;
         l.draft = t.int(row, "OutputAttribute") & 1 != 0;
         if !folder && !vector && t.int(row, "SelectAreaLayerInfo") != 0 {
-            // a selection layer: shown in its layer colour (read: #008000 when none is kept)
+            // a selection layer: shown in its layer colour (read: #008000 when none is kept); a
+            // Quick Mask comes back an ordinary one in the selection layers' colour (read: its
+            // reader gives it that colour)
             l.selection = true;
             l.colour.on = true;
-            l.colour.main = if t.int(row, "DrawColorEnable") != 0 {
+            l.colour.main = if t.int(row, "DrawColorEnable") != 0 && t.int(row, "SelectAreaQuickMask") == 0 {
                 Rgba::new(
                     read_channel(t.int(row, "DrawColorMainRed")),
                     read_channel(t.int(row, "DrawColorMainGreen")),
@@ -2402,6 +2419,38 @@ mod tests {
         assert_eq!(shown(name(grey)), Some(Expression::Grey));
         assert_eq!(shown(name(mono)), Some(off));
         assert_eq!(back.layers.iter().filter(|l| l.expression == Expression::Colour).count(), back.layers.len() - 2);
+    }
+
+    #[test]
+    fn the_quick_mask_is_marked_in_a_clip_and_comes_back_an_ordinary_selection_layer() {
+        // read: SelectAreaQuickMask 1 and the type's 0x400 beside 0x200 for the Quick Mask; read
+        // back, it takes the selection layers' colour
+        let mut e = crate::editor::Editor::new(Document::new(64, 48, 72));
+        e.select_all();
+        assert!(e.toggle_quick_mask());
+        let q = e.quick_mask_layer().expect("on");
+        let bytes = write_with(e.document(), e.layer(), Some(q));
+        let sqli = u64::from_be_bytes(bytes[48..56].try_into().unwrap()) as usize;
+        let db = sqlite::open(&bytes[sqli + 16..]).unwrap();
+        let t = Rows::of(&db, "Layer");
+        let named = |n: &str| t.rows.iter().find(|r| t.get(r, "LayerName").and_then(Value::as_text) == Some(n));
+        let s = named("Quick Mask").expect("the Quick Mask's row");
+        assert_eq!((t.int(s, "SelectAreaLayerInfo"), t.int(s, "SelectAreaQuickMask")), (1, 1));
+        assert_eq!(t.int(s, "LayerType") & 0x601, 0x601);
+        assert_eq!((t.int(s, "DrawColorEnable"), t.int(s, "DrawColorMainRed")), (1, 0xFFFF_FFFF));
+        // written plainly (no Quick Mask on): an ordinary selection layer's marks
+        let plain = write(e.document(), e.layer());
+        let sqli = u64::from_be_bytes(plain[48..56].try_into().unwrap()) as usize;
+        let db = sqlite::open(&plain[sqli + 16..]).unwrap();
+        let t2 = Rows::of(&db, "Layer");
+        let s2 =
+            t2.rows.iter().find(|r| t2.get(r, "LayerName").and_then(Value::as_text) == Some("Quick Mask")).unwrap();
+        assert_eq!((t2.int(s2, "SelectAreaQuickMask"), t2.int(s2, "LayerType") & 0x400), (0, 0));
+        let (back, _, whole) = read(&bytes).expect("read");
+        assert!(whole, "read whole, to be written back as it was");
+        let l = back.layers.iter().find(|l| l.name == "Quick Mask").expect("the layer");
+        assert!(l.selection && l.colour.on && l.colour.main.rgb_hex() == 0x008000, "{:?}", l.colour);
+        assert_eq!((l.opacity, l.pixels.pixel(20, 20)[3]), (0.5, 255));
     }
 
     #[test]

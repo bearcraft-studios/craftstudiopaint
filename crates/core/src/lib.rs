@@ -813,7 +813,7 @@ impl Session {
             let doc = st.editor.document();
             match kind {
                 FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),
-                FileKind::Clip => Ok(clip::write(doc, st.editor.layer())),
+                FileKind::Clip => Ok(clip::write_with(doc, st.editor.layer(), st.editor.quick_mask_layer())),
                 // the exports, with the settings last asked and the PNG compression level preferred
                 _ => {
                     let o =
@@ -1505,6 +1505,21 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    #[test]
+    fn a_clip_saved_with_quick_mask_on_marks_its_layer() {
+        // read: the Quick Mask's layer marked in the file, read back an ordinary selection layer in
+        // the selection layers' colour (unmarked it would keep its red)
+        let s = Session::new();
+        s.with_editor(|e| {
+            e.select_all();
+            assert!(e.toggle_quick_mask());
+        });
+        let bytes = s.file_bytes(FileKind::Clip).expect("written");
+        let (back, _, _) = clip::read(&bytes).expect("read");
+        let l = back.layers.iter().find(|l| l.name == "Quick Mask").expect("the Quick Mask's layer");
+        assert!(l.selection && l.colour.main.rgb_hex() == 0x008000, "{:?}", l.colour);
     }
 
     #[test]

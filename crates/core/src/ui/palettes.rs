@@ -3781,7 +3781,10 @@ fn layer_list(
                 }
             });
             if let Some(mark) = mark {
-                out.icon(R::new(x + grow + 27.3, rr.y + 4.0, 14.0, 14.0), mark, 12.0, th.icon);
+                // the Quick Mask's in its own magenta (measured on the phone: #BC32A3)
+                let quick = e.quick_mask_layer() == Some(row.id);
+                let ink = if quick { QUICK_MASK_MARK } else { th.icon };
+                out.icon(R::new(x + grow + 27.3, rr.y + 4.0, 14.0, 14.0), mark, 12.0, ink);
                 x += 16.0;
             }
             // measured: the layer colour's mark after the thumbnail, the text moved on (a selection
@@ -4059,7 +4062,8 @@ fn layer_props_row(out: &mut Out, p: &layers::LayerPanel, r: R, th: &Theme) {
     let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
     out.text(R::new(mode.x + 4.0, mode.y, mode.w - 20.0, mode.h), mode_name, TEXT, th.text, Align::Centre);
     out.icon(R::new(mode.right() - 17.0, mode.y, 16.0, mode.h), Icon::ChevronDown, 12.0, th.icon);
-    if !p.paper {
+    // a selection layer has no modes: its box empty (measured on the Quick Mask)
+    if !p.paper && !p.modes.is_empty() {
         out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
     }
     let value_w = 40.0;
@@ -4245,7 +4249,9 @@ fn tablet_props_row(out: &mut Out, p: &layers::LayerPanel, r: R, th: &Theme) {
         let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
         out.text(R::new(mode.x + 4.0, mode.y, mode.w - 23.2, mode.h), mode_name, words, th.text, Align::Centre);
         tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, SPIN_INK);
-        out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+        if !p.modes.is_empty() {
+            out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+        }
         tablet_opacity(out, p, r, rim, th);
     }
 }
@@ -4744,6 +4750,8 @@ const THUMB_RIM: f32 = 4.0 / 3.0;
 const LAYER_THUMB_RIM: u32 = 0x222222;
 const LAYER_THUMB_FRAME: u32 = 0xE6E6E6;
 
+/// The Quick Mask's mark beside its thumbnail (measured on the phone: its picture #BC32A3).
+pub(super) const QUICK_MASK_MARK: u32 = 0xBC32A3;
 /// The layer rows' bars (measured): clipped to the layer below (grey when that is a correction
 /// layer), a draft layer.
 const LAYER_CLIP_BAR: u32 = 0xE68080;

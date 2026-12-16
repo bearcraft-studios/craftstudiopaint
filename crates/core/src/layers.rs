@@ -146,15 +146,22 @@ pub struct LayerPanel {
     pub paper: bool,
 }
 
-/// The modes `layer` can take, in the list's order.
+/// The modes `layer` can take, in the list's order: none for a selection layer (measured: the
+/// Quick Mask's mode box empty; GUESS: every selection layer's, the same kind of layer, never
+/// blended into the picture).
 fn modes_for(layer: &Layer) -> Vec<LayerBlend> {
+    if layer.selection {
+        return Vec::new();
+    }
     let through = layer.is_folder().then_some(LayerBlend::Through);
     through.into_iter().chain(LAYER_MODES.iter().map(|m| LayerBlend::Mode(*m))).collect()
 }
 
-/// A row's opacity and mode, as "100 % Normal".
+/// A row's opacity and mode, as "100 % Normal"; a selection layer's opacity alone (measured: the
+/// Quick Mask's "50 %", no mode; GUESS: every selection layer's, having no mode list).
 pub fn summary(layer: &Layer) -> String {
-    format!("{} % {}", (layer.opacity * 100.0).round(), layer.blend.name())
+    let opacity = (layer.opacity * 100.0).round();
+    if layer.selection { format!("{opacity} %") } else { format!("{opacity} % {}", layer.blend.name()) }
 }
 
 fn flags(layer: &Layer) -> String {
@@ -408,6 +415,25 @@ mod tests {
         assert_eq!((p.modes.len(), p.modes[0].as_str(), p.mode), (29, "Through", 1));
         assert!(set_layer_mode(&mut e, 3));
         assert_eq!(layer_panel(&e).rows[1].summary, "100 % Multiply");
+    }
+
+    #[test]
+    fn a_selection_layers_row_shows_its_opacity_alone_and_it_has_no_modes() {
+        // measured: the Quick Mask's row "50 %" with no mode's name, its mode box empty
+        let mut e = Editor::new(Document::new(100, 100, 72));
+        e.select_all();
+        assert!(e.toggle_quick_mask());
+        let p = layer_panel(&e);
+        assert_eq!((p.rows[0].name.as_str(), p.rows[0].summary.as_str()), ("Quick Mask", "50 %"));
+        assert!(p.modes.is_empty() && p.rows[1].summary == "100 % Normal", "{:?}", p.modes);
+        assert!(!set_layer_mode(&mut e, 3));
+        // an ordinary selection layer alike (GUESS)
+        assert!(e.toggle_quick_mask());
+        assert!(e.to_selection_layer());
+        let p = layer_panel(&e);
+        let row = p.rows.iter().find(|r| r.selected).expect("the new selection layer");
+        assert_eq!(row.summary, "50 %");
+        assert!(p.modes.is_empty());
     }
 
     #[test]

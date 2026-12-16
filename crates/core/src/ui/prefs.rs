@@ -4,7 +4,7 @@
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
 //! page's rotate step and scale list, the undo levels, the tablet app's clipboard check, the temporary tool switch, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
-//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press, the length unit) are drawn by the dialog itself.
+//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press, the length and text units, the transparency colours, the minimum drag distance) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -212,8 +212,7 @@ pub(super) const TOOLS: &[P] = &[
     P::Text(842.0, 161.5, ">"),
     P::Text(873.0, 161.5, "ms"),
     P::Group(228.0, 229.0, 948.0, 422.0, "Options"),
-    P::Label(617.0, 266.5, "Minimum drag length:"),
-    P::Field(633.0, 248.0, 98.0, 37.0, "3"),
+    // its minimum drag distance's label and box are drawn live by the dialog
     P::Text(752.0, 266.5, ">"),
     P::Label(617.0, 311.5, "Scroll at the canvas edge:"),
     P::Drop(633.0, 293.0, 285.0, 37.0, "Drag"),

@@ -20,6 +20,10 @@ pub const GUTTER_RANGE: (f32, f32) = (0.0, 1000.0);
 pub const TOOL_HOLD_RANGE: (u32, u32) = (0, 5000);
 /// The masked area's opacity's range, percent (ours: the field's own isn't measured).
 pub const MASK_OPACITY_RANGE: (u32, u32) = (0, 100);
+/// Tools › Options › Minimum drag distance's range and first value (measured: 1 to 10, whole
+/// numbers, 3 at first).
+pub const MIN_DRAG_RANGE: (u32, u32) = (1, 10);
+pub const MIN_DRAG: u32 = 3;
 
 /// Layer/Frame › copy naming's list as it shows its rows, in its order (measured: the name as two
 /// quotes then what is added, the third keeps it; its words ours).
@@ -223,6 +227,11 @@ pub struct Prefs {
     /// it is let go); a shorter press switches for good.
     pub tool_hold: bool,
     pub tool_hold_ms: u32,
+    /// Tools › Options › Minimum drag distance: how far (screen pixels times the display's scale,
+    /// across and down added) a press on the canvas goes before it drags what it took (read: the
+    /// canvas tools' drag start; under a pixel nothing moves, short of the distance only a press
+    /// held long enough drags).
+    pub min_drag: u32,
     /// Tools › Figure: a double click or double tap (a press on the last point) finishes a line
     /// pressed out point by point (the figures' and rulers' curves, polylines and Bézier
     /// curves, polyline frames); else Enter does (or a polyline frame's first corner).
@@ -282,6 +291,7 @@ impl Default for Prefs {
             double_press_shape: true,
             tool_hold: true,
             tool_hold_ms: 500,
+            min_drag: MIN_DRAG,
             vertical_gutter: 20.0,
             horizontal_gutter: 50.0,
             mask_colour: 0x00_00FF,
@@ -306,6 +316,11 @@ impl Default for Prefs {
 /// The temporary tool switch's hold time kept in its range.
 pub fn tool_hold_ms(ms: u64) -> u32 {
     ms.clamp(u64::from(TOOL_HOLD_RANGE.0), u64::from(TOOL_HOLD_RANGE.1)) as u32
+}
+
+/// Minimum drag distance kept in its range.
+pub fn min_drag(n: u64) -> u32 {
+    n.clamp(u64::from(MIN_DRAG_RANGE.0), u64::from(MIN_DRAG_RANGE.1)) as u32
 }
 
 /// Display resolution settings' range and its arrows' step, dots per inch (measured).
@@ -388,6 +403,7 @@ impl Prefs {
             "doublePressShape": self.double_press_shape,
             "toolHold": self.tool_hold,
             "toolHoldMs": self.tool_hold_ms,
+            "minDragDistance": self.min_drag,
             "verticalGutter": self.vertical_gutter,
             "horizontalGutter": self.horizontal_gutter,
             "maskColour": self.mask_colour,
@@ -446,6 +462,9 @@ impl Prefs {
         }
         if let Some(ms) = m.get("toolHoldMs").and_then(Value::as_u64) {
             p.tool_hold_ms = tool_hold_ms(ms);
+        }
+        if let Some(n) = m.get("minDragDistance").and_then(Value::as_u64) {
+            p.min_drag = min_drag(n);
         }
         if let Some(g) = m.get("verticalGutter").and_then(Value::as_f64).and_then(|g| gutter(g as f32)) {
             p.vertical_gutter = g;
@@ -590,6 +609,16 @@ mod tests {
     }
 
     #[test]
+    fn minimum_drag_distance_is_3_at_first_and_kept_from_1_to_10() {
+        // measured: 3 at first, 1 to 10, whole numbers
+        assert_eq!(Prefs::default().min_drag, 3);
+        assert_eq!(Prefs::from_json(&json!({ "minDragDistance": 0 })).min_drag, 1);
+        assert_eq!(Prefs::from_json(&json!({ "minDragDistance": 99 })).min_drag, 10);
+        assert_eq!(Prefs::from_json(&json!({ "minDragDistance": 6.5 })).min_drag, 3);
+        assert_eq!(Prefs::from_json(&json!({ "minDragDistance": 6 })).min_drag, 6);
+    }
+
+    #[test]
     fn kept_preferences_come_back_and_bad_ones_keep_their_defaults() {
         let p = Prefs {
             rotation_step: 15.0,
@@ -602,6 +631,7 @@ mod tests {
             double_press_shape: false,
             tool_hold: false,
             tool_hold_ms: 1200,
+            min_drag: 7,
             vertical_gutter: 12.5,
             horizontal_gutter: 0.0,
             mask_colour: 0xFF8000,

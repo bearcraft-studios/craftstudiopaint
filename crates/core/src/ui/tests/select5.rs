@@ -122,7 +122,7 @@ fn blur_border_shows_and_takes_millimetres_in_the_length_unit() {
     unit_set(&mut r, LengthUnit::Mm);
     r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
     assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(0.5, LengthUnit::Mm, None)));
-    assert_eq!(dialog_words(&mut r)[1..], ["0.5", "mm"]);
+    assert_eq!(dialog_words(&mut r)[1..], ["0.50", "mm"]);
     for (text, kept) in [("0.05", 0.1), ("12", 10.0), ("1.234", 1.23), ("2", 2.0)] {
         typed(&mut r, text);
         assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(kept, LengthUnit::Mm, None)), "{text}");

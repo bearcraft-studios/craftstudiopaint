@@ -1,0 +1,151 @@
+//! Minimum drag distance on the Tools page, the selection layers' rows and the Quick Mask's mark,
+//! the selection dialogs' boxes in two decimals.
+
+use super::*;
+
+/// Preferences open on its Tools page.
+fn tools_page(r: &mut Rig) {
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(dialog::TOOLS_PAGE)));
+}
+
+/// Minimum drag distance's pop-up open and the distance, in the open Preferences.
+fn drag_now(r: &Rig) -> (bool, u32) {
+    match &r.ui.dialog {
+        Some(Dialog::Preferences { live, .. }) => (live.drag_popup.is_some(), live.prefs.min_drag),
+        d => panic!("{d:?}"),
+    }
+}
+
+/// Types `text` into the field `id`.
+fn typed(r: &mut Rig, id: FieldId, text: &str) {
+    r.click(Hit::Field(id));
+    r.ui.set_field_text(&mut r.e, text.into());
+    r.ui.field_done(&mut r.e, true);
+}
+
+#[test]
+fn the_tools_pages_minimum_drag_distance_is_typed_from_1_to_10_and_kept() {
+    // measured: 3 at first, 1 to 10, whole numbers; its box at 633, 248, 98 x 37 (150 %)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    tools_page(&mut r);
+    let id = FieldId::Pref(dialog::PREF_MIN_DRAG);
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(id)).as_deref(), Some("3"));
+    let d = r.ui.dialog.as_ref().map(|x| x.rect_on(r.ui.area, r.ui.dialog_lift(), false)).expect("open");
+    let b = r.rect(Hit::Field(id));
+    let got = [(b.x - d.x) * 1.5, (b.y - d.y) * 1.5, b.w * 1.5, b.h * 1.5];
+    assert!(got.iter().zip([633.0, 248.0, 98.0, 37.0]).all(|(a, w)| (a - w).abs() < 0.01), "{got:?}");
+    let words: Vec<String> = r
+        .frame()
+        .shapes
+        .iter()
+        .filter_map(|s| if let Shape::Text { text, colour, .. } = s { Some((text.clone(), *colour)) } else { None })
+        .filter(|(t, _)| t == "Minimum drag length:")
+        .map(|(t, c)| format!("{t} {c:08X}"))
+        .collect();
+    assert_eq!(words.len(), 1, "drawn once, live: {words:?}");
+    for (text, kept) in [("7", 7), ("40", 10), ("0", 1), ("4.6", 5), ("x", 5)] {
+        typed(&mut r, id, text);
+        assert_eq!(drag_now(&r).1, kept, "{text}");
+    }
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().min_drag, 5);
+    // cancelled, nothing changes
+    tools_page(&mut r);
+    typed(&mut r, id, "9");
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(r.e.prefs().min_drag, 5);
+}
+
+#[test]
+fn minimum_drag_distances_pop_up_slider_steps_slides_and_holds() {
+    // read: its ">" the selection dialogs' kind; its button's record 10 and 1 (GUESS: the steps)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    tools_page(&mut r);
+    let more = r.rect(Hit::Toggle(ToggleId::WidthPopup));
+    let d = r.ui.dialog.as_ref().map(|x| x.rect_on(r.ui.area, r.ui.dialog_lift(), false)).expect("open");
+    let got = [(more.x - d.x) * 1.5, (more.y - d.y) * 1.5, more.w * 1.5, more.h * 1.5];
+    assert!(got.iter().zip([738.5, 248.0, 37.5, 37.0]).all(|(a, w)| (a - w).abs() < 0.01), "{got:?}");
+    r.click(Hit::Toggle(ToggleId::WidthPopup));
+    assert_eq!(drag_now(&r), (true, 3));
+    // the steps: the next whole big step up (3 to 10), the small ones, the least kept
+    for (k, want) in [(0u8, 10), (1, 10), (2, 9), (3, 1), (1, 2)] {
+        r.click(Hit::Toggle(ToggleId::WidthStep(k)));
+        assert_eq!(drag_now(&r), (true, want), "step {k}");
+    }
+    // the track's top the most (half a unit under it already 9: read, whole steps cut down), its
+    // foot the least
+    let t = r.rect(Hit::Slider(SliderId::WidthPopup));
+    r.click_at(t.x + t.w / 2.0, t.y + 0.5);
+    assert_eq!(drag_now(&r).1, 9);
+    r.click_at(t.x + t.w / 2.0, t.bottom() - 0.5);
+    assert_eq!(drag_now(&r).1, 1);
+    r.click_at(t.x + t.w / 2.0, t.y + 0.01);
+    assert_eq!(drag_now(&r).1, 10);
+    r.click_at(t.x + t.w / 2.0, t.bottom() - 0.5);
+    assert_eq!(drag_now(&r).1, 1);
+    // a press beside it closes it
+    r.click_at(more.x - 150.0, more.y + 2.0);
+    assert_eq!(drag_now(&r), (false, 1));
+    // held half a second: the hold kind, closed on letting go, the value kept
+    let (x, y) = (more.x + more.w / 2.0, more.y + more.h / 2.0);
+    r.ev(Phase::Down, x, y);
+    r.ui.set_clock(40.0);
+    r.ui.set_clock(40.5);
+    assert!(drag_now(&r).0, "the hold kind");
+    r.ev(Phase::Up, x, y);
+    assert_eq!(drag_now(&r), (false, 1));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().min_drag, 1);
+}
+
+#[test]
+fn the_quick_masks_row_shows_its_opacity_alone_and_its_mark_in_magenta() {
+    // measured (phone): "50 %" with no mode's name, the mode box empty, the mark #BC32A3
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_all();
+    r.ui.act(&mut r.e, &mut r.t, Action::QuickMask);
+    assert!(r.e.quick_mask_on());
+    r.ui.show_palette(&mut r.e, Palette::Layer);
+    let f = r.frame();
+    let texts: Vec<&str> = f
+        .shapes
+        .iter()
+        .filter_map(|s| if let Shape::Text { text, .. } = s { Some(text.as_str()) } else { None })
+        .collect();
+    assert!(texts.contains(&"50 %") && !texts.iter().any(|t| t.starts_with("50 % ")), "{texts:?}");
+    let marks: Vec<u32> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { icon: Icon::ToSelectionLayer, colour, .. } => Some(colour & 0xFF_FFFF),
+            _ => None,
+        })
+        .collect();
+    assert!(marks.contains(&super::palettes::QUICK_MASK_MARK), "{marks:X?}");
+    // the mode box takes no press
+    assert!(!r.ui.hits.iter().any(|h| h.1 == Hit::Choice(ChoiceId::LayerBlend)));
+    // an ordinary selection layer's mark in the icons' colour
+    r.ui.act(&mut r.e, &mut r.t, Action::QuickMask);
+    assert!(r.e.to_selection_layer());
+    let f = r.frame();
+    assert!(!f.shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::ToSelectionLayer, colour, .. }
+        if colour & 0xFF_FFFF == super::palettes::QUICK_MASK_MARK)));
+}
+
+#[test]
+fn expand_shows_whole_pixels_and_millimetres_in_two_decimals() {
+    // measured: Expand's "1"; the boxes with decimals show them all
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_all();
+    r.e.shrink_selection(400.0, false, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::ExpandSelection);
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(FieldId::DialogAmount)).as_deref(), Some("1"));
+    r.click(Hit::Act(Action::DialogCancel));
+    r.e.set_prefs(crate::prefs::Prefs { length_unit: crate::prefs::LengthUnit::Mm, ..r.e.prefs().clone() });
+    r.ui.act(&mut r.e, &mut r.t, Action::ExpandSelection);
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(FieldId::DialogAmount)).as_deref(), Some("0.50"));
+    r.click(Hit::Act(Action::DialogCancel));
+    r.ui.act(&mut r.e, &mut r.t, Action::BlurBorder);
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(FieldId::DialogAmount)).as_deref(), Some("0.50"));
+}

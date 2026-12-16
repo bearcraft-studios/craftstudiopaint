@@ -568,11 +568,15 @@ pub const SHRINK_LAYOUT: SelectionLayout = SelectionLayout {
     edge: Some([13.0, 129.0, 160.0, 16.0]),
 };
 
-/// Blur border's strength as its box shows it: two decimals at most (read), no trailing zeros
-/// (ours); Expand's and Shrink's widths alike.
-pub fn blur_text(w: f32) -> String {
-    let t = format!("{:.2}", (w * 100.0).round() / 100.0);
-    t.trim_end_matches('0').trim_end_matches('.').to_owned()
+/// A selection dialog's width as its box shows it (Blur border's when `blur`): its two decimals
+/// kept to the end (measured: Blur border's "1.00" to "200.00"; the boxes with decimals show them
+/// all), Expand's and Shrink's whole pixels without (measured: "1").
+pub fn width_text(w: f32, blur: bool, unit: LengthUnit) -> String {
+    if !blur && unit == LengthUnit::Px {
+        format!("{}", w.round())
+    } else {
+        format!("{:.2}", (w * 100.0).round() / 100.0)
+    }
 }
 
 /// The Preferences' settings other than the interface's, as the dialog changes them: the
@@ -583,6 +587,19 @@ pub struct PrefsEdit {
     pub prefs: crate::prefs::Prefs,
     pub scale_row: Option<u8>,
     pub scale_text: String,
+    /// Tools › Minimum drag distance's pop-up slider while open (read: its box's ">" is the
+    /// selection dialogs' kind of button).
+    pub drag_popup: Option<SliderPopup>,
+}
+
+/// Minimum drag distance's pop-up slider's big and small steps (read: its button's record holds
+/// 10 and 1; GUESS that they are its steps).
+pub const MIN_DRAG_STEPS: (i64, i64) = (10, 1);
+
+/// Minimum drag distance `n`'s place on its pop-up slider (0 the least, 1 the most).
+fn min_drag_place(n: u32) -> f32 {
+    let (lo, hi) = crate::prefs::MIN_DRAG_RANGE;
+    (n.saturating_sub(lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0)
 }
 
 impl PrefsEdit {
@@ -1615,11 +1632,13 @@ impl Dialog {
         }
     }
 
-    /// The width's pop-up slider's place in the slider's own steps (0 at its least, 1 at its most).
+    /// The width's pop-up slider's place in the slider's own steps (0 at its least, 1 at its most);
+    /// in Preferences, Minimum drag distance's.
     pub fn width_place(&self) -> Option<f32> {
         let (w, unit, blur) = match self {
             Dialog::BlurBorder(w, unit, _) => (*w, *unit, true),
             Dialog::Selection(c) => (c.width, c.unit, false),
+            Dialog::Preferences { live, .. } => return Some(min_drag_place(live.prefs.min_drag)),
             _ => return None,
         };
         let (scale, lo, hi, ..) = width_slider(blur, unit);
@@ -1633,6 +1652,7 @@ impl Dialog {
             Dialog::BlurBorder(_, _, popup) => Some((*popup, self.width_place().unwrap_or(0.0))),
             Dialog::Selection(c) => Some((c.popup, self.width_place().unwrap_or(0.0))),
             Dialog::ColourGamut(g) => Some((g.popup, g.place())),
+            Dialog::Preferences { live, .. } => Some((live.drag_popup, self.width_place().unwrap_or(0.0))),
             _ => None,
         }
     }
@@ -1642,6 +1662,7 @@ impl Dialog {
             Dialog::BlurBorder(_, _, popup) => Some(popup),
             Dialog::Selection(c) => Some(&mut c.popup),
             Dialog::ColourGamut(g) => Some(&mut g.popup),
+            Dialog::Preferences { live, .. } => Some(&mut live.drag_popup),
             _ => None,
         }
     }
@@ -1680,6 +1701,11 @@ impl Dialog {
     /// The width's pop-up slider's track pressed or dragged `t` from its top (its most) to its
     /// foot (its least): the width there (read: linear, whole slider steps, the box following).
     pub fn slide_width(&mut self, t: f32) {
+        if let Dialog::Preferences { live, .. } = self {
+            let (lo, hi) = crate::prefs::MIN_DRAG_RANGE;
+            live.prefs.min_drag = crate::prefs::min_drag(slider_at(t, i64::from(lo), i64::from(hi)) as u64);
+            return;
+        }
         if let Some(WidthParts { w, unit, blur, .. }) = self.width_parts() {
             let (scale, lo, hi, ..) = width_slider(blur, unit);
             *w = selection_width(slider_at(t, lo, hi) as f32 / scale, blur, unit);
@@ -1688,6 +1714,12 @@ impl Dialog {
 
     /// A step button of the width's pop-up slider (see [`slider_step`]).
     pub fn step_width(&mut self, k: u8) {
+        if let Dialog::Preferences { live, .. } = self {
+            let ((lo, hi), (big, small)) = (crate::prefs::MIN_DRAG_RANGE, MIN_DRAG_STEPS);
+            let to = slider_step(i64::from(live.prefs.min_drag), k, big, small, i64::from(lo), i64::from(hi));
+            live.prefs.min_drag = crate::prefs::min_drag(to.max(0) as u64);
+            return;
+        }
         if let Some(WidthParts { w, unit, blur, .. }) = self.width_parts() {
             let (scale, lo, hi, big, small) = width_slider(blur, unit);
             let to = slider_step((*w * scale).round() as i64, k, big, small, lo, hi);
@@ -1708,6 +1740,7 @@ impl Dialog {
                 live.prefs.selection_opacity.to_string()
             }
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_TOOL_HOLD_MS)) => live.prefs.tool_hold_ms.to_string(),
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_MIN_DRAG)) => live.prefs.min_drag.to_string(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_VERTICAL_GUTTER)) => {
                 format!("{:.2}", live.prefs.vertical_gutter)
             }
@@ -1721,9 +1754,9 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.shown(0),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.shown(1),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
-            (Dialog::Selection(c), FieldId::DialogAmount) => blur_text(c.width),
+            (Dialog::Selection(c), FieldId::DialogAmount) => width_text(c.width, false, c.unit),
             (Dialog::Outline(o), FieldId::DialogAmount) => format!("{}", o.width),
-            (Dialog::BlurBorder(w, ..), FieldId::DialogAmount) => blur_text(*w),
+            (Dialog::BlurBorder(w, unit, _), FieldId::DialogAmount) => width_text(*w, true, *unit),
             (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
             (Dialog::DisplayResolution(d), FieldId::DialogDpi) => format!("{:.1}", d.dpi),
             (Dialog::LinesTones(d), FieldId::LineTone(i)) => d.field(i),
@@ -2007,6 +2040,13 @@ impl Dialog {
                         && n.is_finite()
                     {
                         live.prefs.tool_hold_ms = crate::prefs::tool_hold_ms(n.round().max(0.0) as u64);
+                    }
+                }
+                PREF_MIN_DRAG => {
+                    if let Ok(n) = text.trim().parse::<f64>()
+                        && n.is_finite()
+                    {
+                        live.prefs.min_drag = crate::prefs::min_drag(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_VERTICAL_GUTTER | PREF_HORIZONTAL_GUTTER => {
@@ -2880,7 +2920,7 @@ impl Dialog {
                 button(out, at(BLUR_OK), "OK", Action::DialogOk, true);
                 button(out, at(BLUR_CANCEL), "Cancel", Action::DialogCancel, false);
                 label(out, at(BLUR_LABEL), "Strength");
-                value_box(out, at(BLUR_FIELD), blur_text(*w), FieldId::DialogAmount);
+                value_box(out, at(BLUR_FIELD), width_text(*w, true, *unit), FieldId::DialogAmount);
                 // the slider's button (measured on Expand's: a bare ">")
                 let pop = at(BLUR_POPUP);
                 out.icon(pop, super::icons::Icon::ChevronRight, 12.0, th.icon);
@@ -2902,7 +2942,7 @@ impl Dialog {
                     ("Expansion width:", "Expansion type:")
                 };
                 label(out, at(l.label), width);
-                value_box(out, at(l.field), blur_text(c.width), FieldId::DialogAmount);
+                value_box(out, at(l.field), width_text(c.width, false, c.unit), FieldId::DialogAmount);
                 // the slider's button (measured: a bare ">")
                 out.icon(at(l.popup), super::icons::Icon::ChevronRight, 12.0, th.icon);
                 out.hit(at(l.popup), Hit::Toggle(ToggleId::WidthPopup));
@@ -4754,6 +4794,8 @@ pub const PREF_DOUBLE_PRESS_SHAPE: u8 = 3;
 pub const PREF_TOOL_HOLD: u8 = 4;
 /// The Preferences' temporary tool switch's hold time (Tools).
 pub const PREF_TOOL_HOLD_MS: u8 = 6;
+/// The Preferences' Minimum drag distance (Tools › Options).
+pub const PREF_MIN_DRAG: u8 = 7;
 /// The Preferences' checks: Tools › Color › the clear colour paints white on locked layers.
 pub const PREF_TRANSPARENT_WHITE: u8 = 20;
 
@@ -4837,6 +4879,7 @@ pub(super) fn preferences(
         }
     }
     // the page (in the narrow dialog under the dropdown, from the list's left: measured)
+    let dialog = r;
     let r = if narrow { R::new(r.x + px(PREFS_NARROW_SHIFT.0), r.y + px(PREFS_NARROW_SHIFT.1), r.w, r.h) } else { r };
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
     // a sheet taller than its area scrolls (measured: the scroll bar at x 958-968)
@@ -4942,6 +4985,12 @@ pub(super) fn preferences(
         check(out, 243.0, 110.0 - offset, on, "Hold a shortcut key down to switch tools for a moment", id);
         let b = at(723.0, 143.0 - offset, 98.0, 37.0);
         pref_box(out, b, live.prefs.tool_hold_ms.to_string(), FieldId::Pref(PREF_TOOL_HOLD_MS), field, th);
+        // Minimum drag distance (measured place; read: its box 65 units across and its slider's
+        // button 5 after it, 25 across, the selection dialogs' kind)
+        label(out, 617.0, 266.5 - offset, "Minimum drag length:", true);
+        let b = at(633.0, 248.0 - offset, 98.0, 37.0);
+        pref_box(out, b, live.prefs.min_drag.to_string(), FieldId::Pref(PREF_MIN_DRAG), field, th);
+        out.hit(at(738.5, 248.0 - offset, 37.5, 37.0), Hit::Toggle(ToggleId::WidthPopup));
         let on = live.prefs.double_press_shape;
         let id = Some(ToggleId::Pref(PREF_DOUBLE_PRESS_SHAPE));
         check(out, 243.0, 883.0 - offset, on, "Finish a shape with a double click or double tap", id);
@@ -5009,6 +5058,10 @@ pub(super) fn preferences(
     }
     out.unclip();
     out.unclip();
+    // Minimum drag distance's pop-up slider over the whole dialog
+    if page == TOOLS_PAGE {
+        width_popup(out, dialog, live.drag_popup, Some(min_drag_place(live.prefs.min_drag)));
+    }
 }
 
 /// A Preferences check box `b` (24 px at 150 %): its fill in a 1 px rim, in whole pixels, its

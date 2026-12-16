@@ -126,9 +126,15 @@ fn blur_borders_dialog_is_laid_out_as_read_and_takes_1_to_200_to_hundredths() {
         r.ui.field_done(&mut r.e, true);
         assert_eq!(r.ui.dialog, Some(Dialog::BlurBorder(kept, crate::prefs::LengthUnit::Px, None)), "{typed}");
     }
-    assert_eq!(dialog::blur_text(12.35), "12.35");
-    assert_eq!(dialog::blur_text(7.5), "7.5");
-    assert_eq!(dialog::blur_text(1.0), "1");
+    // measured: two decimals to the end ("1.00" first); Expand's and Shrink's pixels whole
+    let px = crate::prefs::LengthUnit::Px;
+    assert_eq!(dialog::width_text(12.35, true, px), "12.35");
+    assert_eq!(dialog::width_text(7.5, true, px), "7.50");
+    assert_eq!(dialog::width_text(1.0, true, px), "1.00");
+    assert_eq!(dialog::width_text(3.0, false, px), "3");
+    assert_eq!(dialog::width_text(0.5, false, crate::prefs::LengthUnit::Mm), "0.50");
+    let words = texts(&mut r);
+    assert!(words.iter().any(|t| t == "7.50"), "{words:?}");
 }
 
 #[test]
