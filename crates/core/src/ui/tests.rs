@@ -6529,13 +6529,15 @@ fn the_tablet_apps_edit_menu_is_the_measured_list() {
 #[test]
 fn the_tablet_apps_file_menu_is_the_measured_list() {
     // read from the reference's tablet File menu (its rows to Quick Share..., the last); the
-    // settings' rows are in the logo menu
+    // settings' rows are in the logo menu; the clipboard's line in the current version's words (its
+    // interface strings: the measured version's "Create new from app clipboard" is now the desktop's
+    // line)
     let r = Rig::tablet(640.0, 984.8);
     let file = build::menu_items(&r.ui, &r.e, 0);
     let words: Vec<&str> = file.iter().map(|it| if it.separator { "|" } else { it.label.as_str() }).collect();
     let measured = [
         "New...",
-        "Create new from app clipboard",
+        "Create New from Clipboard",
         "Create new from device storage...",
         "Open...",
         "Recent",
@@ -6565,7 +6567,7 @@ fn the_tablet_apps_file_menu_is_the_measured_list() {
     // what we have is wired: a new canvas from the clipboard, from a picture on the device, the
     // single layer's formats saved to the device; the photo library and sharing greyed
     let at = |w: &str| file.iter().find(|it| it.label == w).expect(w);
-    assert_eq!(at("Create new from app clipboard").action, Some(Action::NewFromClipboard));
+    assert_eq!(at("Create New from Clipboard").action, Some(Action::NewFromClipboard));
     assert_eq!(at("Create new from device storage...").action, Some(Action::Open));
     assert_eq!(at("Flatten and save to device storage").sub, at("Export (Single Layer)").sub);
     assert!(at("Flatten and save to device storage").sub.iter().any(|it| it.action == Some(Action::ExportPng)));
@@ -11643,7 +11645,7 @@ fn command_bar_settings_tree_opens_menus_and_chooses_their_lines() {
     let file = [
         "File",
         "New",
-        "Create new from app clipboard",
+        "Create New from Clipboard",
         "Create new from device storage",
         "Open",
         "Close",

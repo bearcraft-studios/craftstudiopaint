@@ -148,14 +148,16 @@ fn single_layer_formats() -> Vec<Item> {
     ]
 }
 
-/// The tablet app's File menu (measured): new canvases from the app's clipboard and from the
-/// device's storage (a picture opened as a new canvas), saving and exporting to the device's
-/// storage, the photo library and sharing (not built: greyed). The settings' rows the desktop
-/// keeps in File are in the tablet's logo menu ([`logo_items`]).
+/// The tablet app's File menu (measured): new canvases from the clipboard and from the device's
+/// storage (a picture opened as a new canvas), saving and exporting to the device's storage, the
+/// photo library and sharing (not built: greyed). The settings' rows the desktop keeps in File are
+/// in the tablet's logo menu ([`logo_items`]). The clipboard's line in the current version's words
+/// (read: where the measured version had "from app clipboard", its interface strings now hold the
+/// desktop's line, the system's clipboard taking copies).
 fn tablet_file(files: &FileInfo) -> Vec<Item> {
     vec![
         item("New...", "Ctrl+N", Action::New, true),
-        item("Create new from app clipboard", "", Action::NewFromClipboard, true),
+        item("Create New from Clipboard", "", Action::NewFromClipboard, true),
         item("Create new from device storage...", "", Action::Open, true),
         item("Open...", "Ctrl+O", Action::Open, true),
         sub("Recent", recent_items(&files.recent)),
