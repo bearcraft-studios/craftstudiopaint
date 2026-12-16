@@ -526,16 +526,23 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let from = if count <= 4 { at } else { u32_at(at)? as usize };
         b.get(from..from.checked_add(count)?).map(<[u8]>::to_vec)
     };
-    // a tag's rationals, kept where its offset says
+    // a tag's rationals (signed ones too), kept where its offset says
     let rationals = |kind: u16, count: usize, at: usize| -> Option<Vec<f32>> {
         let from = u32_at(at)? as usize;
-        (kind == 5)
-            .then(|| (0..count).map(|i| Some(u32_at(from + i * 8)? as f32 / u32_at(from + i * 8 + 4)?.max(1) as f32)))?
-            .collect()
+        let signed = match kind {
+            5 => false,
+            10 => true,
+            _ => return None,
+        };
+        let number = |v: u32| if signed { v as i32 as f32 } else { v as f32 };
+        let over = |v: u32| if signed { (v as i32 as f32).max(1.0) } else { v.max(1) as f32 };
+        (0..count).map(|i| Some(number(u32_at(from + i * 8)?) / over(u32_at(from + i * 8 + 4)?))).collect()
     };
     let (mut w, mut h, mut compression, mut photometric, mut samples) = (0, 0, 1, 2, 1);
     // YCbCr: the luma weights, the chroma's blocks (across, down) and the black and white levels
     let (mut weights, mut sub, mut levels) = ([0.299f32, 0.587, 0.114], (2, 2), None::<Vec<f32>>);
+    // ITU L*a*b*: the numbers the samples' ends stand for (lightness, a*, b*)
+    let mut decode = None::<Vec<f32>>;
     let mut tables: Option<Vec<u8>> = None;
     let (mut offsets, mut counts, mut extra, mut bits) = (Vec::new(), Vec::new(), 0, vec![8]);
     let (mut predictor, mut planar, mut map) = (1, 1, Vec::new());
@@ -562,6 +569,7 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             332 => inks = first()?,
             338 => extra = first()?,
             347 => tables = bytes_of(kind, count, at + 8),
+            433 => decode = rationals(kind, 6, at + 8),
             529 => weights = rationals(kind, 3, at + 8)?.try_into().ok()?,
             530 => {
                 let v = values(kind, 2, at + 8)?;
@@ -579,10 +587,14 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if bits.iter().any(|b| *b != depth) || !(depth == 8 || depth == 16) || !matches!(planar, 1 | 2) {
         return None;
     }
-    let (palette, cmyk, jpeg, lab) = (photometric == 3, photometric == 5, compression == 7, photometric == 8);
+    // CIE L*a*b* (8), its ICC form (9: a* and b* about the middle) and its ITU form (10: each
+    // number over a range)
+    let (palette, cmyk, jpeg, lab) =
+        (photometric == 3, photometric == 5, compression == 7, matches!(photometric, 8..=10));
     // YCbCr inside a JPEG is made RGB by its decoder; outside, here
     let ycc = photometric == 6 && !jpeg;
-    let kinds = matches!((photometric, n), (0 | 1, 1 | 2) | (2, 3 | 4) | (3, 1) | (5, 4 | 5) | (6, 3) | (8, 1 | 3 | 4));
+    let kinds =
+        matches!((photometric, n), (0 | 1, 1 | 2) | (2, 3 | 4) | (3, 1) | (5, 4 | 5) | (6, 3) | (8..=10, 1 | 3 | 4));
     if !kinds || offsets.len() != counts.len() {
         return None;
     }
@@ -595,7 +607,7 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         || (cmyk && inks != 1)
         || !matches!(compression, 1 | 5 | 7 | 8 | 32946 | 32773)
         || (jpeg && (depth != 8 || planar != 1 || !matches!((photometric, n), (0 | 1, 1) | (2 | 6, 3) | (5, 4))))
-        || (blocky && (depth != 8 || planar != 1 || predictor != 1))
+        || (blocky && (planar != 1 || predictor != 1))
     {
         return None;
     }
@@ -620,7 +632,7 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let rows = if tiled { ph } else { ph.min(hu - py) };
         // blocks of YCbCr: each its lumas (across, then down) and then its two chromas
         let want = if blocky {
-            pw.div_ceil(sub.0) * rows.div_ceil(sub.1) * (sub.0 * sub.1 + 2)
+            pw.div_ceil(sub.0) * rows.div_ceil(sub.1) * (sub.0 * sub.1 + 2) * size
         } else {
             pw * per * size * rows
         };
@@ -697,10 +709,11 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let left = |i: u32| ((255 - u32::from(byte(i))) * (255 - u32::from(byte(k))) + 127) / 255;
         [left(c) as u8, left(m) as u8, left(y) as u8]
     };
-    // YCbCr's black and white levels: the file's, else luma 0 to 255 and chroma about 128 (the
-    // public library's)
+    // YCbCr's black and white levels: the file's, else luma from none to the top and chroma about
+    // the middle (the public library's: 0, 255, 128 for 8 bits)
+    let (top, half) = if size == 2 { (65_535.0, 32_768.0) } else { (255.0, 128.0) };
     let [y0, y1, b0, b1, r0, r1]: [f32; 6] =
-        levels.and_then(|l| l.try_into().ok()).unwrap_or([0.0, 255.0, 128.0, 255.0, 128.0, 255.0]);
+        levels.and_then(|l| l.try_into().ok()).unwrap_or([0.0, top, half, top, half, top]);
     let ycc_rgb = |y: u32, cb: u32, cr: u32| {
         let spread = |v: u32, black: f32, white: f32, top: f32| (v as f32 - black) * top / (white - black).max(1.0);
         let (y, cb, cr) = (spread(y, y0, y1, 255.0), spread(cb, b0, b1, 127.0), spread(cr, r0, r1, 127.0));
@@ -710,11 +723,25 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         let g = (y - lb * bl - lr * r) / lg.max(1e-6);
         [r, g, bl].map(|c| c.round().clamp(0.0, 255.0) as u8)
     };
-    // CIE L*a*b*: lightness 0 to the top for 0 to 100, a* and b* signed
-    let lab_rgb = |l: u32, a: u32, b: u32| {
-        let (top, half) = if size == 2 { (65_535.0, 256.0) } else { (255.0, 1.0) };
-        let signed = |v: u32| if size == 2 { f32::from(v as u16 as i16) / half } else { f32::from(v as u8 as i8) };
-        craftstudiopaint_engine::colormatch::from_lab([l as f32 * 100.0 / top, signed(a), signed(b)])
+    // CIE L*a*b*: lightness 0 to the top for 0 to 100, a* and b* signed; the ICC form's a* and b*
+    // about the middle (a 16-bit sample 257 a step); the ITU form's each from its least to its
+    // most over the samples' range (the file's, else lightness 0 to 100, a* -85 to 85, b* -75 to
+    // 125: the public format's)
+    let [l0, l1, a0, a1, bb0, bb1]: [f32; 6] =
+        decode.and_then(|d| d.try_into().ok()).unwrap_or([0.0, 100.0, -85.0, 85.0, -75.0, 125.0]);
+    let lab_rgb = |l: u32, a: u32, b: u32, grey: bool| {
+        let step = if size == 2 { 256.0 } else { 1.0 };
+        let signed = |v: u32| if size == 2 { f32::from(v as u16 as i16) / step } else { f32::from(v as u8 as i8) };
+        let centred = |v: u32| v as f32 * 255.0 / top - 128.0;
+        let over = |v: u32, lo: f32, hi: f32| lo + v as f32 * (hi - lo) / top;
+        let lab = match photometric {
+            9 => [l as f32 * 100.0 / top, centred(a), centred(b)],
+            10 => [over(l, l0, l1), over(a, a0, a1), over(b, bb0, bb1)],
+            _ => [l as f32 * 100.0 / top, signed(a), signed(b)],
+        };
+        // a lightness alone is grey
+        let lab = if grey { [lab[0], 0.0, 0.0] } else { lab };
+        craftstudiopaint_engine::colormatch::from_lab(lab)
     };
     let mut out = Vec::with_capacity(w as usize * h as usize * 4);
     for p in v.chunks_exact(n).take(w as usize * h as usize) {
@@ -728,9 +755,9 @@ fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             [c, m, y, k] if cmyk => (ink(c, m, y, k), 255),
             [c, m, y, k, a] if cmyk => (ink(c, m, y, k), byte(a)),
             [y, cb, cr] if ycc => (ycc_rgb(y, cb, cr), 255),
-            [l] if lab => (lab_rgb(l, 0, 0), 255),
-            [l, a, b] if lab => (lab_rgb(l, a, b), 255),
-            [l, a, b, al] if lab => (lab_rgb(l, a, b), byte(al)),
+            [l] if lab => (lab_rgb(l, 0, 0, true), 255),
+            [l, a, b] if lab => (lab_rgb(l, a, b, false), 255),
+            [l, a, b, al] if lab => (lab_rgb(l, a, b, false), byte(al)),
             [s] => ([grey(s); 3], 255),
             [s, a] => ([grey(s); 3], byte(a)),
             [r, g, bl] => ([byte(r), byte(g), byte(bl)], 255),
@@ -972,8 +999,8 @@ impl<'a> Rd<'a> {
 }
 
 /// How a PSD's pictures are kept: a large-document file's (PSB's) longer lengths, the bits a
-/// sample (8, 16 or 32), the colour mode (1 grey, 2 indexed, 3 RGB, 4 CMYK, 7 multichannel, 8
-/// duotone, 9 Lab), the channels, an indexed file's colours (256 reds, greens, blues) and the
+/// sample (1 for a bitmap, 8, 16 or 32), the colour mode (0 bitmap, 1 grey, 2 indexed, 3 RGB, 4
+/// CMYK, 7 multichannel, 8 duotone, 9 Lab), the channels, an indexed file's colours (256 reds, greens, blues) and the
 /// index shown clear.
 #[derive(Clone, Copy, Debug)]
 struct Kept<'a> {
@@ -1017,7 +1044,7 @@ impl Kept<'_> {
     fn rgb(self, c: [u8; 4]) -> [u8; 3] {
         let [a, b, d, k] = c;
         match self.mode {
-            1 | 8 => [a; 3],
+            0 | 1 | 8 => [a; 3],
             2 => [0, 256, 512].map(|at| self.table.get(at + usize::from(a)).copied().unwrap_or(0)),
             4 => {
                 let f = |v: u8| ((u32::from(v) * u32::from(k) + 127) / 255) as u8;
@@ -1040,7 +1067,7 @@ impl Kept<'_> {
     /// How many colour channels come before the alpha (a multichannel file's all inks).
     fn colours(self) -> usize {
         match self.mode {
-            1 | 2 | 8 => 1,
+            0 | 1 | 2 | 8 => 1,
             4 => 4,
             7 => usize::from(self.channels),
             _ => 3,
@@ -1086,7 +1113,8 @@ fn planes(
     kept: Kept,
 ) -> Option<Vec<Vec<u8>>> {
     let size = kept.size();
-    let row = w.checked_mul(size)?;
+    // a bitmap's rows eight pixels a byte
+    let row = if kept.depth == 1 { w.div_ceil(8) } else { w.checked_mul(size)? };
     let each = row.checked_mul(h)?;
     let all = each.checked_mul(count)?;
     let mut raw = match compression {
@@ -1141,6 +1169,17 @@ fn planes(
         _ => return None,
     };
     raw.resize(all, 0);
+    if kept.depth == 1 {
+        // a bitmap's pixels: each row's first the top bit of its first byte, a set bit black (the
+        // public format's)
+        let bit = |p: &[u8], x: usize, y: usize| p.get(y * row + x / 8).is_some_and(|b| b & (0x80 >> (x % 8)) != 0);
+        return Some(
+            raw.chunks(each.max(1))
+                .take(count)
+                .map(|p| (0..w * h).map(|k| if bit(p, k % w, k / w) { 0 } else { 255 }).collect())
+                .collect(),
+        );
+    }
     Some(
         raw.chunks(each.max(1))
             .take(count)
@@ -1497,11 +1536,12 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
     let w = rd.u32().ok_or_else(|| bad("its header"))?;
     let depth = rd.u16().ok_or_else(|| bad("its header"))?;
     let mode = rd.u16().ok_or_else(|| bad("its header"))?;
-    if !matches!(depth, 8 | 16 | 32) {
-        return Err(bad("only 8, 16 and 32 bits a channel are read"));
+    // a bitmap one bit a pixel, every other mode 8, 16 or 32 bits a channel
+    if !matches!(depth, 1 | 8 | 16 | 32) || (depth == 1) != (mode == 0) {
+        return Err(bad("only 1-bit bitmaps and 8, 16 and 32 bits a channel are read"));
     }
-    if !matches!(mode, 1 | 2 | 3 | 4 | 7 | 8 | 9) {
-        return Err(bad("only RGB, CMYK, Lab, greyscale, duotone, indexed and multichannel are read"));
+    if !matches!(mode, 0 | 1 | 2 | 3 | 4 | 7 | 8 | 9) {
+        return Err(bad("only RGB, CMYK, Lab, greyscale, bitmap, duotone, indexed and multichannel are read"));
     }
     check_size(w, h)?;
     let cm = rd.u32().ok_or_else(|| bad("its colours"))? as usize;

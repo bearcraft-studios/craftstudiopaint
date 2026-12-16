@@ -1185,6 +1185,9 @@ pub struct ExportSettings {
     pub watermark_grab: Option<(crate::watermark::Watermark, Option<u8>, bool)>,
     /// The noise pattern's strength's popup slider open.
     pub strength_popup: bool,
+    /// A box's pop-up slider open (`export_popup`): the box and its top left, units from the
+    /// dialog's corner.
+    pub popup: Option<(u8, (f32, f32))>,
     /// The page preview's picture as the frame names it (id, version).
     pub watermark_image: Option<(u64, u64)>,
     /// Asking whether to export without a watermark (it is on with no picture chosen).
@@ -2074,6 +2077,11 @@ impl Dialog {
                     || x.colour_before.is_some() =>
             {
                 super::export_colour::press(x, k);
+            }
+            (Dialog::ExportSettings(x), ToggleId::Export(k))
+                if (super::export_popup::CLOSE..=super::export_popup::LAST).contains(&k) =>
+            {
+                super::export_popup::press(x, k);
             }
             (Dialog::ExportSettings(x), ToggleId::Export(k))
                 if k >= super::export_watermark::FIRST || x.watermark_before.is_some() =>
@@ -3898,7 +3906,7 @@ fn export_field(x: &ExportSettings, id: FieldId) -> String {
 }
 
 /// An export settings field typed in.
-fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
+pub(super) fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
     let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0) else {
         return;
     };
@@ -5013,6 +5021,14 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
             None => out.hit(b, Hit::Block),
         }
     };
+    // a box's pop-up slider button: 10 units after its box, 25 across (read: the boxes' rows'
+    // layout records), greyed with the box
+    let more = |out: &mut Out, b: R, n: u8| {
+        let arrow = R::new(b.right() + 10.0, b.y, 25.0, b.h);
+        let live = super::export_popup::slider(x, n).is_some();
+        out.icon(arrow, super::icons::Icon::ChevronRight, 12.0, if live { th.icon } else { th.icon_disabled });
+        out.hit(arrow, if live { Hit::Toggle(ToggleId::Export(super::export_popup::OPEN + n)) } else { Hit::Block });
+    };
     // the preset row and OK / Cancel
     // (measured: the label 25 units in, the list from 89 to 324)
     out.text(R::new(r.x + 25.0, top + 41.0, 60.0, 18.0), "Preset:", TEXT, th.text, Align::Left);
@@ -5042,12 +5058,11 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
         FileKind::Jpeg => {
             header(out, y + 26.0, "JPEG settings");
             // in the group (measured on the comparison sheet: the label ending 97 units in, the
-            // field from 108 to 173, its popup slider's arrow beside it; the slider not built)
+            // field from 108 to 173, its pop-up slider's button beside it)
             out.text(R::new(r.x + 37.0, top + y + 46.0, 60.0, 18.0), "Quality:", TEXT, th.text, Align::Right);
             let quality = R::new(r.x + 108.0, top + y + 45.0, 65.0, 20.0);
             number(out, quality, FieldId::Adjust(0), true);
-            let arrow = R::new(quality.right() + 14.0, quality.y, 18.0, quality.h);
-            out.icon(arrow, super::icons::Icon::ChevronRight, 12.0, th.icon);
+            more(out, quality, super::export_popup::QUALITY);
         }
         FileKind::Psd | FileKind::Psb => {
             header(out, y + 26.0, "Photoshop file settings");
@@ -5059,8 +5074,11 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
             radio(out, x0, y + 78.0, o.small_webp, "Prioritize file size", EXPORT_WEBP_SIZE);
             // the quality: live once the file's size comes first (the lossy file's)
             let colour = if o.small_webp { th.text } else { th.text_disabled };
+            // (read: the label 60 units, its box 10 after it and 65 across, the button beside it)
             out.text(R::new(r.x + 200.0, top + y + 69.0, 60.0, 18.0), "Quality:", TEXT, colour, Align::Right);
-            number(out, R::new(r.x + 266.0, top + y + 68.0, 50.0, 20.0), FieldId::Adjust(0), o.small_webp);
+            let quality = R::new(r.x + 270.0, top + y + 68.0, 65.0, 20.0);
+            number(out, quality, FieldId::Adjust(0), o.small_webp);
+            more(out, quality, super::export_popup::QUALITY);
         }
         _ => {}
     }
@@ -5108,18 +5126,30 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
         OutputSize::Pixels(..) => 1,
         OutputSize::Dpi(_) => 2,
     };
+    // the boxes 65 units across, each with its pop-up slider's button 10 after it and its unit 35
+    // after the box (read: the rows' layout records; the boxes' left edges measured)
     radio(out, x0, y + 312.0, mode == 0, "Scale ratio from original data", EXPORT_SCALE);
-    number(out, R::new(r.x + 245.0, top + y + 302.0, 72.0, 20.0), FieldId::DialogAmount, mode == 0);
-    out.text(R::new(r.x + 342.0, top + y + 303.0, 20.0, 18.0), "%", TEXT, th.text, Align::Left);
+    let scale = R::new(r.x + 245.0, top + y + 302.0, 65.0, 20.0);
+    number(out, scale, FieldId::DialogAmount, mode == 0);
+    more(out, scale, super::export_popup::SCALE);
+    out.text(R::new(scale.right() + 40.0, top + y + 303.0, 20.0, 18.0), "%", TEXT, th.text, Align::Left);
     radio(out, x0, y + 341.0, mode == 1, "Specify output size", EXPORT_PIXELS);
     out.text(R::new(r.x + 190.0, top + y + 332.0, 50.0, 18.0), "Width:", TEXT, th.text_dim, Align::Right);
-    number(out, R::new(r.x + 245.0, top + y + 331.0, 72.0, 20.0), FieldId::DialogWidth, mode == 1);
+    let width = R::new(r.x + 245.0, top + y + 331.0, 65.0, 20.0);
+    number(out, width, FieldId::DialogWidth, mode == 1);
+    more(out, width, super::export_popup::WIDTH);
     out.text(R::new(r.x + 190.0, top + y + 362.0, 50.0, 18.0), "Height:", TEXT, th.text_dim, Align::Right);
-    number(out, R::new(r.x + 245.0, top + y + 361.0, 72.0, 20.0), FieldId::DialogHeight, mode == 1);
-    out.text(R::new(r.x + 380.0, top + y + 346.0, 30.0, 18.0), "px", TEXT, th.text_dim, Align::Left);
+    let height = R::new(r.x + 245.0, top + y + 361.0, 65.0, 20.0);
+    number(out, height, FieldId::DialogHeight, mode == 1);
+    more(out, height, super::export_popup::HEIGHT);
+    // the unit's list in its place between the two rows (read: 65 across, 105 after the boxes'
+    // left; ours shows pixels only)
+    out.text(R::new(width.x + 105.0, top + y + 346.0, 65.0, 18.0), "px", TEXT, th.text_dim, Align::Centre);
     radio(out, x0, y + 401.0, mode == 2, "Specify resolution", EXPORT_DPI);
-    number(out, R::new(r.x + 245.0, top + y + 391.0, 72.0, 20.0), FieldId::DialogDpi, mode == 2);
-    out.text(R::new(r.x + 342.0, top + y + 392.0, 30.0, 18.0), "dpi", TEXT, th.text_dim, Align::Left);
+    let dpi = R::new(r.x + 245.0, top + y + 391.0, 65.0, 20.0);
+    number(out, dpi, FieldId::DialogDpi, mode == 2);
+    more(out, dpi, super::export_popup::DPI);
+    out.text(R::new(dpi.right() + 40.0, top + y + 392.0, 30.0, 18.0), "dpi", TEXT, th.text_dim, Align::Left);
     // scaling
     header(out, y + 426.0, "Process when scaling");
     out.text(R::new(x0, top + y + 445.0, 128.0, 18.0), "Process:", TEXT, th.text, Align::Right);
@@ -5147,6 +5177,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.text(settings, "Watermark settings", TEXT, th.text, Align::Centre);
     out.hit(settings, Hit::Toggle(ToggleId::Export(super::export_watermark::OPEN)));
     out.unclip();
+    super::export_popup::draw(out, r, x);
     if let Some(page) = &x.preset_page {
         super::export_presets::draw_page(out, r, page, &x.presets, x.kind, th, field);
     }
@@ -5522,7 +5553,7 @@ fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
 /// the way up from its foot) and four buttons down its right side (two chevrons up, one up, one
 /// down, two down, 10 px wide, `#BFBFBF`), pressed as `steps` in that order. A press elsewhere in
 /// the dialog is `outside` (it closes the popup).
-fn popup_slider(out: &mut Out, r: R, at: (f32, f32), t: f32, outside: Hit, track: Hit, steps: [Hit; 4]) {
+pub(super) fn popup_slider(out: &mut Out, r: R, at: (f32, f32), t: f32, outside: Hit, track: Hit, steps: [Hit; 4]) {
     let p = 1.0 / 1.5;
     let (left, top) = at;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + (left + x) * p, r.y + (top + y) * p, w * p, h * p);

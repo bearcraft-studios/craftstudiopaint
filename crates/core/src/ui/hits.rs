@@ -461,6 +461,8 @@ pub enum SliderId {
     PreviewZoom,
     /// The export preview's quality popup slider.
     PreviewQuality,
+    /// The export settings' open pop-up slider's track (`export_popup`).
+    ExportPopup,
     /// The watermark page's preview: the watermark's frame and handles (`export_watermark::MOVE`..).
     Watermark(u8),
     /// The canvas window's scroll bars.

@@ -14,6 +14,7 @@ pub mod dialog;
 pub mod draw;
 pub mod edge;
 pub(crate) mod export_colour;
+pub(crate) mod export_popup;
 pub(crate) mod export_presets;
 pub(crate) mod export_watermark;
 pub mod hits;
@@ -4765,6 +4766,7 @@ impl Ui {
             watermark_before: None,
             watermark_grab: None,
             strength_popup: false,
+            popup: None,
             watermark_image: None,
             no_picture_ask: false,
             colour_before: None,
@@ -4832,6 +4834,7 @@ impl Ui {
             watermark_before: None,
             watermark_grab: None,
             strength_popup: false,
+            popup: None,
             watermark_image: None,
             no_picture_ask: false,
             colour_before: None,
@@ -5742,6 +5745,11 @@ impl Ui {
                     d.slide_width(ty);
                 }
             }
+            SliderId::ExportPopup => {
+                if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() {
+                    export_popup::slide(x, ty);
+                }
+            }
             // the sub tool in hand takes the curve as it changes (read: the popup has no buttons)
             SliderId::OutputCurve => {
                 if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
@@ -5899,6 +5907,11 @@ impl Ui {
                     d.step_width(if up { 1 } else { 2 });
                 }
             }
+            SliderId::ExportPopup => {
+                if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() {
+                    export_popup::step(x, if up { 1 } else { 2 });
+                }
+            }
             SliderId::DisplayDpi => {
                 if let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut() {
                     d.dpi = crate::prefs::display_dpi(d.dpi + sign * crate::prefs::DISPLAY_DPI_STEP);
@@ -5962,6 +5975,16 @@ impl Ui {
             // the no-picture question's Yes exports without the watermark, its No goes back
             ToggleId::Export(export_watermark::ASK_YES) => self.dialog_ok(e),
             ToggleId::Export(export_watermark::ASK_NO) => self.close_dialog(e),
+            // a box's ">": its pop-up slider opens at the release point (read) or closes
+            ToggleId::Export(k) if (export_popup::OPEN..export_popup::CLOSE).contains(&k) => {
+                let (lift, tablet, (px, py)) = (self.dialog_lift(), !self.desktop, self.release);
+                if let Some(d) = self.dialog.as_mut() {
+                    let r = d.rect_on(self.area, lift, tablet);
+                    if let Dialog::ExportSettings(x) = d {
+                        export_popup::flip(x, k - export_popup::OPEN, (px - r.x, py - r.y));
+                    }
+                }
+            }
             ToggleId::ShowCategory => self.show_category = !self.show_category,
             // the width's ">" (or a press beside its open pop-up): the pop-up opens at the release
             // point (read) or closes
