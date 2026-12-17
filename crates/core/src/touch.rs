@@ -183,6 +183,8 @@ struct Waiting {
     id: u64,
     since: f64,
     events: Vec<PointerEvent>,
+    /// Held past a long press that had nothing to do (where fingers don't draw): it waits to move on.
+    still: bool,
 }
 
 /// Two fingers on the canvas: where they were when the last landed, their middle, spread and angle as
@@ -301,8 +303,10 @@ pub struct Touches {
     ruling: Option<u64>,
     /// The pointer working the object tool.
     operating: Option<u64>,
-    /// The keys that took the object tool for the moment (any of them let go ends it).
+    /// The keys that took the object tool for the moment (any of them let go ends it), or the finger
+    /// whose long press did (its lift ends it).
     object_keys: u32,
+    object_held: Option<u64>,
     /// The pointer whose stroke was refused, and where it is (screen points).
     refused: Option<(u64, Vec2)>,
     /// Wheel notches turned but not yet acted on (a trackpad turns it a little at a time).
@@ -930,8 +934,8 @@ impl Touches {
                     1 => {
                         let time = ev.time;
                         self.tap = Some(Tap::new(time));
-                        if self.settings.finger_drawing && !self.held && !self.at_work() {
-                            self.waiting = Some(Waiting { id: ev.id, since: time, events: vec![ev] });
+                        if !self.held && !self.at_work() {
+                            self.waiting = Some(Waiting { id: ev.id, since: time, events: vec![ev], still: false });
                         }
                     }
                     n => {
@@ -1068,11 +1072,49 @@ impl Touches {
     /// No second finger is awaited any more: what the waiting one sent is done, from where it landed.
     fn stop_waiting(&mut self, e: &mut Editor) {
         let Some(w) = self.waiting.take() else { return };
+        if !self.settings.finger_drawing {
+            self.swipe(e, w.events);
+            return;
+        }
         for ev in w.events {
             // a spray held still lays what it would have meanwhile
             if e.wants_ticks() {
                 e.tick(ev.time);
             }
+            self.finger_job(e, ev, Vec2::new(ev.x, ev.y));
+        }
+    }
+
+    /// Where fingers don't draw, one that moved on takes what the modifier key settings give a single swipe
+    /// (as shipped the hand) from where it landed until it lifts; one that lifted without moving does
+    /// nothing. A tool's own work is never a finger's here: only a view tool's, the eyedropper's, a
+    /// layer's pick and (with the tool in hand a drawing one) another tool for the moment.
+    fn swipe(&mut self, e: &mut Editor, events: Vec<PointerEvent>) {
+        let Some(&first) = events.first() else { return };
+        let from = Vec2::new(first.x, first.y);
+        let slop = self.limits.slop(e.viewport().density);
+        if !events.iter().any(|ev| Vec2::new(ev.x, ev.y).distance(from) > slop) {
+            return;
+        }
+        let held = modkeys::held_by(e, self.mode, modkeys::mask(self.keys) | modkeys::SINGLE_SWIPE);
+        let drawing = self.mode == ToolMode::Draw;
+        let works = match held {
+            Process::Tool(TempTool::Object) => false,
+            Process::Tool(TempTool::Eraser | TempTool::Named(_)) => drawing,
+            Process::Tool(_) | Process::BrushSize => true,
+            _ => false,
+        };
+        if !works {
+            return;
+        }
+        let buttons = std::mem::replace(&mut self.buttons, modkeys::SINGLE_SWIPE);
+        let taken = self.tool_job(e, first, from);
+        self.buttons = buttons;
+        // the eraser for the moment draws from where it landed
+        if !taken && self.erasing.is_some_and(|(id, _)| id == first.id) {
+            self.finger_job(e, first, from);
+        }
+        for ev in events.into_iter().skip(1) {
             self.finger_job(e, ev, Vec2::new(ev.x, ev.y));
         }
     }
@@ -1106,6 +1148,11 @@ impl Touches {
         if self.refused.is_some_and(|(id, _)| id == ev.id) {
             self.refused = matches!(ev.phase, Phase::Down | Phase::Move).then_some((ev.id, at));
         }
+        // the object tool a long press took for the moment: what it picked goes once the finger lifts
+        if self.object_held == Some(ev.id) && matches!(ev.phase, Phase::Up | Phase::Cancel) {
+            self.object_held = None;
+            e.object_for_now_done();
+        }
         // the tool a long press took for the moment goes back to the one in hand
         if let Some((id, was)) = self.erasing
             && id == ev.id
@@ -1119,18 +1166,35 @@ impl Touches {
     /// A finger waiting still at `now` (the session's clock) has been held long enough: it takes what the
     /// modifier key settings give a long press (as shipped the eyedropper, for nearly every tool) until it
     /// lifts, and what it would have drawn is let go. With nothing set for one, it starts on what it is there
-    /// for. True when it was.
+    /// for (where fingers don't draw: it waits to move on). True when it was.
+    ///
+    /// The object tool for the moment (with the tool in hand a drawing one) picks the vector line under the
+    /// finger and drags it at once; what it picked goes once the finger lifts (GUESS both: as with a key let
+    /// go, and the reference's long press not measured).
     pub fn hold(&mut self, e: &mut Editor, now: f64) -> bool {
-        let Some(w) = self.waiting.as_ref() else { return false };
-        let (id, long) = (w.id, now - w.since >= self.limits.hold);
+        let Some(w) = self.waiting.as_mut() else { return false };
+        let (id, long) = (w.id, now - w.since >= self.limits.hold && !w.still);
         let Some(at) = self.fingers.iter().find(|f| f.id == id).map(|f| f.at).filter(|_| long) else { return false };
         let held = modkeys::held_by(e, self.mode, modkeys::mask(self.keys) | modkeys::LONG_PRESS);
-        // (the object tool for the moment isn't built for fingers)
-        if !matches!(held, Process::Tool(t) if t != TempTool::Object) {
-            self.stop_waiting(e);
+        let object = held == Process::Tool(TempTool::Object) && self.mode == ToolMode::Draw;
+        if !object && !matches!(held, Process::Tool(t) if t != TempTool::Object) {
+            if self.settings.finger_drawing {
+                self.stop_waiting(e);
+            } else {
+                w.still = true;
+            }
             return true;
         }
         self.waiting = None;
+        if object {
+            // a press on a line picks it and a press on a picked one drags it: the long press does both, so
+            // the finger moves the line at once
+            if e.object_press_for_now(at) && e.object_press_for_now(at) {
+                self.operating = Some(id);
+                self.object_held = Some(id);
+            }
+            return true;
+        }
         // (a view tool in hand would take the press itself)
         if held == Process::Tool(TempTool::Eyedropper) {
             self.picking = Some(id);
@@ -1151,7 +1215,8 @@ impl Touches {
     /// Seconds until a finger waiting still has been held long enough (none: none waits), and a little
     /// more: an app's timer counts whole milliseconds and may look a moment early.
     pub fn hold_in(&self, now: f64) -> Option<f64> {
-        self.waiting.as_ref().map(|w| (w.since + self.limits.hold - now).clamp(0.0, self.limits.hold) + 0.005)
+        let w = self.waiting.as_ref().filter(|w| !w.still)?;
+        Some((w.since + self.limits.hold - now).clamp(0.0, self.limits.hold) + 0.005)
     }
 
     /// The first two fingers' middle, spread and angle.
@@ -1801,6 +1866,18 @@ mod tests {
             report(&mut t, &mut e, 1.8, &[(1, Up, 600.0, 1000.0)]);
             assert_eq!((e.history_done(), e.to_screen()), (done, view), "{mode:?}");
         }
+        // a second finger while one is held picking: the canvas stays, no tap, the first picks on
+        let (mut e, mut t) = (phone(), Touches::default());
+        e.fill_layer(blue);
+        let (done, view) = (e.history_done(), e.to_screen());
+        report(&mut t, &mut e, 1.0, &[(1, Down, 500.0, 900.0)]);
+        assert!(t.hold(&mut e, 1.5));
+        e.set_colour(craftstudiopaint_engine::colour::Rgba::BLACK);
+        report(&mut t, &mut e, 1.6, &[(2, Down, 700.0, 900.0)]);
+        report(&mut t, &mut e, 1.7, &[(1, Move, 450.0, 1000.0), (2, Move, 800.0, 1100.0)]);
+        assert_eq!((e.to_screen(), e.colour().rgb_hex()), (view, 0x33_66CC));
+        assert!(report(&mut t, &mut e, 1.8, &[(1, Up, 450.0, 1000.0), (2, Up, 800.0, 1100.0)]).is_none());
+        assert_eq!(e.history_done(), done);
         // lifted before an app looked: still a long press, no dot
         let (mut e, mut t) = (phone(), Touches::default());
         e.fill_layer(blue);
@@ -1829,12 +1906,11 @@ mod tests {
             e.fill_layer(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x33_66CC));
             e.history_done()
         };
-        // fingers don't draw: one does nothing, moved or held, two are as ever
+        // fingers don't draw: one draws nothing, moved or held, two are as ever
         let (mut e, mut t) = (phone(), Touches::default());
         let done = fill(&mut e);
         t.settings.finger_drawing = false;
         report(&mut t, &mut e, 1.0, &[(1, Down, 500.0, 900.0)]);
-        assert!(t.hold_in(1.0).is_none() && !t.hold(&mut e, 1.8));
         report(&mut t, &mut e, 2.0, &[(1, Move, 700.0, 900.0)]);
         report(&mut t, &mut e, 2.1, &[(1, Up, 700.0, 900.0)]);
         assert_eq!((e.colour().rgb_hex(), e.history_done()), (0, done));
@@ -1889,6 +1965,113 @@ mod tests {
         assert!(drawn.0 != before.0 && drawn.1 == before.1, "{before:?} {drawn:?}");
         let (before, erased) = held(Process::Tool(TempTool::Eraser));
         assert!(erased.1 < before.1, "{before:?} {erased:?}");
+    }
+
+    #[test]
+    fn where_fingers_dont_draw_one_swipes_the_canvas_along_and_a_long_press_picks_its_colour() {
+        use crate::modkeys::{LONG_PRESS, Process, SINGLE_SWIPE};
+        let blue = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x33_66CC);
+        let rig = || {
+            let (mut e, mut t) = (phone(), Touches::default());
+            e.fill_layer(blue);
+            t.settings.finger_drawing = false;
+            (e.history_done(), e, t)
+        };
+        let at = |e: &Editor| e.to_screen().apply(Vec2::ZERO);
+        // as the modifier key settings ship: a swipe takes the hand from where the finger landed, nothing
+        // moving until it is past the system's limit, then by its whole way
+        for mode in [ToolMode::Draw, ToolMode::Ruler(0), ToolMode::Liquify, ToolMode::Operation(0)] {
+            let (done, mut e, mut t) = rig();
+            t.mode = mode;
+            let start = at(&e);
+            report(&mut t, &mut e, 1.0, &[(1, Down, 500.0, 900.0)]);
+            report(&mut t, &mut e, 1.05, &[(1, Move, 510.0, 912.0)]);
+            assert_eq!(at(&e), start, "{mode:?}");
+            report(&mut t, &mut e, 1.1, &[(1, Move, 530.0, 940.0)]);
+            assert!(at(&e).distance(start + Vec2::new(30.0, 40.0)) < 0.01, "{mode:?}: {:?}", at(&e) - start);
+            report(&mut t, &mut e, 1.2, &[(1, Move, 430.0, 1040.0)]);
+            report(&mut t, &mut e, 1.3, &[(1, Up, 430.0, 1040.0)]);
+            assert!(at(&e).distance(start + Vec2::new(-70.0, 140.0)) < 0.01, "{mode:?}");
+            assert_eq!((e.history_done(), e.colour().rgb_hex(), e.rulers_shown().len()), (done, 0, 0), "{mode:?}");
+            // held still: the eyedropper, until it lifts (liquify's own settings give a long press nothing)
+            report(&mut t, &mut e, 2.0, &[(1, Down, 500.0, 900.0)]);
+            assert!(t.hold_in(2.0).is_some() && !t.hold(&mut e, 2.4) && t.hold(&mut e, 2.5));
+            let picks = mode != ToolMode::Liquify;
+            assert_eq!(e.colour().rgb_hex(), if picks { 0x33_66CC } else { 0 }, "{mode:?}");
+            let to = if picks { 700.0 } else { 500.0 };
+            report(&mut t, &mut e, 2.6, &[(1, Move, to, 900.0)]);
+            report(&mut t, &mut e, 2.7, &[(1, Up, to, 900.0)]);
+            assert!(at(&e).distance(start + Vec2::new(-70.0, 140.0)) < 0.01 && e.history_done() == done);
+            // a tap: nothing
+            e.set_colour(craftstudiopaint_engine::colour::Rgba::BLACK);
+            report(&mut t, &mut e, 3.0, &[(1, Down, 500.0, 900.0)]);
+            report(&mut t, &mut e, 3.1, &[(1, Up, 504.0, 900.0)]);
+            assert_eq!((e.colour().rgb_hex(), e.history_done()), (0, done), "{mode:?}");
+        }
+        // a swipe and a long press set to nothing: nothing, and no timer kept waking
+        let (done, mut e, mut t) = rig();
+        let mut p = e.prefs().clone();
+        p.modifier_keys.replace(None, SINGLE_SWIPE, &[Process::None]);
+        p.modifier_keys.replace(None, LONG_PRESS, &[Process::None]);
+        e.set_prefs(p);
+        let (view, start) = (e.to_screen(), at(&e));
+        report(&mut t, &mut e, 1.0, &[(1, Down, 500.0, 900.0)]);
+        assert!(t.hold(&mut e, 1.5) && t.hold_in(1.6).is_none() && !t.hold(&mut e, 2.0));
+        report(&mut t, &mut e, 2.1, &[(1, Move, 600.0, 1000.0)]);
+        report(&mut t, &mut e, 2.2, &[(1, Up, 600.0, 1000.0)]);
+        assert_eq!((e.to_screen(), e.colour().rgb_hex(), e.history_done()), (view, 0, done));
+        assert_eq!(at(&e), start);
+        // a second finger after a swipe began: the two move the canvas on together
+        let (_, mut e, mut t) = rig();
+        let start = at(&e);
+        report(&mut t, &mut e, 1.0, &[(1, Down, 500.0, 900.0)]);
+        report(&mut t, &mut e, 1.1, &[(1, Move, 500.0, 940.0)]);
+        report(&mut t, &mut e, 1.2, &[(2, Down, 700.0, 900.0)]);
+        report(&mut t, &mut e, 1.3, &[(1, Move, 500.0, 960.0), (2, Move, 700.0, 920.0)]);
+        assert!(at(&e).distance(start + Vec2::new(0.0, 60.0)) < 0.01, "{:?}", at(&e) - start);
+    }
+
+    #[test]
+    fn a_long_press_set_to_the_object_tool_drags_the_line_under_the_finger() {
+        use crate::modkeys::{LONG_PRESS, Process, TempTool};
+        let mut e = phone();
+        let id = e.add_vector_layer();
+        e.select_tool_named("Pen");
+        let (a, b) = (Vec2::new(300.0, 1000.0), Vec2::new(800.0, 1000.0));
+        e.stroke_begin_as(a, PenState::new(1.0, 0.0), false);
+        for k in 1..=40 {
+            e.stroke_to(a.lerp(b, k as f32 / 40.0), PenState::new(1.0, f64::from(k) * 0.01));
+        }
+        e.stroke_end();
+        let mut p = e.prefs().clone();
+        p.modifier_keys.replace(None, LONG_PRESS, &[Process::Tool(TempTool::Object)]);
+        e.set_prefs(p);
+        let (tool, done) = (e.tools().sub_tool().name.clone(), e.history_done());
+        let line = |e: &Editor| e.document().layer(id).and_then(|l| l.strokes[0].bounds()).unwrap();
+        let before = line(&e);
+        let mut t = Touches::default();
+        report(&mut t, &mut e, 1.0, &[(1, Down, 550.0, 1000.0)]);
+        assert!(t.hold(&mut e, 1.5) && e.picked().is_some() && !e.stroking());
+        report(&mut t, &mut e, 1.6, &[(1, Move, 550.0, 1100.0)]);
+        report(&mut t, &mut e, 1.7, &[(1, Up, 550.0, 1100.0)]);
+        let after = line(&e);
+        // the press is on one of its points: that point goes the finger's way (50 canvas pixels)
+        assert!(after.3 > before.3 + 40.0 && (after.0 - before.0).abs() < 1.0, "{before:?} {after:?}");
+        assert_eq!(e.history_done(), done + 1);
+        // lifted: what it picked goes, the pen still in hand, a finger draws again
+        assert!(e.picked().is_none());
+        assert_eq!(e.tools().sub_tool().name, tool);
+        report(&mut t, &mut e, 2.0, &[(1, Down, 300.0, 600.0)]);
+        report(&mut t, &mut e, 2.1, &[(1, Move, 400.0, 600.0)]);
+        assert!(e.stroking());
+        report(&mut t, &mut e, 2.2, &[(1, Up, 400.0, 600.0)]);
+        // held where there is no line: nothing at all
+        let was = e.document().clone();
+        report(&mut t, &mut e, 3.0, &[(1, Down, 550.0, 1800.0)]);
+        assert!(t.hold(&mut e, 3.5) && e.picked().is_none());
+        report(&mut t, &mut e, 3.6, &[(1, Move, 650.0, 1800.0)]);
+        report(&mut t, &mut e, 3.7, &[(1, Up, 650.0, 1800.0)]);
+        assert!(*e.document() == was);
     }
 
     #[test]
