@@ -2,6 +2,7 @@ package io.github.artcraftandroid.craftstudiopaint.canvas
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -76,7 +77,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                         e.getHistoricalTouchMajor(i, h) / 2f,
                         if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else Float.NaN,
                         if (pen) Input.azimuth(e.getHistoricalOrientation(i, h)) else Float.NaN,
-                        (e.eventTime - e.getHistoricalEventTime(h)) / 1000.0,
+                        Input.age(SystemClock.uptimeMillis(), e.getHistoricalEventTime(h)),
                     )
                 }
                 send(e, i, phase)
@@ -117,7 +118,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
             if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else Float.NaN,
             if (pen) Input.azimuth(e.getOrientation(i)) else Float.NaN,
-            0.0,
+            Input.age(SystemClock.uptimeMillis(), e.eventTime),
         )
     }
 

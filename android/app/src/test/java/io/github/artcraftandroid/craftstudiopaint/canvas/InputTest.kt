@@ -27,6 +27,15 @@ class InputTest {
     }
 
     @Test
+    fun aSampleIsAsOldAsTheSystemStampedIt() {
+        // an app busy for 600 ms takes in a finger that moved 570 ms ago
+        assertEquals(0.57, Input.age(10_600L, 10_030L), 1e-9)
+        assertEquals(0.0, Input.age(10_600L, 10_600L), 0.0)
+        // never from the future
+        assertEquals(0.0, Input.age(10_600L, 10_601L), 0.0)
+    }
+
+    @Test
     fun actionsAreThePointersPhases() {
         assertEquals(Phase.DOWN, Input.phase(MotionEvent.ACTION_DOWN))
         assertEquals(Phase.DOWN, Input.phase(MotionEvent.ACTION_POINTER_DOWN))

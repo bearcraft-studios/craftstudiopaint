@@ -34,6 +34,13 @@ object Input {
     fun azimuth(orientation: Float): Float = if (orientation.isNaN()) Float.NaN else orientation - (PI / 2).toFloat()
 
     /**
+     * How long ago, in seconds, the system stamped a sample [at], [now] being its clock's time (both
+     * milliseconds since the device started): taps and holds are timed by when the fingers moved, not
+     * by when the app got round to it.
+     */
+    fun age(now: Long, at: Long): Double = (now - at).coerceAtLeast(0L) / 1000.0
+
+    /**
      * The buttons held with pointer [i] as the core names them: a mouse's right and middle
      * buttons, a pen's eraser end (its tail switch) and its side buttons. What they do is the
      * core's (its modifier key settings).
