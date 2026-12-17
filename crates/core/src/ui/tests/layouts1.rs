@@ -576,3 +576,82 @@ fn the_interfaces_sizes_come_back_at_the_next_start_of_the_tablet_app() {
     dir.write(&v);
     assert_eq!(sizes(&dir.start(tablet())), (InterfaceSize::Touch, Scaling::Default));
 }
+
+// ---- fingers in the desktop layout ----
+
+/// One finger event at screen point (x, y), `t` seconds into the session, as the session hands it on.
+fn finger(r: &mut Rig, id: u64, phase: Phase, (x, y): (f32, f32), t: f64) {
+    let ev = PointerEvent::new(id, phase, PointerKind::Touch, x, y, 1.0, 4.0, t);
+    if !r.ui.pointer(&mut r.e, &mut r.t, &ev) {
+        r.t.handle(&mut r.e, ev);
+        r.ui.canvas_menu_from(&mut r.t);
+    }
+}
+
+/// The session's clock read at `t` seconds, as the apps read it while nothing moves.
+fn clock(r: &mut Rig, t: f64) {
+    r.ui.set_clock(t);
+    r.frame();
+}
+
+/// The tablet app in its desktop layout.
+fn desktop_on_a_tablet() -> Rig {
+    let mut r = Rig::tablet(1024.0, 640.0);
+    r.ui.act(&mut r.e, &mut r.t, Action::Layout(LayoutKind::Desktop));
+    r.frame();
+    r
+}
+
+#[test]
+fn a_finger_held_on_a_button_shows_its_tip_and_lifting_then_doesnt_press_it() {
+    let mut r = desktop_on_a_tablet();
+    let slot = Hit::Tool(palettes::slot_of_tool("Fill"));
+    let at = r.find(slot).expect("the tool");
+    let hand = r.ui.slot;
+    finger(&mut r, 1, Phase::Down, at, 1.0);
+    assert!(r.ui.wake_after(&r.e, 1.0).is_some_and(|s| (s - 0.5).abs() < 0.02));
+    clock(&mut r, 1.4);
+    assert!(!r.ui.tip_shown);
+    clock(&mut r, 1.55);
+    let says = r.frame().shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.starts_with("Fill(")));
+    assert!(r.ui.tip_shown && says);
+    finger(&mut r, 1, Phase::Up, at, 1.8);
+    assert!(!r.ui.tip_shown && r.ui.tip.is_none());
+    assert_eq!(r.ui.slot, hand, "asked, not pressed");
+    // a tap presses it, and no tip comes after
+    finger(&mut r, 2, Phase::Down, at, 3.0);
+    finger(&mut r, 2, Phase::Up, at, 3.1);
+    clock(&mut r, 4.0);
+    assert!(!r.ui.tip_shown);
+    assert_ne!(r.ui.slot, hand);
+    // the tablet layout has no such tips (as before)
+    let mut t = Rig::tablet(1024.0, 640.0);
+    let at = t.find(slot).expect("the tool");
+    finger(&mut t, 1, Phase::Down, at, 1.0);
+    clock(&mut t, 2.0);
+    assert!(!t.ui.tip_shown);
+}
+
+#[test]
+fn every_menus_submenu_opens_with_a_tap_alone_in_the_desktop_layout() {
+    let mut r = desktop_on_a_tablet();
+    let mut opened = 0;
+    for menu in 0..11u8 {
+        r.ui.menu = None;
+        let Some(title) = r.find(Hit::MenuTitle(menu)) else { continue };
+        finger(&mut r, 1, Phase::Down, title, 1.0);
+        finger(&mut r, 1, Phase::Up, title, 1.1);
+        assert!(r.ui.menu.is_some_and(|m| m.menu == menu), "menu {menu}");
+        let items = build::menu_items(&r.ui, &r.e, menu);
+        for (i, item) in items.iter().enumerate().filter(|(_, it)| it.enabled && !it.sub.is_empty()) {
+            let line = Hit::MenuItem(i as u8, None);
+            let Some(at) = r.find(line) else { continue };
+            finger(&mut r, 1, Phase::Down, at, 2.0);
+            finger(&mut r, 1, Phase::Up, at, 2.1);
+            let Some(first) = item.sub.iter().position(|s| s.enabled && !s.separator) else { continue };
+            assert!(r.find(Hit::MenuItem(i as u8, Some(first as u8))).is_some(), "menu {menu}, {}", item.label);
+            opened += 1;
+        }
+    }
+    assert!(opened > 10, "{opened}");
+}

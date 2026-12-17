@@ -950,6 +950,37 @@ impl Ui {
         self.refresh_tip();
     }
 
+    /// The desktop layout under fingers: one held still on a button shows what the mouse shows resting
+    /// there (ours; a hold on the canvas is the canvas's own).
+    fn finger_holds(&self) -> bool {
+        self.work.kind == LayoutKind::Desktop && !self.simple
+    }
+
+    /// A finger went down on button `hit`: held still there, the button's tip comes up over it as the
+    /// mouse resting on it brings it.
+    fn finger_tip_down(&mut self, e: &Editor, ev: &PointerEvent, hit: Hit, (x, y): (f32, f32)) {
+        if ev.kind != PointerKind::Touch || !self.finger_holds() || hit.drags() || tips::text(self, e, hit).is_none() {
+            return;
+        }
+        // (under it where the window's top leaves no room)
+        let over = y - tips::OVER_FINGER;
+        let y = if over < self.area.y { y + tips::UNDER_FINGER } else { over };
+        self.tip = Some(tips::Tip { hit, x, y, since: self.now, pressed: false });
+        self.refresh_tip();
+    }
+
+    /// The finger moved away or lifted: its tip goes. Whether the tip of `hit` was showing (the press
+    /// asked what the button is, and doesn't press it).
+    fn finger_tip_up(&mut self, hit: Option<Hit>) -> bool {
+        if !self.finger_holds() {
+            return false;
+        }
+        let told = self.tip_shown && self.tip.is_some_and(|t| Some(t.hit) == hit);
+        self.tip = None;
+        self.refresh_tip();
+        told
+    }
+
     /// The middle of where `hit` showed in the last frame, screen pixels (the headless snapshots
     /// point at buttons with it).
     pub fn hit_centre(&self, hit: Hit) -> Option<(f32, f32)> {
@@ -1893,6 +1924,7 @@ impl Ui {
                 if hit == Hit::TextTurn {
                     e.text_turn_begin();
                 }
+                self.finger_tip_down(e, ev, hit, (x, y));
                 match hit {
                     Hit::MenuTitle(i) => self.toggle_menu(i, rect),
                     // the window's own title bar moves the window with the pointer; a second press
@@ -1932,6 +1964,9 @@ impl Ui {
                 let Some(mut p) = self.press else { return false };
                 if p.id != ev.id {
                     return true;
+                }
+                if p.finger && (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP {
+                    self.finger_tip_up(None);
                 }
                 self.popup_press_moved(x, y);
                 if p.hit.drags() {
@@ -2004,7 +2039,8 @@ impl Ui {
                 self.release = (x, y);
                 // an arrow or a step button that stepped at its press doesn't step again when let go
                 let stepped = self.popup_press_done();
-                let held = self.spin_hold.take().is_some() || stepped;
+                let told = p.finger && self.finger_tip_up(Some(p.hit));
+                let held = self.spin_hold.take().is_some() || stepped || told;
                 if let Some((from, _)) = self.reorder.take() {
                     let to = self.drop_slot(y);
                     e.tools_mut().move_sub_tool(from, to);
@@ -2051,6 +2087,7 @@ impl Ui {
                 let took = self.press.is_some_and(|p| p.id == ev.id);
                 if took {
                     self.popup_press_done();
+                    self.finger_tip_up(None);
                     self.press = None;
                     self.spin_hold = None;
                     self.reorder = None;

@@ -14,6 +14,9 @@ use crate::layers::LayerAction;
 pub const DELAY: f64 = 0.5;
 pub const RESHOW: f64 = 0.1;
 pub const STAYS: f64 = 5.0;
+/// How far over a finger its button's tip stands, or under it, units (ours).
+pub const OVER_FINGER: f32 = 72.0;
+pub const UNDER_FINGER: f32 = 24.0;
 
 /// Measured at 150 %: the box's top border 26 px under the pointer and its left border on the
 /// pointer's column, 30 px tall with its 1 px border, the words 7 px inside the left and right
