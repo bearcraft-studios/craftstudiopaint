@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Craft Studio Paint's Windows installer (WiX v5 with its UI and Util extensions), built by
+  package.ps1 with the fragment it writes listing the files beside the .exe (documents.wxs):
+
+    wix build craftstudiopaint.wxs documents.wxs -arch x64 -ext WixToolset.UI.wixext
+      -ext WixToolset.Util.wixext -d Version=0.0.1 -d DisplayVersion=0.0.1 -d BinDir=...
+      -d IconPath=... -o out.msi
+
+  For every user of the machine, with a wizard: Welcome, the install folder (Program Files\Craft
+  Studio Paint at first, then wherever the last version went), Ready, progress, and Finish with a
+  ticked "Launch Craft Studio Paint". It installs craftstudiopaint.exe, the licence files and a
+  Start menu shortcut. A newer version takes an older one's place, and so does a build of the same
+  version (each test build replaces the last).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- Never change the UpgradeCode: it is what lets a new installer replace an earlier one. -->
+  <Package Name="Craft Studio Paint" Manufacturer="ArtCraft Team" Version="$(var.Version)"
+           UpgradeCode="1699F66F-49D8-4115-8083-2CED69C2E207" Scope="perMachine" Compressed="yes"
+           Language="1033">
+    <SummaryInformation Description="Craft Studio Paint: paint, draw and make comics" Manufacturer="ArtCraft Team" />
+    <!-- the same numbers again: one build after another of a version replaces the last -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Craft Studio Paint is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- an advertised shortcut to an .exe takes an icon whose id ends in .exe (ICE50) -->
+    <Icon Id="CraftStudioPaintIcon.exe" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="CraftStudioPaintIcon.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/bearcraft-studios/craftstudiopaint" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/bearcraft-studios/craftstudiopaint/issues" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Craft Studio Paint" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!-- an upgrade goes where the version before it went (kept by the App component) -->
+    <Property Id="INSTALLFOLDER">
+      <RegistrySearch Id="PreviousInstallFolder" Root="HKLM" Key="Software\Craft Studio Paint" Name="InstallDir" Type="raw" />
+    </Property>
+
+    <Feature Id="Main" Title="Craft Studio Paint" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="Documents" />
+    </Feature>
+
+    <!-- the install folder wizard without its licence page (MIT OR Apache-2.0: nothing to accept) -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Craft Studio Paint $(var.DisplayVersion) is installed. You can start it any time from the Start menu." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Craft Studio Paint" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#AppExe]" />
+    <!-- in the wizard's own (unelevated) process, so the app starts as the user -->
+    <CustomAction Id="LaunchApp" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec"
+                  Impersonate="yes" Return="ignore" />
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="App" Guid="998AC470-4A75-4067-80A3-75A9CAD4D3E2">
+        <File Id="AppExe" Source="$(var.BinDir)\craftstudiopaint.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Craft Studio Paint"
+                    Description="Paint, draw and make comics" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
+                    Icon="CraftStudioPaintIcon.exe" IconIndex="0" />
+        </File>
+        <RegistryValue Root="HKLM" Key="Software\Craft Studio Paint" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

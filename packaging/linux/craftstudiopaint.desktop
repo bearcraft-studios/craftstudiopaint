@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Craft Studio Paint
+GenericName=Painting
+Comment=Paint, draw and make comics
+Exec=craftstudiopaint
+Icon=craftstudiopaint
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+Keywords=paint;draw;illustration;comic;manga;brush;

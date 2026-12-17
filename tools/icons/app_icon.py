@@ -9,7 +9,9 @@ after this when the bear changes. Every tile behind the bear is black. Puts in p
 - Windows: assets/icons/app/craftstudiopaint.ico, 16 to 256 px (the small drawing to 32 px), which
   desktop/build.rs puts in the .exe;
 - macOS: assets/icons/app/craftstudiopaint.icns, 16 to 1024 px, the bear on a black rounded square
-  on Apple's icon grid (the release workflow puts it in the .app);
+  on Apple's icon grid (packaging/macos/package.sh puts it in the .app);
+- Linux: assets/icons/app/hicolor/<n>x<n>/apps/craftstudiopaint.png, 16 to 512 px, the same tiles
+  as Windows' (packaging/linux/package.sh puts them in the AppImage, the .deb and the .tar.gz);
 - the window's icon (the desktop app sets it at run time): assets/icons/app/craftstudiopaint-128.png;
 - Android: the adaptive icon's foreground at each density
   (android/app/src/main/res/mipmap-*/ic_launcher_foreground.png), the bear inside the 66 dp safe
@@ -57,6 +59,9 @@ TILE_ROUND = 1 / 8
 FULL_FILL = 0.80
 SMALL_PX = {16: 14, 24: 21, 32: 28}
 ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
+# Linux's icon theme (hicolor) sizes, a folder each
+HICOLOR = os.path.join(APP, 'hicolor')
+HICOLOR_SIZES = [16, 24, 32, 48, 64, 128, 256, 512]
 
 # Apple's grid (1024 px): the rounded square 824 px from 100 px in, its corners 185.4 px round, a
 # shadow 28 px soft and 12 px down at half strength; the bear 600 px across on it.
@@ -784,6 +789,11 @@ def main():
     write_ico(ICO, [picture(n, 'small' if n in SMALL_PX else 'full', groups, small) for n in ICO_SIZES])
     write_icns(ICNS, [(kind, mac_picture(n, small if art == 'small' else groups)) for kind, n, art in ICNS_ENTRIES])
     picture(128, 'full', groups, small).save(WINDOW_PNG, optimize=True)
+    for n in HICOLOR_SIZES:
+        folder = os.path.join(HICOLOR, f'{n}x{n}', 'apps')
+        os.makedirs(folder, exist_ok=True)
+        picture(n, 'small' if n in SMALL_PX else 'full', groups, small).save(
+            os.path.join(folder, 'craftstudiopaint.png'), optimize=True)
 
     for name, density in DENSITIES:
         place, dp_place = android_place(groups, density)

@@ -163,12 +163,17 @@ mod tests {
     fn the_release_bundles_and_the_android_app_carry_the_icon_sets_licence_files() {
         // beside the built-in texts, each desktop bundle (Windows, Linux, macOS) copies the licence
         // file of every set in the folder (each as LICENSE-<set>.txt), and the Android app's assets
-        // take the folder
+        // take the folder; the release workflow packs each desktop bundle with its script
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let release = std::fs::read_to_string(root.join(".github/workflows/release.yml")).expect("release.yml");
-        let copies: Vec<&str> =
-            release.lines().filter(|l| l.contains("assets/icons/third_party") && l.contains("LICENSE-")).collect();
-        assert_eq!(copies.len(), 3, "the bundles copying the icon sets' licences: {copies:?}");
+        for script in ["packaging/windows/package.ps1", "packaging/linux/package.sh", "packaging/macos/package.sh"] {
+            let text = std::fs::read_to_string(root.join(script)).expect("a packaging script");
+            let copies: Vec<&str> =
+                text.lines().filter(|l| l.contains("assets/icons/third_party") && l.contains("LICENSE-")).collect();
+            assert_eq!(copies.len(), 1, "{script} copying the icon sets' licences: {copies:?}");
+            assert!(text.contains("Inter-OFL.txt"), "{script} leaves out the font's licence");
+            assert!(release.contains(script), "the release workflow doesn't run {script}");
+        }
         assert!(!vendored_sets().is_empty());
         let gradle = std::fs::read_to_string(root.join("android/app/build.gradle.kts")).expect("build.gradle.kts");
         assert!(
