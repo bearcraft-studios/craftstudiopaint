@@ -613,6 +613,12 @@ impl Session {
         self.with(|st| st.touches.settings = settings);
     }
 
+    /// The system's own limits for a finger: how far it may move and still be held still (pixels), and how
+    /// long a long press is (seconds). Without them: the usual ones.
+    pub fn set_touch_limits(&self, slop: f32, hold: f64) {
+        self.with(|st| st.touches.limits = touch::TouchLimits::told(slop, hold));
+    }
+
     /// The keys held down that change what the pen and mouse do (Space, Shift, Ctrl, Alt).
     pub fn set_held_keys(&self, keys: HeldKeys) {
         self.with(|st| st.touches.set_keys(&mut st.editor, keys));

@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.ViewConfiguration
 import io.github.artcraftandroid.craftstudiopaint.core.Phase
 import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
 import io.github.artcraftandroid.craftstudiopaint.core.SessionException
@@ -32,6 +33,11 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         val s = vm.session
         val density = resources.displayMetrics.density
         s.setViewport(width.toFloat(), height.toFloat(), density, 0f, 0f, 0f, 0f)
+        // what this device and the user's settings call a moved finger and a long press
+        s.setTouchLimits(
+            ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+            ViewConfiguration.getLongPressTimeout() / 1000.0,
+        )
         // the interface is laid out for the window's size
         vm.changed()
         if (attached) {

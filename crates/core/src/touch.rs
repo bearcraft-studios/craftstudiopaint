@@ -8,9 +8,10 @@
 //!   the modifier key settings have it as shipped). The mouse's other buttons and a pen's eraser
 //!   end and side buttons do what those settings say (the right button the eyedropper, the eraser
 //!   end the eraser).
-//! - One finger draws (when finger drawing is on), once it has moved further than a tap may or
-//!   lifts: until then a second finger may still come, and nothing shows. What it draws starts where
-//!   it landed. The pen and the mouse never wait.
+//! - One finger draws (when finger drawing is on), once it has moved further than the system's own
+//!   limit for a finger held still, or lifts: until then a second finger may still come, however soon
+//!   or late, and nothing shows. What it draws starts where it landed. The pen and the mouse never
+//!   wait.
 //! - One finger held still picks the colour under it (or takes the tool the modifier key settings
 //!   give a long press).
 //! - Two fingers move, zoom and turn the canvas. One landing while the first already draws does
@@ -114,20 +115,20 @@ impl Default for GestureSettings {
 
 /// A touch larger than this (interface units) is a palm, and ignored.
 pub const PALM_RADIUS: f32 = 40.0;
-/// A tap of two or three fingers lasts at most this long from the first one's landing (seconds;
-/// measured: 500 ms is one, 550 isn't).
-pub const TAP_TIME: f64 = 0.525;
-/// How far a finger may move and still be tapping or held still, and how far a lone one moves before it
-/// draws (interface units; measured: 14 px of 2.57 a unit is a tap, 15 a gesture. GUESS for drawing: the
-/// shortest wait the measured gestures allow).
-pub const TAP_SLOP: f32 = 5.6;
+/// How much longer than a long press a tap of two or three fingers may last from the first one's landing
+/// (seconds; measured: 500 ms is one, 550 isn't).
+pub const TAP_OVER: f64 = 0.025;
+/// How far a finger moves before it is no longer tapping or held still, where the system doesn't say
+/// (interface units; measured at 2.056 pixels a unit: 14 px is a tap, 16 px a gesture).
+pub const TOUCH_SLOP: f32 = 8.0;
 /// A tap's fingers land and lift at most this far apart (seconds; measured: 300 ms and 200 ms still are
 /// one. GUESS that much further isn't).
 pub const TAP_LANDING: f64 = 0.325;
 pub const TAP_LIFTING: f64 = 0.225;
 /// The limits of a lone finger's tap where fingers don't draw (a double one finishes a transform).
 const ONE_FINGER_TAP: (f64, f32) = (0.35, 10.0);
-/// A finger held still this long (seconds) is a long press (measured: 500 ms is one, 400 isn't).
+/// A finger held still this long (seconds) is a long press, where the system doesn't say (measured: 500 ms
+/// is one, 400 isn't).
 pub const HOLD_TIME: f64 = 0.5;
 /// Two fingers turn the canvas once they have turned further than this (degrees; measured: 7.5 turns
 /// nothing, 8 turns it 8).
@@ -135,6 +136,37 @@ pub const TURN_START: f32 = 7.75;
 /// How far a notch of the wheel scrolls the canvas when set to scroll (interface units, GUESS: as
 /// far as a notch scrolls a palette's list).
 pub const WHEEL_SCROLL: f32 = 40.0;
+
+/// What the system itself calls a moved finger and a long press: the device's maker and the user's own
+/// accessibility settings decide, and every app on it follows them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchLimits {
+    /// Pixels a finger may move and still be held still (none: [`TOUCH_SLOP`]).
+    pub slop: Option<f32>,
+    /// Seconds a finger is held for a long press.
+    pub hold: f64,
+}
+
+impl Default for TouchLimits {
+    fn default() -> TouchLimits {
+        TouchLimits { slop: None, hold: HOLD_TIME }
+    }
+}
+
+impl TouchLimits {
+    /// The limits as a system tells them; what can't be one is left as it is here.
+    pub fn told(slop: f32, hold: f64) -> TouchLimits {
+        TouchLimits {
+            slop: (slop.is_finite() && slop >= 1.0).then_some(slop),
+            hold: if hold.is_finite() && hold > 0.0 { hold.clamp(0.1, 10.0) } else { HOLD_TIME },
+        }
+    }
+
+    /// Whole pixels a finger may move and still be held still, at `density` pixels a unit.
+    fn slop(&self, density: f32) -> f32 {
+        self.slop.unwrap_or_else(|| (TOUCH_SLOP * density).round().max(1.0))
+    }
+}
 
 /// What a touch did beyond the editor's own changes, for the interface to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -159,17 +191,23 @@ struct Waiting {
     events: Vec<PointerEvent>,
 }
 
-/// Two fingers on the canvas: their middle, spread and angle as last followed.
+/// Two fingers on the canvas: where they were when the last landed, their middle, spread and angle as
+/// last followed.
 #[derive(Clone, Copy, Debug)]
 struct Gesture {
+    from: (Vec2, Vec2),
     centre: Vec2,
     spread: f32,
     angle: f32,
-    /// The canvas follows them (they moved further than a tap may).
+    /// Their spread when they first moved after the last landed.
+    first_spread: Option<f32>,
+    /// The canvas moves with them (one moved as far as no tap may), scales with them (their spread changed
+    /// that much) and turns with them.
     moving: bool,
-    /// How far they have turned that the canvas hasn't (radians), and whether it turns with them yet.
-    turned: f32,
+    scaling: bool,
     turning: bool,
+    /// How far they have turned that the canvas hasn't (radians).
+    turned: f32,
 }
 
 /// Fingers that may still be tapping.
@@ -186,10 +224,13 @@ struct Tap {
 
 impl Tap {
     /// Whether the fingers, the last lifted at `time`, tapped (`density`: pixels a unit).
-    fn tapped(&self, time: f64, density: f32) -> bool {
-        let (longest, furthest) = if self.fingers == 1 { ONE_FINGER_TAP } else { (TAP_TIME, TAP_SLOP) };
-        self.travel <= furthest * density
-            && time - self.started <= longest
+    fn tapped(&self, time: f64, density: f32, limits: &TouchLimits) -> bool {
+        let (longest, near) = if self.fingers == 1 {
+            (ONE_FINGER_TAP.0, self.travel <= ONE_FINGER_TAP.1 * density)
+        } else {
+            (limits.hold + TAP_OVER, self.travel < limits.slop(density))
+        };
+        near && time - self.started <= longest
             && self.landed - self.started <= TAP_LANDING
             && time - self.lifted.unwrap_or(time) <= TAP_LIFTING
     }
@@ -274,6 +315,7 @@ pub struct Touches {
     physical: HeldKeys,
     edge: HeldKeys,
     pub settings: GestureSettings,
+    pub limits: TouchLimits,
     pub mode: ToolMode,
     /// A tool's key held down (the temporary tool switch).
     pub tool_hold: Option<crate::commands::ToolHold>,
@@ -878,6 +920,7 @@ impl Touches {
 
     fn touch(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) -> Option<TouchOutcome> {
         let density = e.viewport().density;
+        let slop = self.limits.slop(density);
         match ev.phase {
             Phase::Down => {
                 if ev.radius.is_finite() && ev.radius > PALM_RADIUS * density {
@@ -910,7 +953,7 @@ impl Touches {
                 let travel = self.follow(ev.id, at)?;
                 if let Some(w) = self.waiting.as_mut().filter(|w| w.id == ev.id) {
                     w.events.push(ev);
-                    if travel > TAP_SLOP * density {
+                    if travel > slop {
                         self.stop_waiting(e);
                     } else {
                         self.hold(e, ev.time);
@@ -927,7 +970,7 @@ impl Touches {
                 if self.waiting.as_ref().is_some_and(|w| w.id == ev.id) {
                     if ev.phase == Phase::Cancel {
                         self.waiting = None;
-                    } else if self.follow(ev.id, at).is_some_and(|travel| travel <= TAP_SLOP * density) {
+                    } else if self.follow(ev.id, at).is_some_and(|travel| travel <= slop) {
                         self.hold(e, ev.time);
                     }
                     self.stop_waiting(e);
@@ -957,7 +1000,7 @@ impl Touches {
                     if let Some(t) = self.tap.take()
                         && known
                         && ev.phase == Phase::Up
-                        && t.tapped(ev.time, density)
+                        && t.tapped(ev.time, density, &self.limits)
                     {
                         if t.fingers == 2 && self.settings.two_finger_tap_undo {
                             e.undo();
@@ -1081,7 +1124,7 @@ impl Touches {
     /// for. True when it was.
     pub fn hold(&mut self, e: &mut Editor, now: f64) -> bool {
         let Some(w) = self.waiting.as_ref() else { return false };
-        let (id, long) = (w.id, now - w.since >= HOLD_TIME);
+        let (id, long) = (w.id, now - w.since >= self.limits.hold);
         let Some(at) = self.fingers.iter().find(|f| f.id == id).map(|f| f.at).filter(|_| long) else { return false };
         let held = modkeys::held_by(e, self.mode, modkeys::mask(self.keys) | modkeys::LONG_PRESS);
         // (the object tool for the moment isn't built for fingers)
@@ -1110,7 +1153,7 @@ impl Touches {
     /// Seconds until a finger waiting still has been held long enough (none: none waits), and a little
     /// more: an app's timer counts whole milliseconds and may look a moment early.
     pub fn hold_in(&self, now: f64) -> Option<f64> {
-        self.waiting.as_ref().map(|w| (w.since + HOLD_TIME - now).clamp(0.0, HOLD_TIME) + 0.005)
+        self.waiting.as_ref().map(|w| (w.since + self.limits.hold - now).clamp(0.0, self.limits.hold) + 0.005)
     }
 
     /// The first two fingers' middle, spread and angle.
@@ -1121,30 +1164,51 @@ impl Touches {
     }
 
     fn start_gesture(&mut self) {
-        let (moving, turning) = self.gesture.map_or((false, false), |g| (g.moving, g.turning));
-        self.gesture =
-            self.pair().map(|(centre, spread, angle)| Gesture { centre, spread, angle, moving, turned: 0.0, turning });
+        let was = self.gesture.map_or((false, false, false), |g| (g.moving, g.scaling, g.turning));
+        let (moving, scaling, turning) = was;
+        let from = (self.fingers.first().map(|f| f.at), self.fingers.get(1).map(|f| f.at));
+        self.gesture = self.pair().zip(from.0.zip(from.1)).map(|((centre, spread, angle), from)| Gesture {
+            from,
+            centre,
+            spread,
+            angle,
+            first_spread: None,
+            moving,
+            scaling,
+            turning,
+            turned: 0.0,
+        });
     }
 
     /// The canvas follows two fingers to where they are now. The system tells of one finger at a time, so
     /// this is called once every finger's place is in (the session does when an app reads whether the
     /// interface changed, or its frame): between two fingers' places the pair looks turned and spread.
     ///
-    /// As measured: nothing until a finger has moved further than a tap may; then the canvas moves by the
-    /// fingers' whole way from where they landed and is scaled from their spread at that moment. It turns
-    /// once they have turned [`TURN_START`], by all of it at once and then as they do, without snapping.
+    /// Each part goes its own way, as the system's gestures do (measured, and read for when each starts):
+    /// - the canvas moves once a finger is as far as no tap may be from where it was when the last finger
+    ///   landed, and then by the fingers' whole way from there;
+    /// - it scales once their spread has changed that much from what it was when they first moved, and then
+    ///   from their spread at that moment;
+    /// - it turns once they have turned [`TURN_START`], by all of it at once and then as they do, without
+    ///   snapping.
+    ///
+    /// Neither a scale nor a turn makes it no tap (measured: fingers that spread the canvas x 1.038 while
+    /// neither went 16 px still undid).
     pub fn settle(&mut self, e: &mut Editor) {
         let Some((centre, spread, angle)) = self.pair() else { return };
-        let slop = TAP_SLOP * e.viewport().density;
-        let moved = self.tap.is_none_or(|t| t.travel > slop);
+        let (Some(a), Some(b)) = (self.fingers.first().map(|f| f.at), self.fingers.get(1).map(|f| f.at)) else {
+            return;
+        };
+        let slop = self.limits.slop(e.viewport().density);
         let Some(g) = self.gesture.as_mut() else { return };
         g.turned += wrap(angle - g.angle);
         g.angle = angle;
-        if !g.moving {
-            if !moved {
-                return;
-            }
-            g.moving = true;
+        if (a, b) != g.from {
+            g.first_spread.get_or_insert(spread);
+        }
+        g.moving |= a.distance(g.from.0) >= slop || b.distance(g.from.1) >= slop;
+        if !g.scaling && g.first_spread.is_some_and(|s| (spread - s).abs() >= slop) {
+            g.scaling = true;
             g.spread = spread;
         }
         g.turning |= g.turned.abs() > TURN_START.to_radians();
@@ -1152,12 +1216,18 @@ impl Touches {
         if g.turning {
             g.turned = 0.0;
         }
-        let scale = if g.spread > 1e-3 && spread > 1e-3 { spread / g.spread } else { 1.0 };
-        if centre != g.centre || scale != 1.0 || turn != 0.0 {
-            e.gesture(g.centre, centre - g.centre, scale, turn);
+        let scale = if g.scaling && g.spread > 1e-3 && spread > 1e-3 { spread / g.spread } else { 1.0 };
+        // until the canvas moves, it scales and turns about the fingers' middle as it is
+        let (pivot, way) = if g.moving { (g.centre, centre - g.centre) } else { (centre, Vec2::ZERO) };
+        if way != Vec2::ZERO || scale != 1.0 || turn != 0.0 {
+            e.gesture(pivot, way, scale, turn);
         }
-        g.centre = centre;
-        g.spread = spread;
+        if g.moving {
+            g.centre = centre;
+        }
+        if g.scaling {
+            g.spread = spread;
+        }
     }
 }
 
@@ -1226,10 +1296,10 @@ mod tests {
         assert!(!painted(&mut e) && !e.can_undo());
     }
 
-    /// The phone the gestures were measured on: 2.57 pixels a unit, the canvas fitted into it.
+    /// The phone the gestures were measured on: 329 dots an inch, the canvas fitted into it.
     fn phone() -> Editor {
         let mut e = Editor::new(Document::new(540, 1170, 72));
-        e.set_viewport(Viewport { width: 1080.0, height: 2340.0, density: 2.57, insets: [0.0; 4] });
+        e.set_viewport(Viewport { width: 1080.0, height: 2340.0, density: 329.0 / 160.0, insets: [0.0; 4] });
         e
     }
 
@@ -1345,9 +1415,10 @@ mod tests {
             assert!(at(&e).distance(start + Vec2::new(way, 0.0)) < 0.01, "{way} px: {:?}", at(&e) - start);
         }
         // measured: 150 to 170 px from the middle in four steps scaled by 340 / 330, 150 to 225 in eight
-        // by 450 / 337.5, 300 to 150 in twenty by 300 / 570
+        // by 450 / 337.5; read: the spread when they first moved (585 px) changed by 16 px or more (555), 300 to
+        // 150 in twenty by 300 / 555
         for (from, to, steps, scale) in
-            [(150.0, 170.0, 4, 340.0 / 330.0), (150.0, 225.0, 8, 450.0 / 337.5), (300.0, 150.0, 20, 300.0 / 570.0)]
+            [(150.0, 170.0, 4, 340.0 / 330.0), (150.0, 225.0, 8, 450.0 / 337.5), (300.0, 150.0, 20, 300.0 / 555.0)]
         {
             let before = e.zoom();
             pinch(&mut e, &mut t, 3.0, (from, 0.0), (to, 0.0), steps);
@@ -1362,6 +1433,37 @@ mod tests {
         report(&mut t, &mut e, 9.1, &[(1, Move, p.2 + 40.0, p.3 + 90.0), (2, Move, q.2 + 40.0, q.3 + 90.0)]);
         assert!((e.zoom() / zoom - 1.0).abs() < 1e-5 && e.rotation_degrees() == 0.0);
         assert!(at(&e).distance(start + Vec2::new(40.0, 90.0)) < 0.01);
+    }
+
+    #[test]
+    fn a_pinch_moves_scales_and_turns_the_canvas_each_from_its_own_start() {
+        let (mut e, mut t) = (phone(), Touches::default());
+        let at = |e: &Editor| e.to_screen().apply(Vec2::new(270.0, 585.0));
+        // measured: each finger 15 px out a pixel at a time scaled the canvas by 330 / 318 (the spread at the
+        // first move, 302, changed by 16 px) and, neither finger having gone 16 px, undid as a tap
+        let (zoom, middle) = (e.zoom(), at(&e));
+        report(&mut t, &mut e, 1.0, &two(Down, 150.0, 0.0));
+        for k in 1..=15u8 {
+            report(&mut t, &mut e, 1.1 + 0.02 * f64::from(k), &two(Move, 150.0 + f32::from(k), 0.0));
+            let want = if k < 9 { 1.0 } else { (300.0 + 2.0 * f32::from(k)) / 318.0 };
+            assert!((e.zoom() / zoom - want).abs() < 1e-4, "{k} px: {}", e.zoom() / zoom);
+        }
+        assert_eq!(report(&mut t, &mut e, 1.5, &two(Up, 165.0, 0.0)), Some(TouchOutcome::Undo));
+        // the middle stays where the fingers' is (the screen's 540, 1100 here)
+        let pinned = e.to_screen().apply(e.screen_to_canvas(Vec2::new(540.0, 1100.0)).unwrap());
+        assert!(pinned.distance(Vec2::new(540.0, 1100.0)) < 0.01 && at(&e) != middle);
+        // both 15 px the same way while they spread 10 px: moved by all 15 at once, not scaled
+        let (mut e, mut t) = (phone(), Touches::default());
+        let (zoom, start) = (e.zoom(), at(&e));
+        report(&mut t, &mut e, 1.0, &[(1, Down, 400.0, 1100.0), (2, Down, 700.0, 1100.0)]);
+        report(&mut t, &mut e, 1.05, &[(1, Move, 395.0, 1105.0), (2, Move, 705.0, 1105.0)]);
+        assert_eq!(at(&e), start);
+        report(&mut t, &mut e, 1.1, &[(1, Move, 395.0, 1116.0), (2, Move, 705.0, 1116.0)]);
+        assert!(at(&e).distance(start + Vec2::new(0.0, 16.0)) < 0.01 && e.zoom() == zoom);
+        // a third finger lands, the first two go on as they were: the third doesn't count
+        report(&mut t, &mut e, 1.2, &[(3, Down, 550.0, 1500.0)]);
+        report(&mut t, &mut e, 1.3, &[(1, Move, 395.0, 1136.0), (2, Move, 705.0, 1136.0), (3, Move, 500.0, 1400.0)]);
+        assert!(at(&e).distance(start + Vec2::new(0.0, 36.0)) < 0.01 && e.zoom() == zoom);
     }
 
     #[test]
@@ -1408,14 +1510,14 @@ mod tests {
     #[test]
     fn a_finger_shows_nothing_until_it_moves_on_and_then_its_stroke_is_whole_from_where_it_landed() {
         let (mut e, mut t) = (phone(), Touches::default());
-        let steps: Vec<(f64, f32, f32)> = [0.0f32, 3.0, 8.0, 14.0, 22.0, 60.0, 130.0, 220.0]
+        let steps: Vec<(f64, f32, f32)> = [0.0f32, 3.0, 8.0, 14.0, 16.0, 17.0, 60.0, 130.0, 220.0]
             .map(|d| (1.0 + f64::from(d) / 500.0, 300.0 + d, 900.0))
             .into();
         for (k, &(time, x, y)) in steps.iter().enumerate() {
             report(&mut t, &mut e, time, &[(1, if k == 0 { Down } else { Move }, x, y)]);
-            // 14 px: still a tap; 22: a stroke
-            assert_eq!(e.stroking(), x >= 320.0, "{x}");
-            assert_eq!(painted(&mut e), x >= 320.0, "{x}");
+            // 16 px: still held still; 17: a stroke
+            assert_eq!(e.stroking(), x >= 317.0, "{x}");
+            assert_eq!(painted(&mut e), x >= 317.0, "{x}");
         }
         let &(time, x, y) = steps.last().unwrap();
         report(&mut t, &mut e, time, &[(1, Up, x, y)]);
@@ -1506,6 +1608,82 @@ mod tests {
             assert!(!painted(&mut e) && !e.can_undo());
             assert_eq!(e.colour().rgb_hex(), 0);
         }
+    }
+
+    /// A pinch whose first finger lands early and has already moved `gone` pixels when the second lands
+    /// `after` milliseconds later; then both open by 60 px.
+    fn quick_pinch(e: &mut Editor, t: &mut Touches, t0: f64, after: f64, gone: f32) {
+        let at = |ms: f64| t0 + ms / 1000.0;
+        report(t, e, at(0.0), &[(1, Down, 450.0, 1200.0)]);
+        let moves = (after / 10.0).max(1.0) as u32;
+        for k in 1..=moves {
+            let f = k as f32 / moves as f32;
+            report(t, e, at(after * f64::from(f)), &[(1, Move, 450.0 - gone * f, 1200.0)]);
+        }
+        report(t, e, at(after), &[(2, Down, 650.0, 1200.0)]);
+        for k in 1..=24u8 {
+            let d = 2.5 * f32::from(k);
+            let parts = [(1, Move, 450.0 - gone - d, 1200.0), (2, Move, 650.0 + d, 1200.0)];
+            report(t, e, at(after + 10.0 * f64::from(k)), &parts);
+        }
+        let up = [(1, Up, 390.0 - gone, 1200.0), (2, Up, 710.0, 1200.0)];
+        assert!(report(t, e, at(after + 300.0), &up).is_none());
+    }
+
+    #[test]
+    fn a_quick_pinch_zooms_and_leaves_no_mark_unless_its_first_finger_was_drawing_already() {
+        for after in [20.0, 50.0, 100.0, 150.0, 200.0, 250.0] {
+            for gone in [0.0, 10.0, 12.0, 14.0, 16.0, 17.0, 20.0, 40.0, 80.0, 160.0] {
+                let (mut e, mut t) = (phone(), Touches::default());
+                let (zoom, view) = (e.zoom(), e.to_screen());
+                quick_pinch(&mut e, &mut t, 1.0, after, gone);
+                let what = format!("the second {after} ms later, the first {gone} px on");
+                // how far it went decides, not how long it took
+                if gone <= 16.0 {
+                    assert!(!painted(&mut e) && !e.can_undo(), "{what}: no mark");
+                    assert!(e.zoom() / zoom > 1.2, "{what}: {}", e.zoom() / zoom);
+                } else {
+                    assert!(painted(&mut e) && e.history_done() == 1, "{what}: its stroke stays");
+                    assert_eq!(e.to_screen(), view, "{what}: and the canvas too");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_systems_own_limits_are_followed() {
+        // a device that lets a finger move 24 px and calls 400 ms a long press
+        let blue = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x33_66CC);
+        let device = || {
+            let (mut e, mut t) = (phone(), Touches::default());
+            e.fill_layer(blue);
+            t.limits = TouchLimits::told(24.0, 0.4);
+            (e, t)
+        };
+        for (gone, draws) in [(20.0, false), (24.0, false), (25.0, true)] {
+            let (mut e, mut t) = device();
+            report(&mut t, &mut e, 1.0, &[(1, Down, 450.0, 1200.0)]);
+            report(&mut t, &mut e, 1.1, &[(1, Move, 450.0 + gone, 1200.0)]);
+            assert_eq!(e.stroking(), draws, "{gone} px");
+        }
+        let (mut e, mut t) = device();
+        report(&mut t, &mut e, 1.0, &[(1, Down, 500.0, 900.0)]);
+        assert!(t.hold_in(1.0).is_some_and(|s| s > 0.4 && s < 0.41));
+        assert!(!t.hold(&mut e, 1.395) && t.hold(&mut e, 1.405));
+        assert_eq!(e.colour().rgb_hex(), 0x33_66CC);
+        report(&mut t, &mut e, 1.5, &[(1, Up, 500.0, 900.0)]);
+        // and a tap ends with it
+        for (ms, tap) in [(400.0, true), (450.0, false)] {
+            let done = e.history_done();
+            report(&mut t, &mut e, 3.0, &two(Down, 150.0, 0.0));
+            let out = report(&mut t, &mut e, 3.0 + ms / 1000.0, &two(Up, 150.0, 0.0));
+            assert_eq!((out.is_some(), e.history_done()), (tap, done - usize::from(tap)), "{ms} ms");
+        }
+        // a system that says nothing sensible: the measured ones
+        for (slop, hold) in [(0.0, 0.0), (f32::NAN, f64::NAN), (-3.0, -1.0)] {
+            assert_eq!(TouchLimits::told(slop, hold), TouchLimits::default());
+        }
+        assert_eq!(TouchLimits::default().slop(329.0 / 160.0), 16.0);
     }
 
     #[test]
