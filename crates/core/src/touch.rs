@@ -115,18 +115,12 @@ impl Default for GestureSettings {
 
 /// A touch larger than this (interface units) is a palm, and ignored.
 pub const PALM_RADIUS: f32 = 40.0;
-/// How much longer than a long press a tap of two or three fingers may last from the first one's landing
-/// (seconds; measured: 500 ms is one, 550 isn't).
+/// How much longer than a long press a tap's fingers may stay without one landing or lifting (seconds;
+/// measured: 500 ms is a tap, 550 isn't).
 pub const TAP_OVER: f64 = 0.025;
 /// How far a finger moves before it is no longer tapping or held still, where the system doesn't say
 /// (interface units; measured at 2.056 pixels a unit: 14 px is a tap, 16 px a gesture).
 pub const TOUCH_SLOP: f32 = 8.0;
-/// A tap's fingers land and lift at most this far apart (seconds; measured: 300 ms and 200 ms still are
-/// one. GUESS that much further isn't).
-pub const TAP_LANDING: f64 = 0.325;
-pub const TAP_LIFTING: f64 = 0.225;
-/// The limits of a lone finger's tap where fingers don't draw (a double one finishes a transform).
-const ONE_FINGER_TAP: (f64, f32) = (0.35, 10.0);
 /// A finger held still this long (seconds) is a long press, where the system doesn't say (measured: 500 ms
 /// is one, 400 isn't).
 pub const HOLD_TIME: f64 = 0.5;
@@ -210,29 +204,32 @@ struct Gesture {
     turned: f32,
 }
 
-/// Fingers that may still be tapping.
+/// Fingers that may still be tapping. As the system's own taps go, one is over once the fingers have
+/// stayed a long press without one landing or lifting, however long it lasts in all.
 #[derive(Clone, Copy, Debug)]
 struct Tap {
-    /// The first one's landing and the last one's, and the first lift.
-    started: f64,
-    landed: f64,
-    lifted: Option<f64>,
+    /// When a finger last landed or lifted, and whether they stayed too long before one did.
+    last: f64,
+    slow: bool,
     fingers: usize,
     /// The furthest one has been from where it landed (screen pixels).
     travel: f32,
 }
 
 impl Tap {
-    /// Whether the fingers, the last lifted at `time`, tapped (`density`: pixels a unit).
-    fn tapped(&self, time: f64, density: f32, limits: &TouchLimits) -> bool {
-        let (longest, near) = if self.fingers == 1 {
-            (ONE_FINGER_TAP.0, self.travel <= ONE_FINGER_TAP.1 * density)
-        } else {
-            (limits.hold + TAP_OVER, self.travel < limits.slop(density))
-        };
-        near && time - self.started <= longest
-            && self.landed - self.started <= TAP_LANDING
-            && time - self.lifted.unwrap_or(time) <= TAP_LIFTING
+    fn new(time: f64) -> Tap {
+        Tap { last: time, slow: false, fingers: 1, travel: 0.0 }
+    }
+
+    /// A finger landed or lifted at `time`.
+    fn then(&mut self, time: f64, limits: &TouchLimits) {
+        self.slow |= time - self.last > limits.hold + TAP_OVER;
+        self.last = time;
+    }
+
+    /// Whether the fingers, the last just lifted, tapped (`slop`: pixels a finger may move).
+    fn tapped(&self, slop: f32) -> bool {
+        !self.slow && self.travel < slop
     }
 }
 
@@ -932,7 +929,7 @@ impl Touches {
                 match self.fingers.len() {
                     1 => {
                         let time = ev.time;
-                        self.tap = Some(Tap { started: time, landed: time, lifted: None, fingers: 1, travel: 0.0 });
+                        self.tap = Some(Tap::new(time));
                         if self.settings.finger_drawing && !self.held && !self.at_work() {
                             self.waiting = Some(Waiting { id: ev.id, since: time, events: vec![ev] });
                         }
@@ -940,7 +937,7 @@ impl Touches {
                     n => {
                         if let Some(t) = self.tap.as_mut() {
                             t.fingers = t.fingers.max(n);
-                            t.landed = ev.time;
+                            t.then(ev.time, &self.limits);
                         }
                         if n == 2 && !self.spent {
                             self.second_finger(e);
@@ -991,7 +988,7 @@ impl Touches {
                     }
                 }
                 if let Some(t) = self.tap.as_mut() {
-                    t.lifted.get_or_insert(ev.time);
+                    t.then(ev.time, &self.limits);
                 }
                 let mut outcome = None;
                 if self.fingers.is_empty() {
@@ -1000,7 +997,7 @@ impl Touches {
                     if let Some(t) = self.tap.take()
                         && known
                         && ev.phase == Phase::Up
-                        && t.tapped(ev.time, density, &self.limits)
+                        && t.tapped(slop)
                     {
                         if t.fingers == 2 && self.settings.two_finger_tap_undo {
                             e.undo();
@@ -1044,10 +1041,11 @@ impl Touches {
     /// A second finger landed beside the first. Nothing done yet, it is a gesture, or a tap. While the
     /// first draws, the stroke goes on and until all are up the others do nothing: no gesture, no tap
     /// (measured with a pen tool; GUESS: the same for whatever a tool drags out, and still nothing once the
-    /// first has lifted).
+    /// first has lifted). The same while the first is held for a long press (read: the system's gestures
+    /// wait for it to end).
     fn second_finger(&mut self, e: &mut Editor) {
         self.waiting = None;
-        let works = |id: u64| [self.drawing, self.ruling, self.operating].contains(&Some(id));
+        let works = |id: u64| [self.drawing, self.ruling, self.operating, self.picking].contains(&Some(id));
         if self.fingers.iter().any(|f| works(f.id)) {
             self.spent = true;
             self.tap = None;
@@ -1386,15 +1384,26 @@ mod tests {
             let moved = [(1, Move, a.0 + px, a.1), (2, Move, b.0 + px, b.1)];
             tapped(&format!("moved {px} px"), &[(0.0, &down), (50.0, &moved), (100.0, &up(px))], tap);
         }
-        for (ms, tap) in [(100.0, true), (300.0, true), (400.0, false)] {
+        // measured: landing 100 and 300 ms apart, lifting 200 ms apart; read: no landing or lifting a long
+        // press after the last, however long in all
+        for (ms, tap) in [(100.0, true), (300.0, true), (450.0, true), (550.0, false)] {
             let steps: [(f64, &[_]); 3] = [(0.0, &down[..1]), (ms, &down[1..]), (ms + 80.0, &up(0.0))];
             tapped(&format!("landing {ms} ms apart"), &steps, tap);
         }
-        for (ms, tap) in [(200.0, true), (300.0, false)] {
+        for (ms, tap) in [(200.0, true), (450.0, true), (550.0, false)] {
             let lifts = up(0.0);
             let steps: [(f64, &[_]); 3] = [(0.0, &down), (80.0, &lifts[..1]), (80.0 + ms, &lifts[1..])];
             tapped(&format!("lifting {ms} ms apart"), &steps, tap);
         }
+        let lifts = up(0.0);
+        let slow: [(f64, &[_]); 4] =
+            [(0.0, &down[..1]), (450.0, &down[1..]), (900.0, &lifts[..1]), (1350.0, &lifts[1..])];
+        tapped("1.35 s in all", &slow, true);
+        // the second finger's own way counts from its own landing
+        let late = [(2, Down, b.0 + 10.0, b.1)];
+        let on = [(1, Move, a.0 + 10.0, a.1), (2, Move, b.0 + 20.0, b.1)];
+        let steps: [(f64, &[_]); 4] = [(0.0, &down[..1]), (50.0, &late), (100.0, &on), (150.0, &up(10.0))];
+        tapped("each 10 px from its landing", &steps, true);
     }
 
     #[test]
