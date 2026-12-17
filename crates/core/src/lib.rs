@@ -23,6 +23,7 @@ pub mod icc;
 pub mod imports;
 pub mod layers;
 pub mod licences;
+mod local_time;
 pub mod modkeys;
 pub mod panels;
 pub mod pdf;
@@ -1529,6 +1530,34 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    #[test]
+    fn a_new_documents_name_takes_the_local_date_either_side_of_midnight() {
+        let now = applog::unix_now_ms() / 1000;
+        let in_day = now.rem_euclid(86_400);
+        let date = |days: i64| applog::date((now + days * 86_400) * 1000).replace('-', "");
+        // half past eleven the evening before, and half past midnight the day after, where the user is
+        for (offset, days) in [(-in_day - 1800, -1), (86_400 - in_day + 1800, 1)] {
+            local_time::tell(Some(offset));
+            let s = Session::new();
+            let name = format!("Illustration {}", date(days));
+            assert!(s.title().starts_with(&name), "{} for {name}", s.title());
+            // New's own name, numbered past the one open
+            assert_eq!(s.with_ui(|ui, _, _| ui.fresh_name()), format!("{name} 2"));
+            let Some(ui::dialog::Dialog::NewCanvas(n)) = s.with_ui(|ui, e, t| {
+                ui.act(e, t, ui::Action::New);
+                ui.dialog.clone()
+            }) else {
+                panic!("New isn't open")
+            };
+            assert_eq!(n.name, format!("{name} 2"));
+        }
+        // in step with UTC, its own day
+        local_time::tell(Some(0));
+        let name = Session::new().title();
+        assert!([0, 1].iter().any(|d| name.starts_with(&format!("Illustration {}", date(*d)))), "{name}");
+        local_time::tell(None);
     }
 
     #[test]
