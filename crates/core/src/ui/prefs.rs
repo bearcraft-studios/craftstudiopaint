@@ -474,6 +474,19 @@ pub(super) const INTERFACE_TOUCH: &[P] = &[
     P::Text(342.0, 517.0, "The new setting takes effect once the app has been restarted."),
 ];
 
+/// Interface Scaling's Small button (ours: 3/4 of Default's, as far before it as Large after it).
+pub(super) const SMALL_SCALING: [f32; 4] = [444.0, 394.75, 45.0, 22.5];
+
+/// Interface: the tablet app's touch operations (ours: the scaling as on the desktop, the check for
+/// its desktop layout), and where its layout's group then starts.
+pub(super) const INTERFACE_TOUCH_APP: &[P] = &[
+    P::Group(228.0, 311.0, 947.0, 521.0, "Touch Operations"),
+    P::Note(284.0, 449.0),
+    P::Text(341.0, 459.0, "Only the desktop layout can do without touch sizes. Changing that puts"),
+    P::Text(341.0, 481.0, "its palettes back to how they were at first."),
+];
+pub(super) const INTERFACE_LAYOUT_APP_TOP: f32 = 557.0;
+
 /// Interface: the layout's group, its setting drawn by the dialog.
 pub(super) const INTERFACE_LAYOUT: &[P] = &[
     P::Group(228.0, 605.0, 947.0, 737.0, "Layout"),

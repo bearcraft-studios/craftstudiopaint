@@ -679,8 +679,8 @@ pub enum ToggleId {
     WidthStep(u8),
     /// Convert to lines and tones' toggles (`ui::linetone`).
     LineTone(u8),
-    /// Preferences: Interface Scaling Large (else Default).
-    Scaling(bool),
+    /// Preferences: an Interface Scaling button.
+    Scaling(super::layout::Scaling),
     /// A correction or filter dialog's Preview, its own check box, the colour balance's range.
     AdjustPreview,
     AdjustCheck,

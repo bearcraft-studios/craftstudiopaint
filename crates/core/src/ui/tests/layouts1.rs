@@ -447,3 +447,132 @@ fn the_devices_class_is_found_at_the_first_start_and_kept_until_automatic_is_cho
     d.set_settings_folder(dir.0.to_string_lossy().into_owned());
     assert_eq!(shown(&d), (LayoutChoice::Automatic, LayoutKind::Desktop));
 }
+
+/// Opens Preferences on the Interface page.
+fn interface_page(r: &mut Rig) {
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(INTERFACE_PAGE));
+}
+
+/// Presses `hit` where it shows in the app's units (the rig's own clicks are in the interface's).
+fn press(r: &mut Rig, hit: Hit) {
+    let (x, y) = r.find(hit).unwrap_or_else(|| panic!("{hit:?} isn't shown"));
+    let k = r.ui.density;
+    assert!(r.click_at(x * k, y * k), "{hit:?} not taken");
+}
+
+#[test]
+fn interface_scaling_draws_the_tablet_app_smaller_or_larger_at_once_and_moves_no_palette() {
+    let mut r = Rig::tablet(1024.0, 640.0);
+    r.ui.hide_palette(&mut r.e, Palette::History);
+    let mine = r.ui.workspace().clone();
+    let under = |r: &Rig| r.e.screen_to_canvas(r.e.view_centre()).expect("canvas");
+    let (zoom, middle) = (r.e.zoom(), under(&r));
+    let top = r.frame().canvas_y;
+    for (s, k) in [(Scaling::Small, 0.75), (Scaling::Large, 4.0 / 3.0), (Scaling::Default, 1.0)] {
+        interface_page(&mut r);
+        press(&mut r, Hit::Toggle(ToggleId::Scaling(s)));
+        press(&mut r, Hit::Act(Action::DialogOk));
+        let f = r.frame();
+        assert!((f.canvas_y - top * k).abs() < 0.01, "{s:?}: {} not {}", f.canvas_y, top * k);
+        // every bar and row alike: the window's frame in its own units stays as it was
+        assert_eq!(*r.ui.workspace(), mine, "{s:?}");
+        assert!((r.e.zoom() - zoom).abs() < 1e-5, "{s:?}");
+        let now = under(&r);
+        assert!((now.x - middle.x).abs() < 0.5 && (now.y - middle.y).abs() < 0.5, "{s:?} {now:?} {middle:?}");
+        // a press lands on what shows there now
+        press(&mut r, Hit::MenuTitle(0));
+        assert_eq!(r.ui.menu.map(|m| m.menu), Some(0), "{s:?}");
+        r.ui.menu = None;
+    }
+}
+
+#[test]
+fn the_scaling_buttons_stand_in_order_and_the_way_back_shows_on_a_phone_at_any_scaling() {
+    for app in [true, false] {
+        let mut r = if app { Rig::tablet(640.0, 1024.0) } else { Rig::new(LayoutKind::Desktop) };
+        interface_page(&mut r);
+        let [small, default, large] = Scaling::ALL.map(|s| r.rect(Hit::Toggle(ToggleId::Scaling(s))));
+        assert!(small.right() < default.x && default.right() < large.x, "app {app}");
+        assert!(small.w < default.w && default.w < large.w);
+        // each stands for its own size, on one line
+        assert!(((small.w / default.w) - 0.75).abs() < 1e-3 && ((large.w / default.w) - 4.0 / 3.0).abs() < 1e-3);
+        for b in [small, large] {
+            assert!((b.y + b.h / 2.0 - default.y - default.h / 2.0).abs() < 1.0, "app {app}");
+        }
+    }
+    for (w, h) in [(411.0, 914.0), (360.0, 780.0)] {
+        for s in Scaling::ALL {
+            let mut r = Rig::tablet(w, h);
+            r.ui.set_scaling(&mut r.e, s);
+            r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+            press(&mut r, Hit::Choice(ChoiceId::PrefsPage));
+            press(&mut r, Hit::PopupItem(u16::from(INTERFACE_PAGE)));
+            r.frame();
+            for hit in [
+                Hit::Toggle(ToggleId::Scaling(Scaling::Small)),
+                Hit::Toggle(ToggleId::Scaling(Scaling::Default)),
+                LIST,
+                Hit::Act(Action::DialogOk),
+            ] {
+                let [x, y, bw, bh] = r.ui.hit_pixels(hit).unwrap_or_else(|| panic!("{hit:?} hidden at {w} {s:?}"));
+                assert!(x >= 0.0 && y >= 0.0 && x + bw / 2.0 <= w && y + bh <= h, "{hit:?} at {w} {s:?}: {x} {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_tablet_apps_touch_check_is_its_desktop_layouts_alone() {
+    let mut r = Rig::tablet(1024.0, 640.0);
+    r.ui.hide_palette(&mut r.e, Palette::History);
+    let mine = r.ui.workspace().clone();
+    // in the tablet layout: greyed (nothing to press), the scaling live
+    interface_page(&mut r);
+    let touch = Hit::Toggle(ToggleId::TouchSize);
+    assert!(r.find(touch).is_none() && r.find(Hit::Toggle(ToggleId::Scaling(Scaling::Small))).is_some());
+    // the desktop layout chosen, it starts touch-sized and can do without
+    r.click(LIST);
+    r.click(Hit::PopupItem(3));
+    assert!(r.find(touch).is_some());
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!((r.ui.work.kind, r.ui.work.size), (LayoutKind::Desktop, InterfaceSize::Touch));
+    interface_page(&mut r);
+    r.click(touch);
+    assert!(r.find(Hit::Toggle(ToggleId::Scaling(Scaling::Small))).is_none(), "no scaling without touch sizes");
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!((r.ui.work.kind, r.ui.work.size), (LayoutKind::Desktop, InterfaceSize::Mouse));
+    // the desktop's own mouse sizes: its chosen tool's square no taller than its place (the tablet's
+    // 92 px square drew over the separators)
+    let m = r.ui.work.metrics();
+    let d = super::layout::Workspace::for_app(LayoutKind::Desktop, InterfaceSize::Mouse, true).metrics();
+    assert_eq!(
+        (m.slot, m.slot_square, m.layer_row, m.command_bar),
+        (d.slot, d.slot_square, d.layer_row, d.command_bar)
+    );
+    let slots = [1, 2].map(|i| r.rect(Hit::Tool(i)));
+    // (a short window packs the slots closer: they never overlap)
+    assert!(slots[1].y >= slots[0].bottom() - 0.01 && m.slot_square <= m.slot, "{slots:?}");
+    // the tablet layout is touch-sized still, its palettes as they were left
+    pick(&mut r, 2);
+    assert_eq!(*r.ui.workspace(), mine);
+    pick(&mut r, 3);
+    assert_eq!((r.ui.work.kind, r.ui.work.size), (LayoutKind::Desktop, InterfaceSize::Mouse));
+}
+
+#[test]
+fn the_interfaces_sizes_come_back_at_the_next_start_of_the_tablet_app() {
+    let dir = Folder::new("sizes");
+    let sizes = |s: &Session| s.with_ui(|ui, _, _| (ui.size, ui.scaling));
+    let s = dir.start(tablet());
+    assert_eq!(sizes(&s), (InterfaceSize::Touch, Scaling::Default), "touch sizes at first");
+    s.with_ui(|ui, e, _| ui.set_scaling(e, Scaling::Small));
+    s.keep_settings();
+    assert_eq!(dir.read()["scaling"], json!("small"));
+    assert_eq!(sizes(&dir.start(tablet())), (InterfaceSize::Touch, Scaling::Small));
+    // one this version doesn't know
+    let mut v = dir.read();
+    v["scaling"] = json!("gigantic");
+    dir.write(&v);
+    assert_eq!(sizes(&dir.start(tablet())), (InterfaceSize::Touch, Scaling::Default));
+}

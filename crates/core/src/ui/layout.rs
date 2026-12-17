@@ -120,9 +120,11 @@ impl InterfaceSize {
 }
 
 /// Preferences > Interface > Interface Scaling (offered with the touch sizes; measured on the
-/// desktop: Default and Large, Large drawing the whole interface 4/3 as big).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+/// desktop: Default and Large, Large drawing the whole interface 4/3 as big; Small, which newer
+/// versions list first, 3/4 as big: GUESS, its size not measured).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum Scaling {
+    Small,
     #[default]
     Default,
     Large,
@@ -132,9 +134,34 @@ impl Scaling {
     /// How much bigger the interface is drawn.
     pub fn factor(self) -> f32 {
         match self {
+            Scaling::Small => 0.75,
             Scaling::Default => 1.0,
             Scaling::Large => 4.0 / 3.0,
         }
+    }
+
+    /// The scalings in the order their buttons stand.
+    pub const ALL: [Scaling; 3] = [Scaling::Small, Scaling::Default, Scaling::Large];
+
+    /// Its button's name, and its name in the kept settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Scaling::Small => "Small",
+            Scaling::Default => "Default",
+            Scaling::Large => "Large",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Scaling::Small => "small",
+            Scaling::Default => "default",
+            Scaling::Large => "large",
+        }
+    }
+
+    pub(crate) fn named(key: &str) -> Option<Scaling> {
+        Scaling::ALL.into_iter().find(|s| s.key() == key)
     }
 }
 
@@ -468,7 +495,7 @@ pub struct Workspace {
     pub left: Vec<Column>,
     /// Right to left from the window's right edge.
     pub right: Vec<Column>,
-    /// Interface Scaling Large is in effect (its inner rows grow less than the frame).
+    /// Interface Scaling Large is in effect on the desktop (its inner rows grow less than the frame).
     pub large: bool,
     /// The command bar shows (Window › Command Bar).
     pub command_bar: bool,
@@ -669,7 +696,15 @@ impl Workspace {
     pub fn metrics(&self) -> Metrics {
         let m = Metrics::of(self.size);
         let m = if self.large { m.large() } else { m };
-        if self.app { m.tablet_app() } else { m }
+        match (self.app, self.size) {
+            (true, InterfaceSize::Touch) => m.tablet_app(),
+            // ours: the mouse sizes' parts as on the desktop, between the tablet's thin lines
+            (true, InterfaceSize::Mouse) => {
+                let t = m.tablet_app();
+                Metrics { split: t.split, header_line: t.header_line, booth_split: t.booth_split, ..m }
+            }
+            (false, _) => m,
+        }
     }
 
     /// Interface Scaling Large on or off: the tool slider strip takes its width for it.

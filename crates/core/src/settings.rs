@@ -882,10 +882,8 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("simpleSwitchAsks".into(), json!(ui.simple_switch_asks));
     m.insert("simpleRgb".into(), json!(ui.simple_rgb));
     crate::ui::layouts::keep(ui, &mut m);
-    if ui.desktop {
-        m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
-        m.insert("scaling".into(), json!(if ui.scaling == Scaling::Large { "large" } else { "default" }));
-    }
+    m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
+    m.insert("scaling".into(), json!(ui.scaling.key()));
     m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
     m.insert("prefs".into(), st.editor.prefs().to_json());
     m.insert("liquify".into(), st.editor.liquify_json());
@@ -1085,15 +1083,11 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     if let Some(s) = v.get("simpleRgb").and_then(Value::as_bool) {
         ui.simple_rgb = s;
     }
-    if ui.desktop {
-        if let Some(t) = v.get("touch").and_then(Value::as_bool) {
-            ui.size = if t { InterfaceSize::Touch } else { InterfaceSize::Mouse };
-        }
-        match v.get("scaling").and_then(Value::as_str) {
-            Some("large") => ui.scaling = Scaling::Large,
-            Some("default") => ui.scaling = Scaling::Default,
-            _ => {}
-        }
+    if let Some(t) = v.get("touch").and_then(Value::as_bool) {
+        ui.size = if t { InterfaceSize::Touch } else { InterfaceSize::Mouse };
+    }
+    if let Some(s) = v.get("scaling").and_then(Value::as_str).and_then(Scaling::named) {
+        ui.scaling = s;
     }
     crate::ui::layouts::put_back(ui, v);
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {

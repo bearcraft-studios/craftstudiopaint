@@ -13157,8 +13157,10 @@ fn the_light_themes_interface_scaling_buttons_take_their_measured_colours() {
             page: super::dialog::INTERFACE_PAGE,
             live: Box::default(),
         });
-        let (small, large) =
-            (r.rect(Hit::Toggle(ToggleId::Scaling(false))), r.rect(Hit::Toggle(ToggleId::Scaling(true))));
+        let (small, large) = (
+            r.rect(Hit::Toggle(ToggleId::Scaling(Scaling::Default))),
+            r.rect(Hit::Toggle(ToggleId::Scaling(Scaling::Large))),
+        );
         let shapes = r.frame().shapes;
         // a pixel inside each button's rim, clear of its rounded corners and its name (the first pixel
         // whose centre is in the button), and the rim drawn round it

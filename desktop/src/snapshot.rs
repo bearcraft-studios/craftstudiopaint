@@ -36,12 +36,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None => (false, scene),
     };
     let session = if app { Session::for_app(LayoutKind::Tablet, false) } else { Session::new() };
-    let scene = match scene.strip_prefix("desk-").filter(|_| app) {
-        Some(rest) => {
-            session.with_ui(|ui, e, t| ui.act(e, t, Action::Layout(LayoutKind::Desktop)));
-            rest
-        }
-        None => scene,
+    let (desk, scene) = match scene.strip_prefix("desk-").filter(|_| app) {
+        Some(rest) => (true, rest),
+        None => (false, scene),
     };
     let ctx = egui::Context::default();
     let mut state = UiState::default();
@@ -60,6 +57,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // the first frame lays the interface out (and tells the session its screen)
     let mut textures = egui::TexturesDelta::default();
     textures.append(ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state)).textures_delta);
+    // (in the window as it is now: the desktop layout folds its docks by its width)
+    if desk {
+        session.with_ui(|ui, e, t| ui.act(e, t, Action::Layout(LayoutKind::Desktop)));
+    }
     stage(&session, scene, (pw as f32, ph as f32));
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));

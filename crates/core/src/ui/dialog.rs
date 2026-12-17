@@ -660,8 +660,7 @@ impl PrefsEdit {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     NewCanvas(NewCanvas),
-    /// `size` is the touch option's and `scaling` Interface Scaling (none where the option isn't
-    /// offered: always touch-sized, default scale).
+    /// `size` is the touch option's and `scaling` Interface Scaling (none: not offered).
     Preferences {
         theme: ThemeKind,
         kind: LayoutKind,
@@ -1594,10 +1593,10 @@ impl Dialog {
         self
     }
 
-    /// The Preferences dialog with layout `choice` chosen, Automatic giving `auto`.
-    pub(crate) fn with_layout(mut self, choice: LayoutChoice, auto: LayoutKind) -> Dialog {
+    /// The Preferences dialog with the layout `pick`.
+    pub(crate) fn with_layout(mut self, pick: super::layouts::LayoutPick) -> Dialog {
         if let Dialog::Preferences { live, .. } = &mut self {
-            live.layout = super::layouts::LayoutPick { choice, auto, listed: true };
+            live.layout = pick;
         }
         self
     }
@@ -2203,11 +2202,10 @@ impl Dialog {
                 *size = if *size == InterfaceSize::Touch { InterfaceSize::Mouse } else { InterfaceSize::Touch };
             }
             // greyed while the touch option is off (measured)
-            (
-                Dialog::Preferences { size: Some(InterfaceSize::Touch), scaling: Some(s), .. },
-                ToggleId::Scaling(large),
-            ) => {
-                *s = if large { Scaling::Large } else { Scaling::Default };
+            (Dialog::Preferences { kind, size: Some(size), scaling: Some(s), live, .. }, ToggleId::Scaling(to))
+                if live.layout.touch_sized(*kind, *size) =>
+            {
+                *s = to;
             }
             (Dialog::Resolution(r), ToggleId::KeepPixels) => r.keep_pixels = !r.keep_pixels,
             (Dialog::CanvasSize(c), ToggleId::Anchor(a)) => c.anchor = a.min(8),
@@ -4991,32 +4989,40 @@ pub(super) fn preferences(
         let name = if theme == ThemeKind::Dark { "Dark mode" } else { "Light mode" };
         label(out, 474.0, 235.0 - offset, "Interface color:", true);
         dropdown(out, at(483.0, 216.0, 150.0, 38.0), name, Some(ChoiceId::Theme));
-        // the layout's group moves up where the touch operations aren't offered
+        // the layout's group moves up under the tablet app's shorter touch operations group
         let mut lift = 0.0;
         if let Some(size) = size {
-            super::prefs::draw(out, r, super::prefs::INTERFACE_TOUCH, offset, th);
-            let on = size == InterfaceSize::Touch;
-            let touch = Some(ToggleId::TouchSize);
+            use super::prefs::{INTERFACE_TOUCH, INTERFACE_TOUCH_APP, SMALL_SCALING};
+            super::prefs::draw(out, r, if app { INTERFACE_TOUCH_APP } else { INTERFACE_TOUCH }, offset, th);
+            let on = live.layout.touch_sized(kind, size);
+            // (the tablet layout on the tablet app always in the touch sizes: the check greyed)
+            let touch = (!app || kind == LayoutKind::Desktop).then_some(ToggleId::TouchSize);
             check(out, 255.0, 353.5 - offset, on, "Make the interface suit touch input", touch);
-            // Interface Scaling: two buttons (measured: Default 60 x 30, Large 80 x 40, the chosen one
-            // filled), greyed with the touch option off
+            // Interface Scaling: its buttons (measured: Default 60 x 30, Large 80 x 40, the chosen one
+            // filled; Small before them in newer versions), greyed with the touch option off
             let now = scaling.unwrap_or_default();
-            label(out, 486.0, 408.0 - offset, "Interface Scaling:", on);
+            let [x, y, w, h] = SMALL_SCALING;
+            label(out, x - 10.0, 408.0 - offset, "Interface Scaling:", on);
             let colour = if on { th.text } else { th.text_disabled };
-            for (name, large, b) in
-                [("Default", false, at(496.0, 391.0, 60.0, 30.0)), ("Large", true, at(563.0, 385.0, 80.0, 40.0))]
-            {
-                let chosen = (now == Scaling::Large) == large && on;
+            for (s, b) in [
+                (Scaling::Small, at(x, y, w, h)),
+                (Scaling::Default, at(496.0, 391.0, 60.0, 30.0)),
+                (Scaling::Large, at(563.0, 385.0, 80.0, 40.0)),
+            ] {
+                let chosen = now == s && on;
                 let (fill, rim) =
                     if chosen { (th.scaling_chosen, th.scaling_chosen_rim) } else { (th.pref_box, th.pref_box_rim) };
                 out.round(b, fill, 2.0);
                 out.outline(b, rim, 1.0 / 1.5, 2.0);
                 // squeezed sideways into the small button, its letters keeping their height
                 // (measured: capitals 13 px and x-height 9, as in Large)
-                out.text_fitted(b, name, TEXT, colour, Align::Centre, b.w - 6.0);
+                out.text_fitted(b, s.name(), TEXT, colour, Align::Centre, b.w - 6.0);
                 if on {
-                    out.hit(b, Hit::Toggle(ToggleId::Scaling(large)));
+                    out.hit(b, Hit::Toggle(ToggleId::Scaling(s)));
                 }
+            }
+            if app {
+                lift = 605.0 - super::prefs::INTERFACE_LAYOUT_APP_TOP;
             }
         } else {
             lift = 605.0 - 311.0;
@@ -6169,9 +6175,9 @@ mod tests {
         d.choose(ChoiceId::Theme, 0);
         d.toggle(ToggleId::TabletLayout);
         // Large while the touch option is on; greyed (unchanged) once it is off
-        d.toggle(ToggleId::Scaling(true));
+        d.toggle(ToggleId::Scaling(Scaling::Large));
         d.toggle(ToggleId::TouchSize);
-        d.toggle(ToggleId::Scaling(false));
+        d.toggle(ToggleId::Scaling(Scaling::Default));
         assert_eq!(
             d,
             Dialog::Preferences {
@@ -6190,7 +6196,7 @@ mod tests {
         // where the option isn't offered, nothing to switch
         let mut t = Dialog::preferences(ThemeKind::Dark, LayoutKind::Tablet, None, None);
         t.toggle(ToggleId::TouchSize);
-        t.toggle(ToggleId::Scaling(true));
+        t.toggle(ToggleId::Scaling(Scaling::Large));
         assert_eq!(
             t,
             Dialog::Preferences {

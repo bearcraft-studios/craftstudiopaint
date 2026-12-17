@@ -577,7 +577,7 @@ pub struct Ui {
     pub(crate) edge: edge::EdgeKeyboard,
     /// Whether this is the desktop app (it has a Quit, and the touch option).
     pub(crate) desktop: bool,
-    /// The interface's sizes chosen (the desktop workspace's; the tablet's are always touch).
+    /// The interface's sizes chosen (the desktop layout's; the tablet's are always touch).
     pub(crate) size: InterfaceSize,
     /// The selection border's march, steps since the session began.
     pub(crate) ants: u64,
@@ -585,7 +585,7 @@ pub struct Ui {
     spin_hold: Option<SpinHold>,
     /// A pop-up slider's ">" or step button held down.
     popup_hold: Option<popup_hold::PopupHold>,
-    /// Interface Scaling (with the touch sizes on the desktop).
+    /// Interface Scaling (with the touch sizes).
     pub(crate) scaling: Scaling,
     /// Pixels a unit as the app gave them (the interface's units are these times the scaling).
     app_density: f32,
@@ -824,12 +824,12 @@ impl Ui {
     }
 
     /// How much bigger than the app's units the interface is drawn: Interface Scaling, offered
-    /// with the touch sizes on the desktop.
+    /// with the touch sizes.
     pub fn zoom(&self) -> f32 {
-        if self.desktop && self.work.size == InterfaceSize::Touch { self.scaling.factor() } else { 1.0 }
+        if self.work.size == InterfaceSize::Touch { self.scaling.factor() } else { 1.0 }
     }
 
-    /// Interface Scaling: the whole interface drawn bigger (Large) or not.
+    /// Interface Scaling: the whole interface drawn bigger (Large), smaller (Small) or neither.
     pub fn set_scaling(&mut self, e: &mut Editor, scaling: Scaling) {
         if scaling != self.scaling {
             self.scaling = scaling;
@@ -1277,8 +1277,9 @@ impl Ui {
         self.density = d;
         self.area = self.interface_area();
         let vp = self.viewport();
-        e.set_fit_margin(self.fit_margin());
         e.set_viewport_keeping_view(vp);
+        // (after: a fitted canvas would be fitted again for a margin the scaling changed)
+        e.set_fit_margin(self.fit_margin());
         self.bump();
     }
 
@@ -1683,7 +1684,8 @@ impl Ui {
 
     /// The frame as it stands.
     pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
-        let large = self.zoom() > 1.0;
+        // (the tablet's grows evenly, ours)
+        let large = self.desktop && self.zoom() > 1.0;
         self.work.set_large(large);
         // a text typed on the canvas takes the keyboard; its field goes when it is done
         match (&self.field, e.editing_text()) {
@@ -3133,14 +3135,9 @@ impl Ui {
             }
             Action::Preferences => {
                 self.dialog = Some(
-                    Dialog::preferences(
-                        self.theme,
-                        self.work.kind,
-                        self.desktop.then_some(self.size),
-                        self.desktop.then_some(self.scaling),
-                    )
-                    .with_prefs(e.prefs().clone())
-                    .with_layout(self.layouts.choice, self.layouts.auto()),
+                    Dialog::preferences(self.theme, self.work.kind, Some(self.size), Some(self.scaling))
+                        .with_prefs(e.prefs().clone())
+                        .with_layout(self.layout_pick()),
                 )
             }
             Action::About => self.dialog = Some(Dialog::about()),
@@ -4336,20 +4333,7 @@ impl Ui {
                 let pick = live.layout;
                 e.set_prefs(live.prefs);
                 e.mark_changed();
-                let size = size.unwrap_or(self.size);
-                let scaling = scaling.unwrap_or(self.scaling);
-                self.choose_layout(pick.choice);
-                let kind = pick.choice.layout(self.layouts.auto());
-                // a new size or scaling lays the palettes out afresh (measured: their layout resets)
-                if size != self.size || scaling != self.scaling {
-                    self.size = size;
-                    self.scaling = scaling;
-                    self.layouts.forget_palettes();
-                    self.work = Workspace::for_app(kind, size, self.desktop);
-                    self.lay_out_again(e);
-                } else {
-                    self.switch_layout(e, kind, pick.listed);
-                }
+                self.choose_interface(e, pick, size.unwrap_or(self.size), scaling.unwrap_or(self.scaling));
             }
             Dialog::QuitAsk { .. } => self.confirm_quit(e),
             Dialog::SavePrompt { then, .. } => {

@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::Ui;
 use super::draw::R;
-use super::layout::{self, InterfaceSize, LayoutKind, Palette, Workspace};
+use super::layout::{self, InterfaceSize, LayoutKind, Palette, Scaling, Workspace};
 use crate::editor::Editor;
 
 /// What an app tells of the device it runs on, for the rule.
@@ -179,6 +179,8 @@ pub struct LayoutPick {
     /// The list picked it last (each layout's palettes come back as they were left), not the
     /// desktop's tablet layout check (they go back to how they were at first, as measured).
     pub listed: bool,
+    /// The tablet app's dialog: only its desktop layout has mouse sizes to choose.
+    pub app: bool,
 }
 
 /// The interface's layouts: the one chosen, the device's class and the palettes of the layouts not
@@ -209,6 +211,14 @@ impl Layouts {
 
     pub(crate) fn forget_palettes(&mut self) {
         self.aside.clear();
+    }
+}
+
+impl LayoutPick {
+    /// Whether the touch sizes are in use with the touch option at `size` and layout `kind` (the
+    /// tablet app's tablet layout has no other).
+    pub fn touch_sized(&self, kind: LayoutKind, size: InterfaceSize) -> bool {
+        size == InterfaceSize::Touch || (self.app && kind == LayoutKind::Tablet)
     }
 }
 
@@ -273,6 +283,38 @@ impl Ui {
             self.find_class();
         }
         self.layouts.choice = choice;
+    }
+
+    /// The layout as the Preferences dialog opens with it.
+    pub(crate) fn layout_pick(&self) -> LayoutPick {
+        LayoutPick { choice: self.layouts.choice, auto: self.layouts.auto(), listed: true, app: !self.desktop }
+    }
+
+    /// The layout, the interface's sizes and its scaling as Preferences' OK leaves them. On the
+    /// desktop a new size or scaling lays the palettes out afresh (measured: their layout resets). On
+    /// the tablet app (ours) the scaling moves nothing, and the mouse sizes, the desktop layout's
+    /// alone, lay only that one's palettes out afresh.
+    pub(crate) fn choose_interface(&mut self, e: &mut Editor, pick: LayoutPick, size: InterfaceSize, scaling: Scaling) {
+        self.choose_layout(pick.choice);
+        let kind = pick.choice.layout(self.layouts.auto());
+        let (resized, rescaled) = (size != self.size, scaling != self.scaling);
+        (self.size, self.scaling) = (size, scaling);
+        if self.desktop && (resized || rescaled) {
+            self.layouts.forget_palettes();
+            self.work = Workspace::for_app(kind, size, true);
+            self.lay_out_again(e);
+            return;
+        }
+        if resized {
+            self.layouts.aside.retain(|w| w.kind != LayoutKind::Desktop);
+            if self.work.kind == LayoutKind::Desktop {
+                self.work = self.first_workspace(LayoutKind::Desktop);
+            }
+        }
+        self.switch_layout(e, kind, pick.listed);
+        if resized || rescaled {
+            self.relay_keeping_view(e);
+        }
     }
 
     /// Another layout shown: its palettes as they were last left (`as_left`; laid out as at first when
