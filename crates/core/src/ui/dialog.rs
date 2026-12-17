@@ -1263,9 +1263,8 @@ pub struct ExportSettings {
     pub watermark_grab: Option<(crate::watermark::Watermark, Option<u8>, bool)>,
     /// The noise pattern's strength's popup slider open.
     pub strength_popup: bool,
-    /// A box's pop-up slider open (`export_popup`): the box and its top left, units from the
-    /// dialog's corner.
-    pub popup: Option<(u8, (f32, f32))>,
+    /// A box's pop-up slider while open (`export_popup`): the box and the pop-up.
+    pub popup: Option<(u8, SliderPopup)>,
     /// The page preview's picture as the frame names it (id, version).
     pub watermark_image: Option<(u64, u64)>,
     /// Asking whether to export without a watermark (it is on with no picture chosen).
@@ -1655,6 +1654,9 @@ impl Dialog {
             Dialog::Selection(c) => Some((c.popup, self.width_place().unwrap_or(0.0))),
             Dialog::ColourGamut(g) => Some((g.popup, g.place())),
             Dialog::Preferences { live, .. } => Some((live.drag_popup, self.width_place().unwrap_or(0.0))),
+            Dialog::ExportSettings(x) => {
+                Some((x.popup.map(|p| p.1), x.popup.map_or(0.0, |p| super::export_popup::place(x, p.0))))
+            }
             _ => None,
         }
     }
@@ -1691,6 +1693,13 @@ impl Dialog {
 
     /// The press holding the hold kind open let go: it closes (read). Whether it was open.
     pub fn end_held_popup(&mut self) -> bool {
+        if let Dialog::ExportSettings(x) = self {
+            let held = x.popup.is_some_and(|(_, p)| p.hold);
+            if held {
+                x.popup = None;
+            }
+            return held;
+        }
         match self.slider_popup_mut() {
             Some(popup) if popup.is_some_and(|p| p.hold) => {
                 *popup = None;
@@ -5800,7 +5809,7 @@ fn width_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: Option<f3
 /// An open [`SliderPopup`] over the dialog `r`, its knob at `place`: the [`popup_slider`], the tap
 /// kind with its step buttons (`hits`: a press beside it, the track, the steps), the hold kind
 /// without.
-fn slider_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: f32, hits: (Hit, Hit, [Hit; 4])) {
+pub(super) fn slider_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: f32, hits: (Hit, Hit, [Hit; 4])) {
     let Some(SliderPopup { at: (left, top), hold }) = popup else { return };
     let (outside, track, steps) = hits;
     popup_slider(out, r, (left * 1.5, top * 1.5), place, outside, track, (!hold).then_some(steps));

@@ -20,7 +20,7 @@ type Open = Option<(u8, (f32, f32))>;
 /// The open pop-up and the options.
 fn now(r: &Rig) -> (Open, crate::files::ExportOptions) {
     match &r.ui.dialog {
-        Some(Dialog::ExportSettings(x)) => (x.popup, x.options.clone()),
+        Some(Dialog::ExportSettings(x)) => (x.popup.map(|(n, p)| (n, p.at)), x.options.clone()),
         d => panic!("{d:?}"),
     }
 }

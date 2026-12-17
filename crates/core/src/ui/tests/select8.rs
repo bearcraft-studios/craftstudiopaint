@@ -1,5 +1,6 @@
 //! Minimum drag distance on the Tools page, the selection layers' rows and the Quick Mask's mark,
-//! the selection dialogs' boxes in two decimals, the Ruler/Unit page's colours on the grid and rulers.
+//! the selection dialogs' boxes in two decimals, the Ruler/Unit page's colours on the grid and rulers,
+//! the export settings' pop-up sliders held.
 
 use super::*;
 
@@ -225,4 +226,94 @@ fn the_grid_and_the_rulers_are_drawn_in_the_ruler_pages_colours() {
     assert!(lines(&mut r, 0x6680_00FF) > 0 && lines(&mut r, 0x6600_8000) == 0);
     r.ui.act(&mut r.e, &mut r.t, Action::SnapRulers);
     assert!(lines(&mut r, 0x6600_8000) > 0 && lines(&mut r, 0x6680_00FF) == 0);
+}
+
+/// The export settings open on a 1600 x 1200 canvas's file of `kind`.
+fn export_settings(kind: FileKind) -> Rig {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.replace_document(Document::new(1600, 1200, 72));
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(kind));
+    r.ui.take_requests();
+    r.ui.export_chosen(&r.e, "p", "/x/p", kind);
+    r
+}
+
+/// The export settings' open pop-up (whether the hold kind), the width in pixels and the quality.
+fn export_now(r: &Rig) -> (Option<bool>, u32, u8) {
+    let Some(Dialog::ExportSettings(x)) = &r.ui.dialog else { panic!("{:?}", r.ui.dialog) };
+    let width = if let crate::files::OutputSize::Pixels(w, _) = x.options.size { w } else { 0 };
+    (x.popup.map(|(_, p)| p.hold), width, x.options.quality)
+}
+
+#[test]
+fn an_export_boxs_held_button_opens_the_hold_kind_dragging_its_knob() {
+    // read: the same kind of button as the selection dialogs': held 0.5 s the hold kind opens
+    // under the press (no step buttons), the value read again at the knob's pixel, the same press
+    // dragging the knob, closed when let go with the value kept
+    use crate::ui::export_popup::{OPEN, STEP, WIDTH};
+    let mut r = export_settings(FileKind::Png);
+    r.click(Hit::Toggle(ToggleId::Export(dialog::EXPORT_PIXELS)));
+    assert_eq!(export_now(&r).1, 1600);
+    let b = r.rect(Hit::Toggle(ToggleId::Export(OPEN + WIDTH)));
+    let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    r.ev(Phase::Down, x, y);
+    r.ui.set_clock(20.0);
+    r.ui.set_clock(20.4);
+    assert_eq!(export_now(&r).0, None, "not yet");
+    r.ui.set_clock(20.5);
+    // 1600 of 16 to 16000 stands 54.05 px down a 60 px track, read at 54: 16 + 15984 / 10
+    let (held, width, _) = export_now(&r);
+    assert_eq!((held, width), (Some(true), 1614));
+    assert!(r.find(Hit::Toggle(ToggleId::Export(STEP))).is_none(), "no step buttons");
+    let track = r.rect(Hit::Slider(SliderId::ExportPopup));
+    r.ev(Phase::Move, x, track.y + track.h / 2.0);
+    let width = export_now(&r).1;
+    assert!(width.abs_diff(8008) <= 2, "half way: {width}");
+    r.ev(Phase::Up, x, track.y + track.h / 2.0);
+    assert_eq!(export_now(&r), (None, width, export_now(&r).2), "closed, the value kept");
+    // let go sooner: the tap kind
+    r.ev(Phase::Down, x, y);
+    r.ui.set_clock(30.0);
+    r.ui.set_clock(30.2);
+    r.ev(Phase::Up, x, y);
+    assert_eq!(export_now(&r).0, Some(false));
+}
+
+#[test]
+fn an_export_boxs_step_button_steps_at_its_press_and_repeats_while_held() {
+    // read: at the press, again after 0.5 s and then every 0.1 s
+    use crate::ui::export_popup::{OPEN, STEP, WIDTH};
+    let mut r = export_settings(FileKind::Png);
+    r.click(Hit::Toggle(ToggleId::Export(dialog::EXPORT_PIXELS)));
+    r.click(Hit::Toggle(ToggleId::Export(OPEN + WIDTH)));
+    let b = r.rect(Hit::Toggle(ToggleId::Export(STEP + 1)));
+    let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    r.ev(Phase::Down, x, y);
+    assert_eq!(export_now(&r).1, 1601, "at the press");
+    r.ui.set_clock(10.0);
+    r.ui.set_clock(10.4);
+    assert_eq!(export_now(&r).1, 1601);
+    r.ui.set_clock(10.5);
+    assert_eq!(export_now(&r).1, 1602);
+    r.ui.set_clock(10.7);
+    assert_eq!(export_now(&r).1, 1604);
+    r.ev(Phase::Up, x, y);
+    assert_eq!(export_now(&r).1, 1604, "not again when let go");
+}
+
+#[test]
+fn a_press_on_an_export_pop_ups_knob_drags_it_without_a_jump() {
+    // read: the knob 12 units across: a press on it leaves the value, its drag goes on from there
+    use crate::ui::export_popup::{OPEN, QUALITY};
+    let mut r = export_settings(FileKind::Jpeg);
+    typed(&mut r, FieldId::Adjust(0), "50");
+    assert_eq!(export_now(&r).2, 50);
+    r.click(Hit::Toggle(ToggleId::Export(OPEN + QUALITY)));
+    let track = r.rect(Hit::Slider(SliderId::ExportPopup));
+    let knob = track.y + (1.0 - 49.0 / 99.0) * track.h;
+    r.ev(Phase::Down, track.x + track.w / 2.0, knob + 4.0);
+    assert_eq!(export_now(&r).2, 50, "no jump");
+    r.ev(Phase::Move, track.x + track.w / 2.0, knob + 4.0 - 60.0 * 20.0 / 99.0);
+    assert!(export_now(&r).2.abs_diff(70) <= 1, "{:?}", export_now(&r));
+    r.ev(Phase::Up, track.x + track.w / 2.0, knob + 4.0 - 60.0 * 20.0 / 99.0);
 }

@@ -5,6 +5,7 @@
 use super::Ui;
 use super::dialog::Dialog;
 use super::draw::R;
+use super::export_popup;
 use super::hits::{Hit, SliderId, ToggleId};
 
 /// How long a press on a ">" or a step button is held before it acts again (read: 0.5 s).
@@ -41,6 +42,18 @@ fn slider_of(hit: Hit) -> Option<SliderId> {
     match hit {
         Hit::Toggle(ToggleId::WidthPopup) => Some(SliderId::WidthPopup),
         Hit::Toggle(ToggleId::GamutPopup) => Some(SliderId::GamutMargin),
+        Hit::Toggle(ToggleId::Export(k)) if (export_popup::OPEN..export_popup::CLOSE).contains(&k) => {
+            Some(SliderId::ExportPopup)
+        }
+        _ => None,
+    }
+}
+
+/// The step button `hit` is, if one.
+fn step_of(hit: Hit) -> Option<ToggleId> {
+    match hit {
+        Hit::Toggle(id @ (ToggleId::WidthStep(_) | ToggleId::GamutStep(_))) => Some(id),
+        Hit::Toggle(id @ ToggleId::Export(export_popup::STEP..=export_popup::LAST)) => Some(id),
         _ => None,
     }
 }
@@ -50,29 +63,24 @@ impl Ui {
     /// at once and starts repeating; a press on the knob takes the track as if pressed at the
     /// knob's middle, so the knob doesn't jump (read).
     pub(super) fn popup_press(&mut self, hit: Hit, y: f32) {
-        match hit {
-            Hit::Toggle(ToggleId::WidthPopup | ToggleId::GamutPopup) => {
-                let shut = self.dialog.as_ref().and_then(|d| d.slider_popup()).is_some_and(|p| p.0.is_none());
-                if shut {
-                    self.popup_hold = Some(PopupHold { step: None, since: None, done: 0 });
+        if slider_of(hit).is_some() {
+            let shut = self.dialog.as_ref().and_then(|d| d.slider_popup()).is_some_and(|p| p.0.is_none());
+            if shut {
+                self.popup_hold = Some(PopupHold { step: None, since: None, done: 0 });
+            }
+        } else if let Some(id) = step_of(hit) {
+            if let Some(d) = self.dialog.as_mut() {
+                d.toggle(id);
+            }
+            self.popup_hold = Some(PopupHold { step: Some(id), since: None, done: 0 });
+        } else if let Hit::Slider(SliderId::WidthPopup | SliderId::GamutMargin | SliderId::ExportPopup) = hit {
+            let place = self.dialog.as_ref().and_then(|d| d.slider_popup()).map(|p| p.1);
+            if let (Some(place), Some(p)) = (place, self.press.as_mut()) {
+                let knob = p.rect.y + (1.0 - place) * p.rect.h;
+                if (y - knob).abs() <= KNOB_RADIUS {
+                    p.rect.y += y - knob;
                 }
             }
-            Hit::Toggle(id @ (ToggleId::WidthStep(_) | ToggleId::GamutStep(_))) => {
-                if let Some(d) = self.dialog.as_mut() {
-                    d.toggle(id);
-                }
-                self.popup_hold = Some(PopupHold { step: Some(id), since: None, done: 0 });
-            }
-            Hit::Slider(SliderId::WidthPopup | SliderId::GamutMargin) => {
-                let place = self.dialog.as_ref().and_then(|d| d.slider_popup()).map(|p| p.1);
-                if let (Some(place), Some(p)) = (place, self.press.as_mut()) {
-                    let knob = p.rect.y + (1.0 - place) * p.rect.h;
-                    if (y - knob).abs() <= KNOB_RADIUS {
-                        p.rect.y += y - knob;
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -115,14 +123,24 @@ impl Ui {
                 self.popup_hold = None;
                 let r = d.rect_on(area, lift, tablet);
                 let Some(slider) = slider_of(p.hit) else { return };
-                let place = d.slider_popup().map_or(0.0, |s| s.1);
-                let Some(track) = d.hold_slider_popup((p.start.0 - r.x, p.start.1 - r.y)) else { return };
+                let at = (p.start.0 - r.x, p.start.1 - r.y);
+                let opened = match (p.hit, &mut *d) {
+                    (Hit::Toggle(ToggleId::Export(k)), Dialog::ExportSettings(x)) => {
+                        export_popup::hold(x, k.saturating_sub(export_popup::OPEN), at)
+                    }
+                    (_, d) => {
+                        let place = d.slider_popup().map_or(0.0, |s| s.1);
+                        d.hold_slider_popup(at).map(|track| (track, place))
+                    }
+                };
+                let Some((track, place)) = opened else { return };
                 // the knob under the press gives the value again, on whole pixels (measured: a hold
                 // that never moved turned 2340 into 2310)
                 let pixels = (track.h * density).max(1.0);
                 let t = ((1.0 - place) * pixels).round() / pixels;
                 match (slider, &mut *d) {
                     (SliderId::GamutMargin, Dialog::ColourGamut(g)) => g.slide(t),
+                    (SliderId::ExportPopup, Dialog::ExportSettings(x)) => export_popup::slide(x, t),
                     (SliderId::WidthPopup, d) => d.slide_width(t),
                     _ => {}
                 }

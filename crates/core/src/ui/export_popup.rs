@@ -1,10 +1,11 @@
 //! The export settings' pop-up sliders: the ">" beside the quality's box (JPEG's and WebP's) and
 //! beside the output size's scale ratio, width, height and resolution boxes. Each opens the pop-up
-//! slider the selection dialogs use (read: the tap kind, opened where the press is let go, the
-//! box's range copied into it, the button's own big and small steps).
+//! slider the selection dialogs use (read: the same kind of button: the tap kind opened where the
+//! press is let go, the hold kind under a press held half a second, see `popup_hold`; the box's
+//! range copied into it, the button's own big and small steps).
 
 use super::FileKind;
-use super::dialog::{ExportSettings, set_export_field};
+use super::dialog::{ExportSettings, SliderPopup, set_export_field, slider_at, slider_step};
 use super::draw::{Out, R};
 use super::hits::{FieldId, Hit, SliderId, ToggleId};
 use crate::files::{OUTPUT_DPI, OutputSize};
@@ -23,9 +24,6 @@ pub const SCALE: u8 = 1;
 pub const WIDTH: u8 = 2;
 pub const HEIGHT: u8 = 3;
 pub const DPI: u8 = 4;
-
-/// The pop-up's track: its top margin and length (read, units: the tablet layout's tap kind).
-const TRACK: (f32, f32) = (8.0, 60.0);
 
 /// A box's pop-up slider: how many slider steps make one of the box's units, the least and the
 /// most (the box's range: read, the box's range wins at opening), the big and the small step.
@@ -110,9 +108,19 @@ pub fn flip(x: &mut ExportSettings, n: u8, at: (f32, f32)) {
     if x.popup.is_some() {
         x.popup = None;
     } else if slider(x, n).is_some() {
-        let (top, track) = TRACK;
-        x.popup = Some((n, (at.0 - 9.0, at.1 - (top + track) + place(x, n) * track)));
+        x.popup = Some((n, SliderPopup::opened(at, place(x, n), false)));
     }
+}
+
+/// Box `n`'s ">" held half a second at `at` (read): the hold kind opens there, its knob under the
+/// press. Its track's press place (units from the dialog's corner) and the knob's place; none for
+/// a greyed box.
+pub fn hold(x: &mut ExportSettings, n: u8, at: (f32, f32)) -> Option<(R, f32)> {
+    slider(x, n)?;
+    let knob = place(x, n);
+    let open = SliderPopup::opened(at, knob, true);
+    x.popup = Some((n, open));
+    Some((open.track(), knob))
 }
 
 /// The open pop-up's track pressed or dragged, `t` from its top (its most) to its foot (its
@@ -120,8 +128,7 @@ pub fn flip(x: &mut ExportSettings, n: u8, at: (f32, f32)) {
 pub fn slide(x: &mut ExportSettings, t: f32) {
     let Some((n, _)) = x.popup else { return };
     let Some(s) = slider(x, n) else { return };
-    let v = s.lo + ((s.hi - s.lo) as f32 * (1.0 - t.clamp(0.0, 1.0))) as i64;
-    set(x, n, v, s);
+    set(x, n, slider_at(t, s.lo, s.hi), s);
 }
 
 /// The open pop-up's step button `k`: the next whole step above or below (read: 137 by 10 goes to
@@ -130,11 +137,10 @@ pub fn slide(x: &mut ExportSettings, t: f32) {
 pub fn step(x: &mut ExportSettings, k: u8) {
     let Some((n, _)) = x.popup else { return };
     let Some(s) = slider(x, n) else { return };
-    let by = if k == 0 || k == 3 { s.big } else { s.small }.max(1);
     let at = |x: &ExportSettings| (value(x, n) * s.per_unit as f32).round() as i64;
     let (was, mut v) = (at(x), at(x));
     for _ in 0..1000 {
-        let to = if k < 2 { (v.div_euclid(by) + 1) * by } else { (v + by - 1).div_euclid(by) * by - by };
+        let to = slider_step(v, k, s.big, s.small, s.lo, s.hi);
         set(x, n, to, s);
         if at(x) != was || to <= s.lo || to >= s.hi {
             break;
@@ -154,8 +160,8 @@ pub fn press(x: &mut ExportSettings, k: u8) {
 
 /// The open pop-up over the dialog `r`, drawn over everything in it.
 pub fn draw(out: &mut Out, r: R, x: &ExportSettings) {
-    let Some((n, (left, top))) = x.popup else { return };
+    let Some((n, popup)) = x.popup else { return };
     let steps = [0u8, 1, 2, 3].map(|k| Hit::Toggle(ToggleId::Export(STEP + k)));
     let (outside, track) = (Hit::Toggle(ToggleId::Export(CLOSE)), Hit::Slider(SliderId::ExportPopup));
-    super::dialog::popup_slider(out, r, (left * 1.5, top * 1.5), place(x, n), outside, track, Some(steps));
+    super::dialog::slider_popup(out, r, Some(popup), place(x, n), (outside, track, steps));
 }
