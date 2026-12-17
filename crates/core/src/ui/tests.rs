@@ -15,6 +15,7 @@ mod export5;
 mod export6;
 mod export7;
 mod export8;
+mod gestures1;
 mod layouts1;
 mod licences;
 mod menuplace1;

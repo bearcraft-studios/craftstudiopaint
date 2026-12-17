@@ -144,6 +144,16 @@ impl State {
             .wrapping_add(u64::from(self.touches.settings.finger_drawing))
     }
 
+    /// What the fingers on the canvas do without a report of their own, at `now`: the canvas follows
+    /// two of them once both their places are in, and one held still long enough is a long press (what
+    /// shows is read again then).
+    fn fingers_held(&mut self, now: f64) {
+        self.touches.settle(&mut self.editor);
+        if self.touches.hold(&mut self.editor, now) {
+            self.ui.bump_revision();
+        }
+    }
+
     /// Keeps the settings when they changed (not while a press or stroke is under way: once it
     /// ends).
     fn keep_if_changed(&mut self, force: bool) {
@@ -520,7 +530,9 @@ impl Session {
         self.edit(|e| e.gesture(craftstudiopaint_engine::geom::Vec2::new(x, y), Default::default(), scale, 0.0));
     }
 
-    /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas.
+    /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas. Once
+    /// every pointer of a report is in, read [`Session::ui_revision`] or [`Session::ui_frame`]: the
+    /// canvas follows two fingers then.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
         let arrived = self.shared.now();
         self.with(|st| {
@@ -664,6 +676,7 @@ impl Session {
         let now = self.shared.now();
         self.with(|st| {
             st.ui.set_clock(now);
+            st.fingers_held(now);
             st.editor.flush();
             st.ui.frame(&st.editor, &st.touches)
         })
@@ -681,6 +694,7 @@ impl Session {
         let now = self.shared.now();
         self.with(|st| {
             st.ui.set_clock(now);
+            st.fingers_held(now);
             let refused = st.touches.refused_at().map_or(0, |p| {
                 ((u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
             });
@@ -688,11 +702,15 @@ impl Session {
         })
     }
 
-    /// Seconds until the interface changes on its own (a selection's border marching): an app
-    /// reads the frame again then. Negative: it won't.
+    /// Seconds until the interface changes on its own (a selection's border marching, a finger held
+    /// still on the canvas becoming a long press): an app reads the frame again then. Negative: it
+    /// won't.
     pub fn ui_wake_after(&self) -> f64 {
         let now = self.shared.now();
-        self.with(|st| st.ui.wake_after(&st.editor, now).unwrap_or(-1.0))
+        self.with(|st| {
+            let held = st.touches.hold_in(now);
+            [st.ui.wake_after(&st.editor, now), held].into_iter().flatten().reduce(f64::min).unwrap_or(-1.0)
+        })
     }
 
     /// Whether the device has a touch screen (the desktop app asks the system at start): the
@@ -1545,6 +1563,40 @@ mod tests {
         assert_eq!(tool(&s), held);
         assert!(s.key_up("p".into()));
         assert_eq!(tool(&s), "Blend");
+    }
+
+    #[test]
+    fn the_fingers_take_effect_when_the_app_reads_the_interface() {
+        let s = Session::for_app(LayoutKind::Tablet, false);
+        s.set_viewport(1600.0, 2560.0, 2.5, 0.0, 98.0, 0.0, 0.0);
+        let (x, y) = s.with_editor(|e| (e.view_centre().x, e.view_centre().y));
+        let finger = |id, phase, x: f32, age: f64| {
+            s.pointer_sample(id, phase, PointerKind::Touch, x, y, 1.0, 0.0, f32::NAN, f32::NAN, age);
+        };
+        // a finger landed: the app is asked to look again once it has been held half a second
+        assert!(s.ui_wake_after() < 0.0);
+        let before = s.ui_revision();
+        finger(1, Phase::Down, x, 0.0);
+        let wake = s.ui_wake_after();
+        assert!(wake > 0.4 && wake <= 0.505, "{wake}");
+        assert_eq!((s.ui_revision(), s.with_editor(|e| e.colour().rgb_hex())), (before, 0));
+        finger(1, Phase::Cancel, x, 0.0);
+        assert!(s.ui_wake_after() < 0.0);
+        // looked at then: the paper's white is picked, and the interface is read again
+        finger(1, Phase::Down, x, 0.6);
+        assert_ne!(s.ui_revision(), before);
+        assert_eq!(s.with_editor(|e| e.colour().rgb_hex()), 0xFF_FFFF);
+        finger(1, Phase::Up, x, 0.0);
+        assert!(!s.with_editor(|e| e.can_undo()));
+        // two fingers: the canvas follows once both are in and the app reads
+        finger(1, Phase::Down, x - 100.0, 0.0);
+        finger(2, Phase::Down, x + 100.0, 0.0);
+        let was = s.view_map();
+        finger(1, Phase::Move, x - 60.0, 0.0);
+        finger(2, Phase::Move, x + 140.0, 0.0);
+        s.ui_revision();
+        let now = s.view_map();
+        assert!((now[4] - was[4] - 40.0).abs() < 0.1 && (now[0] - was[0]).abs() < 1e-4, "{was:?} {now:?}");
     }
 
     #[test]
