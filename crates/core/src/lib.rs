@@ -1587,6 +1587,34 @@ mod tests {
     }
 
     #[test]
+    fn the_first_window_fits_the_canvas_whatever_was_set_before_it() {
+        // as the desktop app starts: the touch screen, the title bar and the modes told before the
+        // window has a size
+        for touch in [false, true] {
+            for own_title in [false, true] {
+                for simple in [false, true] {
+                    let s = Session::new();
+                    s.set_touch_screen(touch);
+                    s.set_own_title_bar(own_title);
+                    s.with(|st| st.ui.set_simple(&mut st.editor, simple));
+                    s.set_viewport(2160.0, 1350.0, 1.5, 0.0, 0.0, 0.0, 0.0);
+                    let zoom = || s.with_editor(|e| e.zoom());
+                    let what = format!("touch {touch}, own title {own_title}, simple {simple}");
+                    assert!(zoom() > 0.4, "{what}: {}", zoom());
+                    // the window made larger: still the fitted view
+                    let small = zoom();
+                    s.set_viewport(2880.0, 1800.0, 1.5, 0.0, 0.0, 0.0, 0.0);
+                    assert!(zoom() > small, "{what}: {small} {}", zoom());
+                    // once there is a window, the title bar keeps the view
+                    let large = zoom();
+                    s.set_own_title_bar(!own_title);
+                    assert!((zoom() - large).abs() < 1e-4, "{what}: {large} {}", zoom());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_session_draws_with_the_pen_undoes_and_redoes() {
         let s = Session::with_canvas(200, 100, 72);
         s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);

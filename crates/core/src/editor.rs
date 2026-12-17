@@ -1567,7 +1567,14 @@ impl Editor {
 
     /// The bars moved for another layout: the zoom stays and the canvas point in the middle of
     /// the screen stays in its middle (measured: switching to the tablet interface keeps the zoom).
+    /// Until the screen has a size there is no view to keep: the canvas stays fitted, for its first
+    /// size.
     pub fn set_viewport_keeping_view(&mut self, vp: Viewport) {
+        let none = Viewport::default();
+        if (self.viewport.width, self.viewport.height) == (none.width, none.height) {
+            self.set_viewport(vp);
+            return;
+        }
         let before = self.view_centre();
         let under = self.screen_to_canvas(before);
         self.fitted = false;
