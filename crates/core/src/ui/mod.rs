@@ -23,6 +23,7 @@ mod icon_data;
 pub mod icons;
 pub mod images;
 pub mod layout;
+pub(crate) mod layouts;
 mod licences_dialog;
 pub mod linetone;
 pub mod menus;
@@ -51,6 +52,7 @@ pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, SliderPage, T
 pub use icons::{Icon, icon_mask};
 pub use images::UiImage;
 pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Scaling, Side, Workspace};
+pub use layouts::{DeviceClass, DeviceFacts, LayoutChoice};
 pub use theme::ThemeKind;
 
 use crate::commands::{self, Command};
@@ -419,6 +421,8 @@ pub struct Ui {
     pub screen: Option<(f32, f32)>,
     pub(crate) theme: ThemeKind,
     pub(crate) work: Workspace,
+    /// The layout chosen, and the palettes of those not shown.
+    pub(crate) layouts: layouts::Layouts,
     pub(crate) hover: Option<Hit>,
     press: Option<Press>,
     /// Where the last press was let go (units; a pop-up slider opens there: read).
@@ -683,6 +687,7 @@ impl Ui {
             screen: None,
             theme: ThemeKind::Dark,
             work: Workspace::for_app(kind, InterfaceSize::Touch, desktop),
+            layouts: layouts::Layouts::starting(kind, desktop),
             hover: None,
             press: None,
             release: (0.0, 0.0),
@@ -861,6 +866,7 @@ impl Ui {
         let size = InterfaceSize::default_for(touch);
         if size != self.size {
             self.size = size;
+            self.layouts.forget_palettes();
             self.work = Workspace::for_app(self.work.kind, size, self.desktop);
             self.lay_out_again(e);
         }
@@ -1254,10 +1260,13 @@ impl Ui {
         }
     }
 
-    /// Another layout: the palettes laid out afresh, the canvas keeping its zoom and its middle
-    /// (measured: switching to the tablet interface doesn't fit the canvas again).
-    fn switch_layout(&mut self, e: &mut Editor, kind: LayoutKind) {
-        self.work = Workspace::for_app(kind, self.size, self.desktop);
+    /// Whether the app has said how large its window is.
+    fn has_window(&self) -> bool {
+        self.window != NO_WINDOW
+    }
+
+    /// The window laid out again with other palettes, the canvas keeping its zoom and its middle.
+    fn relay_keeping_view(&mut self, e: &mut Editor) {
         let d = self.app_density * self.zoom();
         self.density = d;
         self.area = self.interface_area();
@@ -3123,7 +3132,8 @@ impl Ui {
                         self.desktop.then_some(self.size),
                         self.desktop.then_some(self.scaling),
                     )
-                    .with_prefs(e.prefs().clone()),
+                    .with_prefs(e.prefs().clone())
+                    .with_layout(self.layouts.choice, self.layouts.auto()),
                 )
             }
             Action::About => self.dialog = Some(Dialog::about()),
@@ -3374,14 +3384,17 @@ impl Ui {
                 e.set_clear_colour(on);
             }
             Action::ResetLayout => {
-                self.work = Workspace::for_app(self.work.kind, self.size, self.desktop);
+                self.work = self.first_workspace(self.work.kind);
                 self.sync_viewport(e);
             }
             Action::Theme(k) => {
                 self.theme = k;
                 e.mark_changed();
             }
-            Action::Layout(k) => self.switch_layout(e, k),
+            Action::Layout(k) => {
+                self.choose_layout(LayoutChoice::showing(k, self.layouts.auto()));
+                self.switch_layout(e, k, true);
+            }
             Action::SimpleMode(on) => {
                 self.keep_never_ask();
                 self.set_simple(e, on);
@@ -4311,20 +4324,24 @@ impl Ui {
                 doc.paper.visible = n.paper;
                 self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
             }
-            Dialog::Preferences { theme, kind, size, scaling, live, .. } => {
+            Dialog::Preferences { theme, size, scaling, live, .. } => {
                 self.theme = theme;
+                let pick = live.layout;
                 e.set_prefs(live.prefs);
                 e.mark_changed();
                 let size = size.unwrap_or(self.size);
                 let scaling = scaling.unwrap_or(self.scaling);
+                self.choose_layout(pick.choice);
+                let kind = pick.choice.layout(self.layouts.auto());
                 // a new size or scaling lays the palettes out afresh (measured: their layout resets)
                 if size != self.size || scaling != self.scaling {
                     self.size = size;
                     self.scaling = scaling;
+                    self.layouts.forget_palettes();
                     self.work = Workspace::for_app(kind, size, self.desktop);
                     self.lay_out_again(e);
-                } else if kind != self.work.kind {
-                    self.switch_layout(e, kind);
+                } else {
+                    self.switch_layout(e, kind, pick.listed);
                 }
             }
             Dialog::QuitAsk { .. } => self.confirm_quit(e),
@@ -6331,6 +6348,10 @@ impl Ui {
                 }
                 // each page opens at its top
                 self.scroll.insert(ScrollId::Preferences, 0.0);
+            }
+            // a layout this version doesn't have: said over the dialog, which stays as it is
+            ChoiceId::Pref(dialog::PREF_LAYOUT) if LayoutChoice::ALL.get(i).is_none_or(|c| !c.ready()) => {
+                self.tell_over(NOT_YET.to_owned());
             }
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi

@@ -528,7 +528,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     // the tablet app's mode switch button floats over everything in Studio Mode too (measured: at
     // Simple Mode's place, over the palettes, menus and dialogs), here switching to Simple Mode
     if ui.work.app && !ui.simple {
-        super::simple::switch_button(&mut out, super::simple::switch_rect(ui.area), Action::SimpleMode(true));
+        // (in the desktop layout at the canvas window's corner: it would lie on the tool palette's
+        // colours, ours)
+        let corner = if ui.work.kind == layout::LayoutKind::Desktop { f.canvas } else { ui.area };
+        super::simple::switch_button(&mut out, super::simple::switch_rect(corner), Action::SimpleMode(true));
     }
     // the tooltip over everything
     if ui.tip_shown
@@ -2084,7 +2087,11 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(r, th.chosen_row);
         }
-        out.text(R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h), label.clone(), layout::TEXT, th.text, Align::Left);
+        // a layout this version doesn't have yet, greyed
+        let off = p.choice == super::hits::ChoiceId::Pref(super::dialog::PREF_LAYOUT)
+            && super::layouts::LayoutChoice::ALL.get(i).is_some_and(|c| !c.ready());
+        let ink = if off { th.text_disabled } else { th.text };
+        out.text(R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h), label.clone(), layout::TEXT, ink, Align::Left);
         out.hit(r, hit);
     }
 }

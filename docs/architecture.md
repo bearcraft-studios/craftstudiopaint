@@ -133,6 +133,10 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   - `layout.rs`: the window's rows and the docks (columns of booths of tabbed palettes; columns
     collapse to a header or an icon strip, widen and their booths resize); the desktop's and the
     tablet's default workspaces.
+  - `layouts.rs`: which layout shows: the one chosen in Preferences, or (Automatic) the one the
+    device's class calls for, found at the first start from what the app says of the device
+    (`Session::set_device`: the screen's size in pixels and dots an inch, ChromeOS, the model).
+    Each layout's palettes are kept as they were left while another shows.
   - `build.rs`, `palettes.rs`, `dialog.rs`: a frame as a list of plain shapes (rectangles,
     lines, discs, text, icons, pictures, clips) with the rectangles that take the pointer; menus,
     the command bar, every palette, the dialogs; `adjust.rs` the colour correction and filter

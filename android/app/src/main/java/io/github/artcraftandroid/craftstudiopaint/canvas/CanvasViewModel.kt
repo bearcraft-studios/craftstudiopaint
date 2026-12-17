@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.artcraftandroid.craftstudiopaint.core.DeviceFacts
 import io.github.artcraftandroid.craftstudiopaint.core.FileKind
 import io.github.artcraftandroid.craftstudiopaint.core.LayoutKind
 import io.github.artcraftandroid.craftstudiopaint.core.Session
@@ -18,7 +19,7 @@ import kotlinx.coroutines.withContext
  * tells the interface when to read it again.
  */
 class CanvasViewModel : ViewModel() {
-    /** The document open: a new one in the tablet's workspace, as the app makes it. */
+    /** The document open: a new one, in the tablet's workspace until [start] says what the device is. */
     val session: Session = Session.forApp(LayoutKind.TABLET, false)
 
     /** Moves on whenever the session may have changed: what the interface shows is read again. */
@@ -35,12 +36,14 @@ class CanvasViewModel : ViewModel() {
     private var started = false
 
     /**
-     * Reads the settings kept in [settings] (a folder of the app's own) and keeps them there from
-     * now on, and lists the system's fonts for the text tool in the background: once a session.
+     * Says what the [device] is, reads the settings kept in [settings] (a folder of the app's own)
+     * and keeps them there from now on, and lists the system's fonts for the text tool in the
+     * background: once a session.
      */
-    fun start(settings: java.io.File) {
+    fun start(device: DeviceFacts, settings: java.io.File) {
         if (started) return
         started = true
+        session.setDevice(device)
         session.setSettingsFolder(settings.absolutePath)
         // pictures copied in other apps paste in, and our own copies take the clipboard
         session.setSystemClipboard(true)

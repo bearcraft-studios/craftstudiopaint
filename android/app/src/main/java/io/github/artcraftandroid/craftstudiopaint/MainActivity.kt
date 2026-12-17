@@ -43,8 +43,9 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         hideSystemBars()
         val model = vm
-        // the settings kept between launches, in the app's own files
-        model.start(java.io.File(filesDir, "settings"))
+        // what the device is (the layout follows it until one is chosen), then the settings kept
+        // between launches, in the app's own files
+        model.start(deviceFacts(this), java.io.File(filesDir, "settings"))
         // Display resolution settings start from the screen's own resolution: its width in
         // pixels, and in millimetres by the pixels an inch the system reports across it
         val screen = resources.displayMetrics

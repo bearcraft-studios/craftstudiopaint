@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::State;
 use crate::editor::Editor;
 use crate::panels::{self, Control};
-use crate::ui::{InterfaceSize, LayoutKind, NewCanvas, Palette, Scaling, ThemeKind, Ui, Workspace};
+use crate::ui::{InterfaceSize, NewCanvas, Palette, Scaling, ThemeKind, Ui, Workspace};
 
 /// The settings file's name in its folder.
 pub const FILE: &str = "settings.json";
@@ -881,7 +881,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("simple".into(), json!(ui.simple));
     m.insert("simpleSwitchAsks".into(), json!(ui.simple_switch_asks));
     m.insert("simpleRgb".into(), json!(ui.simple_rgb));
-    m.insert("layout".into(), json!(if ui.work.kind == LayoutKind::Tablet { "tablet" } else { "desktop" }));
+    crate::ui::layouts::keep(ui, &mut m);
     if ui.desktop {
         m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
         m.insert("scaling".into(), json!(if ui.scaling == Scaling::Large { "large" } else { "default" }));
@@ -941,7 +941,6 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         m.insert("newPresets".into(), p);
     }
     m.insert("export".into(), export_json(&ui.export_options));
-    m.insert("workspace".into(), workspace_json(&ui.work));
     if !ui.tool_materials.is_empty() {
         let list: Vec<Value> = ui.tool_materials.iter().map(|t| json!({ "name": t.name, "key": t.key })).collect();
         m.insert("toolMaterials".into(), Value::Array(list));
@@ -1086,11 +1085,6 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     if let Some(s) = v.get("simpleRgb").and_then(Value::as_bool) {
         ui.simple_rgb = s;
     }
-    let kind = match v.get("layout").and_then(Value::as_str) {
-        Some("tablet") => LayoutKind::Tablet,
-        Some("desktop") => LayoutKind::Desktop,
-        _ => ui.work.kind,
-    };
     if ui.desktop {
         if let Some(t) = v.get("touch").and_then(Value::as_bool) {
             ui.size = if t { InterfaceSize::Touch } else { InterfaceSize::Mouse };
@@ -1101,10 +1095,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
             _ => {}
         }
     }
-    ui.work = Workspace::for_app(kind, ui.size, ui.desktop);
-    if let Some(w) = v.get("workspace") {
-        apply_workspace(&mut ui.work, w);
-    }
+    crate::ui::layouts::put_back(ui, v);
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
         ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();
     }
@@ -1268,6 +1259,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
 mod tests {
     use super::*;
     use crate::Session;
+    use crate::ui::LayoutKind;
 
     fn temp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("craftpaint-settings-{name}-{}", std::process::id()))

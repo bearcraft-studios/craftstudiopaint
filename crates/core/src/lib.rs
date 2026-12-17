@@ -60,8 +60,8 @@ pub use modkeys::PointerButtons;
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
 pub use ui::{
-    FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest, WindowEdge,
-    WindowOp,
+    DeviceFacts, FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest,
+    WindowEdge, WindowOp,
 };
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
@@ -723,6 +723,12 @@ impl Session {
     /// the resolution they make (without them: from 96 dpi).
     pub fn set_screen(&self, width_px: f32, width_mm: f32, unit: f32) {
         self.with(|st| st.ui.set_screen(width_px, width_mm, unit));
+    }
+
+    /// What the device is, for the layout picked by itself (Preferences can choose another). Call it
+    /// before `set_settings_folder`: the class kept from the first start, and a kept choice, win.
+    pub fn set_device(&self, device: DeviceFacts) {
+        self.with(|st| st.ui.set_device(&mut st.editor, device));
     }
 
     /// Reads the settings kept in folder `path` (made when first kept) and puts them back, and

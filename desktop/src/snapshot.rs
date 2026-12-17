@@ -10,7 +10,8 @@
 //! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer, about,
 //! licences (licences-<units> scrolled down),
 //! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
-//! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme.
+//! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme, and before
+//! those `app-` (or `app-desk-`, its desktop layout) as the tablet app shows it.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
 use craftstudiopaint_core::gpu::{Gpu, Renderer, read_texture, wgpu};
@@ -29,7 +30,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let scale: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let scene = args.get(3).map_or("fresh", String::as_str);
     let gpu = Gpu::headless()?;
-    let session = Session::new();
+    // the tablet app's interface, in its own layout or the desktop's
+    let (app, scene) = match scene.strip_prefix("app-") {
+        Some(rest) => (true, rest),
+        None => (false, scene),
+    };
+    let session = if app { Session::for_app(LayoutKind::Tablet, false) } else { Session::new() };
+    let scene = match scene.strip_prefix("desk-").filter(|_| app) {
+        Some(rest) => {
+            session.with_ui(|ui, e, t| ui.act(e, t, Action::Layout(LayoutKind::Desktop)));
+            rest
+        }
+        None => scene,
+    };
     let ctx = egui::Context::default();
     let mut state = UiState::default();
     state.headless = true;

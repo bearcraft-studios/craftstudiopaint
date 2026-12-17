@@ -9,6 +9,7 @@ use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
+use super::layouts::LayoutChoice;
 use super::theme::{Theme, ThemeKind};
 use crate::editor::grid::{Grid, GridOrigin, MOST_DIVISIONS, MOST_GAP};
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
@@ -590,6 +591,8 @@ pub struct PrefsEdit {
     /// Tools › Minimum drag distance's pop-up slider while open (read: its box's ">" is the
     /// selection dialogs' kind of button).
     pub drag_popup: Option<SliderPopup>,
+    /// The layout chosen (Interface).
+    pub layout: super::layouts::LayoutPick,
 }
 
 /// Minimum drag distance's pop-up slider's big and small steps (read: its button's record holds
@@ -1601,6 +1604,14 @@ impl Dialog {
         self
     }
 
+    /// The Preferences dialog with layout `choice` chosen, Automatic giving `auto`.
+    pub(crate) fn with_layout(mut self, choice: LayoutChoice, auto: LayoutKind) -> Dialog {
+        if let Dialog::Preferences { live, .. } = &mut self {
+            live.layout = super::layouts::LayoutPick { choice, auto, listed: true };
+        }
+        self
+    }
+
     /// The prompt to save `name` before `then`.
     pub fn save_prompt(name: &str, then: Pending) -> Dialog {
         Dialog::SavePrompt { name: name.to_owned(), then }
@@ -2193,8 +2204,10 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_COPY_PICTURE)) => {
                 live.prefs.copy_picture = !live.prefs.copy_picture;
             }
-            (Dialog::Preferences { kind, .. }, ToggleId::TabletLayout) => {
+            (Dialog::Preferences { kind, live, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };
+                live.layout.choice = LayoutChoice::showing(*kind, live.layout.auto);
+                live.layout.listed = false;
             }
             (Dialog::Preferences { size: Some(size), .. }, ToggleId::TouchSize) => {
                 *size = if *size == InterfaceSize::Touch { InterfaceSize::Mouse } else { InterfaceSize::Touch };
@@ -2329,6 +2342,10 @@ impl Dialog {
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(usize::from(*theme == ThemeKind::Dark)))
             }
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_LAYOUT)) => (
+                LayoutChoice::ALL.iter().map(|c| c.label().to_owned()).collect(),
+                LayoutChoice::ALL.iter().position(|c| *c == live.layout.choice),
+            ),
             (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_PNG_LEVEL)) => {
                 (crate::prefs::PNG_LEVELS.iter().map(|s| (*s).to_owned()).collect(), Some(live.prefs.png_level.index()))
             }
@@ -2485,6 +2502,13 @@ impl Dialog {
             (Dialog::NewCanvas(n), ChoiceId::NewPreset) => n.set_preset(i),
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
+            }
+            (Dialog::Preferences { kind, live, .. }, ChoiceId::Pref(PREF_LAYOUT)) => {
+                if let Some(c) = LayoutChoice::ALL.get(i).filter(|c| c.ready()) {
+                    live.layout.choice = *c;
+                    live.layout.listed = true;
+                    *kind = c.layout(live.layout.auto);
+                }
             }
             (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_PNG_LEVEL)) => {
                 live.prefs.png_level = crate::prefs::PngLevel::from_index(i);
@@ -4793,6 +4817,8 @@ pub const PREF_PNG_LEVEL: u8 = 0;
 pub const PREF_COPY_NAMING: u8 = 1;
 /// The Preferences' lists: Ruler/Unit › Length unit.
 pub const PREF_LENGTH_UNIT: u8 = 2;
+/// The Preferences' lists: Interface › the layout (ours).
+pub const PREF_LAYOUT: u8 = 30;
 /// The Preferences' lists: Ruler/Unit › Text unit.
 pub const PREF_TEXT_UNIT: u8 = 12;
 /// The page of the Preferences list that holds the rulers' and units' settings.
@@ -4866,7 +4892,7 @@ pub(super) fn preferences(
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.bar);
     out.outline(r, th.menu_rim, 1.0, 0.0);
-    let title = at(0.0, 0.0, 1124.0, 36.0);
+    let title = R::new(r.x, r.y, r.w, px(36.0));
     out.rect(title, th.header);
     out.text(title, "Preferences", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
@@ -4994,9 +5020,19 @@ pub(super) fn preferences(
         } else {
             lift = 605.0 - 311.0;
         }
-        super::prefs::draw(out, r, super::prefs::INTERFACE_LAYOUT, offset + lift, th);
-        let tablet = kind == LayoutKind::Tablet;
-        check(out, 255.0, 632.5 - offset - lift, tablet, "Use the tablet layout", Some(ToggleId::TabletLayout));
+        // the list of every layout (ours): beside the desktop's measured check, in its place on the
+        // tablet, which has no such check
+        let (items, label_right) =
+            if app { (super::prefs::INTERFACE_LAYOUT_APP, 474.0) } else { (super::prefs::INTERFACE_LAYOUT, 692.0) };
+        super::prefs::draw(out, r, items, offset + lift, th);
+        let cy = 632.5 - offset - lift;
+        if !app {
+            let tablet = kind == LayoutKind::Tablet;
+            check(out, 255.0, cy, tablet, "Use the tablet layout", Some(ToggleId::TabletLayout));
+        }
+        label(out, label_right, cy, "Layout:", true);
+        let b = at(label_right + 9.0, 613.5 - lift, 222.0, 38.0);
+        dropdown(out, b, live.layout.choice.label(), Some(ChoiceId::Pref(PREF_LAYOUT)));
     }
     if page == CANVAS_PAGE {
         canvas_prefs(out, r, live, th, ui, field);
@@ -6143,7 +6179,11 @@ mod tests {
                 size: Some(InterfaceSize::Mouse),
                 scaling: Some(Scaling::Large),
                 page: 0,
-                live: Box::default()
+                // (the list beside the check says so too)
+                live: Box::new(PrefsEdit {
+                    layout: super::super::layouts::LayoutPick { choice: LayoutChoice::Tablet, ..Default::default() },
+                    ..PrefsEdit::default()
+                })
             }
         );
         // where the option isn't offered, nothing to switch

@@ -466,7 +466,7 @@ pub struct Workspace {
     /// The canvas window's scroll bars show (View › Scroll Bar; on at first, measured).
     pub scroll_bar: bool,
     /// The canvas window's bottom bar and scroll bars at all (measured: the tablet app has neither,
-    /// its canvas window reaching the screen's foot).
+    /// its canvas window reaching the screen's foot; ours: in the desktop layout it has them).
     pub canvas_bars: bool,
     /// The tablet app's ([`Metrics::tablet_app`]): its lines a device pixel, its columns as measured.
     pub app: bool,
@@ -524,11 +524,13 @@ impl Workspace {
     }
 
     /// The workspace `kind` in the sizes `size` as the desktop app or (not `desktop`) the tablet app
-    /// starts it: the tablet app without the canvas window's bars, its tablet layout's tool palette
+    /// starts it: the tablet app without the canvas window's bars (the desktop layout chosen there has
+    /// them, ours: it is the desktop's window), its tablet layout's tool palette
     /// 100 px across, its tool slider strip 85 px and the layer palette beside the right strip 720 px
     /// (measured on the tablet, 2.5 px a unit).
     pub fn for_app(kind: LayoutKind, size: InterfaceSize, desktop: bool) -> Workspace {
-        let mut w = Workspace { canvas_bars: desktop, app: !desktop, ..Workspace::sized(kind, size) };
+        let canvas_bars = desktop || kind == LayoutKind::Desktop;
+        let mut w = Workspace { canvas_bars, app: !desktop, ..Workspace::sized(kind, size) };
         if w.app && kind == LayoutKind::Tablet {
             // the tool group's column between them, folded to its bar, opens narrower than the
             // desktop's (measured: Tool Settings' panel to its line at 603 px, the slider strip

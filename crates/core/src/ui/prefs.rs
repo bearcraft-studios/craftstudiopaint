@@ -479,6 +479,15 @@ pub(super) const INTERFACE_LAYOUT: &[P] = &[
     P::Group(228.0, 605.0, 947.0, 737.0, "Layout"),
     P::Note(284.0, 669.0),
     P::Text(341.0, 690.0, "Changing this puts the palette layout back to how it was at first."),
+    // ours, of the list beside the check
+    P::Text(341.0, 712.0, "A layout picked from the list keeps its palettes as you left them."),
+];
+
+/// Interface: the tablet app's layout group (ours: a list of the layouts, drawn by the dialog).
+pub(super) const INTERFACE_LAYOUT_APP: &[P] = &[
+    P::Group(228.0, 605.0, 947.0, 737.0, "Layout"),
+    P::Note(284.0, 669.0),
+    P::Text(341.0, 690.0, "Each layout keeps its own palettes. No restart is needed."),
 ];
 
 /// Animation (scrolls 656 px; the last row's words and foot inferred from the 2D camera's row).
