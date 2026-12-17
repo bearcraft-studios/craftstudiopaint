@@ -101,7 +101,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     out.rect(r, th.header);
     out.hit(r, Hit::Block);
     let title = R::new(r.x, r.y, r.w, TITLE);
-    out.text(title, "Advanced Tool Settings", TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, "Advanced Tool Settings", TEXT, th.text_dim, Align::Centre);
     out.hit(title, Hit::AdvancedMove);
     let close = R::new(title.right() - TITLE - 2.0, title.y, TITLE, TITLE);
     out.icon(close, Icon::Close, 11.0, th.icon);

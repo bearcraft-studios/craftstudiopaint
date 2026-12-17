@@ -2913,7 +2913,7 @@ impl Dialog {
         out.outline(r, th.menu_rim, if tablet { TABLET_FRAME } else { 1.0 }, 0.0);
         let (title, body) = r.split_top(24.0);
         out.rect(title, th.header);
-        out.text(title, self.title(), TEXT, th.text_dim, Align::Centre);
+        out.system_words(title, self.title(), TEXT, th.text_dim, Align::Centre);
         let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
         out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
         out.hit(close, Hit::Act(Action::DialogCancel));
@@ -3689,7 +3689,7 @@ fn prompt_buttons(out: &mut Out, r: R, line: &str, buttons: &[(&str, Action, boo
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
-    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -3720,7 +3720,7 @@ fn quit_prompt(out: &mut Out, r: R, count: usize, th: &Theme) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
-    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -3762,7 +3762,7 @@ fn confirm(out: &mut Out, r: R, delete: bool, name: &str, several: usize, th: &T
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
-    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -3801,7 +3801,7 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool, yes_no:
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
-    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -3949,7 +3949,7 @@ fn ask_plain(out: &mut Out, r: R, th: &Theme, lines: [&str; 2]) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
-    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -3973,7 +3973,7 @@ fn tool_props(out: &mut Out, r: R, t: &ToolProps, title_text: &str, th: &Theme, 
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
-    out.text(title, title_text.to_owned(), TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, title_text.to_owned(), TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -4060,7 +4060,7 @@ fn colour_sets(out: &mut Out, r: R, d: &ColourSets, th: &Theme, field: Option<Fi
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
-    out.text(title, "Edit color sets", TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, "Edit color sets", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -4193,6 +4193,10 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
     };
     let ts = if tablet { TABLET_TEXT } else { TEXT };
+    // a group's heading on the desktop: its letters at seven eighths of their width, as tall as the
+    // other words' (measured at 150 %: "Canvas" 53 px of ink for 60, "Color profile" 84 for 96,
+    // "Create animated illustration" 189 for 216)
+    let heading_room = |text: &str| super::build::text_width(text, ts) * if tablet { 1.0 } else { NEW_HEADING_FIT };
     // what the dialog lacks of its measured width, in the 150 % pixels `at` takes
     let short = (NEW_SIZE.0 - r.w).max(0.0) * 1.5;
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
@@ -4201,7 +4205,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let title = if tablet { R::new(r.x, r.y, r.w, TABLET_TITLE) } else { at(0.0, 0.0, 1006.0 - short, 38.0) };
     out.rect(title, th.header);
     let words = if props { "Canvas Properties" } else { "New" };
-    out.text(title, words, if tablet { TABLET_TITLE_TEXT } else { TEXT }, th.text_dim, Align::Centre);
+    out.system_words(title, words, if tablet { TABLET_TITLE_TEXT } else { TEXT }, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -4281,7 +4285,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             (words_by.right() + 4.0, words_by.y - 2.0)
         };
         let t = R::new(wx, wy, super::build::text_width(text, ts) + 6.0, words_by.h + 4.0);
-        out.text(t, text, ts, colour, Align::Left);
+        // (a group's heading squeezed on the desktop as "Canvas" is)
+        let room = if x < 46.0 { heading_room(text) } else { t.w };
+        out.text_fitted(t, text, ts, colour, Align::Left, room);
         if let Some(press) = press {
             out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), press);
         }
@@ -4433,7 +4439,8 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     if short > 0.0 {
         out.rect(track, th.scroll_track);
     }
-    out.text(at(31.0, 278.0, 80.0, 24.0), "Canvas", ts, th.text, Align::Left);
+    let canvas = at(31.0, 278.0, 80.0, 24.0);
+    out.text_fitted(canvas, "Canvas", ts, th.text, Align::Left, heading_room("Canvas"));
     rule(out, 99.0, 954.0 - short, 289.0);
     let swap = at(51.0, 315.0, 30.0, 61.0);
     boxed(out, swap, block_field);
@@ -4601,7 +4608,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             short_mark,
         );
     } else {
-        label(out, 200.0, 1033.0, "Record timelapse:", true);
+        // (its words from the block's left, as measured: their ink 24 px into the dialog)
+        let words = at(22.5, 1021.0, 300.0, 24.0);
+        out.text(words, "Record timelapse:", ts, th.text, Align::Left);
         dropdown(out, at(337.0, 1015.0, 270.0, 36.0), NEW_TIMELAPSE[0], timelapse, th.field, mark);
     }
     out.unclip();
@@ -4612,6 +4621,8 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
 /// units, the scroll tracks' grey).
 pub const NEW_SIZE: (f32, f32) = (1006.0 / 1.5, 1066.0 / 1.5);
 const NEW_TRACK: f32 = 5.2;
+/// How wide its groups' headings are set on the desktop, of their own width.
+pub(crate) const NEW_HEADING_FIT: f32 = 0.875;
 
 /// The project kinds' pictures in the New dialog's strip, in the reference's order (read: 1
 /// Illustration, 2 Comic, 3 Printing of fanzine, 4 Show all comic settings, 5 Animation, 6 Webtoon).
@@ -4884,7 +4895,7 @@ pub(super) fn preferences(
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let title = R::new(r.x, r.y, r.w, px(36.0));
     out.rect(title, th.header);
-    out.text(title, "Preferences", TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, "Preferences", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -5248,7 +5259,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let (title, _) = r.split_top(21.0);
     out.rect(title, th.header);
-    out.text(title, x.title(), TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, x.title(), TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 22.0, title.y, 22.0, 21.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -5568,7 +5579,7 @@ pub(super) fn colour_pick(
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let title = R::new(r.x, r.y, r.w, 36.0 * p);
-    out.text(title, "Color settings", TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, "Color settings", TEXT, th.text_dim, Align::Centre);
     out.hit(R::new(title.x, title.y, title.w - 24.0, title.h), Hit::DialogMove);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, Icon::Close, 12.0, th.icon);
@@ -5939,7 +5950,7 @@ fn colour_gamut(out: &mut Out, area: R, r: R, g: &ColourGamut, th: &Theme, field
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let title = R::new(r.x, r.y, r.w, 24.0);
     out.rect(title, th.header);
-    out.text(title, "Select Color Gamut", TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, "Select Color Gamut", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));

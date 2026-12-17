@@ -829,7 +829,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let words = if tablet { TABLET_GROUP_WORDS } else { 26.0 };
         let text = R::new(b.x + words, b.y, b.w - words - 2.0, b.h);
         out.clip(text);
-        out.text(text, name.clone(), super::layout::SUB_TOOL_TEXT, th.text, Align::Left);
+        let size = if tablet { super::layout::SUB_TOOL_TEXT } else { super::layout::sub_tool_text() };
+        out.text(text, name.clone(), size, th.text, Align::Left);
         out.unclip();
         out.hit(b, hit);
         x += w + gap;
@@ -900,7 +901,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let row_h = sub_row_pitch(full_row, tablet, rows_view.h);
     let raise = full_row - row_h;
     // a drawing tool's list ends with "Add from downloads" (measured; ours takes no press: no
-    // downloads; greyed on the desktop, lit on the tablet as measured there)
+    // downloads)
     let downloads = mode == ToolMode::Draw;
     let count = names.len() + usize::from(downloads);
     let view = rows_view;
@@ -921,7 +922,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         // two centred across the list (its scroll track too) and 43.5 px under the last row's top
         let row = R::new(view.x, view.y + names.len() as f32 * row_h - offset, w, row_h - 1.0);
         let label = "Add from downloads";
-        let text_w = text_width(label, super::layout::SUB_TOOL_TEXT);
+        let size = if tablet { super::layout::SUB_TOOL_TEXT } else { super::layout::sub_tool_text() };
+        let text_w = text_width(label, size);
         if tablet {
             // measured on the tablet (see `TABLET_DOWNLOADS`): lit, the plus on whole pixels
             let [radius, down, gap, shift] = TABLET_DOWNLOADS.map(|v| v * l);
@@ -936,16 +938,19 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(R::new(whole(px_ - long / 2.0), whole(py_ - thick / 2.0), long, thick), th.list);
             out.rect(R::new(whole(px_ - thick / 2.0), whole(py_ - long / 2.0), thick, long), th.list);
             let text = R::new(cx + radius + gap, cy - 8.5, text_w + 4.0, 17.0);
-            out.text(text, label, super::layout::SUB_TOOL_TEXT, th.text, Align::Left);
+            out.text(text, label, size, th.text, Align::Left);
         } else {
             let (disc_r, gap) = (6.0, 20.0 / 3.0);
             let left = view.x + (view.w - 2.0 * disc_r - gap - text_w) / 2.0;
             let (cx, cy) = (left + disc_r, row.y + 29.0);
-            out.disc(cx, cy, disc_r, th.text_disabled);
-            out.rect(R::new(cx - 3.5, cy - 0.75, 7.0, 1.5), th.list);
-            out.rect(R::new(cx - 0.75, cy - 3.5, 1.5, 7.0), th.list);
+            // (lit, though it takes no press, as measured in both themes; the plus 12 px long and 3
+            // thick, half a pixel up and left of the disc's middle)
+            out.disc(cx, cy, disc_r, th.list_disc);
+            let px = 1.0 / 1.5;
+            out.rect(R::new(cx - 6.0 * px, cy - 2.0 * px, 12.0 * px, 3.0 * px), th.list);
+            out.rect(R::new(cx - 2.0 * px, cy - 6.0 * px, 3.0 * px, 12.0 * px), th.list);
             let text = R::new(cx + disc_r + gap, cy - 8.5, text_w + 4.0, 17.0);
-            out.text(text, label, super::layout::SUB_TOOL_TEXT, th.text_disabled, Align::Left);
+            out.text(text, label, size, th.text, Align::Left);
         }
     }
     let mut dragged = None;
@@ -1017,7 +1022,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             if i == chosen || tick {
                 name_box(out, R::new(label.x, label.y, label.w, 16.0), th.selected_row);
             }
-            out.text(R::new(label.x + 3.0, label.y, tw + 1.0, label.h), name.clone(), name_size, th.text, Align::Left);
+            // (set from its right end, 4 px short of the row's: measured, every name's)
+            let end = R::new(label.x + 5.0 / 3.0, label.y, tw + 1.0, label.h);
+            out.text(end, name.clone(), name_size, th.text, Align::Right);
             if locks.get(i) == Some(&true) {
                 lock_mark(out, label.x, label.y + 8.0, th);
             }
@@ -3047,8 +3054,9 @@ fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let track_w = look.track_w;
     let readout = |out: &mut Out, y: f32, top: String, bottom: &str| {
         let line = |dy: f32| R::new(cx - disc_r, y + dy - 6.5, 2.0 * disc_r, 13.0);
-        out.text(line(look.number_dy), top, look.text, th.readout_text, Align::Centre);
-        out.text(line(look.unit_dy), bottom, look.text, th.readout_text, Align::Centre);
+        let size = if look.tablet { look.text } else { super::layout::words_text(look.text) };
+        out.text(line(look.number_dy), top, size, th.readout_text, Align::Centre);
+        out.text(line(look.unit_dy), bottom, size, th.readout_text, Align::Centre);
     };
     // the brush size: its readout and a slider (the top the biggest)
     let size = e.settings().size_px();
@@ -3218,7 +3226,8 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(R::new(x, wedge.bottom() - 1.0 - h, wedge.w / cols as f32 + 0.05, h), NAV_SHAPE);
         }
         out.outline(wedge, NAV_RIM, 1.0 / 1.5, 0.0);
-        out.text(R::new(wedge.x + 3.0, wedge.y, wedge.w - 4.0, wedge.h), value, TEXT - 1.0, th.text, Align::Left);
+        let size = super::layout::words_text(TEXT - 1.0);
+        out.text(R::new(wedge.x + 3.0, wedge.y, wedge.w - 4.0, wedge.h), value, size, th.text, Align::Left);
         let kx = wedge.x + wedge.w * t.clamp(0.0, 1.0);
         let knob = R::new(kx - 2.0, wedge.y - 1.5, 4.0, wedge.h + 3.0);
         out.rect(knob, NAV_KNOB);
@@ -3376,7 +3385,8 @@ fn sub_view(out: &mut Out, ui: &mut Ui, r: R, th: &Theme) {
     nav_box(out, angle_box, false, has.then_some((sv.angle + 180.0) / 360.0), th);
     if has {
         let value = format!("{:.1}", sv.angle);
-        out.text(R::new(angle_box.x + 3.0, angle_box.y, 40.0, angle_box.h), value, TEXT - 1.0, th.text, Align::Left);
+        let size = super::layout::words_text(TEXT - 1.0);
+        out.text(R::new(angle_box.x + 3.0, angle_box.y, 40.0, angle_box.h), value, size, th.text, Align::Left);
         hits.push((angle_box, Hit::Slider(SliderId::SubAngle)));
     }
     // the eyedropper switch at the left of the last row; the image list hangs from this row
@@ -3667,7 +3677,8 @@ fn layer_list(
         if with {
             out.rect(body, th.selected_row);
         }
-        let text_colour = if lit { th.text_chosen } else { th.text };
+        // (the desktop's chosen layer in the other rows' colour: measured in both themes)
+        let text_colour = if lit && !ui.desktop { th.text_chosen } else { th.text };
         let mut x = body.x + 4.0 + indent;
         if row.folder {
             let arrow = R::new(x, rr.y, 14.0, rr.h);
@@ -3829,15 +3840,17 @@ fn layer_list(
         // thumbnail's rim, 2.5 px a unit, both lines' capitals 20 px; the tablet app's lines as
         // `text_lines`)
         let (tx, sizes) = if ui.desktop {
-            (cols.text_from(x), (TEXT - 1.0, TEXT))
+            let size = super::layout::sub_tool_text();
+            (cols.text_from(x), (size, size))
         } else if let Some((sw, _)) = shape {
             // `x` is the thumbnail's start moved on by what came before it and after it
             (x + TABLET_THUMB_IN + sw + 2.0 * cols.rim + TABLET_TEXT_AFTER, (TABLET_TEXT, TABLET_TEXT))
         } else {
             (x + 28.4, (TABLET_TEXT, TABLET_TEXT))
         };
-        // measured on the tablet: its mode straight after the "%" ("100 %Normal")
-        let summary = if ui.desktop { row.summary.clone() } else { row.summary.replacen(" % ", " %", 1) };
+        // measured on the tablet and the desktop: its mode straight after the "%" ("100 %Normal"; at
+        // 150 % on the desktop the mode's ink 52 px after the number's, a space's 5 px less than set whole)
+        let summary = row.summary.replacen(" % ", " %", 1);
         let lines = text_lines(rr, cols);
         // (measured: no thumbnails, no opacity and mode line)
         if cols.tablet || cols.thumbs != ThumbSize::None {
@@ -3955,7 +3968,8 @@ fn layer_list(
     out.icon(mark, Icon::Paper, 14.0, TABLET_PAPER_INK);
     let down = text_lines(rr, cols)[1].0 - text_lines(rr, DESKTOP_COLS)[1].0;
     let tx = if cols.taller() > 0.0 { cols.text_from(rr.x + cols.body() + 4.0) } else { thumb.right() + 52.0 * px };
-    out.text(R::new(tx, rr.y + 14.0 + down, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
+    let size = super::layout::sub_tool_text();
+    out.text(R::new(tx, rr.y + 14.0 + down, 100.0, 18.0), "Paper", size, th.text, Align::Left);
     out.unclip();
 }
 
@@ -4670,9 +4684,9 @@ fn pending_row(out: &mut Out, rr: R, indent: f32, cols: RowCols, shape: Option<(
     let tx = if cols.tablet { thumb.right() + TABLET_TEXT_AFTER } else { cols.text_from(x) };
     out.text(
         R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0),
-        "100 % Normal",
-        TEXT - 1.0,
-        th.text_chosen,
+        "100 %Normal",
+        if cols.tablet { TEXT - 1.0 } else { super::layout::sub_tool_text() },
+        if cols.tablet { th.text_chosen } else { th.text },
         Align::Left,
     );
 }

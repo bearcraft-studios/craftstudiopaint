@@ -456,7 +456,7 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Op
     out.outline(b, th.menu_rim, 1.0, 0.0);
     let (bar, _) = b.split_top(21.0);
     out.rect(bar, th.header);
-    out.text(bar, "Watermark settings", TEXT, th.text_dim, Align::Centre);
+    out.system_words(bar, "Watermark settings", TEXT, th.text_dim, Align::Centre);
     out.hit(b, Hit::Block);
     // the preview: the output fitted, the watermark on it, its frame and handles
     let view = preview_rect(b);

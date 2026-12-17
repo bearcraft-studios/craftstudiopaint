@@ -266,7 +266,7 @@ pub fn draw_page(
     let (bar, _) = b.split_top(21.0);
     out.rect(bar, th.header);
     let title = if matches!(page, PresetPage::Add { .. }) { "Add to presets" } else { "Edit preset" };
-    out.text(bar, title, TEXT, th.text_dim, Align::Centre);
+    out.system_words(bar, title, TEXT, th.text_dim, Align::Centre);
     out.hit(b, Hit::Block);
     let button = |out: &mut Out, x: f32, y: f32, w: f32, label: &str, k: u8, chosen: bool| {
         let br = R::new(b.x + x, b.y + y, w, 21.0);

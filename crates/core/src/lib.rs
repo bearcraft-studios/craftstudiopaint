@@ -1469,20 +1469,88 @@ pub fn clip_extension() -> String {
     clip::EXTENSION.to_owned()
 }
 
-/// Sets the interface's text in the system's own interface font where the platform has one the app
-/// we match uses (Windows: Segoe UI, measured: the menus' words as wide as it sets them); true when
-/// found. The desktop app calls it once before its first frame and paints with
-/// [`engine::text::interface_face`].
-pub fn use_system_interface_face() -> bool {
-    if !cfg!(target_os = "windows") {
-        return false;
-    }
-    let Some(dir) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) else { return false };
-    let Ok(bytes) = std::fs::read(std::path::PathBuf::from(dir).join("Fonts").join("segoeui.ttf")) else {
-        return false;
-    };
+/// The system's faces the interface's text was set in ([`use_system_interface_faces`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SystemFaces {
+    /// The menus', the tabs', the titles' and the tips'.
+    pub interface: bool,
+    /// The palettes' and the dialogs' words'.
+    pub words: bool,
+}
+
+/// Sets the interface's text in the system's own fonts where the platform has those the app we match
+/// uses (measured on Windows: Segoe UI in the menus, the tabs, the dialogs' titles and the tips;
+/// Microsoft Sans Serif everywhere else, [`words_fonts`] naming those that stand in for it); which of
+/// them were found. The desktop app calls it once before its first frame and paints with
+/// [`engine::text::interface_face`] and [`engine::text::words_face`].
+pub fn use_system_interface_faces() -> SystemFaces {
     // kept for as long as the app runs, as the built-in face is
-    craftstudiopaint_engine::text::set_interface_face(Box::leak(bytes.into_boxed_slice()))
+    let kept = |bytes: Vec<u8>| -> &'static [u8] { Box::leak(bytes.into_boxed_slice()) };
+    let interface = windows_fonts()
+        .and_then(|dir| std::fs::read(dir.join("segoeui.ttf")).ok())
+        .is_some_and(|face| craftstudiopaint_engine::text::set_interface_face(kept(face)));
+    let words = words_fonts()
+        .iter()
+        .filter_map(|file| std::fs::read(file).ok())
+        .any(|face| craftstudiopaint_engine::text::set_words_face(kept(face)));
+    SystemFaces { interface, words }
+}
+
+/// Windows' own folder of fonts.
+fn windows_fonts() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")).filter(|_| cfg!(windows))?;
+    Some(std::path::PathBuf::from(dir).join("Fonts"))
+}
+
+/// The files the palettes' and dialogs' words' face is looked for in, the first found taken: the
+/// measured one, Microsoft Sans Serif (Windows has it, and so does macOS), then Arial, whose letters
+/// are as wide, and on Linux, where neither comes with the system, Liberation Sans, made as wide as
+/// Arial. Without any of them the words stay in the interface's face, at sizes fitted to the measured
+/// room ([`ui`]'s `layout::words_text`).
+fn words_fonts() -> Vec<std::path::PathBuf> {
+    if let Some(dir) = windows_fonts() {
+        return ["micross.ttf", "arial.ttf"].map(|f| dir.join(f)).to_vec();
+    }
+    let files: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "/System/Library/Fonts/Supplemental/Microsoft Sans Serif.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/Library/Fonts/Arial.ttf",
+        ]
+    } else if cfg!(target_os = "linux") {
+        &[
+            "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        ]
+    } else {
+        &[]
+    };
+    files.iter().map(std::path::PathBuf::from).collect()
+}
+
+/// The advances of the letters of `text`, one line of the interface's, where the system sets them on
+/// whole pixels: on Windows in the system's faces (`system_face`: the interface's, else the words') at
+/// a size that is a whole number of pixels, as the app we match leaves its text to it (measured: every
+/// word looked at in its menus, tabs, palettes and dialogs to the pixel). None where the app sets them
+/// as the face spaces them.
+pub fn letter_advances(system_face: bool, text: &str, px: f32) -> Option<Vec<engine::text::LetterAdvance>> {
+    use craftstudiopaint_engine::text as t;
+    let (face, built_in) = if system_face {
+        (t::interface_face(), t::interface_face_is_built_in())
+    } else {
+        (t::words_face(), t::words_face_is_built_in())
+    };
+    if built_in || !cfg!(windows) { None } else { whole_advances(face, text, px) }
+}
+
+/// [`engine::text::pixel_advances`] at `px` pixels where that is a whole number.
+fn whole_advances(face: &[u8], text: &str, px: f32) -> Option<Vec<engine::text::LetterAdvance>> {
+    let whole = px.round();
+    let fits = (px - whole).abs() <= 0.02 && (1.0..=255.0).contains(&whole);
+    if fits { craftstudiopaint_engine::text::pixel_advances(face, text, whole as u8) } else { None }
 }
 
 /// The folders the platform keeps its fonts in that apps may read (for `Session::use_font_folders`).
@@ -1530,6 +1598,54 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    #[test]
+    fn letters_go_on_whole_pixels_only_at_a_whole_size_in_a_system_face() {
+        let built_in = engine::fonts::BUILT_IN;
+        assert!(whole_advances(built_in, "Layer 1", 18.0).is_some_and(|a| a.len() == 7));
+        // 9 1/3 units at 150 % is 14 px, whatever the last bit says
+        assert!(whole_advances(built_in, "Layer 1", 14.0 / 1.5 * 1.5).is_some());
+        for px in [16.5, 13.2, 0.0, -3.0, 400.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(whole_advances(built_in, "Layer 1", px), None, "{px}");
+        }
+        // the tests run in the built-in face, left as it spaces its letters
+        assert_eq!(letter_advances(false, "Layer 1", 18.0), None);
+        assert_eq!(letter_advances(true, "Animation", 18.0), None);
+    }
+
+    #[test]
+    fn the_palettes_and_dialogs_words_are_as_wide_as_measured() {
+        // the measured face is the first looked for on Windows
+        if let Some(dir) = windows_fonts() {
+            assert_eq!(words_fonts().first(), Some(&dir.join("micross.ttf")));
+        }
+        let Some(face) = words_fonts().iter().find_map(|f| std::fs::read(f).ok()) else {
+            eprintln!("no system face: the measured widths left unchecked");
+            return;
+        };
+        if !cfg!(windows) {
+            return;
+        }
+        // the ink of words all over the interface at 150 %: a pixel of room before it and up to two
+        // after (the reference's own, its letters on whole pixels at 18 px)
+        for (text, ink) in [
+            ("Pencil", 47.0),
+            ("Mechanical pencil", 140.0),
+            ("Sketch", 53.0),
+            ("Add from downloads", 163.0),
+            ("Default color set", 129.0),
+            ("Normal", 55.0),
+            ("Resolution:", 88.0),
+            ("Working profile:", 124.0),
+            ("Basic expression color:", 183.0),
+            ("sRGB IEC61966-2.1 (Default)", 235.0),
+            ("Automatically switch IME when typing text into panel(V)", 437.0),
+        ] {
+            let letters = whole_advances(&face, text, 18.0).expect("its letters");
+            let wide: f32 = letters.iter().map(|l| l.whole).sum();
+            assert!((0.0..=3.0).contains(&(wide - ink)), "{text}: {wide} px for {ink} of ink");
+        }
     }
 
     #[test]

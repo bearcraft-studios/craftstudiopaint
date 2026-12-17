@@ -66,7 +66,7 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme) {
     out.outline(b, th.menu_rim, 1.0, 0.0);
     let (bar, _) = b.split_top(21.0);
     out.rect(bar, th.header);
-    out.text(bar, "Advanced color settings", TEXT, th.text_dim, Align::Centre);
+    out.system_words(bar, "Advanced color settings", TEXT, th.text_dim, Align::Centre);
     out.hit(b, Hit::Block);
     let header = |out: &mut Out, y: f32, label: &str, live: bool| {
         let colour = if live { th.text } else { th.text_disabled };

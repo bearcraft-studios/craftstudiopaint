@@ -231,6 +231,10 @@ pub struct Out {
     ///
     /// [`UiFrame::system_text`]: super::UiFrame::system_text
     pub system_text: Vec<u32>,
+    /// The other texts among `shapes` in the system's interface face (see [`UiFrame::system_face`]).
+    ///
+    /// [`UiFrame::system_face`]: super::UiFrame::system_face
+    pub system_face: Vec<u32>,
     /// The clips set, innermost last.
     clips: Vec<R>,
 }
@@ -254,6 +258,32 @@ impl Out {
     pub fn rect_a(&mut self, r: R, argb: u32, radius: f32) {
         if r.w > 0.0 && r.h > 0.0 {
             self.shapes.push(Shape::Rect { x: r.x, y: r.y, w: r.w, h: r.h, colour: argb, radius });
+        }
+    }
+
+    /// A rectangle whose edges fall between the device's pixels, `pixel` units each: the pixels it
+    /// covers in part drawn as strongly as it covers them (the apps put a plain rectangle's edges on
+    /// whole pixels).
+    pub fn soft_rect(&mut self, r: R, rgb: u32, pixel: f32) {
+        // along one side: the part pixel before the whole ones, those, and the part one after, each
+        // with how much of it is covered
+        let parts = |from: f32, to: f32| {
+            let (a, b) = (from / pixel, to / pixel);
+            let (first, last) = ((a - 1e-3).ceil(), (b + 1e-3).floor());
+            if last < first {
+                // (within one pixel)
+                return [(a.floor(), 1.0, b - a), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)];
+            }
+            [(first - 1.0, 1.0, first - a), (first, last - first, 1.0), (last, 1.0, b - last)]
+        };
+        for (y, h, down) in parts(r.y, r.bottom()) {
+            for (x, w, across) in parts(r.x, r.right()) {
+                let covered = down * across;
+                if covered > 0.01 && w > 0.0 && h > 0.0 {
+                    let at = R::new(x * pixel, y * pixel, w * pixel, h * pixel);
+                    self.rect_a(at, super::theme::with_alpha(rgb, covered), 0.0);
+                }
+            }
         }
     }
 
@@ -289,6 +319,14 @@ impl Out {
 
     pub fn text(&mut self, r: R, text: impl Into<String>, size: f32, rgb: u32, align: Align) {
         self.text_scaled(r, text.into(), size, rgb, align, None);
+    }
+
+    /// Text in the system's interface face, as [`Out::text`] sets it: a title, a tab's name, a tip
+    /// (every other word of the app's own is in the words' face, the menus' lines marked by
+    /// [`Out::system_text_since`]). Measure it with `build::text_width_unkerned`.
+    pub fn system_words(&mut self, r: R, text: impl Into<String>, size: f32, rgb: u32, align: Align) {
+        self.system_face.push(self.shapes.len() as u32);
+        self.text(r, text, size, rgb, align);
     }
 
     /// Text squeezed sideways into `room` units across where it is wider (its letters keep their

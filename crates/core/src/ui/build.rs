@@ -20,13 +20,13 @@ use crate::editor::Editor;
 use crate::layers::LayerAction;
 use crate::touch::Touches;
 
-/// How wide `text` is at `size` in the interface's face, units.
+/// How wide `text` is at `size` in the palettes' and dialogs' words' face, units.
 pub fn text_width(text: &str, size: f32) -> f32 {
-    craftstudiopaint_engine::text::interface_advance(text, size)
+    craftstudiopaint_engine::text::words_advance(text, size)
 }
 
-/// The same with each letter's own advance, no pair kerning (as the desktop's menus and palette
-/// tabs are measured).
+/// How wide `text` is at `size` in the system's interface face (the menus, the tabs, the titles and
+/// the tips), units, each letter's own advance without pair kerning (as they are measured).
 pub fn text_width_unkerned(text: &str, size: f32) -> f32 {
     craftstudiopaint_engine::text::interface_advance_unkerned(text, size)
 }
@@ -48,6 +48,12 @@ const TABLET_LOGO: f32 = 17.2;
 /// down from its top), each bar's width and height and the bars' pitch (measured: x 18-35 px, bars
 /// from 228, 235.5 and 243 px with the row from 209, in a column from 1 px).
 const TAB_MENU_MARK: [f32; 5] = [10.4, 11.1, 7.2, 1.0, 3.0];
+/// The desktop's, the same way (px at 150 %).
+pub(crate) const DESKTOP_TAB_MARK: [f32; 5] = [16.5 / 1.5, 16.25 / 1.5, 10.4 / 1.5, 1.0, 3.0];
+/// How much lower than the middle of the room over the tab's band the desktop's tabs' icons and names
+/// stand (measured at 150 %: "Tool Group", "Navigator" and "Layer" 2 px lower than there, their icons
+/// 3 px).
+pub(crate) const DESKTOP_TAB_DOWN: [f32; 2] = [3.0 / 1.5, 2.0 / 1.5];
 /// Where the tablet app's palette menus hang from their tab row, in px: the panel's left rim 2 px in
 /// from the booth's first pixel and its top 51 px under the row's top (measured upright and in
 /// landscape: the tool group palette's menu 105-766 from 260 px, the booth from 103 and its tab row
@@ -615,9 +621,9 @@ fn screen_pick_box(out: &mut Out, area: R, sp: super::ScreenPick) {
     out.rect(swatch, c);
     out.rect(foot, 0x000000);
     let text = |r: R| R::new(r.x + 5.0, r.y, r.w - 10.0, r.h);
-    out.text(text(top), "Pick screen color", layout::TEXT, 0xFFFFFF, Align::Left);
+    out.system_words(text(top), "Pick screen color", layout::TEXT, 0xFFFFFF, Align::Left);
     let numbers = format!("R={:3} G={:3} B={:3}", (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
-    out.text(text(foot), numbers, layout::TEXT, 0xFFFFFF, Align::Left);
+    out.system_words(text(foot), numbers, layout::TEXT, 0xFFFFFF, Align::Left);
 }
 
 /// The lines of menu `m` (a menu bar menu, the save button's list, the menu button's list).
@@ -1234,7 +1240,7 @@ fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
         let star = if i == shown && ui.unsaved(e) { "*" } else { "" };
         let label = format!("{name}{star}");
         let w = if i == shown {
-            (TAB_TEXT_X + text_width(&label, layout::TEXT - 1.0) + 2.0 * TAB_CLOSE_RIGHT).max(TAB_W)
+            (TAB_TEXT_X + text_width_unkerned(&label, layout::doc_tab_text()) + 2.0 * TAB_CLOSE_RIGHT).max(TAB_W)
         } else {
             TAB_W
         };
@@ -1255,7 +1261,8 @@ fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
         let close = R::new(r.right() - TAB_CLOSE_RIGHT - 6.0, r.y, 12.0, r.h);
         out.clip(R::new(r.x, r.y, (close.x - r.x).max(0.0), r.h));
         let text = R::new(r.x + TAB_TEXT_X, r.y, r.w, r.h);
-        out.text(text, label, layout::TEXT - 1.0, if i == shown { TAB_TEXT_SHOWN } else { TAB_TEXT }, Align::Left);
+        let ink = if i == shown { TAB_TEXT_SHOWN } else { TAB_TEXT };
+        out.system_words(text, label, layout::doc_tab_text(), ink, Align::Left);
         out.unclip();
         if ui.doc_unsaved(e, i) {
             out.disc(close.x + close.w / 2.0, close.y + close.h / 2.0, 2.5, TAB_TEXT);
@@ -1306,7 +1313,7 @@ fn title_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
     out.rect(bar, th.header);
     out.hit(bar, Hit::TitleBar);
     let title = ui.window_title(e);
-    out.text(
+    out.system_words(
         R::new(bar.x + 60.0, bar.y, (bar.w - 120.0).max(0.0), bar.h),
         title,
         layout::TEXT,
@@ -1387,7 +1394,7 @@ fn menu_width(ui: &Ui, items: &[Item], least: f32) -> f32 {
         let measure = |words: &str| menu_text_width() * text_width_unkerned(words, look.text);
         return desktop_menu_width(items, measure).max(least);
     }
-    let measure = |words: &str| menu_text_width() * text_width(words, look.text);
+    let measure = |words: &str| menu_text_width() * craftstudiopaint_engine::text::interface_advance(words, look.text);
     items.iter().map(|it| look.label_x + measure(&it.label) + look.right).fold(least, f32::max)
 }
 
@@ -3174,7 +3181,8 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
     let field = |out: &mut Out, r: R, text: String, id: super::hits::FieldId| {
         out.rect(r, th.list);
         if ui.field.as_ref().is_none_or(|f| f.0 != id) {
-            out.text(R::new(r.x + 3.0, r.y, r.w - 4.0, r.h), text, layout::TEXT - 1.0, th.text, Align::Left);
+            let size = layout::words_text(layout::TEXT - 1.0);
+            out.text(R::new(r.x + 3.0, r.y, r.w - 4.0, r.h), text, size, th.text, Align::Left);
         }
         out.hit(r, Hit::Field(id));
     };
@@ -4796,7 +4804,13 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             out.rect(R::new(cx - w / 2.0, cy + k * gap - h / 2.0, w, h), th.tablet_mark);
         }
     } else {
-        out.icon(menu, Icon::Menu, 11.0, th.icon);
+        // the desktop's (measured at 150 %: three bars 10.4 x 1.5 px, 4.5 px apart, the middle one's
+        // centre 16.5 px in and 16.25 px down the row, its own grey)
+        let [cx, cy, w, h, gap] = DESKTOP_TAB_MARK;
+        for k in [-1.0, 0.0, 1.0] {
+            let bar = R::new(row.x + cx - w / 2.0, row.y + cy + k * gap - h / 2.0, w, h);
+            out.soft_rect(bar, th.tab_mark, 1.0 / ui.density.max(0.1));
+        }
     }
     // the tool group's, the layer palette's, the Sub View's, the colour history's and the colour
     // set's menus (the other palettes' menus aren't built)
@@ -4835,8 +4849,13 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     // icons and Information whole; Approximate Color third of four in front, cut 44 px and a line
     // short of the row's end)
     // (the desktop's measured without pair kerning, as the measured faces are)
-    let measure =
-        |p: &layout::Palette| if tablet { text_width(p.name(), size) } else { text_width_unkerned(p.name(), size) };
+    let measure = |p: &layout::Palette| {
+        if tablet {
+            craftstudiopaint_engine::text::interface_advance(p.name(), size)
+        } else {
+            text_width_unkerned(p.name(), size)
+        }
+    };
     let full = |p: &layout::Palette| words_x + measure(p) + words_end;
     // 2 units a tab for its lines (named, Information in front would end at 2503 px, past the row's
     // 2494)
@@ -4853,7 +4872,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     for (i, p) in booth.tabs.iter().enumerate() {
         let front = i == booth.front;
         let named = front || named_all;
-        let label_w = text_width(p.name(), size);
+        let label_w = measure(p);
         let w = match (named_all, front) {
             (true, _) => full(p),
             // its own line and the icon tabs after it, each with its line, left at the row's end
@@ -4873,7 +4892,8 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         out.rect(R::new(tab.x - line, tab.y - line, tab.w + 2.0 * line, line), th.splitter);
         out.rect(R::new(tab.x - line, tab.y, line, sides), th.splitter);
         out.rect(R::new(tab.right(), tab.y, line, sides), th.splitter);
-        let colour = if front { th.text } else { th.text_disabled };
+        let [behind, behind_icon] = th.tab_behind;
+        let (colour, icon_colour) = if front { (th.text, th.icon) } else { (behind, behind_icon) };
         // measured: the front tab's words cut at its face's edge ("Approximate Co")
         if cut {
             out.clip(tab);
@@ -4890,20 +4910,21 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
                 // bold: the words twice, a device pixel apart
                 for dx in [0.0, TABLET_TAB_BOLD] {
                     let r = R::new(tab.x + words_x + dx, tab.y, label_w + 4.0, TABLET_TAB_WORDS_H);
-                    out.text(r, p.name(), size, words, Align::Left);
+                    out.system_words(r, p.name(), size, words, Align::Left);
                 }
             }
         } else {
             let mid = if named { DESKTOP_TAB_ICON } else { w / 2.0 };
-            out.icon(
-                R::new(tab.x + mid - 8.0, tab.y, 16.0, tab.h - layout::TAB_BAND + 2.0),
-                palettes::tab_icon(*p),
-                14.0,
-                colour,
-            );
+            let [icon_down, words_down] = DESKTOP_TAB_DOWN;
+            let room = tab.h - layout::TAB_BAND + 2.0;
+            let at = R::new(tab.x + mid - 8.0, tab.y + icon_down, 16.0, room);
+            // (a tab behind cuts its icon at its face's foot, as the tablet's does: measured)
+            out.clip(fill);
+            out.icon(at, palettes::tab_icon(*p), 14.0, icon_colour);
+            out.unclip();
             if named {
-                out.text(
-                    R::new(tab.x + words_x, tab.y, label_w + 4.0, tab.h - layout::TAB_BAND + 2.0),
+                out.system_words(
+                    R::new(tab.x + words_x, tab.y + words_down, label_w + 4.0, room),
                     p.name(),
                     size,
                     colour,

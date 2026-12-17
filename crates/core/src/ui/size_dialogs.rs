@@ -99,6 +99,18 @@ fn label(out: &mut Out, p: &Px, right: f32, top: f32, drop: f32, text: &str, th:
     out.text(R::new(x - w, y, w, ROW_H / 1.5), text, TEXT, th.text, Align::Right);
 }
 
+/// Words from `room`'s left squeezed across to fit it, though to no less than three quarters of their
+/// width (the caller's clip cuts what is left over): measured, "Interpolation" 72 px of ink where its
+/// letters set 96, the whole label needing little over half. (The measured words fade out over their
+/// last 20 px or so; ours are cut.)
+fn cut_words(out: &mut Out, room: R, text: &str, th: &Theme) {
+    let least = LEAST_ACROSS * super::build::text_width(text, TEXT);
+    out.text_fitted(room, text, TEXT, th.text, Align::Left, room.w.max(least));
+}
+
+/// The least of their width words are squeezed to.
+const LEAST_ACROSS: f32 = 0.75;
+
 /// The › after a number box, its tip at `tip`, `cy` px (measured: on the pixel row over the box's
 /// middle; drawn as the list's ˅).
 fn more(out: &mut Out, p: &Px, tip: f32, cy: f32, th: &Theme) {
@@ -211,7 +223,7 @@ pub fn resolution(out: &mut Out, r: R, rs: &Resolution, th: &Theme, typing: Opti
     let [from, to] = RES_INTERP_WORDS;
     let room = p.at([from, RES_INTERP[1], to - from, ROW_H]);
     out.clip(room);
-    out.text(room, "Interpolation method:", TEXT, th.text, Align::Left);
+    cut_words(out, room, "Interpolation method:", th);
     out.unclip();
     let name = INTERPS.iter().find(|(m, _)| *m == rs.interp).map_or("", |(_, n)| n);
     list(out, &p, RES_INTERP, name, Some(Hit::Choice(ChoiceId::Interp)), th);
@@ -225,7 +237,7 @@ pub fn resolution(out: &mut Out, r: R, rs: &Resolution, th: &Theme, typing: Opti
     let [from, to] = RES_CHECK_WORDS;
     let room = p.at([from, cy, to - from, side]);
     out.clip(room);
-    out.text(room, "Don't change number of pixels", TEXT, th.text, Align::Left);
+    cut_words(out, room, "Don't change number of pixels", th);
     out.unclip();
     out.hit(p.at([cx, cy, to - cx, side]), Hit::Toggle(ToggleId::KeepPixels));
     // Resolution, its box and list button joined
@@ -358,5 +370,13 @@ mod tests {
         };
         assert_eq!(clipped("Interpolation method:"), 106.0);
         assert_eq!(clipped("Don't change number of pixels"), 200.0);
+        // and squeezed across to three quarters of their width, no further
+        for words in ["Interpolation method:", "Don't change number of pixels"] {
+            let scale = d.out.shapes.iter().find_map(|s| match s {
+                Shape::Text { text, scale_x, .. } if text == words => Some(*scale_x),
+                _ => None,
+            });
+            assert!(scale.flatten().is_some_and(|k| (k - 0.75).abs() < 1e-4), "{words}: {scale:?}");
+        }
     }
 }

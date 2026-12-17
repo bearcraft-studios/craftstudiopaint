@@ -379,6 +379,83 @@ pub fn interface_face_is_built_in() -> bool {
     INTERFACE.get().is_none()
 }
 
+/// The face the app's own words are set in, its palettes' and dialogs' (the menus', the tabs', the
+/// titles' and the tips' are in [`interface_face`]), when the app found the system's (none: the
+/// interface's).
+static WORDS: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+
+/// Sets the palettes' and dialogs' words in `face` (a font file's bytes); false when it isn't a font
+/// or one is already set.
+pub fn set_words_face(face: &'static [u8]) -> bool {
+    FontRef::try_from_slice(face).is_ok() && WORDS.set(face).is_ok()
+}
+
+/// The face of the palettes' and dialogs' words: the one set, else the interface's.
+pub fn words_face() -> &'static [u8] {
+    WORDS.get().copied().unwrap_or_else(interface_face)
+}
+
+/// Whether the palettes' and dialogs' words are in the built-in face (no system face set for them).
+pub fn words_face_is_built_in() -> bool {
+    WORDS.get().is_none() && interface_face_is_built_in()
+}
+
+/// How wide one line of a palette's or a dialog's `text` is at `size` (its em), the same units: in a
+/// face set for them with each letter's own advance (measured: no pair kerning).
+pub fn words_advance(text: &str, size: f32) -> f32 {
+    match WORDS.get() {
+        Some(face) => face_advance(face, text, size, false).unwrap_or_else(|| advance(text, size)),
+        None => interface_advance(text, size),
+    }
+}
+
+/// How far a letter of a line moves the next one along, pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LetterAdvance {
+    /// As Windows sets the line: whole pixels.
+    pub whole: f32,
+    /// As the face's outline has it.
+    pub natural: f32,
+}
+
+/// The letters of one line of `text` in the font `face` (a font file's bytes) as Windows' own text
+/// sets them at `px` pixels to the em: each advance in whole pixels, the face's own table of them for
+/// that size (`hdmx`: the widths its hinted letters have) where it holds one, else its natural one
+/// rounded (measured: every printable ASCII letter of the interface's two faces, 12 to 27 px, as the
+/// system gives them). None when `face` isn't a font, hasn't one of the letters or one belongs to a
+/// script whose letters join or stack.
+pub fn pixel_advances(face: &[u8], text: &str, px: u8) -> Option<Vec<LetterAdvance>> {
+    let font = FontRef::try_from_slice(face).ok()?;
+    let scaled = font.as_scaled(em_scale(&font, f32::from(px)));
+    let table = hdmx(face, px);
+    text.chars()
+        .map(|c| {
+            let plain = (' '..'\u{300}').contains(&c) || ('\u{2010}'..='\u{2122}').contains(&c);
+            let id = scaled.glyph_id(c);
+            if !plain || id.0 == 0 {
+                return None;
+            }
+            let natural = scaled.h_advance(id);
+            let held = table.and_then(|t| t.get(usize::from(id.0))).map(|w| f32::from(*w));
+            Some(LetterAdvance { whole: held.unwrap_or_else(|| (natural + 0.5).floor()), natural })
+        })
+        .collect()
+}
+
+/// The advances in whole pixels a font file's `hdmx` table holds for `px` pixels to the em, by glyph
+/// (the OpenType specification: a version, how many sizes, each one's length, then for each size its
+/// pixels to the em, its widest glyph and every glyph's width).
+fn hdmx(face: &[u8], px: u8) -> Option<&[u8]> {
+    let short = |at: usize| Some(usize::from(u16::from_be_bytes(*face.get(at..)?.first_chunk()?)));
+    let long = |at: usize| usize::try_from(u32::from_be_bytes(*face.get(at..)?.first_chunk()?)).ok();
+    // the file's list of tables: 16 bytes each, its name, checksum, place and length
+    let entry = (0..short(4)?).map(|i| 12 + 16 * i).find(|&at| face.get(at..at + 4) == Some(b"hdmx"))?;
+    let (from, len) = (long(entry + 8)?, long(entry + 12)?);
+    let table = face.get(from..from.checked_add(len)?)?;
+    let (sizes, each) = (short(from + 2)?, long(from + 4)?);
+    table.get(8..)?.chunks_exact(each.max(2)).take(sizes).find(|r| r.first() == Some(&px))?.get(2..)
+}
+
 /// How wide one line of `text` is in the interface's face at `size` (its em), the same units.
 pub fn interface_advance(text: &str, size: f32) -> f32 {
     face_advance(interface_face(), text, size, true).unwrap_or_else(|| advance(text, size))
@@ -1866,6 +1943,61 @@ impl TextBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One of the system's fonts, where this is Windows and it has it.
+    fn system_font(file: &str) -> Option<Vec<u8>> {
+        let windows = std::env::var_os("WINDIR")?;
+        std::fs::read(std::path::PathBuf::from(windows).join("Fonts").join(file)).ok()
+    }
+
+    #[test]
+    fn a_fonts_own_table_of_whole_widths_is_read_by_size() {
+        // a font file of one table, for two sizes of a font of three glyphs (each record padded to
+        // whole words)
+        let mut face = vec![0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        face.extend(*b"hdmx");
+        face.extend([0, 0, 0, 0, 0, 0, 0, 28, 0, 0, 0, 24]);
+        face.extend([0, 0, 0, 2, 0, 0, 0, 8, 12, 9, 5, 6, 9, 0, 0, 0, 18, 14, 8, 9, 14, 0, 0, 0]);
+        assert_eq!(hdmx(&face, 12).map(|w| &w[..3]), Some(&[5, 6, 9][..]));
+        assert_eq!(hdmx(&face, 18).map(|w| &w[..3]), Some(&[8, 9, 14][..]));
+        assert_eq!(hdmx(&face, 16), None, "a size it doesn't hold");
+        // cut short or not a font: nothing, never a crash
+        for len in 0..face.len() {
+            let _ = hdmx(&face[..len], 18);
+        }
+        assert_eq!(hdmx(b"not a font at all", 18), None);
+        assert_eq!(pixel_advances(b"not a font at all", "Layer", 18), None);
+    }
+
+    #[test]
+    fn letters_stand_on_whole_pixels_as_the_system_sets_them() {
+        let widths = |face: &[u8], text: &str, px: u8| {
+            let letters = pixel_advances(face, text, px).expect("the face has the letters");
+            assert!(
+                letters.iter().all(|l| l.whole.fract() == 0.0 && (l.whole - l.natural).abs() <= 1.1),
+                "{letters:?}"
+            );
+            letters.iter().map(|l| l.whole).collect::<Vec<_>>()
+        };
+        // the built-in face holds no such table: each advance rounded
+        let natural = pixel_advances(fonts::BUILT_IN, "Layer 1", 18).expect("letters");
+        assert!(natural.iter().all(|l| l.whole == (l.natural + 0.5).floor()) && natural.len() == 7);
+        widths(fonts::BUILT_IN, "Layer 1", 18);
+        // letters a line can't be set in one by one are left to the app's own setting
+        assert_eq!(pixel_advances(fonts::BUILT_IN, "a\u{301}", 18), None);
+        assert_eq!(pixel_advances(fonts::BUILT_IN, "\u{5e7}", 18), None);
+        // the system's two faces, as the system says each letter's width (its own hinted ones at 18 px
+        // in the words' face: T 12 for 11.0, I 4 for 5.0, M 14 for 15.0)
+        let (Some(menus), Some(words)) = (system_font("segoeui.ttf"), system_font("micross.ttf")) else {
+            eprintln!("no system faces: their widths left unchecked");
+            return;
+        };
+        assert_eq!(widths(&words, "TIMz", 18), [12.0, 4.0, 14.0, 8.0]);
+        assert_eq!(widths(&words, "Layer 1", 18).iter().sum::<f32>(), 60.0);
+        assert_eq!(widths(&words, "Default color set", 18).iter().sum::<f32>(), 130.0);
+        assert_eq!(widths(&menus, "JCT", 12), [4.0, 8.0, 7.0]);
+        assert_eq!(widths(&menus, "JCT", 18), [6.0, 11.0, 9.0]);
+    }
 
     fn ink(r: &Raster) -> crate::geom::IRect {
         r.painted_bounds()

@@ -246,7 +246,7 @@ fn title_bar(out: &mut Out, r: R, title: &str, th: &Theme) {
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let (bar, _) = r.split_top(24.0);
     out.rect(bar, th.header);
-    out.text(bar, title.to_owned(), TEXT, th.text_dim, Align::Centre);
+    out.system_words(bar, title.to_owned(), TEXT, th.text_dim, Align::Centre);
     let close = R::new(bar.right() - 24.0, bar.y, 24.0, 24.0);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -413,7 +413,7 @@ pub fn pdf(out: &mut Out, r: R, p: &PdfDialog, th: &Theme, typing: Option<FieldI
     out.text(
         R::new(r.x + u(12.0), r.y + u(291.0) - 9.0, 80.0, 18.0),
         "Compression(D):".to_owned(),
-        TEXT - 1.0,
+        super::layout::words_text(TEXT - 1.0),
         th.text,
         Align::Left,
     );

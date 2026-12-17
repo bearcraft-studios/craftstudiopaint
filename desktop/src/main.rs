@@ -31,10 +31,13 @@ fn main() {
     }
     log::info!("{APP_NAME} {} (core {})", env!("CRAFTSTUDIOPAINT_VERSION"), craftstudiopaint_core::core_version());
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // the system's interface face where it has the one the app we match uses
-    if craftstudiopaint_core::use_system_interface_face() {
-        log::info!("interface text in the system's face");
-    }
+    // the system's faces where it has those the app we match uses
+    let faces = craftstudiopaint_core::use_system_interface_faces();
+    log::info!(
+        "interface text: the menus in {}, the palettes and dialogs in {}",
+        if faces.interface { "the system's face" } else { "the built-in face" },
+        if faces.words { "the system's face for them" } else { "the menus'" },
+    );
     if args.first().is_some_and(|a| a == "--snapshot") {
         if let Err(e) = snapshot::run(args.get(1..).unwrap_or_default()) {
             log::error!("snapshot: {e}");

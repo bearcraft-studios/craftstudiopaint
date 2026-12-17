@@ -15,6 +15,7 @@ mod export5;
 mod export6;
 mod export7;
 mod export8;
+mod faces1;
 mod gestures1;
 mod layouts1;
 mod licences;
@@ -7595,10 +7596,10 @@ fn the_tablet_apps_layer_rows_have_the_measured_handle_and_summary() {
         assert!((b.w * 2.5 - 16.0).abs() < 1e-3 && (b.h * 2.5 - 3.0).abs() < 1e-3);
         assert!(((row.right() - b.right()) * 2.5 - 17.0).abs() < 1e-3, "{b:?} {row:?}");
     }
-    // the desktop's rows keep "100 % Normal" and no handle
+    // the desktop's rows the same line (measured there too) and no handle
     let mut d = Rig::new(LayoutKind::Desktop);
     let shapes = d.frame().shapes;
-    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "100 % Normal")));
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "100 %Normal")));
     assert!(lines(&shapes).is_empty());
 }
 
@@ -11105,14 +11106,18 @@ fn the_tablet_apps_add_from_downloads_row_is_lit_as_measured() {
     // no press there
     let middle = (disc.0 / 2.5, (disc.1 - 98.0) / 2.5);
     assert!(!r.ui.hits.iter().any(|(b, _)| b.contains(middle.0, middle.1) && b.h < 60.0), "no press");
-    // the desktop's greyed
+    // the desktop's lit too (measured in both themes)
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.show_palette(&mut d.e, Palette::ToolGroup);
     let shapes = d.frame().shapes;
-    let grey = d.ui.theme.colours().text_disabled & 0xFF_FFFF;
+    let lit = d.ui.theme.colours().text;
     assert!(shapes.iter().any(
-        |s| matches!(s, Shape::Text { text, colour, .. } if text == "Add from downloads" && *colour & 0xFF_FFFF == grey)
+        |s| matches!(s, Shape::Text { text, colour, .. } if text == "Add from downloads" && *colour & 0xFF_FFFF == lit)
     ));
+    let disc = d.ui.theme.colours().list_disc;
+    assert!(
+        shapes.iter().any(|s| matches!(s, Shape::Disc { r, colour, .. } if *r == 6.0 && *colour & 0xFF_FFFF == disc))
+    );
 }
 
 #[test]
@@ -12689,7 +12694,7 @@ fn the_desktop_papers_mark_is_a_white_square_and_its_name_goes_under_it_in_large
             })
         };
         let (nx, ny) = text_x(&|t| t == "Paper").expect("its name");
-        let (lx, _) = text_x(&|t| t.contains("% Normal")).expect("a layer's line");
+        let (lx, _) = text_x(&|t| t.contains("%Normal")).expect("a layer's line");
         if size == Large {
             assert!(near(nx, lx), "{size:?}: the name at {nx}, the layers' at {lx}");
             // its text 30 px down, the ink 7 px lower: under the mark's 31
@@ -12740,7 +12745,7 @@ fn the_layer_palettes_thumbnail_sizes_change_its_rows_and_thumbnails_as_measured
         });
         let (_, y) = rim.unwrap_or_else(|| panic!("{size:?}: no {w} x {h} px thumbnail"));
         assert!(((y - row.y) * 1.5 - down).abs() < 0.01, "{size:?}: {} px down", (y - row.y) * 1.5);
-        let summary = shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.contains("% Normal")));
+        let summary = shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.contains("%Normal")));
         assert_eq!(summary, size != layout::ThumbSize::None, "{size:?}");
         let menu = build::menu_items(&r.ui, &r.e, super::LAYER_MENU);
         let sizes = menu.iter().find(|i| i.label == "Thumbnail size").expect("its line");
@@ -12777,7 +12782,7 @@ fn largest_thumbnails_follow_the_canvass_shape_rounded_up_to_whole_pixels() {
         let summary = shapes
             .iter()
             .find_map(|s| match s {
-                Shape::Text { text, y, .. } if text.contains("% Normal") => Some(*y),
+                Shape::Text { text, y, .. } if text.contains("%Normal") => Some(*y),
                 _ => None,
             })
             .expect("the first line");
@@ -13997,9 +14002,7 @@ fn the_desktop_tabs_words_icons_and_the_sub_tool_names_stand_and_size_as_measure
     assert!((mid.0 - (mid.1.x + mid.1.w / 2.0)).abs() < 1e-3 && (mid.1.w * 1.5 - 44.0).abs() < 1e-3, "{mid:?}");
     // in the measured face, where the system has it: each named tab 47.3 px longer than its name at
     // 14 px (measured: Navigator 108, Sub View 105, Tool Group 117, Color Wheel 123, Color Slider
-    // 119); the sub tool names at the measured size, 18 px, though the measured ones are in Arial
-    // (their ink: Pencil 46, Charcoal 70, Crayon 56, Mechanical pencil 140): these words' advances in
-    // Segoe UI come within 2 px of that ink
+    // 119)
     let face = std::env::var_os("WINDIR")
         .and_then(|d| std::fs::read(std::path::PathBuf::from(d).join("Fonts").join("segoeui.ttf")).ok());
     let Some(face) = face else {
@@ -14018,10 +14021,6 @@ fn the_desktop_tabs_words_icons_and_the_sub_tool_names_stand_and_size_as_measure
     ] {
         let w = 1.5 * (build::DESKTOP_TAB_WORDS + build::DESKTOP_TAB_END) + advance(name, layout::SYSTEM_TAB_TEXT);
         assert!((w - wide).abs() <= 1.0, "{name}: {w} px, measured {wide}");
-    }
-    for (name, ink) in [("Pencil", 46.0), ("Charcoal", 70.0), ("Crayon", 56.0), ("Mechanical pencil", 140.0)] {
-        let w = advance(name, layout::SYSTEM_SUB_TOOL_TEXT);
-        assert!((w - ink).abs() <= 2.0, "{name}: {w} px, measured ink {ink}");
     }
 }
 

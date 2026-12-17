@@ -61,7 +61,7 @@ pub fn draw(out: &mut Out, r: R, th: &Theme, ui: Option<&mut Ui>) {
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let (title, _) = r.split_top(24.0);
     out.rect(title, th.header);
-    out.text(title, "Licenses", TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, "Licenses", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));

@@ -57,14 +57,9 @@ impl UiState {
 
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if !state.fonts {
-        let mut fonts = egui::FontDefinitions::default();
-        // the interface's face, the core measuring its text with the same one
-        let face = craftstudiopaint_core::engine::text::interface_face();
-        fonts.font_data.insert("inter".into(), egui::FontData::from_static(face).into());
-        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-            family.insert(0, "inter".into());
-        }
-        ui.ctx().set_fonts(fonts);
+        // the interface's faces, the core measuring its text with the same ones
+        use craftstudiopaint_core::engine::text as t;
+        ui.ctx().set_fonts(interface_fonts(t::interface_face(), t::words_face()));
         // the letters' pictures keep their edges as covered, whatever theme the system is in (egui's
         // dark one lit them more, its light one didn't): `text_passes` says how often each is laid
         ui.ctx().all_styles_mut(|s| s.visuals.text_options.color_transfer_function = FontColorTransferFunction::Off);
@@ -103,6 +98,26 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if wake >= 0.0 {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wake));
     }
+}
+
+/// The system's interface face (the menus', the tabs', the titles' and the tips' words); every other
+/// word is in egui's proportional family, the palettes' and dialogs' face.
+fn system_family() -> egui::FontFamily {
+    egui::FontFamily::Name("system".into())
+}
+
+/// The interface's two families: `system`, the system's interface face, and `words`, the palettes'
+/// and dialogs', each with the other's face and egui's own after it for the letters it hasn't.
+fn interface_fonts(system: &'static [u8], words: &'static [u8]) -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, face) in [("system", system), ("words", words)] {
+        fonts.font_data.insert(name.into(), egui::FontData::from_static(face).into());
+    }
+    let own = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    let led_by = |names: [&str; 2]| names.map(str::to_owned).into_iter().chain(own.iter().cloned()).collect::<Vec<_>>();
+    fonts.families.insert(egui::FontFamily::Proportional, led_by(["words", "system"]));
+    fonts.families.insert(system_family(), led_by(["system", "words"]));
+    fonts
 }
 
 /// `r` with its edges on whole pixels, as the painter puts a filled rectangle's: a picture drawn in a
@@ -166,15 +181,16 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
             Shape::Text { x, y, w, h, text, size, colour, align, scale_x } => {
                 let b = r(*x, *y, *w, *h);
                 let clip = painter.clip_rect().intersect(b.expand(1.0));
-                let passes = text_passes(frame, i);
-                words(&painter.with_clip_rect(clip), b, text, *size, argb(*colour), *align, *scale_x, passes);
+                let look = Look { size: *size, colour: argb(*colour), system: in_system_face(frame, i) };
+                words(&painter.with_clip_rect(clip), b, text, look, *align, *scale_x, text_passes(frame, i));
             }
             Shape::TextUp { x, y, w, h, text, size, colour } => {
                 let b = r(*x, *y, *w, *h);
-                let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(*size), argb(*colour));
-                let (tw, th) = (galley.size().x, galley.size().y);
+                let look = Look { size: *size, colour: argb(*colour), system: in_system_face(frame, i) };
+                let (galley, tw) = set_line(&painter, text, look);
+                let (th, down) = system_line(&painter, &galley, look);
                 // turned a quarter to the left about its top left corner: it then runs up from there
-                let at = pos2(b.center().x - th / 2.0, b.center().y + tw / 2.0);
+                let at = pos2(b.center().x - th / 2.0 + down, b.center().y + tw / 2.0);
                 let shape =
                     egui::epaint::TextShape::new(at, galley, argb(*colour)).with_angle(-std::f32::consts::FRAC_PI_2);
                 let clip = painter.clip_rect().intersect(b.expand(1.0));
@@ -233,12 +249,47 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     }
 }
 
-/// How often the frame's shape `i`, a text, is laid over itself. The letters' pictures keep their
-/// edges as covered (`c`): the menus' words, the system's in the app we match, once, as measured
-/// (see `UiFrame::system_text`); every other text twice, which lights an edge `2c - c²` over what is
-/// under it, as the palettes' and dialogs' words were measured (and as egui's dark theme lit them).
+/// How often the frame's shape `i`, a text, is laid over itself (see [`passes`]).
 fn text_passes(frame: &UiFrame, i: usize) -> usize {
-    if u32::try_from(i).is_ok_and(|i| frame.system_text.binary_search(&i).is_ok()) { 1 } else { 2 }
+    passes(in_system_face(frame, i), craftstudiopaint_core::engine::text::words_face_is_built_in())
+}
+
+/// How often a text is laid over itself, the letters' pictures keeping their edges as covered (`c`):
+/// once in the system's faces, as measured (at 150 %: "Tool Group" 85 lit pixels' worth where twice
+/// made 123, the New dialog's title 50 for 65; the palettes' and dialogs' words in their own face
+/// twice 1.2 times as lit as measured, once 0.9); the palettes' and dialogs' words twice where they
+/// are in the built-in face, which lights an edge `2c - c²` over what is under it, as those words were
+/// measured against a thinner face (and as egui's dark theme lit them).
+fn passes(system_face: bool, words_built_in: bool) -> usize {
+    if system_face {
+        1
+    } else if words_built_in {
+        2
+    } else {
+        1
+    }
+}
+
+/// Whether the frame's shape `i`, a text, is in the system's interface face: a menu's word, or a
+/// tab's, a title's or a tip's (see `UiFrame::system_face`).
+fn in_system_face(frame: &UiFrame, i: usize) -> bool {
+    u32::try_from(i)
+        .is_ok_and(|i| frame.system_text.binary_search(&i).is_ok() || frame.system_face.binary_search(&i).is_ok())
+}
+
+/// How a line of words looks: its size, its colour and whether it is in the system's interface face
+/// (else in the palettes' and dialogs').
+#[derive(Clone, Copy)]
+struct Look {
+    size: f32,
+    colour: Color32,
+    system: bool,
+}
+
+impl Look {
+    fn font(self) -> FontId {
+        FontId::new(self.size, if self.system { system_family() } else { egui::FontFamily::Proportional })
+    }
 }
 
 /// One line of words in box `b`, set across by `align` and centred up and down, `scale_x` times as
@@ -248,8 +299,7 @@ fn words(
     painter: &egui::Painter,
     b: Rect,
     text: &str,
-    size: f32,
-    colour: Color32,
+    look: Look,
     align: Align,
     scale_x: Option<f32>,
     passes: usize,
@@ -259,16 +309,102 @@ fn words(
         Align::Centre => (b.center(), Align2::CENTER_CENTER),
         Align::Right => (pos2(b.right(), b.center().y), Align2::RIGHT_CENTER),
     };
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), colour);
-    let galley = match scale_x {
-        Some(k) if k.is_finite() && k > 0.0 && (k - 1.0).abs() > 1e-6 => std::sync::Arc::new(squeezed(&galley, k)),
-        _ => galley,
+    let (galley, wide) = set_line(painter, text, look);
+    let (galley, wide) = match scale_x {
+        Some(k) if k.is_finite() && k > 0.0 && (k - 1.0).abs() > 1e-6 => {
+            (std::sync::Arc::new(squeezed(&galley, k)), wide * k)
+        }
+        _ => (galley, wide),
     };
-    let rect = anchor.anchor_size(at, galley.size());
+    let (tall, down) = system_line(painter, &galley, look);
+    let rect = anchor.anchor_size(at, vec2(wide, tall));
+    // the line's top on a whole pixel (as the painter puts a text's), the letters then from there down
+    let top = egui::emath::GuiRounding::round_to_pixels(rect.min, painter.ctx().pixels_per_point());
     for _ in 0..passes {
-        painter.galley(rect.min, std::sync::Arc::clone(&galley), colour);
+        painter.galley(top + vec2(0.0, down), std::sync::Arc::clone(&galley), look.colour);
     }
     rect
+}
+
+/// `text` laid out on one line, and how wide it is: its letters on whole pixels where the system sets
+/// them so (`letter_advances`), else as the face spaces them.
+fn set_line(painter: &egui::Painter, text: &str, look: Look) -> (std::sync::Arc<egui::Galley>, f32) {
+    let ppp = painter.ctx().pixels_per_point();
+    match craftstudiopaint_core::letter_advances(look.system, text, look.size * ppp) {
+        Some(letters) => {
+            let wide = letters.iter().map(|l| l.whole).sum::<f32>() / ppp;
+            (painter.layout_job(on_whole_pixels(text, look, None, &letters, ppp)), wide)
+        }
+        None => {
+            let galley = painter.layout_no_wrap(text.to_owned(), look.font(), look.colour);
+            let wide = galley.size().x;
+            (galley, wide)
+        }
+    }
+}
+
+/// A line whose letters start a whole number of pixels apart: each its own section (so that egui's
+/// kerning has no pairs to move), moved on from the one before by what rounding its advance left.
+fn on_whole_pixels(
+    text: &str,
+    look: Look,
+    line_height: Option<f32>,
+    letters: &[craftstudiopaint_core::engine::text::LetterAdvance],
+    ppp: f32,
+) -> egui::text::LayoutJob {
+    use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
+    let format = TextFormat { line_height, ..TextFormat::simple(look.font(), look.colour) };
+    let mut job = LayoutJob { text: text.to_owned(), ..LayoutJob::default() };
+    let mut left = 0.0;
+    for ((at, c), letter) in text.char_indices().zip(letters) {
+        job.sections.push(LayoutSection {
+            leading_space: left / ppp,
+            byte_range: ByteIndex(at)..ByteIndex(at + c.len_utf8()),
+            format: format.clone(),
+        });
+        left = letter.whole - letter.natural;
+    }
+    job
+}
+
+/// How far under its top a line's letters stand (none without letters).
+fn baseline(galley: &egui::Galley) -> Option<f32> {
+    galley.rows.first().and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y))
+}
+
+/// The line the interface's words stand on, whichever face they're in: as tall as the system's face
+/// sets it at `look`'s size, and how much lower in it `galley` has to go for its letters to stand
+/// where that face's do (every word's place was measured from the letters' foot; the palettes' and
+/// dialogs' face has less room over its letters).
+fn system_line(painter: &egui::Painter, galley: &egui::Galley, look: Look) -> (f32, f32) {
+    let tall = galley.size().y;
+    if look.system {
+        return (tall, 0.0);
+    }
+    let line = painter.layout_no_wrap("x".to_owned(), Look { system: true, ..look }.font(), look.colour);
+    match (baseline(&line), baseline(galley)) {
+        (Some(theirs), Some(ours)) => (line.size().y, theirs - ours),
+        _ => (tall, 0.0),
+    }
+}
+
+/// A one-line field's text laid out as the dialogs' words are, see-through, in a line as tall as the
+/// system's face sets it (its caret and its selection's box).
+fn field_line(painter: &egui::Painter, text: &str, look: Look) -> std::sync::Arc<egui::Galley> {
+    let ppp = painter.ctx().pixels_per_point();
+    let look = Look { colour: Color32::TRANSPARENT, ..look };
+    let tall = painter.layout_no_wrap("x".to_owned(), Look { system: true, ..look }.font(), look.colour).size().y;
+    let letters = craftstudiopaint_core::letter_advances(look.system, text, look.size * ppp);
+    let mut job = match letters {
+        Some(letters) if !text.is_empty() => on_whole_pixels(text, look, Some(tall), &letters, ppp),
+        _ => {
+            let mut job = egui::text::LayoutJob::simple(text.to_owned(), look.font(), look.colour, f32::INFINITY);
+            job.sections.iter_mut().for_each(|s| s.format.line_height = Some(tall));
+            job
+        }
+    };
+    job.break_on_newline = false;
+    painter.layout_job(job)
 }
 
 /// `galley` with only its letters' triangles (a text field's selection box left out).
@@ -336,20 +472,30 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
             } else {
                 egui::TextEdit::singleline(&mut text)
             };
+            let look = Look { size: f.size, colour: argb(f.colour), system: false };
+            // a one-line field's letters are laid here, twice as the dialogs' words are (`text_passes`),
+            // on the line those stand on; the field's own, see-through, keep their places in it
+            let mut lay = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| field_line(ui.painter(), text.as_str(), look);
+            let edit = if f.multiline {
+                edit.text_color(argb(f.colour))
+            } else {
+                edit.text_color(Color32::TRANSPARENT).layouter(&mut lay)
+            };
             let edit = edit
                 .desired_width(rect.width() - 8.0)
-                .font(FontId::proportional(f.size))
-                .text_color(argb(f.colour))
+                .font(look.font())
                 .background_color(argb(f.background))
                 .margin(egui::Margin::symmetric(4, 2))
                 .min_size(rect.size());
             let output = ui.allocate_ui(rect.size(), |ui| edit.show(ui)).inner;
-            // a one-line field's letters laid once more where it laid them, as the dialogs' words are
-            // (`text_passes`; a text typed on the canvas shows there)
             if !f.multiline {
+                let painter = ui.painter_at(output.text_clip_rect.expand(1.0));
+                let (_, down) = system_line(&painter, &output.galley, look);
                 let letters = std::sync::Arc::new(letters_only(&output.galley));
-                let at = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
-                ui.painter_at(output.text_clip_rect.expand(1.0)).galley(at, letters, argb(f.colour));
+                let at = output.galley_pos + vec2(-output.galley.rect.left(), down);
+                for _ in 0..passes(false, craftstudiopaint_core::engine::text::words_face_is_built_in()) {
+                    painter.galley_with_override_text_color(at, std::sync::Arc::clone(&letters), look.colour);
+                }
             }
             // characters selected on the canvas (a drag over the text), or those a one-line field
             // opens with: the field selects them
@@ -855,6 +1001,105 @@ fn requests(session: &Session, state: &mut UiState) {
 mod tests {
     use super::*;
 
+    const BUILT_IN: &[u8] = craftstudiopaint_core::engine::fonts::BUILT_IN;
+
+    /// Another face than the built-in one: one of egui's own, by name.
+    fn another_face(name: &str) -> &'static [u8] {
+        let fonts = egui::FontDefinitions::default();
+        let face = fonts.font_data.get(name).expect("egui brings it");
+        Box::leak((*face.font).as_ref().to_vec().into_boxed_slice())
+    }
+
+    /// Runs `f` with the painter of one frame whose two faces are `system` and `words`, and gives the
+    /// texts laid.
+    fn laid(
+        system: &'static [u8],
+        words: &'static [u8],
+        mut f: impl FnMut(&egui::Painter),
+    ) -> Vec<egui::epaint::TextShape> {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().set_fonts(interface_fonts(system, words));
+            f(&ui.ctx().layer_painter(egui::LayerId::background()));
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        shapes
+            .into_iter()
+            .filter_map(|c| match c.shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_two_faces_words_stand_on_one_line() {
+        // the palettes' face has less room over its letters than the system's, which every word's place
+        // was measured with: centred in the same box, both stand where the system's does
+        let sizes = (9..=30).flat_map(|size| ["Ubuntu-Light", "Hack"].map(|other| (size as f32, other)));
+        for (size, other) in sizes {
+            let b = Rect::from_min_size(pos2(20.0, 40.0 + size / 7.0), vec2(200.0, 17.0));
+            let got = laid(BUILT_IN, another_face(other), |painter| {
+                for system in [true, false] {
+                    let look = Look { size, colour: Color32::WHITE, system };
+                    words(painter, b, "Layer 1", look, Align::Left, None, 1);
+                }
+            });
+            let at: Vec<f32> = got.iter().map(|t| t.pos.y + baseline(&t.galley).expect("letters")).collect();
+            let tall: Vec<f32> = got.iter().map(|t| t.galley.size().y).collect();
+            assert_eq!(at.len(), 2);
+            assert!((at[0] - at[1]).abs() < 1e-3, "{other} at {size}: {at:?}, lines {tall:?} tall");
+            let face = |t: &egui::epaint::TextShape| t.galley.job.sections[0].format.font_id.family.clone();
+            assert_eq!([face(&got[0]), face(&got[1])], [system_family(), egui::FontFamily::Proportional]);
+        }
+    }
+
+    #[test]
+    fn letters_set_on_whole_pixels_start_where_the_advances_before_them_end() {
+        // "AVAVA" is the pair egui draws together most, "To" and "Ty" next; each letter's start is the
+        // whole advances before it
+        let text = "AVAVA To Type 1";
+        let letters = craftstudiopaint_core::engine::text::pixel_advances(BUILT_IN, text, 18).expect("letters");
+        let look = Look { size: 18.0, colour: Color32::WHITE, system: false };
+        let got = laid(BUILT_IN, BUILT_IN, |painter| {
+            let galley = painter.layout_job(on_whole_pixels(text, look, None, &letters, 1.0));
+            painter.galley(pos2(10.0, 10.0), galley, Color32::WHITE);
+            painter.galley(
+                pos2(10.0, 50.0),
+                painter.layout_no_wrap(text.into(), look.font(), look.colour),
+                Color32::WHITE,
+            );
+        });
+        let starts = |t: &egui::epaint::TextShape| t.galley.rows[0].glyphs.iter().map(|g| g.pos.x).collect::<Vec<_>>();
+        let want: Vec<f32> = letters
+            .iter()
+            .scan(0.0, |from, l| {
+                let at = *from;
+                *from += l.whole;
+                Some(at)
+            })
+            .collect();
+        assert_eq!(got[0].galley.text(), text);
+        assert_eq!(starts(&got[0]), want);
+        assert_ne!(starts(&got[1]), want, "as the face spaces them they'd start elsewhere");
+    }
+
+    #[test]
+    fn a_fields_words_are_laid_in_a_line_as_tall_as_the_systems_face_sets() {
+        let look = Look { size: 12.0, colour: Color32::WHITE, system: false };
+        let got = laid(BUILT_IN, another_face("Ubuntu-Light"), |painter| {
+            for text in ["Layer 1", ""] {
+                let galley = field_line(painter, text, look);
+                let system = painter.layout_no_wrap("x".into(), Look { system: true, ..look }.font(), look.colour);
+                assert_eq!(galley.size().y, system.size().y, "{text:?}");
+            }
+            painter.galley(Pos2::ZERO, field_line(painter, "Layer 1", look), Color32::WHITE);
+        });
+        // the field's own letters see-through: the app lays them on the dialogs' words' line
+        assert_eq!(got[0].galley.job.sections[0].format.color, Color32::TRANSPARENT);
+    }
+
     /// Where each line of words went and its ink's bounds, as the painter sets them in one frame.
     fn drawn(lines: &[(Align, Option<f32>)]) -> Vec<(Rect, Rect)> {
         let ctx = egui::Context::default();
@@ -862,9 +1107,11 @@ mod tests {
         let mut placed = Vec::new();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             placed.clear();
+            ui.ctx().set_fonts(interface_fonts(BUILT_IN, BUILT_IN));
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
             for (align, k) in lines {
-                placed.push(words(&painter, b, "System: 50%", 12.0, Color32::WHITE, *align, *k, 1));
+                let look = Look { size: 12.0, colour: Color32::WHITE, system: false };
+                placed.push(words(&painter, b, "System: 50%", look, *align, *k, 1));
             }
         });
         let shapes = std::mem::take(&mut out.shapes);
@@ -994,7 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menus_words_are_laid_once_and_every_other_text_twice() {
+    fn the_systems_faces_words_are_laid_once_and_every_other_text_twice() {
         let session = Session::new();
         let mut state = UiState { headless: true, ..UiState::default() };
         let text = |t: &str, y: f32| Shape::Text {
@@ -1018,7 +1265,13 @@ mod tests {
             colour: 0xFFDA_DADA,
         };
         let frame = UiFrame {
-            shapes: vec![text("Layer 1", 10.0), text("Animation", 40.0), up, text("Window", 70.0)],
+            shapes: vec![
+                text("Layer 1", 10.0),
+                text("Animation", 40.0),
+                up,
+                text("Window", 70.0),
+                text("Navigator", 100.0),
+            ],
             canvas_x: 0.0,
             canvas_y: 0.0,
             canvas_w: 0.0,
@@ -1028,15 +1281,37 @@ mod tests {
             revision: 0,
             resize_edge: None,
             system_text: vec![1, 3],
+            system_face: vec![4],
         };
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| paint(ui, &session, &mut state, &frame));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().set_fonts(interface_fonts(BUILT_IN, BUILT_IN));
+            paint(ui, &session, &mut state, &frame);
+        });
         let shapes = std::mem::take(&mut out.shapes);
         out.drop_without_applying_deltas();
         let laid = |words: &str| {
             shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == words)).count()
         };
         assert_eq!([laid("Layer 1"), laid("Animation"), laid("Ruler"), laid("Window")], [2, 1, 2, 1]);
+        assert_eq!(laid("Navigator"), 1);
+        // the palettes' words once where they are in the system's face for them
+        assert_eq!([passes(false, true), passes(false, false), passes(true, true), passes(true, false)], [2, 1, 1, 1]);
+        // the menus' words, the tabs' and the titles' in the system's face, the palettes' in their own
+        let family = |words: &str| {
+            shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == words => {
+                    t.galley.job.sections.first().map(|s| s.format.font_id.family.clone())
+                }
+                _ => None,
+            })
+        };
+        for (words, system) in
+            [("Layer 1", false), ("Animation", true), ("Ruler", false), ("Window", true), ("Navigator", true)]
+        {
+            let want = if system { system_family() } else { egui::FontFamily::Proportional };
+            assert_eq!(family(words), Some(want), "{words}");
+        }
     }
 
     #[test]

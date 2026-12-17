@@ -1198,7 +1198,7 @@ impl AdjustDialog {
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
         out.rect(r, th.header);
         let (title, _) = r.split_top(24.0);
-        out.text(title, self.title(), TEXT, th.text_dim, Align::Centre);
+        out.system_words(title, self.title(), TEXT, th.text_dim, Align::Centre);
         out.hit(title, Hit::DialogMove);
         let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
         out.icon(close, Icon::Close, 12.0, th.icon);
@@ -1316,7 +1316,8 @@ impl AdjustDialog {
         let mix = gradmap::MIX_MODES.get(usize::from(self.map.mix)).copied().unwrap_or("");
         dropdown(out, at(146.0, 120.0, 231.0, 35.0), mix, ChoiceId::AdjustList(0), th);
         // measured: the label runs on under its list
-        out.text(at(18.0, 166.0, 160.0, 34.0), "Brightness correction:", TEXT - 1.0, th.text, Align::Left);
+        let size = super::layout::words_text(TEXT - 1.0);
+        out.text(at(18.0, 166.0, 160.0, 34.0), "Brightness correction:", size, th.text, Align::Left);
         let bc = gradmap::CORRECTIONS.get(usize::from(self.map.correction)).copied().unwrap_or("");
         let perceptual = self.map.mix == 1;
         dropdown(out, at(146.0, 166.0, 231.0, 34.0), bc, ChoiceId::AdjustList(1), th);

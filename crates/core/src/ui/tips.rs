@@ -161,7 +161,7 @@ pub fn place(area: R, x: f32, y: f32, w: f32) -> R {
 
 /// The box's width for `text`.
 pub fn width(text: &str) -> f32 {
-    super::build::text_width(text, TEXT) + 2.0 * (PAD + BORDER)
+    super::build::text_width_unkerned(text, TEXT) + 2.0 * (PAD + BORDER)
 }
 
 /// Draws the tip `text` for a pointer at (x, y).
@@ -172,5 +172,6 @@ pub fn draw(out: &mut Out, area: R, x: f32, y: f32, text: &str) {
     }
     out.round(r, LINE, RADIUS);
     out.round(r.inset(BORDER), FILL, RADIUS - BORDER);
-    out.text(R::new(r.x + BORDER + PAD, r.y, r.w - 2.0 * (BORDER + PAD), r.h), text, TEXT, INK, Align::Left);
+    let words = R::new(r.x + BORDER + PAD, r.y, r.w - 2.0 * (BORDER + PAD), r.h);
+    out.system_words(words, text, TEXT, INK, Align::Left);
 }

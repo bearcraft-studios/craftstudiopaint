@@ -111,6 +111,12 @@ pub struct Theme {
     /// The tablet app's marks on its headers: the columns' and the strip's chevrons and the palettes'
     /// menu marks (measured a shade lighter than its greyed icons).
     pub tablet_mark: u32,
+    /// The desktop's palette tabs (measured): a palette's name and its icon while it is behind another,
+    /// and the menu mark before the tabs.
+    pub tab_behind: [u32; 2],
+    pub tab_mark: u32,
+    /// The disc before the sub tool list's last line on the desktop (measured).
+    pub list_disc: u32,
     /// The tablet app's greyed button's face, drawn with no rim (measured on its New dialog's preset
     /// row).
     pub tablet_greyed: u32,
@@ -191,6 +197,9 @@ pub const DARK: Theme = Theme {
     tablet_rim: 0x979797,
     tablet_block_rim: 0x888888,
     tablet_mark: 0x747474,
+    tab_behind: [0x828282, 0x7F7F7F],
+    tab_mark: 0x747474,
+    list_disc: 0xBFBFBF,
     tablet_greyed: 0x535353,
     tablet_icon_disabled: 0x6D6D6D,
 };
@@ -267,6 +276,9 @@ pub const LIGHT: Theme = Theme {
     tablet_block_rim: 0xB8B8B8,
     // not measured in the light theme: its greyed icons' grey and its headers' grey
     tablet_mark: 0xAAAAAA,
+    tab_behind: [0xA8A8A8, 0x9D9D9D],
+    tab_mark: 0x9E9E9E,
+    list_disc: 0x4D4D4D,
     tablet_greyed: 0xE0E0E0,
     // not measured in the light theme: its greyed icons keep their grey
     tablet_icon_disabled: 0xAAAAAA,

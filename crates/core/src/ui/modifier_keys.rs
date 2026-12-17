@@ -678,7 +678,7 @@ pub fn draw(out: &mut Out, r: R, d: &ModifierKeysDialog, th: &Theme, ui: Option<
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let (title, _) = r.split_top(CLIENT.1);
     out.rect(title, th.header);
-    out.text(title, "Modifier Key Settings", TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, "Modifier Key Settings", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
@@ -844,7 +844,7 @@ fn draw_detail(out: &mut Out, r: R, d: &ModifierKeysDialog, detail: &Detail, th:
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let (title, _) = r.split_top(CLIENT.1);
     out.rect(title, th.header);
-    out.text(title, detail.title(), TEXT, th.text_dim, Align::Centre);
+    out.system_words(title, detail.title(), TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::ModifierKeysDetailAnswer(false)));

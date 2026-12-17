@@ -394,7 +394,7 @@ pub(super) fn draw_page(
     };
     out.rect(title, th.header);
     let title_size = if tablet { super::dialog::TABLET_TITLE_TEXT } else { TEXT };
-    out.text(title, "Add to presets", title_size, th.text_dim, Align::Centre);
+    out.system_words(title, "Add to presets", title_size, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));

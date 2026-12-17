@@ -269,6 +269,12 @@ pub struct UiFrame {
     /// 2092 lit pixels' worth; the palettes' and dialogs' words as ours, within a few in a hundred).
     /// An app that draws its text in grey coverage draws these with their edges as covered.
     pub system_text: Vec<u32>,
+    /// Where the other texts in the system's interface face are among `shapes`: the window's title,
+    /// the documents' and the palettes' tabs, the dialogs' titles and the tips (measured at 150 %:
+    /// Segoe UI, as the menus' words are). Every other word is the app's own, in
+    /// [`engine::text::words_face`](craftstudiopaint_engine::text::words_face) (measured: Microsoft
+    /// Sans Serif at 18 px in the palettes, the dialogs and their lists alike).
+    pub system_face: Vec<u32>,
 }
 
 /// A spin arrow that repeats while it is held: which way it steps, when the hold began by the
@@ -1687,7 +1693,7 @@ impl Ui {
         }
         let out = build::build(self, e, t);
         self.hits = out.hits;
-        let system_text = out.system_text;
+        let (system_text, system_face) = (out.system_text, out.system_face);
         let c = self.canvas_rect();
         let mut field = self.text_field(e);
         // the interface's units to the app's (Interface Scaling)
@@ -1715,6 +1721,7 @@ impl Ui {
                 _ => None,
             },
             system_text,
+            system_face,
         }
     }
 
