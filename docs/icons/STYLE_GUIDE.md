@@ -224,3 +224,12 @@ The palettes' tabs draw the palettes' pictures whole, at a little over three qua
 | Add a colour (the colour set's foot) | a drop's outline with the badge |
 | Replace a colour (the colour set's foot) | an arrow in from the upper left, turning down into a box open at its top |
 | Add from downloads (the tool group's foot, the colour set's field) | an arrow with an open head down into a round-cornered box through a gap in its top, in a 1.27-unit line (measured on the desktop: the box about 16.3 units wide and 15 tall) |
+
+## The phone layout
+
+| Control | Idea |
+|---|---|
+| Quick Access (the palette bar) | a ring round a solid lightning bolt |
+| Work only (the canvas window's corner) | a line from the lower left to the upper right, an open arrowhead at each end |
+| Tool switch (the edit bar) | two arrows round a circle, down at the upper right and up at the lower left, the tool and the eraser in the other corners |
+| Pin (a popped up palette's strip) | a push pin on the slant: a solid head, a collar's outline, a needle down to the lower left |

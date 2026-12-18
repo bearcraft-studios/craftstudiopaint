@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import io.github.artcraftandroid.craftstudiopaint.LogShare
+import io.github.artcraftandroid.craftstudiopaint.systemBars
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -272,9 +275,15 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
     }
 
+    // the navigation bar shows under the phone layout, hidden under the others
+    LaunchedEffect(frame.navigationBar) {
+        (context as? android.app.Activity)?.let { systemBars(it, frame.navigationBar) }
+    }
+
     // the system's status bar stays over the app, on the core's grey; the app is laid out under it
+    // and over the navigation bar while that shows
     Box(Modifier.fillMaxSize().background(argb(0xFF000000u or statusBarColour()))) {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))) {
             AndroidView(
                 factory = { c -> CanvasSurfaceView(c, vm).also { v -> v.setOnDragListener { _, e -> dropped(c, vm, e) } } },
                 modifier = Modifier.fillMaxSize(),

@@ -64,6 +64,9 @@ pub const CHECKER_DISC: u64 = 30;
 /// The tablet's opacity track: the main colour fading out over a white and #7F7F7F checker of
 /// squares 2.5/6 of its width, its ends round (measured).
 pub const ROUND_OPACITY_TRACK: u64 = 31;
+/// The phone layout's clear colour: a disc of white and #7F7F7F squares, three and a bit across
+/// (measured: 13 px squares on a 43 px disc).
+pub const CLEAR_DISC: u64 = 33;
 /// A face's name drawn in that face (the font list): this plus its place in the list.
 pub const FONT_NAME: u64 = 1 << 36;
 /// A sub tool's stroke preview: this plus its tool, group and place (8 bits each).
@@ -339,7 +342,8 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
-        CHECKER_DISC => checker_disc(width, height),
+        CHECKER_DISC => checker_disc(width, height, (CHECKER_LIGHT, CHECKER_DARK), 6.0),
+        CLEAR_DISC => checker_disc(width, height, (0xFFFFFF, 0x7F7F7F), 43.0 / 13.0),
         ROUND_OPACITY_TRACK => round_opacity_track(e.colour(), width, height),
         HUE_TRACK | SATURATION_TRACK | VALUE_TRACK => hsv_track(id, e, width, height),
         RED_TRACK | GREEN_TRACK | BLUE_TRACK => rgb_track(id, e.colour(), width, height),
@@ -512,13 +516,14 @@ fn opacity_track(colour: Rgba, width: u32, height: u32) -> Vec<u8> {
 pub const CHECKER_LIGHT: u32 = 0x1A1A1A;
 pub const CHECKER_DARK: u32 = 0x151515;
 
-fn checker_disc(width: u32, height: u32) -> Vec<u8> {
+/// A disc of squares in two colours, `cells` across, the light one first.
+fn checker_disc(width: u32, height: u32, (light, dark): (u32, u32), cells: f32) -> Vec<u8> {
     let mut out = Vec::with_capacity((width * height * 4) as usize);
     let side = width.min(height).max(1) as f32;
     let (cx, cy, radius) = (width as f32 / 2.0, height as f32 / 2.0, side / 2.0);
-    // six squares across, the first edge 3.2 / 30 of the way in: the grid starts 1.8 / 30 before
-    // the box
-    let cell = side / 6.0;
+    // `cells` squares across (the tablet's six), the first edge 3.2 / 30 of the way in at six: the
+    // grid starts 1.8 / 30 before the box
+    let cell = side / cells;
     let start = -side * 1.8 / 30.0;
     let channel = |rgb: u32, shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
     for j in 0..height {
@@ -526,7 +531,7 @@ fn checker_disc(width: u32, height: u32) -> Vec<u8> {
             let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
             let a = (radius - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0);
             let k = ((x - start) / cell).floor() as i64 + ((y - start) / cell).floor() as i64;
-            let c = if k % 2 == 0 { CHECKER_LIGHT } else { CHECKER_DARK };
+            let c = if k % 2 == 0 { light } else { dark };
             put(&mut out, [channel(c, 16), channel(c, 8), channel(c, 0), a]);
         }
     }
@@ -1098,7 +1103,7 @@ mod tests {
     fn the_tablets_opacity_pictures_are_as_measured() {
         // the readout disc at 2.5 px a unit (75 px): the first square's edge 8 px in from the
         // box, squares 12.5 px, the middle one the lighter; clear past the rim
-        let d = checker_disc(75, 75);
+        let d = checker_disc(75, 75, (CHECKER_LIGHT, CHECKER_DARK), 6.0);
         let at = |x: usize, y: usize| {
             let i = (y * 75 + x) * 4;
             (u32::from(d[i]) << 16 | u32::from(d[i + 1]) << 8 | u32::from(d[i + 2]), d[i + 3])

@@ -1,0 +1,591 @@
+//! The phone layout (measured on a phone at 2.57 px a unit, the unit 1.25 of the system's dp): an
+//! edit bar down the left (the main menu, the tool switch, three tools, the brush size and the
+//! opacity with their sliders), along the foot a palette bar over a command bar with the colour
+//! discs at their left under the edit bar, and the canvas window between them. A palette bar
+//! button pops its palette up over the canvas, from the edit bar to the right edge above the palette
+//! bar; the main menu fills the screen under the edit bar's first button ([`menu`]). Upright only so
+//! far: a landscape window is laid out the same way.
+
+pub mod menu;
+
+use super::Ui;
+use super::draw::{Align, Out, R};
+use super::hits::{Action, Hit, SliderId};
+use super::icons::Icon;
+use super::layout::Palette;
+use super::palettes;
+use super::theme::{Theme, ThemeKind};
+use crate::commands::Command;
+use crate::editor::Editor;
+use crate::touch::{ToolMode, Touches};
+
+/// The measured phone's pixels a unit.
+pub const PX: f32 = 2.57;
+/// A unit in the system's dp on a phone (one on a tablet): 2.57 px a unit on a 2.056 px a dp screen.
+pub const UNIT_DP: f32 = 1.25;
+
+/// `v` of the measured phone's pixels in units.
+const fn px(v: f32) -> f32 {
+    v / PX
+}
+
+/// The edit bar with its line (measured: 77 px of the bar, a 1 px line).
+pub const EDIT_BAR: f32 = px(78.0);
+/// The palette bar with the line along its top, and the command bar under it (measured: a 1 px line,
+/// 77 px and 77 px).
+pub const PALETTE_BAR: f32 = px(78.0);
+pub const COMMAND_BAR: f32 = px(77.0);
+/// A bar's buttons: the first one's middle this far in from the bar's left, the next ones this far
+/// apart (measured: 113, 185, ... 689 px with the bars from 78).
+pub const BAR_FIRST: f32 = px(35.0);
+pub const BAR_STEP: f32 = px(72.0);
+/// The chosen palette's button's box (measured 60 x 65 px, `#F0F0F0` in a 1 px `#B8B8B8` rim).
+pub const BAR_BOX: (f32, f32) = (px(60.0), px(65.0));
+/// The bars' icons (ours fitted to the measured ink: the layer palette's 39 x 45 px, Save's 41 x 47) and
+/// the command bar's back arrow, which is drawn larger (its ink 23 x 41 px).
+pub const BAR_ICON: f32 = px(42.5);
+pub const BACK_ICON: f32 = px(70.0);
+/// The edit bar's buttons: the first one's middle under the bar's top, the next ones this far apart
+/// (measured: 122.5, 197, 270.5, 343, 415 and 490.5 px from the top at 85).
+pub const EDIT_FIRST: f32 = px(37.5);
+pub const EDIT_STEP: f32 = px(73.6);
+/// The edit bar's icons (their ink about 47 px) and the main menu button's box (measured 57 x 54 px,
+/// 9 px in and 11 px down, `#F5F5F5`).
+pub const EDIT_ICON: f32 = px(48.0);
+pub const MENU_BOX: [f32; 4] = [px(9.0), px(11.0), px(57.0), px(54.0)];
+/// The tool in hand's square (measured 72 px from 2 px in, `#BDCFE3`).
+pub const TOOL_SQUARE: f32 = px(72.0);
+pub const TOOL_SQUARE_IN: f32 = px(2.0);
+/// The size and opacity bubbles (measured: 62 px across, their middles 38 px in) and their words
+/// (two lines, their middles 14 px over and under the bubble's).
+pub const BUBBLE: f32 = px(31.0);
+pub const BUBBLE_X: f32 = px(38.0);
+pub const BUBBLE_TEXT: f32 = px(20.5);
+pub const BUBBLE_LINE: f32 = px(14.0);
+/// The sliders under the bubbles (measured on a 2155 px edit bar: the size's bubble 460-521 px, its
+/// track 558-1231, the opacity's bubble 1281-1342, its track 1379-2052, 33 px left over the palette
+/// bar): the gap under a bubble, between a track and the next bubble and under the last track; the
+/// tracks share what is left.
+pub const UNDER_BUBBLE: f32 = px(37.0);
+pub const BETWEEN: f32 = px(50.0);
+pub const UNDER_TRACK: f32 = px(33.0);
+/// A track's empty groove and filled part (measured 10 and 15 px across) and its knob (44 px).
+pub const GROOVE: f32 = px(10.0);
+pub const TRACK: f32 = px(15.0);
+pub const KNOB: f32 = px(22.0);
+/// The colour discs (measured: the main one 26 px in radius in a 6 px ring of the focus colour, its
+/// middle 37.5 px in and 46.5 px down the palette bar's row with its line; the sub colour's 22 px with
+/// its middle at (30, 33) px in the command bar's cell, the clear colour's checker 21.7 px at (46.7,
+/// 48)).
+pub const MAIN_DISC: f32 = px(26.0);
+pub const MAIN_RING: f32 = px(6.0);
+pub const MAIN_X: f32 = px(37.5);
+pub const MAIN_Y: f32 = px(46.5);
+pub const SUB_DISC: (f32, f32, f32) = (px(30.0), px(33.0), px(22.0));
+pub const CLEAR_DISC: (f32, f32, f32) = (px(46.7), px(48.0), px(21.7));
+/// The work only button (measured: a 55 x 57 px box of white at a third, 10 px under the canvas
+/// window's top, 11 px in from its right; its arrows' ink 37 px).
+pub const WORK_ONLY: [f32; 4] = [px(11.0), px(10.0), px(55.0), px(57.0)];
+pub const WORK_ONLY_ICON: f32 = px(40.0);
+const WORK_ONLY_FILL: u32 = 0x57FF_FFFF;
+/// A popped up palette (measured: 769 px tall, 300 units, from the edit bar to the right edge over
+/// the palette bar; its strip 51 px: the menu mark's three 22 x 4 px bars 7 px apart, 25 px in; the
+/// grab bar 324 x 9 px in the middle; the pin's middle 50 px in from the right).
+pub const POPUP: f32 = px(769.0);
+pub const STRIP: f32 = px(51.0);
+pub const STRIP_MARK: [f32; 4] = [px(25.0), px(22.0), px(4.0), px(7.0)];
+pub const GRAB: (f32, f32) = (px(324.0), px(9.0));
+pub const PIN_IN: f32 = px(50.0);
+pub const PIN_ICON: f32 = px(32.0);
+/// A fitted canvas's gap on the side that binds, screen pixels (measured: the paper 9 and 10 px from
+/// the canvas window's top and foot after Reset Display; the tablet app's 10).
+pub const FIT_MARGIN_PX: f32 = 10.0;
+/// A new canvas's gap at either side as it fills the canvas window's width, screen pixels (measured:
+/// a 1080 px canvas 986 px across in a 1001 px window).
+pub const FIT_WIDTH_PX: f32 = 7.5;
+
+/// The light theme's own colours where the phone was measured (the dark one takes the theme's).
+const TOOL_SQUARE_LIGHT: u32 = 0xBDCFE3;
+const MENU_BOX_LIGHT: u32 = 0xF5F5F5;
+const FOCUS_LIGHT: u32 = 0x95ADDF;
+
+/// What a palette bar button opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarButton {
+    Palette(Palette),
+    /// Palettes not built yet (Quick Access, the materials).
+    NotYet,
+}
+
+/// The palette bar as shipped, after the main colour (measured): Quick Access, Layer, Layer
+/// Properties, Tool Settings, Color Wheel, Color Set, Color History, Material [1].
+pub const PALETTE_BUTTONS: [(Icon, BarButton); 8] = [
+    (Icon::QuickAccess, BarButton::NotYet),
+    (Icon::TabLayer, BarButton::Palette(Palette::Layer)),
+    (Icon::TabLayerProperty, BarButton::Palette(Palette::LayerProperty)),
+    (Icon::TabToolSettings, BarButton::Palette(Palette::ToolSettings)),
+    (Icon::TabColourWheel, BarButton::Palette(Palette::ColourWheel)),
+    (Icon::TabColourSet, BarButton::Palette(Palette::ColourSet)),
+    (Icon::TabColourHistory, BarButton::Palette(Palette::ColourHistory)),
+    (Icon::MaterialPattern, BarButton::NotYet),
+];
+
+/// The command bar as shipped, after the sub and clear colours (measured): back to the start
+/// screen (not built yet), save, undo, redo, clear, transform, copy, cut, paste.
+pub const COMMAND_BUTTONS: [(Icon, Action); 9] = [
+    (Icon::ChevronLeft, Action::NotYet),
+    (Icon::Save, Action::Save),
+    (Icon::Undo, Action::Cmd(Command::Undo)),
+    (Icon::Redo, Action::Cmd(Command::Redo)),
+    (Icon::Clear, Action::Clear),
+    (Icon::ScaleRotate, Action::Transform(0)),
+    (Icon::Copy, Action::Copy),
+    (Icon::Cut, Action::Cut),
+    (Icon::Paste, Action::Paste),
+];
+
+/// The edit bar's two tools after the first, as shipped (measured: the selection's lasso, then the
+/// operation tool); the first holds the pen at first and then the last other tool taken (GUESS).
+pub const FIXED_TOOLS: [&str; 2] = ["Selection area", "Operation"];
+
+/// The phone layout's own state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mobile {
+    /// The palette bar button whose palette is popped up.
+    pub open: Option<u8>,
+    /// The popped up palette's pin: it stays while the canvas is worked on (GUESS: unpinned, a press
+    /// on the canvas puts it away).
+    pub pinned: bool,
+    /// The work only button: the bars hidden, the canvas window the whole screen.
+    pub work_only: bool,
+    /// The edit bar's first tool (a tool palette slot).
+    pub first_tool: u8,
+    /// The tool the switch left for the eraser (the switch takes it back).
+    pub before_eraser: Option<u8>,
+    /// The main menu: the rows opened from its top list down (none: shut).
+    pub menu: Option<Vec<u8>>,
+}
+
+impl Default for Mobile {
+    fn default() -> Mobile {
+        Mobile {
+            open: None,
+            pinned: false,
+            work_only: false,
+            first_tool: palettes::slot_of_tool("Pen"),
+            before_eraser: None,
+            menu: None,
+        }
+    }
+}
+
+/// Where the phone layout's parts are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// The edit bar down the left over the colour cells, its line at its right.
+    pub edit_bar: R,
+    /// The palette bar with the line along its top, and the command bar under it.
+    pub palette_bar: R,
+    pub command_bar: R,
+    /// The edit bar's column at the palette bar's row (the main colour) and at the command bar's
+    /// (the sub and the clear colours).
+    pub main_cell: R,
+    pub sub_cell: R,
+    /// The canvas window inside its lines.
+    pub canvas: R,
+    /// Where a palette pops up: its strip, then the palette.
+    pub popup: R,
+}
+
+/// The parts in `area`, its lines `line` thick (a device pixel); with the bars hidden by the work
+/// only button the canvas window takes the whole area.
+pub fn frame(area: R, work_only: bool, line: f32) -> Frame {
+    if work_only {
+        let none = R::new(area.x, area.bottom(), 0.0, 0.0);
+        let popup = R::new(area.x, area.bottom() - POPUP.min(area.h), area.w, POPUP.min(area.h));
+        return Frame {
+            edit_bar: R::new(area.x, area.y, 0.0, area.h),
+            palette_bar: none,
+            command_bar: none,
+            main_cell: none,
+            sub_cell: none,
+            canvas: area,
+            popup,
+        };
+    }
+    let foot = (PALETTE_BAR + COMMAND_BAR).min(area.h / 2.0);
+    let (lower, upper) = area.split_bottom(foot);
+    let (cells, bars) = lower.split_left(EDIT_BAR.min(area.w / 2.0));
+    let (palette_bar, command_bar) = bars.split_top(foot - COMMAND_BAR.min(foot / 2.0));
+    let (main_cell, sub_cell) = cells.split_top(palette_bar.h);
+    let (edit_bar, rest) = upper.split_left(EDIT_BAR.min(area.w / 2.0));
+    // the window's lines along its top and down its right
+    let canvas = R::new(rest.x, rest.y + line, (rest.w - line).max(1.0), (rest.h - line).max(1.0));
+    let h = POPUP.min(canvas.h);
+    let popup = R::new(canvas.x, canvas.bottom() - h, canvas.w, h);
+    Frame { edit_bar, palette_bar, command_bar, main_cell, sub_cell, canvas, popup }
+}
+
+/// A device pixel in units.
+pub(crate) fn line(ui: &Ui) -> f32 {
+    1.0 / ui.density.max(0.01)
+}
+
+/// The phone layout's frame as it stands.
+pub(crate) fn frame_of(ui: &Ui) -> Frame {
+    frame(ui.area, ui.mobile.work_only, line(ui))
+}
+
+/// The middle of the palette bar's button `i` (or the command bar's) in `bar`.
+pub fn button_rect(bar: R, i: usize) -> R {
+    let x = bar.x + BAR_FIRST + i as f32 * BAR_STEP;
+    R::new(x - BAR_STEP / 2.0, bar.y, BAR_STEP, bar.h)
+}
+
+/// The edit bar's button `i` (0 the main menu, 1 the switch, 2 to 4 the tools), as wide as the bar.
+pub fn edit_rect(bar: R, i: usize) -> R {
+    let y = bar.y + EDIT_FIRST + i as f32 * EDIT_STEP;
+    R::new(bar.x, y - EDIT_STEP / 2.0, bar.w, EDIT_STEP)
+}
+
+/// The size's and the opacity's bubbles' middles and their tracks in edit bar `bar`.
+pub fn sliders(bar: R) -> [(f32, R); 2] {
+    let y0 = bar.y + EDIT_FIRST + 5.0 * EDIT_STEP;
+    let top = y0 - BUBBLE;
+    let fixed = 2.0 * (2.0 * BUBBLE + UNDER_BUBBLE) + BETWEEN + UNDER_TRACK;
+    let track = ((bar.bottom() - top - fixed) / 2.0).max(px(40.0));
+    let x = bar.x + BUBBLE_X - TRACK / 2.0;
+    let size = R::new(x, y0 + BUBBLE + UNDER_BUBBLE, TRACK, track);
+    let y1 = size.bottom() + BETWEEN + BUBBLE;
+    let opacity = R::new(x, y1 + BUBBLE + UNDER_BUBBLE, TRACK, track);
+    [(y0, size), (y1, opacity)]
+}
+
+/// The edit bar's tools: the first one, then the two as shipped (tool palette slots).
+pub fn edit_tools(ui: &Ui) -> [u8; 3] {
+    let [a, b] = FIXED_TOOLS.map(slot_named);
+    [ui.mobile.first_tool, a, b]
+}
+
+/// The tool palette slot named `name`.
+fn slot_named(name: &str) -> u8 {
+    palettes::SLOTS.iter().position(|s| s.name == name).unwrap_or(0) as u8
+}
+
+/// The eraser's slot.
+pub fn eraser_slot() -> u8 {
+    slot_named("Eraser")
+}
+
+/// The palette bar button `i`'s palette, if it has one built.
+pub fn bar_palette(i: u8) -> Option<Palette> {
+    match PALETTE_BUTTONS.get(usize::from(i)) {
+        Some((_, BarButton::Palette(p))) => Some(*p),
+        _ => None,
+    }
+}
+
+/// The colours drawn with: the theme's, the light one's measured on the phone where they differ.
+struct Look {
+    tool_square: u32,
+    menu_box: u32,
+    focus: u32,
+    /// The size bubble (measured `#4D4D4D` in the light theme; the dark one's readouts' grey).
+    bubble: u32,
+}
+
+fn look(ui: &Ui, th: &Theme) -> Look {
+    match ui.theme {
+        ThemeKind::Light => {
+            Look { tool_square: TOOL_SQUARE_LIGHT, menu_box: MENU_BOX_LIGHT, focus: FOCUS_LIGHT, bubble: th.track_fill }
+        }
+        ThemeKind::Dark => Look { tool_square: th.chosen, menu_box: th.hover, focus: th.focus, bubble: th.readout },
+    }
+}
+
+/// Draws the phone layout's bars, the canvas window's lines and overlay, a popped up palette and the
+/// main menu.
+pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &Theme) {
+    ui.mobile_tool_taken();
+    let f = frame_of(ui);
+    let l = line(ui);
+    let lk = look(ui, th);
+    // the canvas window's lines (the edit bar's and the palette bar's own run along its left and foot)
+    if !ui.mobile.work_only {
+        out.rect(R::new(f.canvas.x, f.canvas.y - l, f.canvas.w + l, l), th.splitter);
+        out.rect(R::new(f.canvas.right(), f.canvas.y, l, f.canvas.h), th.splitter);
+    }
+    super::build::canvas_overlay(out, ui, e, f.canvas, th);
+    if !ui.mobile.work_only {
+        edit_bar(out, ui, e, f.edit_bar, th, &lk);
+        palette_bar(out, ui, f.palette_bar, th);
+        command_bar(out, ui, e, f.command_bar, th);
+        colour_cells(out, ui, e, &f, th, &lk);
+    }
+    // the work only button at the canvas window's top right
+    let [right, down, w, h] = WORK_ONLY;
+    let b = R::new(f.canvas.right() - right - w, f.canvas.y + down, w, h);
+    out.rect_a(b, WORK_ONLY_FILL, 0.0);
+    out.icon(b, Icon::WorkOnly, WORK_ONLY_ICON, th.icon);
+    out.hit(b, Hit::Act(Action::WorkOnly));
+    if let Some(i) = ui.mobile.open
+        && let Some(p) = bar_palette(i)
+    {
+        popup(out, ui, e, t, p, f.popup, th);
+    }
+    // the advanced tool settings float over the bars, under any dialog or menu
+    super::advanced::draw(out, ui, e, th);
+    super::advanced::draw_dynamics(out, ui, e, th);
+    super::advanced::draw_targets(out, ui, e, th);
+    if ui.mobile.menu.is_some() {
+        menu::draw(out, ui, e, th);
+    }
+}
+
+fn edit_bar(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk: &Look) {
+    let l = line(ui);
+    out.rect(bar, th.bar);
+    out.hit(bar, Hit::Block);
+    out.rect(R::new(bar.right() - l, bar.y, l, bar.h), th.splitter);
+    let inside = R::new(bar.x, bar.y, (bar.w - l).max(0.0), bar.h);
+    // the main menu, in its own lighter box
+    let menu = edit_rect(inside, 0);
+    let [bx, by, bw, bh] = MENU_BOX;
+    out.rect(R::new(inside.x + bx, inside.y + by, bw, bh), lk.menu_box);
+    let lit = ui.mobile.menu.is_some();
+    if lit {
+        out.rect(R::new(inside.x + bx, inside.y + by, bw, bh), lk.tool_square);
+    }
+    out.icon(menu, Icon::Menu, EDIT_ICON, th.icon);
+    out.hit(menu, Hit::Act(Action::MainMenu));
+    // the switch: the tool in hand and the eraser trading places
+    let switch = edit_rect(inside, 1);
+    // (the one in hand at the upper left, the eraser at the lower right, arrows between: measured)
+    let held = match palettes::SLOTS.get(usize::from(ui.slot)) {
+        Some(s) if ui.slot != eraser_slot() => s.icon,
+        _ => palettes::SLOTS.get(usize::from(ui.mobile.first_tool)).map_or(Icon::ToolPen, |s| s.icon),
+    };
+    let small = EDIT_ICON * 0.6;
+    let (sx, sy) = (switch.x + switch.w / 2.0, switch.y + switch.h / 2.0);
+    let q = EDIT_ICON * 0.24;
+    out.icon(switch, Icon::SwitchArrows, EDIT_ICON, th.icon);
+    out.icon(R::new(sx - q - small / 2.0, sy - q - small / 2.0, small, small), held, small, th.icon);
+    out.icon(R::new(sx + q - small / 2.0, sy + q - small / 2.0, small, small), Icon::ToolEraser, small, th.icon);
+    out.hit(switch, Hit::Act(Action::ToolSwitch));
+    // the three tools, the one in hand on its square
+    for (k, slot) in edit_tools(ui).into_iter().enumerate() {
+        let r = edit_rect(inside, k + 2);
+        if slot == ui.slot {
+            let side = TOOL_SQUARE.min(r.h);
+            out.rect(R::new(inside.x + TOOL_SQUARE_IN, r.y + (r.h - side) / 2.0, side, side), lk.tool_square);
+        }
+        if let Some(s) = palettes::SLOTS.get(usize::from(slot)) {
+            out.icon(r, s.icon, EDIT_ICON, th.icon);
+        }
+        out.hit(r, Hit::Act(Action::EditTool(k as u8)));
+    }
+    sliders_drawn(out, ui, e, inside, th, lk);
+}
+
+/// The brush size's and the opacity's bubbles and sliders.
+fn sliders_drawn(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk: &Look) {
+    let [(y0, size_track), (y1, opacity_track)] = sliders(bar);
+    let cx = bar.x + BUBBLE_X;
+    let words = |out: &mut Out, y: f32, top: String, bottom: &str| {
+        let row = |dy: f32| R::new(cx - BUBBLE, y + dy - BUBBLE_TEXT / 2.0, 2.0 * BUBBLE, BUBBLE_TEXT);
+        out.text(row(-BUBBLE_LINE), top, BUBBLE_TEXT, th.readout_text, Align::Centre);
+        out.text(row(BUBBLE_LINE), bottom, BUBBLE_TEXT, th.readout_text, Align::Centre);
+    };
+    // the brush size (only a tool that draws has one: a plain grey bubble else, measured)
+    let draws = palettes::slot_mode(ui.slot) == ToolMode::Draw && e.tools().tool().is_some();
+    if draws {
+        let size = e.settings().size_px();
+        out.disc(cx, y0, BUBBLE, lk.bubble);
+        let label = if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") };
+        words(out, y0, label, "px");
+        let t = crate::panels::slider_position(
+            craftstudiopaint_engine::subtool::MIN_SIZE,
+            craftstudiopaint_engine::subtool::MAX_SIZE,
+            true,
+            size,
+        );
+        let ky = size_track.bottom() - t * size_track.h;
+        let groove = R::new(cx - GROOVE / 2.0, size_track.y, GROOVE, size_track.h);
+        out.round(groove, th.track, GROOVE / 2.0);
+        out.round(R::new(size_track.x, ky, size_track.w, size_track.bottom() - ky), th.track_fill, TRACK / 2.0);
+        out.disc(cx, ky, KNOB, th.track_fill);
+        out.hit(R::new(bar.x, size_track.y, bar.w, size_track.h), Hit::Slider(SliderId::BrushSize));
+        // the opacity, on the tablet's dark checker (measured the same)
+        let opacity = e.settings().ink.opacity;
+        let disc = R::new(cx - BUBBLE, y1 - BUBBLE, 2.0 * BUBBLE, 2.0 * BUBBLE);
+        let v = ui.images.want(super::images::CHECKER_DISC, disc.w, disc.h, ui.density, 0, 0.0);
+        out.image(disc, super::images::CHECKER_DISC, v);
+        words(out, y1, format!("{opacity:.0}"), "%");
+        let id = super::images::ROUND_OPACITY_TRACK;
+        let v = ui.images.want(id, opacity_track.w, opacity_track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
+        out.image(opacity_track, id, v);
+        let ky = opacity_track.bottom() - opacity / 100.0 * opacity_track.h;
+        out.disc(cx, ky, KNOB, th.track_fill);
+        out.hit(R::new(bar.x, opacity_track.y, bar.w, opacity_track.h), Hit::Slider(SliderId::Opacity));
+    } else {
+        out.disc(cx, y0, BUBBLE, th.icon_disabled);
+    }
+}
+
+fn palette_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
+    let l = line(ui);
+    out.rect(bar, th.header);
+    out.hit(bar, Hit::Block);
+    out.rect(R::new(bar.x, bar.y, bar.w, l), th.splitter);
+    let row = R::new(bar.x, bar.y + l, bar.w, (bar.h - l).max(0.0));
+    for (i, (icon, _)) in PALETTE_BUTTONS.iter().enumerate() {
+        let r = button_rect(row, i);
+        if r.x >= row.right() {
+            break;
+        }
+        if ui.mobile.open == Some(i as u8) {
+            let (w, h) = BAR_BOX;
+            let b = r.centred(w, h);
+            out.rect(b, th.splitter);
+            out.rect(b.inset(l), th.bar);
+        }
+        out.icon(r, *icon, BAR_ICON, th.icon);
+        out.hit(r, Hit::Act(Action::BarPalette(i as u8)));
+    }
+}
+
+fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
+    out.rect(bar, th.bar);
+    out.hit(bar, Hit::Block);
+    for (i, (icon, a)) in COMMAND_BUTTONS.iter().enumerate() {
+        let r = button_rect(bar, i);
+        if r.x >= bar.right() {
+            break;
+        }
+        let enabled = match a {
+            Action::Paste => e.can_paste(),
+            _ => super::build::command_enabled(ui, e, *a),
+        };
+        let size = if *icon == Icon::ChevronLeft { BACK_ICON } else { BAR_ICON };
+        out.icon(r, *icon, size, if enabled { th.icon } else { th.icon_disabled });
+        if enabled {
+            out.hit(r, Hit::Act(*a));
+        }
+    }
+}
+
+/// The colour discs in the edit bar's column at the foot: the main colour level with the palette bar,
+/// the sub colour over the clear colour level with the command bar; the one drawn with ringed.
+fn colour_cells(out: &mut Out, ui: &mut Ui, e: &Editor, f: &Frame, th: &Theme, lk: &Look) {
+    out.rect(f.main_cell, th.bar);
+    out.rect(f.sub_cell, th.bar);
+    out.hit(f.main_cell, Hit::Block);
+    out.hit(f.sub_cell, Hit::Block);
+    let (main, sub) = ui.shown_colours(e);
+    let clear = e.clear_colour();
+    let (mx, my) = (f.main_cell.x + MAIN_X, f.main_cell.y + MAIN_Y);
+    if !ui.sub_active && !clear {
+        out.disc(mx, my, MAIN_DISC + MAIN_RING, lk.focus);
+    }
+    out.disc(mx, my, MAIN_DISC, main.rgb_hex());
+    out.hit(R::new(mx - MAIN_DISC, my - MAIN_DISC, 2.0 * MAIN_DISC, 2.0 * MAIN_DISC), Hit::MainColour);
+    let c = f.sub_cell;
+    // the clear colour's checker behind, the sub colour in front (each ringed while drawn with)
+    let (cx, cy, cr) = CLEAR_DISC;
+    let (kx, ky) = (c.x + cx, c.y + cy);
+    let rim = px(1.5);
+    out.disc(kx, ky, cr, if clear { lk.focus } else { th.icon_disabled });
+    let r = R::new(kx - cr + rim, ky - cr + rim, 2.0 * (cr - rim), 2.0 * (cr - rim));
+    let v = ui.images.want(super::images::CLEAR_DISC, r.w, r.h, ui.density, 0, 0.0);
+    out.image(r, super::images::CLEAR_DISC, v);
+    out.hit(R::new(kx - cr, ky - cr, 2.0 * cr, 2.0 * cr), Hit::ClearColour);
+    let (sx, sy, sr) = SUB_DISC;
+    let (sx, sy) = (c.x + sx, c.y + sy);
+    out.disc(sx, sy, sr, if ui.sub_active && !clear { lk.focus } else { th.icon_disabled });
+    out.disc(sx, sy, sr - rim, sub.rgb_hex());
+    out.hit(R::new(sx - sr, sy - sr, 2.0 * sr, 2.0 * sr), Hit::SubColour);
+}
+
+/// Palette `p` popped up in `r`: its strip (the palette's menu mark, a grab bar, the pin), then the
+/// palette itself.
+fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: R, th: &Theme) {
+    out.hit(r, Hit::Block);
+    let (strip, body) = r.split_top(STRIP.min(r.h));
+    out.rect(strip, th.header);
+    let [mx, mw, mh, gap] = STRIP_MARK;
+    let cy = strip.y + strip.h / 2.0;
+    for k in [-1.0, 0.0, 1.0] {
+        out.rect(R::new(strip.x + mx - mw / 2.0, cy + k * gap - mh / 2.0, mw, mh), th.icon);
+    }
+    if let Some(menu) = super::build::palette_menu(p) {
+        out.hit(R::new(strip.x, strip.y, 2.0 * mx, strip.h), Hit::MenuTitle(menu));
+    }
+    let (gw, gh) = GRAB;
+    out.round(strip.centred(gw.min(strip.w / 2.0), gh), th.splitter, gh / 2.0);
+    let pin = R::new(strip.right() - PIN_IN - strip.h / 2.0, strip.y, strip.h, strip.h);
+    out.icon(pin, Icon::Pin, PIN_ICON, if ui.mobile.pinned { th.focus } else { th.icon });
+    out.hit(pin, Hit::Act(Action::PinPalette));
+    palettes::draw(out, ui, e, t, p, body, th);
+}
+
+impl Ui {
+    /// The phone layout shows (Studio Mode).
+    pub(crate) fn mobile_shown(&self) -> bool {
+        self.work.kind == super::layout::LayoutKind::Mobile && !self.simple
+    }
+
+    /// Palette bar button `i`: its palette popped up, or put away when it shows; another's goes.
+    pub(crate) fn bar_palette(&mut self, i: u8) {
+        if bar_palette(i).is_none() {
+            self.tell(super::NOT_YET.to_owned());
+            return;
+        }
+        self.mobile.open = if self.mobile.open == Some(i) { None } else { Some(i) };
+        self.bump();
+    }
+
+    /// Edit bar tool `k`: taken up (the one in hand already: nothing yet; its tool page is to come).
+    pub(crate) fn edit_tool(&mut self, e: &mut Editor, t: &mut Touches, k: u8) {
+        let Some(slot) = edit_tools(self).get(usize::from(k)).copied() else { return };
+        if slot != self.slot {
+            self.take_slot(e, t, slot);
+        }
+    }
+
+    /// The edit bar's switch (GUESS: the tool in hand and the eraser trade places; again, back).
+    pub(crate) fn tool_switch(&mut self, e: &mut Editor, t: &mut Touches) {
+        let eraser = eraser_slot();
+        if self.slot == eraser {
+            let back = self.mobile.before_eraser.take().unwrap_or(self.mobile.first_tool);
+            self.take_slot(e, t, back);
+        } else {
+            self.mobile.before_eraser = Some(self.slot);
+            self.take_slot(e, t, eraser);
+        }
+    }
+
+    /// The tool in hand changed: the edit bar's first tool follows it unless it is one of the two
+    /// as shipped (or the eraser the switch took).
+    pub(crate) fn mobile_tool_taken(&mut self) {
+        let [a, b] = FIXED_TOOLS.map(slot_named);
+        if self.slot != a && self.slot != b && self.slot != eraser_slot() {
+            self.mobile.first_tool = self.slot;
+        }
+    }
+
+    /// The work only button: the bars hidden or shown again, the canvas keeping its zoom and middle.
+    pub(crate) fn work_only(&mut self, e: &mut Editor) {
+        self.mobile.work_only = !self.mobile.work_only;
+        self.mobile.open = None;
+        self.sync_viewport(e);
+        self.bump();
+    }
+
+    /// A press went to the canvas: an unpinned palette goes (GUESS).
+    pub(crate) fn mobile_canvas_pressed(&mut self) {
+        if self.mobile_shown() && self.mobile.open.is_some() && !self.mobile.pinned {
+            self.mobile.open = None;
+            self.bump();
+        }
+    }
+}

@@ -212,6 +212,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             title_bar(&mut out, ui, e, bar, th);
         }
         super::simple::draw(&mut out, ui, e);
+    } else if ui.mobile_shown() {
+        super::mobile::draw(&mut out, ui, e, t, th);
     } else {
         out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
         if f.title_bar.h > 0.0 {
@@ -537,7 +539,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     }
     // the tablet app's mode switch button floats over everything in Studio Mode too (measured: at
     // Simple Mode's place, over the palettes, menus and dialogs), here switching to Simple Mode
-    if ui.work.app && !ui.simple {
+    // (the phone layout has none: measured, its Preferences' mode switch button off)
+    if ui.work.app && !ui.simple && ui.work.kind != layout::LayoutKind::Mobile {
         // (in the desktop layout at the canvas window's corner: it would lie on the tool palette's
         // colours, ours)
         let corner = if ui.work.kind == layout::LayoutKind::Desktop { f.canvas } else { ui.area };
@@ -559,7 +562,14 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     }
     // the tablet app's edge keyboard lies over everything
     if ui.edge_shown() {
-        ui.edge.draw(&mut out, ui.edge_area());
+        // (laid out in its own units, the phone layout's larger)
+        let k = ui.edge_scale();
+        let mut keys = Out::default();
+        ui.edge.draw(&mut keys, ui.edge_area().scaled(1.0 / k));
+        for mut s in keys.shapes {
+            s.scale(k);
+            out.shapes.push(s);
+        }
     }
     out
 }
@@ -2098,11 +2108,7 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(r, th.chosen_row);
         }
-        // a layout this version doesn't have yet, greyed
-        let off = p.choice == super::hits::ChoiceId::Pref(super::dialog::PREF_LAYOUT)
-            && super::layouts::LayoutChoice::ALL.get(i).is_some_and(|c| !c.ready());
-        let ink = if off { th.text_disabled } else { th.text };
-        out.text(R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h), label.clone(), layout::TEXT, ink, Align::Left);
+        out.text(R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h), label.clone(), layout::TEXT, th.text, Align::Left);
         out.hit(r, hit);
     }
 }
@@ -2708,7 +2714,6 @@ pub(crate) fn launcher_groups(layout: Option<&[Vec<String>]>) -> Vec<Vec<Command
 }
 
 /// The picture of the button `key` (the bar's own or one Add puts on it).
-#[cfg(test)]
 pub(crate) fn button_icon(key: &str) -> Option<Icon> {
     every_button().find(|b| b.key == key).map(|b| b.icon)
 }
@@ -2936,7 +2941,7 @@ fn settings_shown(ui: &Ui, a: Action) -> bool {
 }
 
 /// Whether a bar's button running `a` can be pressed (as its menu line).
-fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
+pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
     let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
     match a {
         Action::Cmd(Command::Undo) => e.can_undo(),
@@ -3844,7 +3849,7 @@ fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R) {
 
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.
-fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
+pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     let d = ui.density.max(1e-3);
     let m = e.to_screen();
     let at = |p: Vec2| {
@@ -4720,6 +4725,25 @@ fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed:
     out.hit(b, Hit::Collapse { side, col: strip_col });
 }
 
+/// Palette `p`'s menu: the tool group's, the tool settings', the layer palette's, the Sub View's, the
+/// colour history's and the colour set's, the colour grids' and Information's (the other palettes'
+/// menus aren't built).
+pub(super) fn palette_menu(p: layout::Palette) -> Option<u8> {
+    use layout::Palette as P;
+    match p {
+        P::ToolGroup => Some(GROUP_MENU),
+        P::ToolSettings => Some(super::SETTINGS_MENU),
+        P::Layer => Some(LAYER_MENU),
+        P::SubView => Some(SUB_MENU),
+        P::ColourHistory => Some(HISTORY_MENU),
+        P::ColourSet => Some(COLOUR_SET_MENU),
+        P::IntermediateColour => Some(BLEND_MENU),
+        P::ApproximateColour => Some(APPROX_MENU),
+        P::Information => Some(INFO_MENU),
+        _ => None,
+    }
+}
+
 /// The tablet app's palette tabs (measured, 2.5 px a unit; see `tab_row`): the first tab's face 52 px
 /// from the booth's first pixel (the tool group's from 155 with the booth from 103, the layer palette's
 /// from 824 with it from 772, a folded strip's from 53 with it from 1), its line the pixel before.
@@ -4816,19 +4840,8 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             out.soft_rect(bar, th.tab_mark, 1.0 / ui.density.max(0.1));
         }
     }
-    // the tool group's, the layer palette's, the Sub View's, the colour history's and the colour
-    // set's menus (the other palettes' menus aren't built)
-    match booth.tabs.get(booth.front) {
-        Some(&layout::Palette::ToolGroup) => out.hit(menu, Hit::MenuTitle(GROUP_MENU)),
-        Some(&layout::Palette::ToolSettings) => out.hit(menu, Hit::MenuTitle(super::SETTINGS_MENU)),
-        Some(&layout::Palette::Layer) => out.hit(menu, Hit::MenuTitle(LAYER_MENU)),
-        Some(&layout::Palette::SubView) => out.hit(menu, Hit::MenuTitle(SUB_MENU)),
-        Some(&layout::Palette::ColourHistory) => out.hit(menu, Hit::MenuTitle(HISTORY_MENU)),
-        Some(&layout::Palette::ColourSet) => out.hit(menu, Hit::MenuTitle(COLOUR_SET_MENU)),
-        Some(&layout::Palette::IntermediateColour) => out.hit(menu, Hit::MenuTitle(BLEND_MENU)),
-        Some(&layout::Palette::ApproximateColour) => out.hit(menu, Hit::MenuTitle(APPROX_MENU)),
-        Some(&layout::Palette::Information) => out.hit(menu, Hit::MenuTitle(INFO_MENU)),
-        _ => {}
+    if let Some(m) = booth.tabs.get(booth.front).copied().and_then(palette_menu) {
+        out.hit(menu, Hit::MenuTitle(m));
     }
     // the tablet app's (measured, 2.5 px a unit): the first tab's face 52 px in, its top 52 px over
     // the palette, lines one device pixel; the icon's middle 35.5 px in and 26.5 px down (a tab behind

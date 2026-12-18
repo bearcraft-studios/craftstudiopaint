@@ -70,10 +70,11 @@ impl DeviceClass {
         [DeviceClass::Phone, DeviceClass::Tablet, DeviceClass::Desktop].into_iter().find(|c| c.key() == key)
     }
 
-    /// The layout such a device gets. A phone gets the tablet's until it has one of its own.
+    /// The layout such a device gets.
     pub fn layout(self) -> LayoutKind {
         match self {
-            DeviceClass::Phone | DeviceClass::Tablet => LayoutKind::Tablet,
+            DeviceClass::Phone => LayoutKind::Mobile,
+            DeviceClass::Tablet => LayoutKind::Tablet,
             DeviceClass::Desktop => LayoutKind::Desktop,
         }
     }
@@ -125,15 +126,10 @@ impl LayoutChoice {
     pub fn label(self) -> &'static str {
         match self {
             LayoutChoice::Automatic => "Automatic",
-            LayoutChoice::Mobile => "Mobile (not ready yet)",
+            LayoutChoice::Mobile => "Mobile",
             LayoutChoice::Tablet => "Tablet",
             LayoutChoice::Desktop => "Desktop",
         }
-    }
-
-    /// Whether this version has that layout.
-    pub fn ready(self) -> bool {
-        self != LayoutChoice::Mobile
     }
 
     pub(crate) fn key(self) -> &'static str {
@@ -145,16 +141,17 @@ impl LayoutChoice {
         }
     }
 
-    /// A kept choice: Automatic for one this version can't read or doesn't have (a newer version's).
+    /// A kept choice: Automatic for one this version can't read (a newer version's).
     pub(crate) fn kept(v: &Value) -> LayoutChoice {
         let key = v.as_str().unwrap_or_default();
-        LayoutChoice::ALL.into_iter().find(|c| c.key() == key && c.ready()).unwrap_or_default()
+        LayoutChoice::ALL.into_iter().find(|c| c.key() == key).unwrap_or_default()
     }
 
     /// The layout it shows where Automatic gives `auto`.
     pub fn layout(self, auto: LayoutKind) -> LayoutKind {
         match self {
-            LayoutChoice::Automatic | LayoutChoice::Mobile => auto,
+            LayoutChoice::Automatic => auto,
+            LayoutChoice::Mobile => LayoutKind::Mobile,
             LayoutChoice::Tablet => LayoutKind::Tablet,
             LayoutChoice::Desktop => LayoutKind::Desktop,
         }
@@ -164,6 +161,7 @@ impl LayoutChoice {
     pub fn showing(kind: LayoutKind, auto: LayoutKind) -> LayoutChoice {
         match kind {
             k if k == auto => LayoutChoice::Automatic,
+            LayoutKind::Mobile => LayoutChoice::Mobile,
             LayoutKind::Tablet => LayoutChoice::Tablet,
             LayoutKind::Desktop => LayoutChoice::Desktop,
         }
@@ -216,9 +214,9 @@ impl Layouts {
 
 impl LayoutPick {
     /// Whether the touch sizes are in use with the touch option at `size` and layout `kind` (the
-    /// tablet app's tablet layout has no other).
+    /// tablet app's tablet layout has no other, the phone layout none anywhere).
     pub fn touch_sized(&self, kind: LayoutKind, size: InterfaceSize) -> bool {
-        size == InterfaceSize::Touch || (self.app && kind == LayoutKind::Tablet)
+        size == InterfaceSize::Touch || (self.app && kind == LayoutKind::Tablet) || kind == LayoutKind::Mobile
     }
 }
 
@@ -339,13 +337,17 @@ impl Ui {
 /// A layout's name in the kept settings.
 pub(crate) fn layout_key(kind: LayoutKind) -> &'static str {
     match kind {
+        LayoutKind::Mobile => "mobile",
         LayoutKind::Tablet => "tablet",
         LayoutKind::Desktop => "desktop",
     }
 }
 
+/// Every layout, in the order the kept settings are read.
+const KINDS: [LayoutKind; 3] = [LayoutKind::Desktop, LayoutKind::Tablet, LayoutKind::Mobile];
+
 fn layout_named(key: &str) -> Option<LayoutKind> {
-    [LayoutKind::Desktop, LayoutKind::Tablet].into_iter().find(|k| layout_key(*k) == key)
+    KINDS.into_iter().find(|k| layout_key(*k) == key)
 }
 
 /// Writes the layout chosen, the device's class and every layout's palettes into the kept settings `m`
@@ -390,7 +392,7 @@ pub(crate) fn put_back(ui: &mut Ui, v: &Value) {
         if shown.unwrap_or(kind) == w { v.get("workspace").or(aside) } else { aside }
     };
     ui.layouts.aside.clear();
-    for w in [LayoutKind::Desktop, LayoutKind::Tablet] {
+    for w in KINDS {
         let kept = palettes(w);
         if w != kind && kept.is_none() {
             continue;

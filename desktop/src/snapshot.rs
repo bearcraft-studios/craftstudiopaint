@@ -11,7 +11,9 @@
 //! licences (licences-<units> scrolled down),
 //! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme, and before
-//! those `app-` (or `app-desk-`, its desktop layout) as the tablet app shows it.
+//! those `app-` (or `app-desk-`, its desktop layout; `app-mobile-`, the phone layout, with the scenes
+//! `palette-layer`, `palette-settings`, `palette-wheel`, `menu-main`, `menu-file` and `work-only` of
+//! its own) as the tablet app shows it.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
 use craftstudiopaint_core::gpu::{Gpu, Renderer, read_texture, wgpu};
@@ -40,6 +42,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(rest) => (true, rest),
         None => (false, scene),
     };
+    let (mobile, scene) = match scene.strip_prefix("mobile-").filter(|_| app) {
+        Some(rest) => (true, rest),
+        None => (false, scene),
+    };
     let ctx = egui::Context::default();
     let mut state = UiState::default();
     state.headless = true;
@@ -60,6 +66,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // (in the window as it is now: the desktop layout folds its docks by its width)
     if desk {
         session.with_ui(|ui, e, t| ui.act(e, t, Action::Layout(LayoutKind::Desktop)));
+    }
+    // the phone layout, its canvas a new one as a new canvas shows (the phone's screen size)
+    if mobile {
+        session.with_ui(|ui, e, t| ui.act(e, t, Action::Layout(LayoutKind::Mobile)));
     }
     stage(&session, scene, (pw as f32, ph as f32));
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
@@ -176,6 +186,21 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     };
     match scene {
         "fresh" => return,
+        // the phone layout's (app-mobile-): its layer palette and Tool Settings popped up, its main
+        // menu and its File menu, the bars hidden
+        "palette-layer" | "palette-settings" | "palette-wheel" | "menu-main" | "menu-file" | "work-only" => {
+            match scene {
+                "palette-layer" => act(Action::BarPalette(1)),
+                "palette-settings" => act(Action::BarPalette(3)),
+                "palette-wheel" => act(Action::BarPalette(4)),
+                "work-only" => act(Action::WorkOnly),
+                _ => act(Action::MainMenu),
+            }
+            if scene == "menu-file" {
+                act(Action::MainMenuRow(4));
+            }
+            return;
+        }
         // the Intermediate Color palette shown from the Window menu, its second row's last tile taken
         // (picked: as the reference after a tile and then the top left corner were pressed)
         "intermediate" | "intermediate-picked" => {

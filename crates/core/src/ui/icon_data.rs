@@ -382,11 +382,15 @@ pub enum Icon {
     MenuArrow,
     MenuTick,
     ToolDownloads,
+    QuickAccess,
+    WorkOnly,
+    Pin,
+    SwitchArrows,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 372] = [
+    pub const ALL: [Icon; 376] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -759,6 +763,10 @@ impl Icon {
         Icon::MenuArrow,
         Icon::MenuTick,
         Icon::ToolDownloads,
+        Icon::QuickAccess,
+        Icon::WorkOnly,
+        Icon::Pin,
+        Icon::SwitchArrows,
     ];
 }
 
@@ -10027,6 +10035,31 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Prim { kind: Kind::Ring, cut: false, r: 0.500, v: &[12.000, 12.000, 8.450] },
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[11.050, 8.000, 12.950, 8.000, 12.950, 12.900, 11.050, 12.900] },
         Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[9.000, 12.200, 15.000, 12.200, 12.000, 16.300] },
+        ],
+        Icon::QuickAccess => &[
+        Prim { kind: Kind::Ring, cut: false, r: 0.790, v: &[12.000, 12.000, 8.790] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.247, v: &[13.383, 4.988, 7.654, 13.086, 11.309, 13.086, 10.420, 19.012, 16.346, 10.617, 12.593, 10.617] },
+        ],
+        Icon::WorkOnly => &[
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[5.679, 18.321, 18.321, 5.679] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[18.321, 5.679, 14.173, 5.679] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[18.321, 5.679, 18.321, 9.827] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[5.679, 18.321, 9.827, 18.321] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[5.679, 18.321, 5.679, 14.173] },
+        ],
+        Icon::Pin => &[
+        Prim { kind: Kind::Poly, cut: false, r: 0.593, v: &[13.580, 4.099, 19.901, 10.420, 17.333, 11.605, 12.395, 6.667] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[12.954, 6.108, 17.892, 11.046, 16.775, 12.164, 11.836, 7.225] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[17.333, 11.605, 14.568, 15.358] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[14.568, 15.358, 8.642, 9.432] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[8.173, 8.796, 11.926, 6.031, 12.864, 7.303, 9.111, 10.068] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.790, v: &[11.605, 12.395, 5.086, 18.914] },
+        ],
+        Icon::SwitchArrows => &[
+        Prim { kind: Kind::Arc, cut: false, r: 0.543, v: &[12.000, 12.000, 7.901, -80.000, -18.000] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.148, v: &[19.802, 13.975, 17.333, 10.321, 22.272, 10.321] },
+        Prim { kind: Kind::Arc, cut: false, r: 0.543, v: &[12.000, 12.000, 7.901, 100.000, 162.000] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.148, v: &[4.198, 10.025, 1.728, 13.679, 6.667, 13.679] },
         ],
     }
 }

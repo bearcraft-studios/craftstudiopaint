@@ -1620,6 +1620,24 @@ impl Editor {
         self.changed();
     }
 
+    /// The canvas upright and as wide as the screen clear of the bars, `margin` screen pixels either
+    /// side, in the middle: a canvas taller than the room runs past its top and foot (a new canvas on a
+    /// phone, measured).
+    pub fn fit_width(&mut self, margin: f32) {
+        self.fit_turned(0.0);
+        let vp = self.viewport;
+        let [l, _, r, _] = vp.insets;
+        let margin = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
+        let want = (vp.width - l - r - 2.0 * margin).max(1.0) / self.canvas_size().0.max(1) as f32;
+        let now = self.zoom();
+        if now > 0.0 && want > now {
+            let c = self.view_centre();
+            self.view.gesture(c, Vec2::ZERO, want / now, 0.0);
+            self.fitted = false;
+            self.changed();
+        }
+    }
+
     /// The view as it starts: upright, not mirrored, the whole canvas fitted.
     pub fn reset_display(&mut self) {
         self.flipped = false;

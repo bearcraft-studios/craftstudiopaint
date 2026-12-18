@@ -347,6 +347,21 @@ pub enum Action {
     NewCorrection(super::adjust::AdjustKind),
     /// Nothing (a control that can't be used yet).
     Nothing,
+    /// The phone layout's palette bar button `i`: its palette popped up over the canvas, or put away.
+    BarPalette(u8),
+    /// The phone layout's popped up palette's pin.
+    PinPalette,
+    /// The phone layout's work only button: the bars hidden, or shown again.
+    WorkOnly,
+    /// The phone layout's main menu button (and its close button).
+    MainMenu,
+    /// The main menu's row `i` (a line of the list shown), and its back arrow.
+    MainMenuRow(u8),
+    MainMenuBack,
+    /// The phone layout's edit bar's tool `i`.
+    EditTool(u8),
+    /// The edit bar's switch between the tool in hand and the eraser.
+    ToolSwitch,
     /// A button whose work needs an online service we don't have: a plain notice that it isn't
     /// available yet (the companion app, connecting a phone, support).
     NotYet,
@@ -549,6 +564,8 @@ pub enum ScrollId {
     TextBlocks,
     /// About › Licenses' page.
     Licences,
+    /// The phone layout's main menu's list.
+    MainMenu,
 }
 
 /// A dropdown that opens a list.

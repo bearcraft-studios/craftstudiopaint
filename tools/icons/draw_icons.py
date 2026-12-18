@@ -3054,6 +3054,37 @@ def close():
     return [cap((5.7, 5.7), (18.3, 18.3), 0.6), cap((18.3, 5.7), (5.7, 18.3), 0.6)]
 
 
+def quick_access():
+    """A ring round a solid lightning bolt (things to hand at once)."""
+    bolt = [(13.4, 4.9), (7.6, 13.1), (11.3, 13.1), (10.4, 19.1), (16.4, 10.6), (12.6, 10.6)]
+    return pic([ring((12.0, 12.0), 8.9), poly(bolt, 0.25)])
+
+
+def work_only():
+    """A line from the lower left to the upper right, an open arrowhead at each end (the canvas to
+    the whole screen)."""
+    head = 4.2
+    return pic([cap((5.6, 18.4), (18.4, 5.6)),
+                cap((18.4, 5.6), (18.4 - head, 5.6)), cap((18.4, 5.6), (18.4, 5.6 + head)),
+                cap((5.6, 18.4), (5.6 + head, 18.4)), cap((5.6, 18.4), (5.6, 18.4 - head))])
+
+
+def switch_arrows():
+    """Two arrows round a circle, one down at the upper right, one up at the lower left (leaving the
+    upper left and lower right for the two tools they trade)."""
+    w = 0.55
+    return pic([arc((12.0, 12.0), 8.0, -80, -18, w), poly([(19.9, 14.0), (17.4, 10.3), (22.4, 10.3)], 0.15),
+                arc((12.0, 12.0), 8.0, 100, 162, w), poly([(4.1, 10.0), (1.6, 13.7), (6.6, 13.7)], 0.15)])
+
+
+def pin():
+    """A push pin on the slant: a solid round head, a collar's outline, a needle down to the lower
+    left (the palette stays out)."""
+    head = [(13.6, 4.0), (20.0, 10.4), (17.4, 11.6), (12.4, 6.6)]
+    collar = [(12.4, 6.6), (17.4, 11.6), (14.6, 15.4), (8.6, 9.4)]
+    return pic([poly(head, 0.6), path(collar + [collar[0]], 1.6), cap((11.6, 12.4), (5.0, 19.0), 0.8)])
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -3247,6 +3278,8 @@ ICONS = [
     ('MenuArrow', menu_arrow), ('MenuTick', menu_tick),
     # the tool palette's first slot (downloads)
     ('ToolDownloads', tool_downloads),
+    # the phone layout's palette bar, canvas window and popped up palettes
+    ('QuickAccess', quick_access), ('WorkOnly', work_only), ('Pin', pin), ('SwitchArrows', switch_arrows),
 ]
 
 

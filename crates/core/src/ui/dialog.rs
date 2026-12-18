@@ -2492,7 +2492,7 @@ impl Dialog {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
             }
             (Dialog::Preferences { kind, live, .. }, ChoiceId::Pref(PREF_LAYOUT)) => {
-                if let Some(c) = LayoutChoice::ALL.get(i).filter(|c| c.ready()) {
+                if let Some(c) = LayoutChoice::ALL.get(i) {
                     live.layout.choice = *c;
                     live.layout.listed = true;
                     *kind = c.layout(live.layout.auto);

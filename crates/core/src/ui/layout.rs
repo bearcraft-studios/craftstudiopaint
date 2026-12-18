@@ -342,10 +342,18 @@ impl Metrics {
     }
 }
 
+impl Metrics {
+    /// The phone layout's sizes where they differ from the tablet app's (measured on the phone, 2.57 px
+    /// a unit): the layer rows 119 px apart (116 px and a 3 px line).
+    pub fn mobile(self) -> Metrics {
+        Metrics { layer_row: 119.0 / super::mobile::PX, ..self }
+    }
+}
+
 /// The room a separator line between the tool palette's groups takes (measured 2 px at 150 %).
 pub const SLOT_SEPARATOR: f32 = 4.0 / 3.0;
 
-/// Which of the two default workspaces the window starts in.
+/// Which of the default workspaces the window shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum LayoutKind {
     /// The desktop's: the tool, tool group and colour palettes and the tool slider strip at the
@@ -356,6 +364,9 @@ pub enum LayoutKind {
     /// group column collapsed to its header; the layer palettes collapsed to an icon strip at the
     /// right.
     Tablet,
+    /// The phone's (`super::mobile`): no docks; an edit bar down the left, the palette and command
+    /// bars along the foot, the palettes popping up over the canvas.
+    Mobile,
 }
 
 /// The window's sides.
@@ -565,7 +576,8 @@ impl Workspace {
     /// 100 px across, its tool slider strip 85 px and the layer palette beside the right strip 720 px
     /// (measured on the tablet, 2.5 px a unit).
     pub fn for_app(kind: LayoutKind, size: InterfaceSize, desktop: bool) -> Workspace {
-        let canvas_bars = desktop || kind == LayoutKind::Desktop;
+        // (the phone layout's canvas window never has them, measured)
+        let canvas_bars = kind != LayoutKind::Mobile && (desktop || kind == LayoutKind::Desktop);
         let mut w = Workspace { canvas_bars, app: !desktop, ..Workspace::sized(kind, size) };
         if w.app && kind == LayoutKind::Tablet {
             // the tool group's column between them, folded to its bar, opens narrower than the
@@ -588,10 +600,10 @@ impl Workspace {
         w
     }
 
-    /// The workspace `kind` in the sizes `size` (the tablet's always in the touch sizes, as
-    /// measured).
+    /// The workspace `kind` in the sizes `size` (the tablet's and the phone's always in the touch
+    /// sizes, as measured).
     pub fn sized(kind: LayoutKind, size: InterfaceSize) -> Workspace {
-        let size = if kind == LayoutKind::Tablet { InterfaceSize::Touch } else { size };
+        let size = if kind == LayoutKind::Desktop { size } else { InterfaceSize::Touch };
         let m = Metrics::of(size);
         match kind {
             LayoutKind::Desktop => Workspace {
@@ -664,6 +676,21 @@ impl Workspace {
                     hidden: None,
                 }
             }
+            // its bars are its own (`super::mobile`), its palettes pop up one at a time
+            LayoutKind::Mobile => Workspace {
+                kind,
+                size,
+                left: Vec::new(),
+                right: Vec::new(),
+                large: false,
+                command_bar: true,
+                scroll_bar: true,
+                canvas_bars: false,
+                app: false,
+                bars_hidden: 0,
+                always_tabs: false,
+                hidden: None,
+            },
         }
     }
 
@@ -694,6 +721,9 @@ impl Workspace {
 
     /// The sizes this workspace is laid out in.
     pub fn metrics(&self) -> Metrics {
+        if self.kind == LayoutKind::Mobile {
+            return Metrics::of(InterfaceSize::Touch).tablet_app().mobile();
+        }
         let m = Metrics::of(self.size);
         let m = if self.large { m.large() } else { m };
         match (self.app, self.size) {

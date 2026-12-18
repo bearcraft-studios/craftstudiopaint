@@ -1282,6 +1282,7 @@ mod tests {
             resize_edge: None,
             system_text: vec![1, 3],
             system_face: vec![4],
+            navigation_bar: false,
         };
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {

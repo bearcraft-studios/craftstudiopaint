@@ -27,6 +27,7 @@ pub(crate) mod layouts;
 mod licences_dialog;
 pub mod linetone;
 pub mod menus;
+pub mod mobile;
 pub(crate) mod modifier_keys;
 pub mod new_presets;
 pub mod output_curve;
@@ -275,6 +276,10 @@ pub struct UiFrame {
     /// [`engine::text::words_face`](craftstudiopaint_engine::text::words_face) (measured: Microsoft
     /// Sans Serif at 18 px in the palettes, the dialogs and their lists alike).
     pub system_face: Vec<u32>,
+    /// The system's navigation bar shows under the app (the phone layout's, measured: the app laid
+    /// out between the status bar and the navigation bar); else it is hidden, coming back with a
+    /// swipe from the edge (the tablet app's, measured).
+    pub navigation_bar: bool,
 }
 
 /// A spin arrow that repeats while it is held: which way it steps, when the hold began by the
@@ -675,6 +680,8 @@ pub struct Ui {
     pub(crate) screen_pick: Option<ScreenPick>,
     /// Where the pointer was last (units).
     pointer_at: (f32, f32),
+    /// The phone layout's own state (its popped up palette, its main menu).
+    pub(crate) mobile: mobile::Mobile,
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -730,6 +737,7 @@ impl Ui {
             tip_shown: false,
             screen_pick: None,
             pointer_at: (0.0, 0.0),
+            mobile: mobile::Mobile::default(),
             last_thumb: None,
             mode_sub: 0,
             start_tool: None,
@@ -824,9 +832,11 @@ impl Ui {
     }
 
     /// How much bigger than the app's units the interface is drawn: Interface Scaling, offered
-    /// with the touch sizes.
+    /// with the touch sizes; the phone layout's unit a quarter larger than the app's (measured: 1.25
+    /// dp; its Simple Mode is laid out in dp).
     pub fn zoom(&self) -> f32 {
-        if self.work.size == InterfaceSize::Touch { self.scaling.factor() } else { 1.0 }
+        let unit = if self.mobile_shown() { mobile::UNIT_DP } else { 1.0 };
+        if self.work.size == InterfaceSize::Touch { unit * self.scaling.factor() } else { 1.0 }
     }
 
     /// Interface Scaling: the whole interface drawn bigger (Large), smaller (Small) or neither.
@@ -1124,6 +1134,8 @@ impl Ui {
     fn fit_margin(&self) -> f32 {
         if self.simple {
             simple::FIT_MARGIN
+        } else if self.work.kind == LayoutKind::Mobile {
+            mobile::FIT_MARGIN_PX / self.density.max(0.01)
         } else if self.desktop {
             layout::FIT_MARGIN
         } else {
@@ -1158,12 +1170,19 @@ impl Ui {
         if let Some(title) = self.simple_title() {
             return a.split_top(title.h).1;
         }
-        if self.edge_shown() && self.edge.open { R::new(a.x, a.y, (a.w - edge::CELL).max(1.0), a.h) } else { a }
+        let cell = edge::CELL * self.edge_scale();
+        if self.edge_shown() && self.edge.open { R::new(a.x, a.y, (a.w - cell).max(1.0), a.h) } else { a }
     }
 
     /// The edge keyboard's area: the whole area under the system's bars.
     pub(crate) fn edge_area(&self) -> R {
         self.whole_area()
+    }
+
+    /// The edge keyboard's size against the interface's units: it is laid out in the system's dp
+    /// (measured: its button 50 dp across on the phone too), the phone layout's units being larger.
+    pub(crate) fn edge_scale(&self) -> f32 {
+        if self.mobile_shown() { 1.0 / mobile::UNIT_DP } else { 1.0 }
     }
 
     /// Tells the editor where the canvas window is, so the view fits and centres in it. In the
@@ -1183,10 +1202,9 @@ impl Ui {
 
     /// The canvas window's place on the screen as the editor takes it.
     fn viewport(&self) -> Viewport {
-        let f = self.layout_frame();
         let d = self.density;
         let (w, h) = self.window;
-        let c = if self.simple { self.area } else { f.canvas };
+        let c = self.canvas_rect();
         let bar = if self.ruler_bar && !self.simple { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
             width: w.max(1.0),
@@ -1218,6 +1236,8 @@ impl Ui {
             }
         }
         self.simple = on;
+        // the phone layout's units are larger than Simple Mode's
+        self.density = self.app_density * self.zoom();
         // the edge keyboard's column goes with Studio Mode and comes back with it
         self.area = self.interface_area();
         e.set_fit_margin(self.fit_margin());
@@ -1434,6 +1454,9 @@ impl Ui {
         // Simple Mode's canvas fills the window under its floating controls (measured)
         if self.simple {
             return self.area;
+        }
+        if self.mobile_shown() {
+            return mobile::frame_of(self).canvas;
         }
         self.layout_frame().canvas
     }
@@ -1669,7 +1692,10 @@ impl Ui {
         self.popup = None;
         self.images.clear();
         self.sync_viewport(e);
-        if fit {
+        if fit && self.mobile_shown() {
+            // the phone's new canvas fills the canvas window's width (measured)
+            e.fit_width(mobile::FIT_WIDTH_PX);
+        } else if fit {
             e.fit();
         }
         e.mark_changed();
@@ -1726,7 +1752,10 @@ impl Ui {
     /// The frame as it stands.
     pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
         // (the tablet's grows evenly, ours)
-        let large = self.desktop && self.zoom() > 1.0;
+        let large = self.desktop
+            && self.work.kind != LayoutKind::Mobile
+            && self.work.size == InterfaceSize::Touch
+            && self.scaling.factor() > 1.0;
         self.work.set_large(large);
         // a text typed on the canvas takes the keyboard; its field goes when it is done
         match (&self.field, e.editing_text()) {
@@ -1765,6 +1794,7 @@ impl Ui {
             },
             system_text,
             system_face,
+            navigation_bar: self.work.kind == LayoutKind::Mobile,
         }
     }
 
@@ -1846,6 +1876,7 @@ impl Ui {
                 }
                 self.relayout(e, t);
                 let Some((rect, hit)) = draw::Out::hit_at(&self.hits, x, y) else {
+                    self.mobile_canvas_pressed();
                     // off the interface: a field being typed in is done, the press goes to the
                     // canvas (a text typed on the canvas is kept, the press taken: measured)
                     if self.field.is_some() {
@@ -4199,6 +4230,14 @@ impl Ui {
                 e.toggle_tone();
             }
             Action::Nothing => {}
+            Action::BarPalette(i) => self.bar_palette(i),
+            Action::PinPalette => self.mobile.pinned = !self.mobile.pinned,
+            Action::WorkOnly => self.work_only(e),
+            Action::MainMenu => self.main_menu(),
+            Action::MainMenuRow(i) => self.main_menu_row(e, t, i),
+            Action::MainMenuBack => self.main_menu_back(),
+            Action::EditTool(k) => self.edit_tool(e, t, k),
+            Action::ToolSwitch => self.tool_switch(e, t),
             // (over a dialog, its unbuilt parts: the dialog stays under the notice)
             Action::NotYet if self.dialog.is_some() => self.tell_over(NOT_YET.to_owned()),
             Action::NotYet => self.tell(NOT_YET.to_owned()),
@@ -5482,7 +5521,10 @@ impl Ui {
     /// A pointer on the edge keyboard: its button (tapped shows or hides the keys, dragged moves it
     /// up and down) or a key (held, or latched; Esc acts at once). True when it took the event.
     fn edge_pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent, x: f32, y: f32) -> bool {
-        let area = self.edge_area();
+        // (in the edge keyboard's own units)
+        let k = self.edge_scale();
+        let area = self.edge_area().scaled(1.0 / k);
+        let (x, y) = (x / k, y / k);
         match ev.phase {
             Phase::Down => {
                 if self.press.is_none() && self.edge.drag.is_none() && self.edge.button(area).contains(x, y) {
@@ -6386,10 +6428,6 @@ impl Ui {
                 }
                 // each page opens at its top
                 self.scroll.insert(ScrollId::Preferences, 0.0);
-            }
-            // a layout this version doesn't have: said over the dialog, which stays as it is
-            ChoiceId::Pref(dialog::PREF_LAYOUT) if LayoutChoice::ALL.get(i).is_none_or(|c| !c.ready()) => {
-                self.tell_over(NOT_YET.to_owned());
             }
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi

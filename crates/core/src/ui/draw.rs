@@ -175,6 +175,11 @@ impl R {
     }
 
     /// Shrunk by `d` on every side.
+    /// Every coordinate times `k`.
+    pub fn scaled(&self, k: f32) -> R {
+        R::new(self.x * k, self.y * k, self.w * k, self.h * k)
+    }
+
     pub fn inset(&self, d: f32) -> R {
         R::new(self.x + d, self.y + d, (self.w - 2.0 * d).max(0.0), (self.h - 2.0 * d).max(0.0))
     }

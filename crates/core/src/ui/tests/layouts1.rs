@@ -61,10 +61,10 @@ fn a_devices_class_goes_by_its_screens_real_size_its_model_and_chromeos() {
     assert_eq!(of(&device(1080, 2340, (f32::NAN, 420.0), "", "")), Phone);
     assert_eq!(of(&device(1080, 2340, (0.0, 0.0), "", "")), Tablet);
     assert_eq!(of(&device(0, 0, (420.0, 420.0), "", "")), Tablet);
-    // the layout each gets: a phone the tablet's until it has its own
+    // the layout each gets: a phone its own
     assert_eq!(
         [Phone, Tablet, DeviceClass::Desktop].map(DeviceClass::layout),
-        [LayoutKind::Tablet, LayoutKind::Tablet, LayoutKind::Desktop]
+        [LayoutKind::Mobile, LayoutKind::Tablet, LayoutKind::Desktop]
     );
 }
 
@@ -146,13 +146,12 @@ fn switching_the_layout_keeps_the_open_documents_their_changes_and_their_steps()
 }
 
 #[test]
-fn the_mobile_layout_is_named_but_not_ready_and_picking_it_changes_nothing() {
+fn the_mobile_layout_is_listed_as_the_others_are_and_picking_it_shows_it() {
     let mut r = Rig::tablet(640.0, 1024.0);
-    let auto = r.ui.workspace().clone();
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
     r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(INTERFACE_PAGE));
     r.click(LIST);
-    // its line greyed, the others not
+    // its line as the others are
     let row = r.rect(Hit::PopupItem(1));
     let inks: Vec<(String, u32)> = r
         .frame()
@@ -164,17 +163,14 @@ fn the_mobile_layout_is_named_but_not_ready_and_picking_it_changes_nothing() {
         })
         .collect();
     let ink = |name: &str| inks.iter().find(|(t, _)| t == name).unwrap_or_else(|| panic!("{name} in {inks:?}")).1;
-    assert_ne!(ink("Mobile (not ready yet)"), ink("Tablet"));
+    assert_eq!(ink("Mobile"), ink("Tablet"));
     assert_eq!(ink("Desktop"), ink("Tablet"));
     r.click(Hit::PopupItem(1));
-    assert_eq!(r.ui.dialog, Some(Dialog::Message(NOT_YET.to_owned())));
-    // Preferences again under the notice, nothing chosen
-    r.click(Hit::Act(Action::DialogOk));
     assert!(
-        matches!(&r.ui.dialog, Some(Dialog::Preferences { live, .. }) if live.layout.choice == LayoutChoice::Automatic)
+        matches!(&r.ui.dialog, Some(Dialog::Preferences { live, .. }) if live.layout.choice == LayoutChoice::Mobile)
     );
     r.click(Hit::Act(Action::DialogOk));
-    assert_eq!((r.ui.layouts.choice, r.ui.workspace()), (LayoutChoice::Automatic, &auto));
+    assert_eq!((r.ui.layouts.choice, r.ui.work.kind), (LayoutChoice::Mobile, LayoutKind::Mobile));
 }
 
 #[test]
@@ -376,7 +372,7 @@ fn a_kept_layout_that_cant_be_read_or_is_a_newer_versions_is_automatic_and_loses
     s.keep_settings();
     let kept = dir.read();
     assert_eq!((&kept["layoutChoice"], &kept["layout"]), (&json!("desktop"), &json!("desktop")));
-    for odd in [json!("a newer one"), json!("mobile"), json!(7), json!(null), json!({ "a": 1 })] {
+    for odd in [json!("a newer one"), json!("phone"), json!(7), json!(null), json!({ "a": 1 })] {
         let mut v = kept.clone();
         v["layoutChoice"] = odd.clone();
         dir.write(&v);
@@ -427,8 +423,8 @@ fn settings_from_before_there_was_a_choice_keep_the_layout_they_showed() {
 fn the_devices_class_is_found_at_the_first_start_and_kept_until_automatic_is_chosen_again() {
     let dir = Folder::new("class");
     let s = dir.start(phone());
-    // a phone's: the tablet layout until phones have their own
-    assert_eq!(shown(&s), (LayoutChoice::Automatic, LayoutKind::Tablet));
+    // a phone's own
+    assert_eq!(shown(&s), (LayoutChoice::Automatic, LayoutKind::Mobile));
     s.keep_settings();
     assert_eq!(dir.read()["deviceClass"], json!("phone"));
     // read: the first start's answer is kept, whatever screen the app starts on later
@@ -438,7 +434,7 @@ fn the_devices_class_is_found_at_the_first_start_and_kept_until_automatic_is_cho
     // Automatic chosen again looks afresh
     s.with_ui(|ui, e, t| {
         ui.act(e, t, Action::Layout(LayoutKind::Desktop));
-        ui.act(e, t, Action::Layout(LayoutKind::Tablet));
+        ui.act(e, t, Action::Layout(LayoutKind::Mobile));
     });
     s.keep_settings();
     assert_eq!(dir.read()["deviceClass"], json!("tablet"));
@@ -446,6 +442,40 @@ fn the_devices_class_is_found_at_the_first_start_and_kept_until_automatic_is_cho
     let d = Session::new();
     d.set_settings_folder(dir.0.to_string_lossy().into_owned());
     assert_eq!(shown(&d), (LayoutChoice::Automatic, LayoutKind::Desktop));
+}
+
+#[test]
+fn a_phone_that_ran_the_tablet_layout_by_itself_now_gets_its_own_and_one_chosen_in_the_list_keeps_it() {
+    let dir = Folder::new("phone-update");
+    let s = dir.start(phone());
+    s.keep_settings();
+    // as the version before kept a phone on Automatic (the tablet layout shown, chosen from the
+    // Window menu or never chosen): the phone layout now, the tablet's palettes waiting as they were
+    let mut v = dir.read();
+    v["layoutChoice"] = json!("automatic");
+    v["layout"] = json!("tablet");
+    let mine = s.with_ui(|ui, e, t| {
+        ui.act(e, t, Action::Layout(LayoutKind::Tablet));
+        ui.hide_palette(e, Palette::History);
+        crate::settings::workspace_json(ui.workspace())
+    });
+    v["workspace"] = mine;
+    dir.write(&v);
+    let s = dir.start(phone());
+    assert_eq!(shown(&s), (LayoutChoice::Automatic, LayoutKind::Mobile));
+    s.with_ui(|ui, e, t| {
+        ui.act(e, t, Action::Layout(LayoutKind::Tablet));
+        assert!(!ui.workspace().shows(Palette::History) && ui.workspace().find(Palette::History).is_none());
+    });
+    // the list's Tablet kept as Tablet
+    v["layoutChoice"] = json!("tablet");
+    dir.write(&v);
+    assert_eq!(shown(&dir.start(phone())), (LayoutChoice::Tablet, LayoutKind::Tablet));
+    // and the phone layout chosen comes back
+    v["layoutChoice"] = json!("mobile");
+    v["layout"] = json!("mobile");
+    dir.write(&v);
+    assert_eq!(shown(&dir.start(tablet())), (LayoutChoice::Mobile, LayoutKind::Mobile));
 }
 
 /// Opens Preferences on the Interface page.

@@ -109,15 +109,18 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    /**
-     * The system's status bar stays shown over the app (as measured, in both modes and both ways up);
-     * the navigation bar is hidden and comes back with a swipe from the edge.
-     */
-    private fun hideSystemBars() {
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            show(WindowInsetsCompat.Type.statusBars())
-            hide(WindowInsetsCompat.Type.navigationBars())
-        }
+    private fun hideSystemBars() = systemBars(this, navigation = false)
+}
+
+/**
+ * The system's status bar stays shown over the app (as measured, in both modes and both ways up);
+ * the navigation bar shows under the phone layout ([navigation], measured: the app laid out between
+ * the two) and is hidden in the others, coming back with a swipe from the edge.
+ */
+fun systemBars(activity: android.app.Activity, navigation: Boolean) {
+    WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
+        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        show(WindowInsetsCompat.Type.statusBars())
+        if (navigation) show(WindowInsetsCompat.Type.navigationBars()) else hide(WindowInsetsCompat.Type.navigationBars())
     }
 }
