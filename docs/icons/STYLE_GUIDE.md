@@ -233,5 +233,6 @@ The palettes' tabs draw the palettes' pictures whole, at a little over three qua
 | Work only (the canvas window's corner) | a line from the lower left to the upper right, an open arrowhead at each end |
 | Tool switch (the edit bar) | two arrows round a circle, down at the upper right and up at the lower left, the tool and the eraser in the other corners |
 | Save (the phone layout's command bar) | a picture's frame with hills in it, an arrow coming down into it through its top |
+| The layer list in two panes (the phone layout's layer palette) | a round-cornered box cut across its middle, two short lines at the left of each half |
 | App Settings (the phone layout's main menu) | the app logo's bear alone, without its frame |
 | Pin (a popped up palette's strip) | a push pin on the slant: a solid head, a collar's outline, a needle down to the lower left |

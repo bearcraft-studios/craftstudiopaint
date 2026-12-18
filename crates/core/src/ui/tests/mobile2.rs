@@ -217,6 +217,11 @@ fn a_phone_starts_in_the_light_interface_a_tablet_in_the_dark_and_a_kept_one_win
 
 #[test]
 fn the_layer_rows_are_116_px_with_their_line_whatever_the_canvas_and_save_is_lit_on_a_new_canvas() {
+    // Save lit with nothing changed (measured)
+    let mut r = phone();
+    assert!(!r.ui.unsaved(&r.e));
+    r.frame();
+    assert!(r.ui.hit_pixels(Hit::Act(Action::Save)).is_some());
     for size in [(1080, 2340), (1080, 1080)] {
         let mut r = phone();
         r.ui.add_doc(&mut r.e, Document::new(size.0, size.1, 72), "Rows", false, None, FileKind::Project);
@@ -232,7 +237,19 @@ fn the_layer_rows_are_116_px_with_their_line_whatever_the_canvas_and_save_is_lit
         for w in ys.windows(2) {
             assert!(near(w[1] - w[0], 119.0, 1.5), "{size:?}: {ys:?}");
         }
-        // Save lit with nothing changed (measured)
-        assert!(r.ui.hit_pixels(Hit::Act(Action::Save)).is_some());
     }
+}
+
+#[test]
+fn a_canvas_with_a_timeline_gets_the_timeline_palettes_button_at_the_palette_bars_end() {
+    let mut r = phone();
+    r.frame();
+    assert!(r.ui.hit_pixels(Hit::Act(Action::BarPalette(8))).is_none(), "none as shipped");
+    assert!(r.e.new_timeline("Timeline 1", 24, 24, 1, 1, 6));
+    let [x, y, w, h] = px_of(&mut r, Hit::Act(Action::BarPalette(8)));
+    assert!(near(x + w / 2.0, 113.0 + 8.0 * 72.0, 1.5) && near(y + h / 2.0, 2040.0, 1.5), "{x} {y}");
+    tap(&mut r, Hit::Act(Action::BarPalette(8)));
+    assert_eq!(r.ui.mobile.open, Some(8));
+    r.frame();
+    assert!(r.ui.hits.iter().any(|(_, h)| *h == Hit::TimelineRuler), "the timeline popped up");
 }

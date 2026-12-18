@@ -4404,7 +4404,10 @@ fn tablet_layer_flags(
         if ui.layer_split.is_some() {
             out.rect(list_b, th.chosen);
         }
-        out.icon(list_b, Icon::TabLayer, TABLET_FLAG_ICON, th.icon);
+        // (the phone's measured: a list in two panes)
+        let list_icon =
+            if ui.work.kind == super::layout::LayoutKind::Mobile { Icon::SplitList } else { Icon::TabLayer };
+        out.icon(list_b, list_icon, TABLET_FLAG_ICON, th.icon);
         out.hit(list_b, Hit::Toggle(ToggleId::LayerSplit));
     }
     let actions = [

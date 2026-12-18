@@ -3097,6 +3097,13 @@ def switch_arrows():
                 arc((12.0, 12.0), 8.0, 100, 162, w), poly([(4.1, 10.0), (1.6, 13.7), (6.6, 13.7)], 0.15)])
 
 
+def split_list():
+    """A round-cornered box cut across its middle, two short lines at the left of each half (a list
+    in two panes)."""
+    out = edge(4.0, 4.5, 20.0, 19.5, 1.8, 1.0) + [rod((4.0, 12.0), (20.0, 12.0), 1.0)]
+    return pic(out + [rod((6.6, y), (9.0, y), 1.0) for y in (7.3, 9.5, 14.5, 16.7)])
+
+
 def pin():
     """A push pin on the slant: a solid round head, a collar's outline, a needle down to the lower
     left (the palette stays out)."""
@@ -3482,7 +3489,7 @@ ICONS = [
     # File > Export animation's lines on the command bar
     ('ExportSequence', export_sequence), ('ExportGif', export_gif), ('ExportApng', export_apng),
     ('ExportWebpAnim', export_webp_anim), ('ExportMovie', export_movie),
-    ('SavePicture', save_picture), ('AppMark', app_mark),
+    ('SavePicture', save_picture), ('AppMark', app_mark), ('SplitList', split_list),
 ]
 
 

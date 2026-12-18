@@ -4286,7 +4286,7 @@ impl Ui {
                 e.toggle_tone();
             }
             Action::Nothing => {}
-            Action::BarPalette(i) => self.bar_palette(i),
+            Action::BarPalette(i) => self.bar_palette(e, i),
             Action::PinPalette => self.mobile.pinned = !self.mobile.pinned,
             Action::WorkOnly => self.work_only(e),
             Action::MainMenu => self.main_menu(),

@@ -113,6 +113,8 @@ const FOCUS_LIGHT: u32 = 0x95ADDF;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarButton {
     Palette(Palette),
+    /// The Timeline palette.
+    Timeline,
     /// Palettes not built yet (Quick Access, the materials).
     NotYet,
 }
@@ -278,12 +280,20 @@ pub fn eraser_slot() -> u8 {
     slot_named("Eraser")
 }
 
-/// The palette bar button `i`'s palette, if it has one built.
-pub fn bar_palette(i: u8) -> Option<Palette> {
-    match PALETTE_BUTTONS.get(usize::from(i)) {
-        Some((_, BarButton::Palette(p))) => Some(*p),
-        _ => None,
+/// The palette bar's buttons for the canvas in `e`: those as shipped, then the Timeline palette's
+/// while the canvas has a timeline (measured: the reference ships without it, Palette Bar Settings
+/// adding it at the bar's end; GUESS, until that dialog is built: shown with a timeline).
+pub fn bar_buttons(e: &Editor) -> Vec<(Icon, BarButton)> {
+    let mut v = PALETTE_BUTTONS.to_vec();
+    if e.timeline().is_some() {
+        v.push((Icon::Timeline, BarButton::Timeline));
     }
+    v
+}
+
+/// The palette bar button `i`, if it pops a built palette up.
+pub fn bar_button(e: &Editor, i: u8) -> Option<BarButton> {
+    bar_buttons(e).get(usize::from(i)).map(|b| b.1).filter(|b| *b != BarButton::NotYet)
 }
 
 /// The colours drawn with: the theme's, the light one's measured on the phone where they differ.
@@ -319,7 +329,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     super::build::canvas_overlay(out, ui, e, f.canvas, th);
     if !ui.mobile.work_only {
         edit_bar(out, ui, e, f.edit_bar, th, &lk);
-        palette_bar(out, ui, f.palette_bar, th);
+        palette_bar(out, ui, e, f.palette_bar, th);
         command_bar(out, ui, e, f.command_bar, th);
         colour_cells(out, ui, e, &f, th, &lk);
     }
@@ -330,9 +340,9 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     out.icon(b, Icon::WorkOnly, WORK_ONLY_ICON, th.icon);
     out.hit(b, Hit::Act(Action::WorkOnly));
     if let Some(i) = ui.mobile.open
-        && let Some(p) = bar_palette(i)
+        && let Some(b) = bar_button(e, i)
     {
-        popup(out, ui, e, t, p, f.popup, th);
+        popup(out, ui, e, t, b, f.popup, th);
     }
     // the advanced tool settings float over the bars, under any dialog or menu
     super::advanced::draw(out, ui, e, th);
@@ -433,13 +443,13 @@ fn sliders_drawn(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk:
     }
 }
 
-fn palette_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
+fn palette_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
     let l = line(ui);
     out.rect(bar, th.header);
     out.hit(bar, Hit::Block);
     out.rect(R::new(bar.x, bar.y, bar.w, l), th.splitter);
     let row = R::new(bar.x, bar.y + l, bar.w, (bar.h - l).max(0.0));
-    for (i, (icon, _)) in PALETTE_BUTTONS.iter().enumerate() {
+    for (i, (icon, _)) in bar_buttons(e).iter().enumerate() {
         let r = button_rect(row, i);
         if r.x >= row.right() {
             break;
@@ -508,9 +518,9 @@ fn colour_cells(out: &mut Out, ui: &mut Ui, e: &Editor, f: &Frame, th: &Theme, l
     out.hit(R::new(sx - sr, sy - sr, 2.0 * sr, 2.0 * sr), Hit::SubColour);
 }
 
-/// Palette `p` popped up in `r`: its strip (the palette's menu mark, a grab bar, the pin), then the
-/// palette itself.
-fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: R, th: &Theme) {
+/// Button `b`'s palette popped up in `r`: its strip (the palette's menu mark, a grab bar, the pin),
+/// then the palette itself.
+fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, b: BarButton, r: R, th: &Theme) {
     out.hit(r, Hit::Block);
     let (strip, body) = r.split_top(STRIP.min(r.h));
     out.rect(strip, th.header);
@@ -519,7 +529,11 @@ fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: R, 
     for k in [-1.0, 0.0, 1.0] {
         out.rect(R::new(strip.x + mx - mw / 2.0, cy + k * gap - mh / 2.0, mw, mh), th.icon);
     }
-    if let Some(menu) = super::build::palette_menu(p) {
+    let p = match b {
+        BarButton::Palette(p) => Some(p),
+        _ => None,
+    };
+    if let Some(menu) = p.and_then(super::build::palette_menu) {
         out.hit(R::new(strip.x, strip.y, 2.0 * mx, strip.h), Hit::MenuTitle(menu));
     }
     let (gw, gh) = GRAB;
@@ -527,7 +541,10 @@ fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: R, 
     let pin = R::new(strip.right() - PIN_IN - strip.h / 2.0, strip.y, strip.h, strip.h);
     out.icon(pin, Icon::Pin, PIN_ICON, if ui.mobile.pinned { th.focus } else { th.icon });
     out.hit(pin, Hit::Act(Action::PinPalette));
-    palettes::draw(out, ui, e, t, p, body, th);
+    match p {
+        Some(p) => palettes::draw(out, ui, e, t, p, body, th),
+        None => super::timeline::draw(out, ui, e, body, th),
+    }
 }
 
 impl Ui {
@@ -537,8 +554,8 @@ impl Ui {
     }
 
     /// Palette bar button `i`: its palette popped up, or put away when it shows; another's goes.
-    pub(crate) fn bar_palette(&mut self, i: u8) {
-        if bar_palette(i).is_none() {
+    pub(crate) fn bar_palette(&mut self, e: &Editor, i: u8) {
+        if bar_button(e, i).is_none() {
             self.tell(super::NOT_YET.to_owned());
             return;
         }
