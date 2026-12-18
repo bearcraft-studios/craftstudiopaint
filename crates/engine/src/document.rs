@@ -387,6 +387,26 @@ pub struct Document {
     pub basic: Expression,
     /// An animation work's timelines (none: an illustration).
     pub animation: Option<crate::animation::Animation>,
+    /// What the file it was read from keeps for saving it back in its own format (what this app
+    /// doesn't read carried through); the format's reader and writer alone know what it holds.
+    pub kept: Option<Kept>,
+}
+
+/// A file's own data kept with a document read from it (see [`Document::kept`]): shared, never
+/// changed; two are the same only when they are one.
+#[derive(Clone)]
+pub struct Kept(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Kept(..)")
+    }
+}
+
+impl PartialEq for Kept {
+    fn eq(&self, other: &Kept) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl Document {
@@ -422,6 +442,7 @@ impl Document {
             next_id: 1,
             basic,
             animation: None,
+            kept: None,
         };
         d.add_layer();
         d
@@ -441,6 +462,7 @@ impl Document {
             next_id: top + 1,
             basic: Expression::Colour,
             animation: None,
+            kept: None,
         }
     }
 

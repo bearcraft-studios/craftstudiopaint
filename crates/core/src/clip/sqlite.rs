@@ -109,7 +109,6 @@ impl Database<'_> {
     }
 
     /// Every table's name and `CREATE TABLE` statement, in the schema's order.
-    #[cfg(test)]
     pub fn tables(&self) -> Vec<(String, String)> {
         self.rows(1)
             .into_iter()

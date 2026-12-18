@@ -3,15 +3,28 @@
 //! (the canvas, the layer tree, each picture's levels) and an end chunk.
 //!
 //! Written from the format's public descriptions and checked against files the app we match
-//! saved. The writer keeps raster layers, folders, masks, the paper and vector layers' lines (each
-//! with a plain round brush style; text layers go in as their pictures); it writes no registry of
-//! columns (measured: files without it open with every layer editable). The reader takes the same
-//! back, vector layers' lines as lines, and the pictures of other kinds where they were stored.
+//! saved. The writer keeps raster layers (colour, gray or black and white), folders, masks, the
+//! paper, vector layers' lines with their brush styles, text layers as text, balloon layers'
+//! balloons and texts, frame folders' frames, image materials, fill layers, the border and tone
+//! effects and the layer colour; it writes no registry of columns (measured: files without it open
+//! with every layer editable). The reader takes the same back, and the pictures of other kinds
+//! where they were stored. A document read from a `.clip` keeps the file: saved back, every layer
+//! not changed goes back as the file had it and what this app doesn't read is carried through.
 
 mod anim;
+mod comic;
+mod effects;
+mod fills;
+mod keep;
+mod kinds;
+mod planes;
 pub(crate) mod sqlite;
 pub(crate) mod sqlitewrite;
+mod text;
 mod vector;
+
+#[cfg(test)]
+mod kinds_tests;
 
 use std::collections::HashMap;
 
@@ -68,6 +81,22 @@ enum Plane {
     Colour,
     /// One byte a pixel (a mask: 255 shows).
     Alpha,
+    /// An opacity and a gray byte a pixel (a gray layer's).
+    Gray,
+    /// An opacity and a value bit a pixel (a black-and-white layer's full size).
+    Mono,
+}
+
+impl Plane {
+    /// Its blocks' size unpacked.
+    fn block_len(self) -> usize {
+        match self {
+            Plane::Colour => COLOUR_BLOCK,
+            Plane::Alpha => ALPHA_BLOCK,
+            Plane::Gray => planes::GRAY_BLOCK,
+            Plane::Mono => planes::MONO_BLOCK,
+        }
+    }
 }
 
 /// The numbers a new file hands out.
@@ -134,6 +163,20 @@ struct Writer {
     paper_uuid: Option<String>,
     /// An animation work's rows.
     anim: Option<anim::Tables>,
+    /// Layer rows' columns beyond the fixed ones (a text's, a balloon's, a frame's, an effect's),
+    /// by the row's MainId: each its name, declared type and value.
+    extra: HashMap<i64, Vec<(&'static str, &'static str, Value)>>,
+    /// The fill styles written (each its blending; a style's number its place plus one, past
+    /// `fill_base`).
+    fill_styles: Vec<i64>,
+    /// What the file read is carried with (a document read from one, unresized).
+    keep: Option<keep::Carry>,
+    /// Kept layer rows' columns beyond the fixed ones, by MainId: each its name, type and value.
+    kept_extra: HashMap<i64, Vec<(String, String, Value)>>,
+    /// The highest brush style, graph and fill style numbers the file read holds: ours follow.
+    style_base: u32,
+    graph_base: u32,
+    fill_base: u32,
 }
 
 const LAYER_COLUMNS: &[(&str, &str)] = &[
@@ -253,6 +296,9 @@ fn attribute(plane: Plane, w: u32, h: u32, init: &[u32], sizes: &[u32]) -> Vec<u
     let format: [u32; 16] = match plane {
         Plane::Colour => [33, 1, 4, 5, 65536, 4, 1024, 1, 256, 65536, 256, 256, 8, 8, 0, 0],
         Plane::Alpha => [1, 1, 0, 1, 0, 0, 0, 1, 256, 0, 256, 256, 8, 8, 0, 0],
+        // read: a gray layer's levels, a black-and-white layer's full size (the bit marked)
+        Plane::Gray => [17, 1, 1, 2, 65536, 1, 256, 1, 256, 65536, 256, 256, 8, 8, 0, 0],
+        Plane::Mono => [17, 1, 1, 1, 8192, 1, 32, 1, 32, 65536, 256, 256, 8, 8, 1, 0],
     };
     let mut param = Vec::new();
     utf16_name(&mut param, "Parameter");
@@ -506,6 +552,8 @@ enum Init {
     Clear,
     Shown,
     Paper,
+    /// A fill layer's colour (its blue, green and red words).
+    Fill([u32; 3]),
 }
 
 impl Init {
@@ -514,6 +562,8 @@ impl Init {
             Init::Clear => vec![20, 0, 0, 0, 4],
             Init::Shown => vec![20, 1, 0xFFFF_FFFF, 0, 4],
             Init::Paper => vec![20, 1, 0xFFFF_FFFF, 4, 4, 0, 0, 0, 0],
+            // read: a fill layer's unstored blocks its colour (blue, green, red, then 0)
+            Init::Fill([b, g, r]) => vec![20, 1, 0xFFFF_FFFF, 4, 4, b, g, r, 0],
         }
     }
 }
@@ -534,8 +584,7 @@ impl Writer {
         let count = (w.div_ceil(BLOCK).max(1) * h.div_ceil(BLOCK).max(1)) as usize;
         let sizes = match blocks {
             Some(b) => {
-                let len = if plane == Plane::Colour { COLOUR_BLOCK } else { ALPHA_BLOCK };
-                let (payload, sizes) = block_stream(&b, len);
+                let (payload, sizes) = block_stream(&b, plane.block_len());
                 self.chunks.push((name.clone(), payload));
                 sizes
             }
@@ -560,7 +609,9 @@ impl Writer {
         let mut full = full;
         for (k, &info) in infos.iter().enumerate() {
             let (w, h) = ((self.width >> k).max(1), (self.height >> k).max(1));
-            let off = self.offscreen(layer, plane, w, h, init, if k == 0 { full.take() } else { None });
+            // a black-and-white picture's smaller levels are gray (read)
+            let level = if k > 0 && plane == Plane::Mono { Plane::Gray } else { plane };
+            let off = self.offscreen(layer, level, w, h, init, if k == 0 { full.take() } else { None });
             let next = infos.get(k + 1).copied().unwrap_or(0);
             self.infos.push(vec![
                 Value::Int(info),
@@ -693,10 +744,25 @@ impl Writer {
 
     /// Writes layer `l` (a folder with what it holds); returns its id.
     fn layer(&mut self, doc: &Document, l: &Layer) -> i64 {
-        let id = self.ids.take("Layer");
+        // a layer of the file read, still as it was: its rows as the file had them
+        if let Some(main) = self.kept_layer(doc, l) {
+            return main;
+        }
+        // one changed since: written anew under its old number and id string
+        let changed = self.changed_layer(l);
+        let id = changed.as_ref().map_or_else(|| self.ids.take("Layer"), |c| c.0);
         let folder = l.kind == LayerKind::Folder;
         let lines = l.kind == LayerKind::Vector;
-        let masked = l.mask.is_some();
+        // text and balloon layers are drawn from what they keep; a frame folder's mask from its
+        // frames (its type without the mask bit, as the app's)
+        let texts = matches!(l.kind, LayerKind::Text | LayerKind::Balloon);
+        // an image material's picture the app draws again from its own picture and placing
+        let material = l.kind == LayerKind::Image && l.material.is_some();
+        // a fill or gradient layer: its colour or gradient in its settings, its picture never stored
+        let fill = l.kind == LayerKind::Fill;
+        let gradient = l.kind == LayerKind::Gradient && l.gradient.is_some();
+        let frame = folder && l.frame.is_some();
+        let masked = l.mask.is_some() && !frame;
         // a vector layer's type has no raster bit (as the app's files)
         // a layer whose keyframes are on (measured: its type without the raster bit)
         let keyed = !folder
@@ -705,12 +771,19 @@ impl Writer {
                 .as_ref()
                 .and_then(craftstudiopaint_engine::animation::Animation::timeline)
                 .is_some_and(|t| t.keys(l.id).is_some());
-        let kind = if folder || lines || keyed { 0 } else { 1 } + if masked { 2 } else { 0 };
-        let selection = l.selection && !folder && !lines;
+        let kind = if folder || lines || texts || material || fill || gradient || keyed { 0 } else { 1 }
+            + if masked { 2 } else { 0 };
+        let selection = l.selection && !folder && !lines && !texts;
         let quick = selection && self.quick_mask == Some(l.id);
         let kind = if selection { kind | SELECTION_TYPE } else { kind };
         let kind = if quick { kind | QUICK_MASK_TYPE } else { kind };
         let mut row = self.layer_row(id, &l.name, kind);
+        if let Some((_, u)) = changed.filter(|c| !c.1.is_empty())
+            && let Some(slot) = row.get_mut(col("LayerUuid"))
+        {
+            *slot = Value::Text(u);
+        }
+        // (an animation's tracks name the layer by it)
         if let Some(Value::Text(u)) = row.get(col("LayerUuid")) {
             self.uuids.insert(l.id, u.clone());
         }
@@ -777,7 +850,23 @@ impl Writer {
             set(&mut row, "LayerColorTypeBlackChecked", i64::from(black));
             set(&mut row, "LayerColorTypeWhiteChecked", i64::from(white));
             let picture = own_picture(doc, l);
-            let render = self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture)));
+            // a text's picture the app draws again (none stored, as the app's); a gray or black
+            // and white layer's in its own planes
+            let render = match l.expression {
+                _ if texts || material || gradient => self.pyramid(id, Plane::Colour, Init::Clear, None),
+                _ if fill => {
+                    let c = l.fill;
+                    let init = Init::Fill([fills::word(c.b), fills::word(c.g), fills::word(c.r)]);
+                    self.pyramid(id, Plane::Colour, init, None)
+                }
+                Expression::Grey => {
+                    self.pyramid(id, Plane::Gray, Init::Clear, Some(planes::gray_blocks(&picture, l.expression)))
+                }
+                Expression::Mono { .. } => {
+                    self.pyramid(id, Plane::Mono, Init::Clear, Some(planes::mono_blocks(&picture, l.expression)))
+                }
+                Expression::Colour => self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture))),
+            };
             set(&mut row, "LayerRenderMipmap", render);
             if keyed {
                 // its pixels before the keys move them, the output frame and where it is drawn
@@ -816,7 +905,9 @@ impl Writer {
                 set(&mut row, "VectorNormalStrokeIndex", list);
             }
         }
-        if let Some(m) = &l.mask {
+        // a text, a balloon or a frame folder's own columns, effects and layer colour
+        self.kind_columns(doc, l, id, &mut row);
+        if let Some(m) = l.mask.as_ref().filter(|_| !frame) {
             let mask = self.pyramid(id, Plane::Alpha, Init::Shown, Some(mask_blocks(&m.hidden)));
             set(&mut row, "LayerLayerMaskMipmap", mask);
             let thumb = self.thumbnail(id, None);
@@ -849,7 +940,7 @@ impl Writer {
                     self.styles.len()
                 }
             };
-            if let Some(r) = vector::record(line, n as u32) {
+            if let Some(r) = vector::record(line, self.style_base + n as u32) {
                 data.extend(r);
             }
         }
@@ -956,6 +1047,18 @@ fn style_row(n: i64, next: i64, st: &vector::Style, graph: &mut dyn FnMut(&Curve
         real(0.0),
     ]
 }
+
+/// The fill style table's columns, as the app's files lay them out.
+const FILL_COLUMNS: &[(&str, &str)] = &[
+    ("_PW_ID", "INTEGER"),
+    ("MainId", "INTEGER"),
+    ("CanvasId", "INTEGER"),
+    ("NextIndex", "INTEGER"),
+    ("StyleFlag", "INTEGER"),
+    ("AntiAlias", "INTEGER"),
+    ("CompositeMode", "INTEGER"),
+    ("TextureDensity", "REAL"),
+];
 
 /// The effector graph table's columns (GUESS: their order; the app reads them by name).
 const GRAPH_COLUMNS: &[(&str, &str)] = &[
@@ -1176,10 +1279,31 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
         uuids: HashMap::new(),
         paper_uuid: None,
         anim: None,
+        extra: HashMap::new(),
+        fill_styles: Vec::new(),
+        keep: keep::carry(doc),
+        kept_extra: HashMap::new(),
+        style_base: 0,
+        graph_base: 0,
+        fill_base: 0,
     };
+    // a file read: our new rows numbered past its own, its brush and fill styles kept beside ours
+    if let Some(k) = &w.keep {
+        for t in ["Layer", "Mipmap", "MipmapInfo", "Offscreen", "LayerThumbnail", "VectorObjectList"] {
+            w.ids.next.insert(t, k.top(t) + 1);
+        }
+        w.style_base = u32::try_from(k.top("BrushStyle")).unwrap_or(0);
+        w.graph_base = u32::try_from(k.top("BrushEffectorGraphData")).unwrap_or(0);
+        w.fill_base = u32::try_from(k.top("FillStyle")).unwrap_or(0);
+    }
     // the root folder first (it holds the tree), then the paper, then the layers bottom to top
-    let root = w.ids.take("Layer");
+    let root = w.keep.as_ref().and_then(|k| k.root.as_ref().map(|r| r.0)).unwrap_or_else(|| w.ids.take("Layer"));
     let mut root_row = w.layer_row(root, "", ROOT_TYPE);
+    if let Some((_, u)) = w.keep.as_ref().and_then(|k| k.root.clone())
+        && let Some(slot) = root_row.get_mut(col("LayerUuid"))
+    {
+        *slot = Value::Text(u);
+    }
     let root_render = w.pyramid(root, Plane::Colour, Init::Clear, None);
     let root_thumb = w.thumbnail(root, None);
     for (c, v) in [
@@ -1195,8 +1319,14 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
     w.layers.push(root_row);
     let mut first_ids = Vec::new();
     if doc.paper.present {
-        let id = w.ids.take("Layer");
+        let kept_paper = w.keep.as_ref().and_then(|k| k.paper.clone());
+        let id = kept_paper.as_ref().map_or_else(|| w.ids.take("Layer"), |p| p.0);
         let mut row = w.layer_row(id, "Paper", PAPER_TYPE);
+        if let Some((_, u)) = kept_paper
+            && let Some(slot) = row.get_mut(col("LayerUuid"))
+        {
+            *slot = Value::Text(u);
+        }
         if let Some(Value::Text(u)) = row.get(col("LayerUuid")) {
             w.paper_uuid = Some(u.clone());
         }
@@ -1252,6 +1382,8 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
 
     // an animation work's timelines and tracks, their keys in chunks of their own
     w.anim = anim::tables(doc, &w.uuids, w.paper_uuid.as_deref(), &mut w.ids, &mut w.chunks);
+    // the file read's chunks its kept rows and tables name
+    w.carry_chunks();
     let (pw, ph, png) = preview(doc);
     // the container: the chunks after a header, then the database
     let mut chunk_rows = Vec::new();
@@ -1349,7 +1481,9 @@ fn database(
         ("CanvasRenderMipmapForceSaved", "INTEGER"),
     ];
     // with vector lines: their lists, the brush styles and the manager the canvas names (number 1)
-    let lines = !w.vector_lists.is_empty();
+    // (a file read whose kept layers name its styles keeps them, with the manager)
+    let lines = !w.vector_lists.is_empty()
+        || w.keep.as_ref().is_some_and(|k| keep::STYLES.iter().any(|t| k.table(t).is_some_and(|t| !t.rows.is_empty())));
     let mut canvas_cols = canvas_cols.to_vec();
     if lines {
         canvas_cols.push(("BrushStyleManager", "INTEGER"));
@@ -1497,14 +1631,16 @@ fn database(
     canvas_row.extend(anim_canvas.into_iter().map(|(_, _, v)| v));
     let canvas = vec![canvas_row];
     let n_styles = w.styles.len() as i64;
-    // each graph once, numbered from 1 in the order the styles name them
+    let (style_base, graph_base, fill_base) =
+        (i64::from(w.style_base), i64::from(w.graph_base), i64::from(w.fill_base));
+    // each graph once, numbered from 1 (past the file read's) in the order the styles name them
     let mut curves: Vec<Curve> = Vec::new();
     let mut graph = |c: &Curve| -> u32 {
         let k = curves.iter().position(|g| g == c).unwrap_or_else(|| {
             curves.push(c.clone());
             curves.len() - 1
         });
-        k as u32 + 1
+        k as u32 + 1 + w.graph_base
     };
     let styles: Vec<Vec<Value>> = w
         .styles
@@ -1512,7 +1648,7 @@ fn database(
         .enumerate()
         .map(|(i, st)| {
             let n = i as i64 + 1;
-            style_row(n, if n < n_styles { n + 1 } else { 0 }, st, &mut graph)
+            style_row(style_base + n, if n < n_styles { style_base + n + 1 } else { 0 }, st, &mut graph)
         })
         .collect();
     let n_graphs = curves.len() as i64;
@@ -1523,10 +1659,10 @@ fn database(
             let n = i as i64 + 1;
             let (count, size, points) = vector::graph_blob(c);
             vec![
-                int(n),
-                int(n),
+                int(graph_base + n),
+                int(graph_base + n),
                 int(1),
-                int(if n < n_graphs { n + 1 } else { 0 }),
+                int(if n < n_graphs { graph_base + n + 1 } else { 0 }),
                 int(count),
                 int(size),
                 Value::Blob(points),
@@ -1542,8 +1678,66 @@ fn database(
         int(0),
         int(0),
         int(i64::from(n_styles > 0)),
-        int(0),
+        int(i64::from(!w.fill_styles.is_empty())),
     ]];
+    // the fill styles (balloons' and frames'): each its blending, a texture density of 1 (read)
+    let n_fills = w.fill_styles.len() as i64;
+    let fills: Vec<Vec<Value>> = w
+        .fill_styles
+        .iter()
+        .enumerate()
+        .map(|(i, composite)| {
+            let n = i as i64 + 1;
+            let next = if n < n_fills { fill_base + n + 1 } else { 0 };
+            vec![
+                int(fill_base + n),
+                int(fill_base + n),
+                int(1),
+                int(next),
+                int(0),
+                int(0),
+                int(*composite),
+                Value::Real(1.0),
+            ]
+        })
+        .collect();
+    // the layer table: the fixed columns, then each further column some row holds (in the order
+    // first met), every row holding nothing in those it doesn't
+    let mut layer_cols: Vec<(&str, &str)> = LAYER_COLUMNS.to_vec();
+    for row in &w.layers {
+        let id = row.get(col("MainId")).and_then(Value::as_int).unwrap_or(0);
+        for (name, kind, _) in w.extra.get(&id).map(Vec::as_slice).unwrap_or_default() {
+            if !layer_cols.iter().any(|(n, _)| n == name) {
+                layer_cols.push((name, kind));
+            }
+        }
+        for (name, kind, _) in w.kept_extra.get(&id).map(Vec::as_slice).unwrap_or_default() {
+            if !layer_cols.iter().any(|(n, _)| n == name) {
+                layer_cols.push((name.as_str(), kind.as_str()));
+            }
+        }
+    }
+    let layer_rows: Vec<Vec<Value>> = w
+        .layers
+        .iter()
+        .map(|row| {
+            let id = row.get(col("MainId")).and_then(Value::as_int).unwrap_or(0);
+            let mut r = row.clone();
+            r.resize(layer_cols.len(), Value::Null);
+            for (name, _, v) in w.extra.get(&id).map(Vec::as_slice).unwrap_or_default() {
+                if let Some(slot) = layer_cols.iter().position(|(n, _)| n == name).and_then(|k| r.get_mut(k)) {
+                    *slot = v.clone();
+                }
+            }
+            for (name, _, v) in w.kept_extra.get(&id).map(Vec::as_slice).unwrap_or_default() {
+                if let Some(slot) = layer_cols.iter().position(|(n, _)| *n == name.as_str()).and_then(|k| r.get_mut(k))
+                {
+                    *slot = v.clone();
+                }
+            }
+            r
+        })
+        .collect();
     let preview = vec![vec![int(1), int(1), int(1), int(1), int(i64::from(pw)), int(i64::from(ph)), Value::Blob(png)]];
     let ext: Vec<Vec<Value>> =
         EXTERNAL_COLUMNS.iter().map(|(t, c)| vec![Value::Text((*t).into()), Value::Text((*c).into())]).collect();
@@ -1554,7 +1748,7 @@ fn database(
         ("CanvasItem", Vec::new()),
         ("Canvas", canvas),
         ("CanvasPreview", preview),
-        ("Layer", w.layers.clone()),
+        ("Layer", layer_rows),
         ("Mipmap", w.mipmaps.clone()),
         ("MipmapInfo", w.infos.clone()),
         ("Offscreen", w.offscreens.clone()),
@@ -1573,17 +1767,15 @@ fn database(
         if !graphs.is_empty() {
             names_and_rows.push(("BrushEffectorGraphData", graphs));
         }
+        if !fills.is_empty() {
+            names_and_rows.push(("FillStyle", fills));
+        }
     }
-    // the row-id counters of the tables numbering their own rows
-    let seq: Vec<Vec<Value>> = names_and_rows
-        .iter()
-        .filter(|(_, rows)| !rows.is_empty())
-        .map(|(n, rows)| vec![Value::Text((*n).into()), int(rows.len() as i64)])
-        .collect();
-    let sqls: Vec<(String, Option<String>)> = names_and_rows
-        .iter()
-        .map(|(n, _)| {
-            let cols: &[(&str, &str)] = match *n {
+    // each table written: its name, columns and rows (merged with the file read, when kept)
+    let mut specs: Vec<keep::Spec> = names_and_rows
+        .into_iter()
+        .map(|(n, rows)| {
+            let cols: &[(&str, &str)] = match n {
                 "Project" => &project_cols,
                 "CanvasItemBank" => &bank_cols,
                 "CanvasItem" => &item_cols,
@@ -1593,7 +1785,8 @@ fn database(
                 "BrushStyle" => STYLE_COLUMNS,
                 "BrushEffectorGraphData" => GRAPH_COLUMNS,
                 "CanvasPreview" => &preview_cols,
-                "Layer" => LAYER_COLUMNS,
+                "Layer" => &layer_cols,
+                "FillStyle" => FILL_COLUMNS,
                 "Mipmap" => &mipmap_cols,
                 "MipmapInfo" => &info_cols,
                 "Offscreen" => &offscreen_cols,
@@ -1602,12 +1795,29 @@ fn database(
                 "Track" => anim::TRACK_COLUMNS,
                 _ => &cut_cols,
             };
-            let index =
-                (*n != "Project" && *n != "CanvasItem").then(|| format!("CREATE INDEX 'idx{n}' on {n}(MainId)"));
-            (create(n, cols), index)
+            (n.to_owned(), cols.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect(), rows)
         })
         .collect();
-    let index_names: Vec<String> = names_and_rows.iter().map(|(n, _)| format!("idx{n}")).collect();
+    if let Some(k) = &w.keep {
+        keep::merge(k, &mut specs);
+    }
+    // the row-id counters of the tables numbering their own rows
+    let seq: Vec<Vec<Value>> = specs
+        .iter()
+        .filter(|(_, cols, rows)| !rows.is_empty() && cols.iter().any(|(c, _)| c == "_PW_ID"))
+        .map(|(n, _, rows)| vec![Value::Text(n.clone()), int(rows.len() as i64)])
+        .collect();
+    let sqls: Vec<(String, Option<(String, String, usize)>)> = specs
+        .iter()
+        .map(|(n, cols, _)| {
+            let named: Vec<(&str, &str)> = cols.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            let index = (n != "Project" && n != "CanvasItem")
+                .then(|| cols.iter().position(|(c, _)| c == "MainId"))
+                .flatten()
+                .map(|at| (format!("idx{n}"), format!("CREATE INDEX 'idx{n}' on {n}(MainId)"), at));
+            (create(n, &named), index)
+        })
+        .collect();
     let ext_sql = "CREATE TABLE ExternalTableAndColumnName(TableName TEXT, ColumnName TEXT)".to_owned();
     let removed_sql = "CREATE TABLE RemovedExternal(ExternalID BLOB)".to_owned();
     let chunk_sql = "CREATE TABLE ExternalChunk(ExternalID BLOB, Offset INTEGER)".to_owned();
@@ -1617,12 +1827,12 @@ fn database(
         NewTable { sql: Some(&removed_sql), ..NewTable::new("RemovedExternal", &removed_cols, &[], Vec::new()) },
         NewTable { sql: Some(&chunk_sql), ..NewTable::new("ExternalChunk", &chunk_cols, &[], chunk_rows) },
     ];
-    for (k, ((name, rows), (sql, index))) in names_and_rows.into_iter().zip(&sqls).enumerate() {
+    for (k, ((name, cols, rows), (sql, index))) in specs.iter().zip(&sqls).enumerate() {
         tables.push(NewTable {
             sql: Some(sql),
-            rowid: Some(0),
-            index: index.as_deref().zip(index_names.get(k)).map(|(s, n)| (n.as_str(), s, 1)),
-            ..NewTable::new(name, &[], &[], rows)
+            rowid: cols.iter().position(|(c, _)| c == "_PW_ID"),
+            index: index.as_ref().map(|(n, s, at)| (n.as_str(), s.as_str(), *at)),
+            ..NewTable::new(name, &[], &[], rows.clone())
         });
         if k == 0 {
             // the counters' table comes after the first table numbering its rows (as SQLite adds it)
@@ -1676,7 +1886,7 @@ impl Rows {
 struct Picture {
     w: u32,
     h: u32,
-    alpha_only: bool,
+    plane: Plane,
     blocks: Vec<Option<Vec<u8>>>,
     /// Unstored blocks show (a mask's "shows all").
     init_shown: bool,
@@ -1686,9 +1896,9 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-/// An offscreen's description: its size, whether it is one byte a pixel, whether unstored blocks
-/// are filled.
-fn read_attribute(a: &[u8]) -> Option<(u32, u32, bool, bool)> {
+/// An offscreen's description: its size, its pixels' kind (colour, one byte a pixel, gray, black
+/// and white: by its channel order and bytes a pixel), whether unstored blocks are filled.
+fn read_attribute(a: &[u8]) -> Option<(u32, u32, Plane, bool)> {
     let p_len = u32_at(a, 4)? as usize;
     let param = a.get(16..16 + p_len)?;
     let name_units = u32_at(param, 0)? as usize;
@@ -1699,7 +1909,14 @@ fn read_attribute(a: &[u8]) -> Option<(u32, u32, bool, bool)> {
     let init = a.get(16 + p_len..)?;
     let n = u32_at(init, 0)? as usize;
     let fill = u32_at(init, 4 + n * 2 + 4).unwrap_or(0) == 1;
-    Some((w, h, order == 1, fill))
+    let per_pixel = u32_at(param, vals + 28).unwrap_or(5);
+    let plane = match (order, per_pixel) {
+        (1, _) => Plane::Alpha,
+        (17, 1) => Plane::Mono,
+        (17, _) => Plane::Gray,
+        _ => Plane::Colour,
+    };
+    Some((w, h, plane, fill))
 }
 
 /// Splits a chunk's payload into its block records' pixels, the records unpacked on several
@@ -1775,14 +1992,14 @@ fn read_blocks_long(payload: &[u8], count: usize, unpacked_len: usize) -> Vec<Op
 fn picture(off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, id: i64) -> Option<Picture> {
     let row = off.main(id)?;
     let attr = off.get(row, "Attribute")?.as_bytes()?;
-    let (w, h, alpha_only, init_shown) = read_attribute(attr)?;
+    let (w, h, plane, init_shown) = read_attribute(attr)?;
     let count = (w.div_ceil(BLOCK).max(1) * h.div_ceil(BLOCK).max(1)) as usize;
     let name = off.get(row, "BlockData").and_then(Value::as_bytes).map(<[u8]>::to_vec);
     let blocks = match name.and_then(|n| chunks.get(&n).copied()) {
-        Some(payload) => read_blocks(payload, count, if alpha_only { ALPHA_BLOCK } else { COLOUR_BLOCK }),
+        Some(payload) => read_blocks(payload, count, plane.block_len()),
         None => vec![None; count],
     };
-    Some(Picture { w, h, alpha_only, blocks, init_shown })
+    Some(Picture { w, h, plane, blocks, init_shown })
 }
 
 /// The full-size picture of pyramid `mipmap`.
@@ -2210,6 +2427,9 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
             && ["VectorNormalFillIndex", "VectorNormalBalloonIndex"]
                 .iter()
                 .all(|c| vector_objects(ctx.vectors, ctx.chunks, t.int(row, c)).is_empty());
+        let texts = !folder && kinds::text_layer(t, row);
+        let frame = folder && kinds::frame_folder(t, row);
+        let vector = vector && !texts;
         let id = *ctx.next_id;
         *ctx.next_id += 1;
         let kind = match (folder, vector) {
@@ -2290,17 +2510,60 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
                 offset,
                 ctx.styles,
             );
+        } else if texts {
+            // its texts and balloons (its picture drawn from them)
+            let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
+            let shapes = kinds::balloon_shapes(t, row, ctx.vectors, ctx.chunks, offset);
+            kinds::read_text(t, row, &shapes, offset, ctx.base.dpi, &mut l);
+        } else if let Some(c) = t.get(row, "GradationFillInfo").and_then(Value::as_bytes).and_then(fills::colour) {
+            // a fill layer: its colour (its picture drawn from it)
+            l.kind = LayerKind::Fill;
+            l.fill = c;
+        } else if let Some(g) = t.get(row, "GradationFillInfo").and_then(Value::as_bytes).and_then(|b| {
+            let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
+            fills::gradient(b, offset)
+        }) {
+            // a gradient layer: its stops and line (its picture drawn from them)
+            l.kind = LayerKind::Gradient;
+            l.gradient = Some(g);
+        } else if let Some(m) = t
+            .get(row, "ResizableImageInfo")
+            .and_then(Value::as_bytes)
+            .zip(full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "ResizableOriginalMipmap")))
+            .and_then(|(blob, p)| {
+                // an image material: its own picture and its placing (its picture drawn from them)
+                let mut picture = Raster::new(p.w.max(1), p.h.max(1));
+                put_colour(&mut picture, &p, 0, 0);
+                let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
+                kinds::read_material(blob, picture, offset)
+            })
+        {
+            l.kind = LayerKind::Image;
+            l.material = Some(m);
         } else if let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "LayerRenderMipmap"))
             .filter(|_| t.int(row, "TimeLineLayerKeyFrameEnabled") == 0)
             .or_else(|| full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "TimeLineOriginalMipmap")))
-            && !p.alpha_only
         {
-            // a keyed layer's pixels before its keys move them (the app keeps no picture of it as
-            // shown: described)
-            put_colour(&mut l.pixels, &p, ox, oy);
+            // (a keyed layer's pixels before its keys move them: the app keeps no picture of it
+            // as shown, described)
+            let bw = p.w.div_ceil(BLOCK).max(1);
+            match p.plane {
+                Plane::Colour => put_colour(&mut l.pixels, &p, ox, oy),
+                Plane::Gray => planes::put_gray(&mut l.pixels, &p.blocks, bw, ox, oy),
+                Plane::Mono => planes::put_mono(&mut l.pixels, &p.blocks, bw, ox, oy),
+                Plane::Alpha => {}
+            }
+        }
+        // its effects and layer colour
+        kinds::read_looks(t, row, &mut l);
+        if frame {
+            // a frame folder's frames (its mask and lines drawn again from them)
+            let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
+            l.frame = kinds::read_frame(&kinds::balloon_shapes(t, row, ctx.vectors, ctx.chunks, offset));
         }
         let mask = t.int(row, "LayerLayerMaskMipmap");
         if mask != 0
+            && !frame
             && let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, mask)
         {
             let mut m = Mask::clear(ctx.base.width, ctx.base.height);
@@ -2337,10 +2600,20 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         return Err("The file holds no layers this app reads.".to_owned());
     }
     let mut doc = Document::from_parts(width, height, dpi.round() as u32, paper, tree);
-    // vector layers drawn from their lines
-    let drawn: Vec<LayerId> = doc.all().iter().filter(|l| l.kind == LayerKind::Vector).map(|l| l.id).collect();
+    // vector, text and balloon layers drawn from what they keep, frame folders' masks and lines
+    // from their frames
+    let drawn: Vec<LayerId> = doc
+        .all()
+        .iter()
+        .filter(|l| matches!(l.kind, LayerKind::Vector | LayerKind::Text | LayerKind::Balloon | LayerKind::Image))
+        .map(|l| l.id)
+        .collect();
     for id in drawn {
         doc.redraw(id);
+    }
+    let framed: Vec<LayerId> = doc.all().iter().filter(|l| l.frame.is_some()).map(|l| l.id).collect();
+    for id in framed {
+        doc.refresh_frame(id);
     }
     // the basic expression colour new layers take (0 colour, 1 gray, 2 mono)
     doc.basic = Expression::from_index(usize::try_from(canvas.int(c, "CanvasDefaultColorTypeIndex")).unwrap_or(0));
@@ -2353,6 +2626,9 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     anim::read_frame(&canvas, c, &mut doc);
     doc.show_frame();
     let chosen = if chosen == 0 { doc.layers.last().map_or(0, |l| l.id) } else { chosen };
+    // the file kept with it: saved back, what this app doesn't read goes back as it was
+    doc.kept = keep::kept(bytes, &doc);
+    let whole = whole || doc.kept.is_some();
     Ok((doc, chosen, whole))
 }
 
@@ -2703,12 +2979,12 @@ mod tests {
             }
             for (x0, y0) in [(0, 0), (-37, 15), (70, -100), (300, 7)] {
                 for init_shown in [false, true] {
-                    let p = Picture { w, h, alpha_only: false, blocks: colour.clone(), init_shown };
+                    let p = Picture { w, h, plane: Plane::Colour, blocks: colour.clone(), init_shown };
                     let (mut quick, mut long) = (Raster::new(w + 20, h + 9), Raster::new(w + 20, h + 9));
                     put_colour(&mut quick, &p, x0, y0);
                     put_colour_long(&mut long, &p, x0, y0);
                     assert!(same_raster(&quick, &long), "{w} x {h} at {x0}, {y0}: colour laid");
-                    let p = Picture { w, h, alpha_only: true, blocks: mask.clone(), init_shown };
+                    let p = Picture { w, h, plane: Plane::Alpha, blocks: mask.clone(), init_shown };
                     let (mut quick, mut long) = (Raster::new(w + 20, h + 9), Raster::new(w + 20, h + 9));
                     put_mask(&mut quick, &p, x0, y0);
                     put_mask_long(&mut long, &p, x0, y0);
@@ -2736,7 +3012,7 @@ mod tests {
         let p = Picture {
             w: r.width(),
             h: r.height(),
-            alpha_only: false,
+            plane: Plane::Colour,
             blocks: read_blocks(&quick.0, count, COLOUR_BLOCK),
             init_shown: false,
         };
@@ -2747,7 +3023,7 @@ mod tests {
         let p = Picture {
             w: r.width(),
             h: r.height(),
-            alpha_only: false,
+            plane: Plane::Colour,
             blocks: read_blocks_long(&quick.0, count, COLOUR_BLOCK),
             init_shown: false,
         };
