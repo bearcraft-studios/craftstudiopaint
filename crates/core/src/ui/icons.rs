@@ -928,6 +928,7 @@ mod tests {
             &[Icon::Reselect, Icon::SelectionFromLayer, Icon::SelectionAddLayer, Icon::SelectionRemoveLayer, Icon::SelectionIntersectLayer, Icon::SelectVectorsOverlapping, Icon::SelectVectorsWithin, Icon::BlurBorder],
             &[Icon::LauncherSettings, Icon::SelectionLauncher],
             &[Icon::Grid, Icon::GridSettings],
+            &[Icon::TextLauncher, Icon::CropMarks],
             &[Icon::BalloonTail, Icon::ThoughtTail],
         ];
         for group in shared {

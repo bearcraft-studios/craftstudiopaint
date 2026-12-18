@@ -418,11 +418,12 @@ pub enum Icon {
     SavePicture,
     AppMark,
     SplitList,
+    CropMarks,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 408] = [
+    pub const ALL: [Icon; 409] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -831,6 +832,7 @@ impl Icon {
         Icon::SavePicture,
         Icon::AppMark,
         Icon::SplitList,
+        Icon::CropMarks,
     ];
 }
 
@@ -10589,6 +10591,27 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[6.667, 9.037, 9.037, 9.037, 9.037, 10.025, 6.667, 10.025] },
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[6.667, 13.975, 9.037, 13.975, 9.037, 14.963, 6.667, 14.963] },
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[6.667, 16.148, 9.037, 16.148, 9.037, 17.136, 6.667, 17.136] },
+        ],
+        Icon::CropMarks => &[
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[4.099, 4.099, 7.062, 4.099, 7.062, 7.012, 4.099, 7.012] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.198, v: &[7.951, 4.296, 20.790, 4.296, 20.790, 6.815, 7.951, 6.815] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.198, v: &[4.296, 7.951, 6.815, 7.951, 6.815, 20.790, 4.296, 20.790] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[9.975, 6.025, 10.716, 6.025, 10.716, 7.259, 9.975, 7.259] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[12.988, 6.025, 13.728, 6.025, 13.728, 7.259, 12.988, 7.259] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[16.049, 6.025, 16.790, 6.025, 16.790, 7.259, 16.049, 7.259] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[19.012, 6.025, 19.753, 6.025, 19.753, 7.259, 19.012, 7.259] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[6.074, 9.975, 7.259, 9.975, 7.259, 10.716, 6.074, 10.716] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[6.074, 12.988, 7.259, 12.988, 7.259, 13.728, 6.074, 13.728] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[6.074, 16.049, 7.259, 16.049, 7.259, 16.790, 6.074, 16.790] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[6.074, 19.012, 7.259, 19.012, 7.259, 19.753, 6.074, 19.753] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[10.469, 8.049, 10.469, 19.704, 9.975, 19.704, 9.975, 8.049] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[14.519, 8.049, 14.519, 19.901, 14.025, 19.901, 14.025, 8.049] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[18.469, 8.049, 18.469, 18.519, 17.975, 18.519, 17.975, 8.049] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[8.049, 10.010, 19.901, 10.010, 19.901, 10.533, 8.049, 10.533] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[8.049, 14.010, 19.901, 14.010, 19.901, 14.533, 8.049, 14.533] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[8.049, 17.911, 18.519, 17.911, 18.519, 18.435, 8.049, 18.435] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[14.281, 22.272, 22.321, 14.232, 22.420, 22.370] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[16.099, 21.877, 21.926, 16.049, 21.926, 21.877] },
         ],
     }
 }

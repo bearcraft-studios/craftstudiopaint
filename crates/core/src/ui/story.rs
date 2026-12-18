@@ -92,6 +92,8 @@ pub enum StoryAction {
     BatchSplit,
     /// Combine Pages' Delete empty layers.
     DropEmpty,
+    /// View › Crop marks/Inner border.
+    CropMarks,
 }
 
 /// An open work.
@@ -184,6 +186,9 @@ pub struct StoryState {
     pub range: u8,
     /// A folder is being asked for to open a work in (its management file's name).
     pub open_in: Option<String>,
+    /// View › Crop marks/Inner border: a page's marks shown over its canvas (measured: shown on a
+    /// new work's pages; ticked at first and kept for the session: GUESS).
+    pub marks: bool,
 }
 
 impl Default for StoryState {
@@ -203,6 +208,7 @@ impl Default for StoryState {
             split: true,
             range: 0,
             open_in: None,
+            marks: true,
         }
     }
 }
@@ -420,6 +426,17 @@ pub fn draw_manager(
             out.rect(p.page, 0xFFFFFF);
             if let Some((id, version)) = pictures.get(p.file) {
                 out.image(p.page, *id, *version);
+            }
+            // its crop marks and inner border over its picture, a pixel wide (measured: drawn on
+            // each page; the file's own preview is the page alone)
+            if let Some(page) = w.work.pages.get(p.file) {
+                let (pw, ph) = w.work.setup.pixels(page.spread);
+                let (sx, sy) = (p.page.w / pw.max(1) as f32, p.page.h / ph.max(1) as f32);
+                out.clip(p.page);
+                for ((x0, y0), (x1, y1), c) in page_marks(&w.work.setup, pw, ph) {
+                    out.line(p.page.x + x0 * sx, p.page.y + y0 * sy, p.page.x + x1 * sx, p.page.y + y1 * sy, c, px);
+                }
+                out.unclip();
             }
             for (n, b) in &p.numbers {
                 out.text(*b, n.to_string(), TEXT, PM_NUMBER, Align::Centre);
@@ -1068,6 +1085,9 @@ pub struct MenuState {
     pub layout: u8,
     pub auto_scroll: bool,
     pub reorder_ctrl: bool,
+    /// A page is open in the shown tab (its crop marks can show), and whether they do.
+    pub page_open: bool,
+    pub marks: bool,
 }
 
 impl Ui {
@@ -1077,6 +1097,7 @@ impl Ui {
             return MenuState {
                 layout: self.story.layout as u8,
                 auto_scroll: self.story.auto_scroll,
+                marks: self.story.marks,
                 ..MenuState::default()
             };
         };
@@ -1093,6 +1114,8 @@ impl Ui {
             layout: self.story.layout as u8,
             auto_scroll: self.story.auto_scroll,
             reorder_ctrl: self.story.reorder_ctrl,
+            page_open: matches!(self.story.shown, TabKind::Page { .. }),
+            marks: self.story.marks,
         }
     }
 
@@ -1359,6 +1382,7 @@ impl Ui {
                 self.sync_viewport(e);
             }
             StoryAction::AutoScroll => self.story.auto_scroll = !self.story.auto_scroll,
+            StoryAction::CropMarks => self.story.marks = !self.story.marks,
             StoryAction::Reorder(ctrl) => self.story.reorder_ctrl = ctrl,
             StoryAction::Zoom(up) => {
                 if let Some(w) = id.and_then(|id| self.story.work_mut(id)) {
@@ -2186,7 +2210,7 @@ impl Ui {
     /// a work's pages, measured).
     pub(crate) fn draw_page_marks(&self, out: &mut Out, e: &Editor, canvas: R) {
         let TabKind::Page { work, .. } = &self.story.shown else { return };
-        let Some(w) = self.story.work(*work) else { return };
+        let Some(w) = self.story.work(*work).filter(|_| self.story.marks) else { return };
         let d = self.density.max(1e-3);
         let m = e.to_screen();
         let (cw, ch) = e.canvas_size();
@@ -2428,6 +2452,65 @@ mod tests {
         assert_eq!(images, 4);
         let pages = out.hits.iter().filter(|h| matches!(h.1, Hit::Page(_))).count();
         assert_eq!(pages, 4);
+    }
+
+    #[test]
+    fn the_managers_pages_show_their_crop_marks_and_inner_border() {
+        let setup = setup_for((182.0, 257.0), 5.0, 72, 0);
+        let w = OpenWork {
+            id: 1,
+            work: Work::new("Comic", setup.clone(), Binding::Left, Side::Right, 4, false),
+            zoom: PM_PAGE_H,
+            fit: false,
+        };
+        let mut out = Out::default();
+        let th = super::super::theme::ThemeKind::Dark.colours();
+        let pictures: Vec<(u64, u64)> = (0..4).map(|i| (PAGE_THUMB + i, 7)).collect();
+        draw_manager(&mut out, &w, R::new(100.0, 50.0, 900.0, 600.0), 0.0, false, None, &pictures, None, true, th);
+        let pictures: Vec<R> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                super::super::Shape::Image { x, y, w, h, .. } => Some(R::new(*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures.len(), 4);
+        let lines: Vec<Line> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                super::super::Shape::Line { x0, y0, x1, y1, colour, .. } => {
+                    Some(((*x0, *y0), (*x1, *y1), colour & 0xFF_FFFF))
+                }
+                _ => None,
+            })
+            .filter(|l| [0xABABCD, 0xBCBCCD, 0x9A9ACD].contains(&l.2))
+            .collect();
+        // measured: the bleed's line, the trim and the inner border round each page, the marks
+        assert_eq!(lines.iter().filter(|l| l.2 == 0xABABCD).count(), 4 * 4, "a bleed line round each page");
+        assert_eq!(lines.iter().filter(|l| l.2 == 0xBCBCCD).count(), 4 * 8, "a trim and an inner border on each");
+        assert_eq!(lines.iter().filter(|l| l.2 == 0x9A9ACD).count(), 4 * 16, "8 corner marks and 4 crosses on each");
+        let inside = |p: (f32, f32)| pictures.iter().any(|r| r.inset(-0.01).contains(p.0, p.1));
+        assert!(lines.iter().all(|l| inside(l.0) && inside(l.1)), "every line on its page");
+        // the trim about each picture's middle, its width the trim's share of the canvas
+        let first = pictures[0];
+        let across: Vec<f32> = lines
+            .iter()
+            .filter(|l| l.2 == 0xBCBCCD && first.contains(l.0.0, l.0.1) && (l.0.1 - l.1.1).abs() < 1e-3)
+            .map(|l| (l.1.0 - l.0.0).abs())
+            .collect();
+        let widest = across.iter().copied().fold(0.0f32, f32::max);
+        let (pw, _) = setup.pixels(false);
+        let want = first.w * (182.0 * 72.0 / 25.4) / pw as f32;
+        assert!((widest - want).abs() < 0.05, "trim {widest} on a page {} wide, wanted {want}", first.w);
+        let middle = lines
+            .iter()
+            .filter(|l| l.2 == 0xBCBCCD && first.contains(l.0.0, l.0.1) && (l.1.0 - l.0.0 - widest).abs() < 1e-3)
+            .map(|l| (l.0.0 + l.1.0) / 2.0)
+            .next()
+            .unwrap_or(0.0);
+        assert!((middle - (first.x + first.w / 2.0)).abs() < 0.05, "trim's middle {middle} in {first:?}");
     }
 
     #[test]

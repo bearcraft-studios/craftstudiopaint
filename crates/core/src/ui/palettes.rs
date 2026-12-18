@@ -207,6 +207,16 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
     }
     out.hit(r, Hit::Block);
     out.clip(r);
+    // a work's page manager shown: no canvas, so the document's palettes stand empty (measured: the
+    // Navigator's picture and the Layer palette's rows gone, their controls greyed; ours: the palette
+    // left blank, its presses taken; Layer Property's as the Layer palette's: GUESS)
+    if matches!(ui.story.shown, super::story::TabKind::Manager { .. })
+        && matches!(p, Palette::Navigator | Palette::Layer | Palette::LayerProperty)
+    {
+        out.rect(r, th.bar);
+        out.unclip();
+        return;
+    }
     match p {
         Palette::Tool => tool_palette(out, ui, e, r, th),
         Palette::ToolGroup => tool_group(out, ui, e, r, th),

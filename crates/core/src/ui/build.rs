@@ -2637,6 +2637,7 @@ const ADDABLE: &[CommandButton] = &[
     button("selectionLauncher", Icon::SelectionLauncher, Action::SelectionLauncher),
     button("textLauncher", Icon::TextLauncher, Action::TextLauncher),
     button("gridSettings", Icon::GridSettings, Action::GridSettings),
+    button("cropMarks", Icon::CropMarks, Action::Story(crate::ui::story::StoryAction::CropMarks)),
     // Edit's last lines
     button("toDrawingColour", Icon::ToDrawingColour, Action::ToDrawingColour),
     button("brightnessToOpacity", Icon::BrightnessToOpacity, Action::BrightnessToOpacity),
@@ -2881,6 +2882,7 @@ fn ticked(files: &menus::FileInfo, e: &Editor, a: Action) -> bool {
         Action::SelectionBorder => e.selection().is_some() && files.selection_border,
         Action::SelectionLauncher => files.selection_launcher,
         Action::TextLauncher => files.text_launcher,
+        Action::Story(crate::ui::story::StoryAction::CropMarks) => files.story.page_open && files.story.marks,
         Action::Layer(la) => {
             let layer = e.document().layer(e.layer());
             let mask = layer.and_then(|l| l.mask.as_ref());
@@ -2931,7 +2933,8 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 | Action::ScrollBar
                 | Action::SelectionBorder
                 | Action::SelectionLauncher
-                | Action::TextLauncher => ticked(&file_info(ui), e, a),
+                | Action::TextLauncher
+                | Action::Story(crate::ui::story::StoryAction::CropMarks) => ticked(&file_info(ui), e, a),
                 // the layer's switches lit while their menu lines are ticked (ours)
                 Action::Layer(
                     LayerAction::MaskOnOff
@@ -2993,6 +2996,9 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         Action::Layer(LayerAction::MergeSelected) => e.can_merge_selected(),
         Action::OutlineSelection | Action::Layer(LayerAction::SelectionIntersect) => e.selection().is_some(),
         Action::TurnCanvas(_) | Action::CanvasProperties => !e.transforming(),
+        Action::Story(crate::ui::story::StoryAction::CropMarks) => {
+            matches!(ui.story.shown, crate::ui::story::TabKind::Page { .. })
+        }
         Action::DivideEqually => e.document().frame_folder_of(e.layer()).is_some(),
         Action::Layer(LayerAction::MaskOnOff | LayerAction::ShowMaskArea | LayerAction::MaskLink) => {
             e.document().layer(e.layer()).is_some_and(|l| l.mask.is_some())

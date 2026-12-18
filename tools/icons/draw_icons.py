@@ -3490,6 +3490,8 @@ ICONS = [
     ('ExportSequence', export_sequence), ('ExportGif', export_gif), ('ExportApng', export_apng),
     ('ExportWebpAnim', export_webp_anim), ('ExportMovie', export_movie),
     ('SavePicture', save_picture), ('AppMark', app_mark), ('SplitList', split_list),
+    # View > Crop marks/Inner border (no picture of its own: the View menu's)
+    ('CropMarks', view_menu),
 ]
 
 

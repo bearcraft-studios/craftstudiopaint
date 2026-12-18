@@ -1014,7 +1014,14 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             checked("Grid", "", Action::Grid, true, e.grid().shown),
             checked("Ruler Bar", "Ctrl+R", Action::RulerBar, true, files.ruler_bar),
             item("Grid/Ruler Bar Settings...", "", Action::GridSettings, true),
-            off("Crop marks/Inner border", ""),
+            // live over a work's page (ours: greyed elsewhere, GUESS)
+            checked(
+                "Crop marks/Inner border",
+                "",
+                Action::Story(crate::ui::story::StoryAction::CropMarks),
+                files.story.page_open,
+                files.story.page_open && files.story.marks,
+            ),
             off("Crop marks/Inner border settings...", ""),
             off("Safety margin(4)", ""),
             off("On-screen area (webtoon)(5)", ""),

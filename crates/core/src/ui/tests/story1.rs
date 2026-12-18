@@ -535,3 +535,71 @@ fn import_pages_brings_files_in_as_pages_after_the_chosen_one() {
     let reqs = r.ui.take_requests();
     assert!(written(&reqs).contains(&format!("{name}/page0005.clip")));
 }
+
+#[test]
+fn view_crop_marks_shows_and_hides_a_pages_marks() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let reqs = new_work(&mut r, "4", false);
+    write_all(&mut r, &reqs);
+    let line = |r: &Rig| {
+        let items = menus::items(6, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui));
+        items.iter().find(|i| i.label == "Crop marks/Inner border").map(|i| (i.enabled, i.checked))
+    };
+    let marks = |r: &mut Rig| {
+        let shapes = r.frame().shapes;
+        shapes.iter().filter(|s| matches!(s, Shape::Line { colour, .. } if colour & 0xFF_FFFF == 0xABABCD)).count()
+    };
+    // the manager's tab: greyed (no page's canvas)
+    assert_eq!(line(&r), Some((false, false)));
+    open(&mut r, 1);
+    // the manager a tab of its own, so only the open page's marks are drawn
+    act(&mut r, StoryAction::Layout(0));
+    assert_eq!(line(&r), Some((true, true)));
+    assert_eq!(marks(&mut r), 4, "the bleed's line round the open page");
+    act(&mut r, StoryAction::CropMarks);
+    assert_eq!(line(&r), Some((true, false)));
+    assert_eq!(marks(&mut r), 0);
+    act(&mut r, StoryAction::CropMarks);
+    assert_eq!(marks(&mut r), 4);
+    // put on the command bar (Command Bar Settings' Add): lit while its line is ticked, as View's
+    // other switches (ours)
+    let mut kept = build::default_bar(r.ui.desktop);
+    kept.push(vec!["cropMarks".to_owned()]);
+    let mut prefs = r.e.prefs().clone();
+    prefs.command_bar = Some(kept.clone());
+    r.e.set_prefs(prefs);
+    let chosen = r.ui.theme.colours().chosen & 0xFF_FFFF;
+    let lit = |r: &mut Rig| {
+        let bar = r.ui.layout_frame().command_bar;
+        let layout = build::command_layout(&r.ui, Some(&kept), bar);
+        let groups = build::command_groups(r.ui.desktop, Some(&kept));
+        let (_, _, b) = *layout.buttons.iter().find(|(g, i, _)| groups[*g][*i].key == "cropMarks").expect("on the bar");
+        draw::colour_at(&r.frame().shapes, b.x + 0.5, b.y + 1.5, 0) & 0xFF_FFFF == chosen
+    };
+    assert!(lit(&mut r));
+    act(&mut r, StoryAction::CropMarks);
+    assert!(!lit(&mut r));
+    act(&mut r, StoryAction::CropMarks);
+    assert!(lit(&mut r));
+}
+
+#[test]
+fn the_documents_palettes_stand_empty_while_the_page_manager_shows() {
+    // measured: with the manager shown the Navigator has no picture and the Layer palette no rows
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let reqs = new_work(&mut r, "4", false);
+    write_all(&mut r, &reqs);
+    let navigator = |shapes: &[Shape]| {
+        shapes.iter().any(|s| matches!(s, Shape::Image { id, .. } if *id == crate::ui::images::NAVIGATOR))
+    };
+    let rows = |r: &Rig| r.ui.hits.iter().filter(|(_, h)| matches!(h, Hit::LayerRow(_))).count();
+    let shapes = r.frame().shapes;
+    assert!(!navigator(&shapes), "no picture in the Navigator");
+    assert_eq!(rows(&r), 0, "no layer rows");
+    // a page open: both back
+    open(&mut r, 1);
+    act(&mut r, StoryAction::Layout(0));
+    let shapes = r.frame().shapes;
+    assert!(navigator(&shapes));
+    assert!(rows(&r) >= 1, "the page's layer");
+}
