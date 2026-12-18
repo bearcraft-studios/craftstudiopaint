@@ -78,6 +78,8 @@ pub const WATERMARK_PREVIEW: u64 = 32;
 /// The Sub View's picture as looked at, and its image list's thumbnails (plus the picture's place).
 pub const SUB_VIEW: u64 = 14;
 pub const SUB_VIEW_THUMB: u64 = 1 << 32;
+/// A cel's thumbnail in the Timeline palette: this plus its layer's id.
+pub const CEL_THUMBNAIL: u64 = 1 << 44;
 /// A layer's thumbnail: this plus its id.
 pub const THUMBNAIL: u64 = 1 << 48;
 /// A layer's mask thumbnail (plus the layer's id): white where it shows, black where hidden.
@@ -245,7 +247,7 @@ impl Images {
 
     /// Forgets the pictures (a new document).
     pub fn clear(&mut self) {
-        self.made.retain(|id, _| *id < THUMBNAIL && *id != NAVIGATOR);
+        self.made.retain(|id, _| *id < CEL_THUMBNAIL && *id != NAVIGATOR);
     }
 }
 
@@ -353,6 +355,15 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         _ if id >= MASK_THUMBNAIL => {
             let layer = e.document().all().into_iter().find(|l| l.id == id - MASK_THUMBNAIL)?;
             mask_thumbnail(layer.mask.as_ref()?, width, height)
+        }
+        _ if (CEL_THUMBNAIL..THUMBNAIL).contains(&id) => {
+            // the Timeline palette's: transparent parts white (GUESS: its display settings as shipped)
+            let layer = e.document().all().into_iter().find(|l| l.id == id - CEL_THUMBNAIL)?;
+            let checker = e.prefs().checker.map(|c| {
+                let c = Rgba::from_rgb_hex(c);
+                [c.r, c.g, c.b]
+            });
+            thumbnail(layer, width, height, w.value, w.flags, Ground { checker, flat: Some([1.0, 1.0, 1.0]) })
         }
         _ if id >= THUMBNAIL => {
             let layer = e.document().all().into_iter().find(|l| l.id == id - THUMBNAIL)?;

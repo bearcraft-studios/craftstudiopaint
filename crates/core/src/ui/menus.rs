@@ -2,6 +2,7 @@
 
 use super::FileKind;
 use super::adjust::AdjustKind;
+use super::animation::AnimAction;
 use super::hits::Action;
 use super::layout::LayoutKind;
 use crate::commands::Command;
@@ -80,6 +81,202 @@ fn off_on(label: &str, keys: &'static str) -> Item {
     Item { checked: true, ..off(label, keys) }
 }
 
+/// The Animation menu (measured: its lines, their submenus and which are lit on an animation work
+/// at its first frame; on an illustration only New animation layer, Timeline's New timeline and the
+/// views live). The lines not built are greyed: the 2D camera, audio, keyframes, labels, the graph
+/// editor, the exposure sheets, the light table's registering.
+fn animation_menu(e: &Editor) -> Vec<Item> {
+    let a = |x: AnimAction| Action::Anim(x);
+    let anim = e.timeline().is_some();
+    let folder = e.chosen_anim_folder().is_some() && anim;
+    let moves = e.frame_moves();
+    let timelines = e.animation().map_or(0, |x| x.timelines.len());
+    let current = e.animation().map_or(0, |x| x.current);
+    let enabled = e.animation().is_some_and(|x| x.enabled);
+    let ticks = super::animation::play_ticks(e.play_settings());
+    let view = e.animation().map(|x| (x.edited_only, x.onion.on)).unwrap_or((false, false));
+    let keyed = e.keyframes_on();
+    let light = e.animation().map_or((false, false, false), |x| {
+        let target = x.light.locked;
+        let any = match target {
+            Some(c) => x.light.cels.iter().any(|(k, l)| *k == c && !l.is_empty()),
+            None => !x.light.canvas.is_empty(),
+        };
+        (x.light.on, target.is_some(), any)
+    });
+    let key = e.key_here_on_layer();
+    vec![
+        sub(
+            "New animation layer",
+            vec![
+                item("Animation folder", "", a(AnimAction::NewFolder), anim),
+                off("2D camera folder", ""),
+                off("Audio", ""),
+            ],
+        ),
+        item("New animation cel", "", a(AnimAction::NewCel), e.can_new_cel()),
+        sub(
+            "Edit track",
+            vec![
+                item("Delete", "", a(AnimAction::RemoveCel), e.key_here().is_some()),
+                off("Cut", ""),
+                off("Copy", ""),
+                off("Paste", ""),
+                sep(),
+                checked("Enable keyframes on this layer", "", a(AnimAction::ToggleKeyframes), anim, keyed),
+                item("Add keyframe", "", a(AnimAction::AddKeyframe), keyed && key.is_none()),
+                item("Switch keyframe to hold interpolation(Q)", "", a(AnimAction::KeyInterp(0)), key.is_some()),
+                item("Switch keyframe to linear interpolation", "", a(AnimAction::KeyInterp(1)), key.is_some()),
+                item("Switch keyframe to smooth interpolation", "", a(AnimAction::KeyInterp(2)), key.is_some()),
+                off("Edit layers with active keyframes", ""),
+                item("Delete all keyframes", "", a(AnimAction::DeleteKeyframes), keyed),
+                sep(),
+                item("Assign cel to frame...", "", a(AnimAction::AssignCelDialog), folder),
+                off("Assign multiple cels(B)...", ""),
+                off("Create all supported cels(N)", ""),
+                item("Rename in timeline order(X)", "", a(AnimAction::RenameTimelineOrder), folder),
+                item("Rename in layer order", "", a(AnimAction::RenameLayerOrder), folder),
+                item("Select previous cel", "", a(AnimAction::SelectPreviousCel), folder),
+                item("Select next cel", "", a(AnimAction::SelectNextCel), folder),
+                sep(),
+                off("Combine clips", ""),
+                off("Divide clip", ""),
+                item("Set as first displayed frame", "", a(AnimAction::FirstDisplayed), anim),
+                item("Set as last displayed frame", "", a(AnimAction::LastDisplayed), anim),
+            ],
+        ),
+        sub(
+            "Animation curve(F)",
+            vec![
+                off("Graph Editor(F)", ""),
+                off_on("Snap to X axis", ""),
+                off("Snap to Y axis", ""),
+                off("Unpair handles(B)", ""),
+            ],
+        ),
+        sep(),
+        item("Play/Stop", "", a(AnimAction::PlayStop), anim),
+        sub(
+            "Playback settings",
+            vec![
+                checked("Play in real time", "", a(AnimAction::PlaySetting(0)), anim, ticks[0]),
+                checked("Play all frames", "", a(AnimAction::PlaySetting(1)), anim, ticks[1]),
+                sep(),
+                checked("Loop play", "", a(AnimAction::PlaySetting(2)), anim, ticks[2]),
+                checked("Render 2D camera", "", a(AnimAction::PlaySetting(3)), anim, ticks[3]),
+                checked("Render before starting playback", "", a(AnimAction::PlaySetting(4)), anim, ticks[4]),
+                sep(),
+                checked("Prefer speed", "", a(AnimAction::PlaySetting(5)), anim, ticks[5]),
+                checked("Prefer quality", "", a(AnimAction::PlaySetting(6)), anim, ticks[6]),
+            ],
+        ),
+        sub(
+            "Move frame",
+            vec![
+                item("Go to start", "", a(AnimAction::GoStart), moves[0]),
+                item("Go to end", "", a(AnimAction::GoEnd), moves[1]),
+                item("Go to previous frame", "", a(AnimAction::GoPrevious), moves[2]),
+                item("Go to next frame", "", a(AnimAction::GoNext), moves[3]),
+                item("Previous keyframe", "", a(AnimAction::PreviousKey), keyed),
+                item("Next keyframe", "", a(AnimAction::NextKey), keyed),
+                item("Go to specified frame...", "", a(AnimAction::GoToDialog), anim),
+                off("Go to timeline label...", ""),
+            ],
+        ),
+        sep(),
+        sub(
+            "Label",
+            vec![
+                off("Create timeline label...", ""),
+                off("Delete timeline label(R)", ""),
+                off("Create track label(D)...", ""),
+                off("Delete track label", ""),
+                off("Create inbetween track label \u{201C}\u{25CB}\u{201D}", ""),
+                off("Create inbetween track label \u{201C}\u{25CF}\u{201D}(J)", ""),
+            ],
+        ),
+        sub(
+            "Timeline",
+            vec![
+                checked("Enable timeline", "", a(AnimAction::EnableTimeline), anim, enabled && anim),
+                sep(),
+                item("New timeline...", "", a(AnimAction::NewTimelineDialog), true),
+                item("Go to previous timeline", "", a(AnimAction::PreviousTimeline), current > 0),
+                item("Go to next timeline", "", a(AnimAction::NextTimeline), current + 1 < timelines),
+                item("Change settings...", "", a(AnimAction::SettingsDialog), anim),
+                item("Change frame rate...", "", a(AnimAction::FrameRateDialog), anim),
+                off("Manage timeline(O)...", ""),
+                sep(),
+                item("Insert frame...", "", a(AnimAction::InsertFramesDialog), anim),
+                item("Delete frame...", "", a(AnimAction::DeleteFramesDialog), anim),
+                sep(),
+                off("Apply current exposure sheet to digital exposure sheet...", ""),
+                off("Load changes to digital exposure sheet...", ""),
+                off("Digital exposure sheet settings...", ""),
+            ],
+        ),
+        sep(),
+        sub(
+            "Show animation cels",
+            vec![
+                checked("Show edited cel only", "", a(AnimAction::EditedCelOnly), anim, view.0),
+                checked("Enable onion skin", "", a(AnimAction::Onion), anim, view.1),
+                item("Onion skin settings...", "", a(AnimAction::OnionDialog), anim),
+                sep(),
+                off("Check cel motion by key input", ""),
+                off("Check surrounding cels by key input(A)", ""),
+            ],
+        ),
+        sub(
+            "Light table",
+            vec![
+                checked("Enable light table(V)", "", a(AnimAction::LightTable(0)), anim, light.0),
+                checked(
+                    "Lock current animation cel as editing target(F)",
+                    "",
+                    a(AnimAction::LightTable(1)),
+                    folder,
+                    light.1,
+                ),
+                sep(),
+                item("Register selected layer", "", a(AnimAction::LightTable(2)), anim),
+                off("Select and register file", ""),
+                off("Register layer copied from another canvas", ""),
+                off("Register onion skin images", ""),
+                sep(),
+                off("Deregister selected image from light table", ""),
+                item("Deregister all images from light table", "", a(AnimAction::LightTable(3)), light.2),
+                sep(),
+                off("Move canvas to center...", ""),
+            ],
+        ),
+        off_on("Show 2D camera frames", ""),
+        off_on("Show camera path", ""),
+        off("Show all field guides", ""),
+        sep(),
+        off_on("Audio scrubbing", ""),
+    ]
+}
+
+/// File › Export animation (measured: lit on an animation work; the animated WebP, the cels, the
+/// scene and exposure sheet files and the audio not built here).
+fn export_animation(files: &FileInfo) -> Vec<Item> {
+    let a = |x: AnimAction| Action::Anim(x);
+    let on = files.animated;
+    vec![
+        item("Image sequence...", "", a(AnimAction::ExportSequence), on),
+        item("Animated GIF...", "", a(AnimAction::ExportFile(FileKind::Gif)), on),
+        item("Animated sticker (APNG)...", "", a(AnimAction::ExportFile(FileKind::Apng)), on),
+        item("Animated WebP...", "", a(AnimAction::ExportFile(FileKind::WebpAnim)), on),
+        item("Movie...", "", a(AnimAction::ExportFile(FileKind::Avi)), on),
+        sep(),
+        off("Export animation cels...", ""),
+        off("OpenToonz Scene File...", ""),
+        off("Exposure sheet(C)...", ""),
+        off("Audio...", ""),
+    ]
+}
+
 /// What the File menu shows of the open documents and the files used lately.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileInfo {
@@ -105,6 +302,10 @@ pub struct FileInfo {
     pub ruler_bar: bool,
     /// The document shown has a file of its own to go back to (File › Revert).
     pub revert: bool,
+    /// The Timeline palette shows (the Window menu ticks it).
+    pub timeline: bool,
+    /// The document shown is an animation work (File › Export animation lit).
+    pub animated: bool,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -184,7 +385,7 @@ fn tablet_file(files: &FileInfo) -> Vec<Item> {
                 item("Batch export...", "", Action::BatchExport, true),
             ],
         ),
-        off_sub("Export animation"),
+        sub("Export animation", export_animation(files)),
         off_sub("Special Export"),
         sep(),
         off_sub("Timelapse"),
@@ -331,7 +532,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                         item("Batch export...", "", Action::BatchExport, true),
                     ],
                 ),
-                off_sub("Export animation(Y)"),
+                sub("Export animation(Y)", export_animation(files)),
                 off_sub("Special Export(W)"),
                 sep(),
                 off_sub("Timelapse"),
@@ -489,28 +690,8 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             off_sub("Edit text(Z)"),
             off_sub("Group work(T)"),
         ],
-        // the Animation menu (measured; animation isn't built: every line greyed)
-        3 => vec![
-            off_sub("New animation layer"),
-            off("New animation cel", ""),
-            off_sub("Edit track"),
-            off_sub("Animation curve(F)"),
-            sep(),
-            off("Play/Stop", ""),
-            off_sub("Playback settings"),
-            off_sub("Move frame"),
-            sep(),
-            off_sub("Label"),
-            off_sub("Timeline"),
-            sep(),
-            off_sub("Show animation cels"),
-            off_sub("Light table"),
-            off("Show 2D camera frames", ""),
-            off("Show camera path", ""),
-            off("Show all field guides", ""),
-            sep(),
-            off("Audio scrubbing", ""),
-        ],
+        // the Animation menu (measured on an animation work and on an illustration)
+        3 => animation_menu(e),
         // (measured: the lines' key letters, the layer palette's menu showing them too)
         4 => vec![
             item("New Raster Layer", "Ctrl+Shift+N", Action::Layer(LayerAction::NewLayer), true),
@@ -927,7 +1108,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 off("Layer Comps(2)", ""),
                 sep(),
                 off("Animation cels", ""),
-                off("Timeline(X)", ""),
+                checked("Timeline(X)", "", Action::Anim(AnimAction::TimelinePalette), true, files.timeline),
                 off("All sides view(M)", ""),
                 sep(),
                 show("Navigator", Palette::Navigator),

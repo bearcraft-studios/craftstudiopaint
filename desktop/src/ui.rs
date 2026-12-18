@@ -834,6 +834,10 @@ fn requests(session: &Session, state: &mut UiState) {
                     FileKind::Webp => "WebP",
                     FileKind::Psb => "Photoshop Big Document",
                     FileKind::Pdf => "PDF",
+                    FileKind::Gif => "GIF",
+                    FileKind::Apng => "APNG",
+                    FileKind::Avi => "AVI",
+                    FileKind::WebpAnim => "WebP",
                     _ => "Photoshop Document",
                 };
                 let picked =
@@ -959,6 +963,10 @@ fn requests(session: &Session, state: &mut UiState) {
                             FileKind::Psb => "Photoshop Big Document",
                             FileKind::Pdf => "PDF",
                             FileKind::Clip => ".clip",
+                            FileKind::Gif => "GIF",
+                            FileKind::Apng => "APNG",
+                            FileKind::Avi => "AVI",
+                            FileKind::WebpAnim => "WebP",
                         };
                         let mut dialog =
                             rfd::FileDialog::new().add_filter(filter, &[kind.extension()]).set_file_name(&name);

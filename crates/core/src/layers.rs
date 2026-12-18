@@ -200,7 +200,12 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         .into_iter()
         .map(|(depth, l)| LayerRow {
             id: l.id,
-            name: l.name.clone(),
+            // an animation folder's row names the cel it shows (measured: "Animation folder : 1")
+            name: if l.anim_folder {
+                format!("{} : {}", l.name, d.shown_cel(l.id).unwrap_or_default())
+            } else {
+                l.name.clone()
+            },
             depth: depth as u32,
             folder: l.is_folder(),
             open: l.open,

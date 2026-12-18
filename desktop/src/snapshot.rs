@@ -519,6 +519,33 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::New);
             return;
         }
+        // an animation work: New with the animation kind (its dialog left open for `new-anim`), three
+        // cels at frames 1, 3 and 6, the Timeline palette shown; its dialogs open for `anim-*`
+        "new-anim" | "anim" | "anim-settings" | "anim-fps" | "anim-new-timeline" | "anim-menu" => {
+            use craftstudiopaint_core::ui::animation::AnimAction as A;
+            act(Action::New);
+            act(Action::Anim(A::NewKind(5)));
+            if scene == "new-anim" {
+                return;
+            }
+            act(Action::DialogOk);
+            act(Action::Anim(A::TimelinePalette));
+            session.with_editor(|e| {
+                e.go_to_frame(2);
+                e.new_animation_cel();
+                e.go_to_frame(5);
+                e.new_animation_cel();
+                e.go_to_frame(2);
+            });
+            match scene {
+                "anim-settings" => act(Action::Anim(A::SettingsDialog)),
+                "anim-fps" => act(Action::Anim(A::FrameRateDialog)),
+                "anim-new-timeline" => act(Action::Anim(A::NewTimelineDialog)),
+                "anim-menu" => session.with_ui(|ui, _, _| ui.open_menu(3)),
+                _ => {}
+            }
+            return;
+        }
         "prefs" => {
             act(Action::Preferences);
             return;

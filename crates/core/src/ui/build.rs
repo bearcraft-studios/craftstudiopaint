@@ -5,6 +5,7 @@
 use craftstudiopaint_engine::geom::Vec2;
 
 use super::adjust::AdjustKind;
+use super::animation::AnimAction;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, FieldId, Hit, SliderId};
 use super::icons::Icon;
@@ -232,6 +233,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         }
         if f.tab_bar.h > 0.0 {
             tab_bar(&mut out, ui, e, f.tab_bar);
+        }
+        if f.timeline.h > 0.0 {
+            super::timeline::draw(&mut out, ui, e, f.timeline, th);
         }
         canvas_overlay(&mut out, ui, e, f.canvas, th);
         ruler_bars(&mut out, ui, e, f.canvas);
@@ -1216,6 +1220,8 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         scroll_bar: ui.work.scroll_bar,
         advanced: ui.advanced.is_some(),
         always_tabs: ui.work.always_tabs,
+        timeline: ui.work.timeline,
+        animated: ui.animated,
         selection_launcher: ui.selection_launcher,
         selection_border: ui.selection_border,
         text_launcher: ui.text_launcher,
@@ -2570,6 +2576,13 @@ const ADDABLE: &[CommandButton] = &[
     button("exportPsb", Icon::ExportPsb, Action::Export(FileKind::Psb)),
     button("exportPsd", Icon::ExportPsd, Action::ExportPsd),
     button("exportPdf", Icon::ExportPdf, Action::ExportPdf),
+    // File > Export animation's lines and Window > Timeline
+    button("exportSequence", Icon::ExportSequence, Action::Anim(AnimAction::ExportSequence)),
+    button("exportGif", Icon::ExportGif, Action::Anim(AnimAction::ExportFile(FileKind::Gif))),
+    button("exportApng", Icon::ExportApng, Action::Anim(AnimAction::ExportFile(FileKind::Apng))),
+    button("exportWebpAnimation", Icon::ExportWebpAnim, Action::Anim(AnimAction::ExportFile(FileKind::WebpAnim))),
+    button("exportMovie", Icon::ExportMovie, Action::Anim(AnimAction::ExportFile(FileKind::Avi))),
+    button("showTimeline", Icon::TlEditTimeline, Action::Anim(AnimAction::TimelinePalette)),
     button("batchExport", Icon::BatchExport, Action::BatchExport),
     button("quit", Icon::Quit, Action::Quit),
     button("about", Icon::About, Action::About),

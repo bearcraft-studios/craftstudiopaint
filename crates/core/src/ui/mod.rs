@@ -6,6 +6,7 @@
 
 pub mod adjust;
 mod advanced;
+pub mod animation;
 pub mod bar_settings;
 pub mod batch;
 mod build;
@@ -37,6 +38,7 @@ mod prefs;
 pub mod simple;
 pub mod size_dialogs;
 pub mod theme;
+pub mod timeline;
 mod tips;
 pub(crate) mod tool_materials;
 
@@ -80,6 +82,12 @@ pub enum FileKind {
     Psb,
     /// A PDF of the pages (File › Export multiple pages).
     Pdf,
+    /// File › Export animation: an animated GIF, an animated PNG, a movie (an uncompressed AVI).
+    Gif,
+    Apng,
+    Avi,
+    /// File › Export animation › Animated WebP (a still WebP is `Webp`).
+    WebpAnim,
 }
 
 impl FileKind {
@@ -106,6 +114,10 @@ impl FileKind {
             FileKind::Webp => "webp",
             FileKind::Psb => "psb",
             FileKind::Pdf => "pdf",
+            FileKind::Gif => "gif",
+            FileKind::Apng => "png",
+            FileKind::Avi => "avi",
+            FileKind::WebpAnim => "webp",
             FileKind::Clip => crate::clip::EXTENSION,
         }
     }
@@ -682,6 +694,13 @@ pub struct Ui {
     pointer_at: (f32, f32),
     /// The phone layout's own state (its popped up palette, its main menu).
     pub(crate) mobile: mobile::Mobile,
+    /// The Timeline palette's zoom.
+    pub(crate) timeline: timeline::TimelineView,
+    /// The document shown is an animation work (as last drawn: the File menu lights its export).
+    pub(crate) animated: bool,
+    /// File › Export animation's settings last OK'd, and the image sequence's frames still to write.
+    pub(crate) anim_export: Option<crate::animexport::AnimExport>,
+    pub(crate) anim_queue: std::collections::VecDeque<u32>,
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -738,6 +757,10 @@ impl Ui {
             screen_pick: None,
             pointer_at: (0.0, 0.0),
             mobile: mobile::Mobile::default(),
+            timeline: timeline::TimelineView::default(),
+            animated: false,
+            anim_export: None,
+            anim_queue: std::collections::VecDeque::new(),
             last_thumb: None,
             mode_sub: 0,
             start_tool: None,
@@ -1050,7 +1073,9 @@ impl Ui {
         });
         // the work time's next minute
         let work = self.work_time_shows().then(|| (60.0 - (now - self.work_from).rem_euclid(60.0)).clamp(0.01, 60.0));
-        [ants, tip, hold, self.popup_wake(now), work].into_iter().flatten().reduce(f64::min)
+        // playback's next frame
+        let play = e.play_wake(now);
+        [ants, tip, hold, self.popup_wake(now), work, play].into_iter().flatten().reduce(f64::min)
     }
 
     /// Whether the Information palette shows, with its work time.
@@ -1751,6 +1776,7 @@ impl Ui {
 
     /// The frame as it stands.
     pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
+        self.animated = e.document().animated();
         // (the tablet's grows evenly, ours)
         let large = self.desktop
             && self.work.kind != LayoutKind::Mobile
@@ -2270,6 +2296,11 @@ impl Ui {
             }
             return true;
         }
+        // playback stops on Esc (the official help)
+        if k == "ESCAPE" && self.dialog.is_none() && e.stop_playing() {
+            self.bump();
+            return true;
+        }
         // the Sub View's image list closes on Esc (measured)
         if k == "ESCAPE" && self.sub_view.list_open {
             self.sub_view.list_open = false;
@@ -2429,7 +2460,8 @@ impl Ui {
             | FieldId::DialogAmount
             | FieldId::Pref(_)
             | FieldId::LineTone(_)
-            | FieldId::Adjust(_) => {
+            | FieldId::Adjust(_)
+            | FieldId::Anim(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.set_field(id, &text);
                 }
@@ -4241,6 +4273,7 @@ impl Ui {
             // (over a dialog, its unbuilt parts: the dialog stays under the notice)
             Action::NotYet if self.dialog.is_some() => self.tell_over(NOT_YET.to_owned()),
             Action::NotYet => self.tell(NOT_YET.to_owned()),
+            Action::Anim(a) => self.anim_act(e, a),
             Action::BarSettings | Action::LauncherSettings => {
                 let bar = if a == Action::LauncherSettings {
                     bar_settings::Bar::Launcher
@@ -4379,6 +4412,13 @@ impl Ui {
                     }
                     self.dialog = Some(back);
                 }
+                (ColourTarget::Onion(before), Some(back)) => {
+                    let mut back = *back;
+                    if let Dialog::Anim(d) = &mut back {
+                        d.set_onion_colour(before, c.colour);
+                    }
+                    self.dialog = Some(back);
+                }
                 (ColourTarget::Checker(k), Some(back)) => {
                     let mut back = *back;
                     if let Dialog::Preferences { live, .. } = &mut back
@@ -4405,6 +4445,20 @@ impl Ui {
             Dialog::NewCanvas(n) if n.properties => {
                 let basic = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
                 e.canvas_properties(n.width, n.height, n.dpi, basic, n.paper);
+            }
+            Dialog::Anim(d) => self.anim_ok(e, *d),
+            Dialog::NewCanvas(n) if n.animation.is_some() => {
+                // an animation work: its canvas, folder, first cel and timeline (measured)
+                self.last_new = Some(dialog::NewCanvas { animation: None, ..n.clone() });
+                let mut w = n.animation.clone().unwrap_or_default();
+                w.paper = n.paper;
+                w.expression = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
+                let doc = w.document();
+                self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
+                // it starts with its cel 1 chosen (measured)
+                if let Some(cel) = crate::editor::animating::first_cel(e.document()) {
+                    e.select_layer(cel);
+                }
             }
             Dialog::NewCanvas(n) => {
                 self.last_new = Some(n.clone());
@@ -5009,6 +5063,9 @@ impl Ui {
     /// A folder was picked (Batch export's): `location` the system's address for it, `shown` how
     /// it reads. A batch waiting for it goes on.
     pub fn folder_chosen(&mut self, e: &Editor, location: &str, shown: &str) {
+        if self.anim_folder_chosen(e, location, shown) {
+            return;
+        }
         if let Some(Dialog::BatchExport(b)) = self.dialog.as_mut() {
             b.folder = Some(location.to_owned());
             b.shown = shown.to_owned();
@@ -5022,6 +5079,9 @@ impl Ui {
 
     /// A batch's file was written (or not): measured, it says so when done.
     pub fn saved_in_folder(&mut self, ok: bool) {
+        if self.anim_sequence_saved(ok) {
+            return;
+        }
         if ok {
             self.dialog = Some(Dialog::Message("The batch export is complete.".to_owned()));
         }
@@ -5032,6 +5092,19 @@ impl Ui {
     /// (measured: after the file is chosen), starting from the last export's.
     pub fn export_chosen(&mut self, e: &Editor, name: &str, location: &str, kind: FileKind) {
         if kind.is_document() {
+            return;
+        }
+        // an animation's export: its own settings (measured: after the file is chosen)
+        if let Some(format) = animation::anim_format(kind) {
+            let settings = crate::animexport::AnimExport::first(format, e.document());
+            self.dialog = Some(Dialog::Anim(Box::new(animation::AnimDialog::Export {
+                settings,
+                kind,
+                name: name.to_owned(),
+                location: location.to_owned(),
+                fps: e.timeline().map_or(30, |t| t.fps),
+            })));
+            self.bump();
             return;
         }
         let d = e.document();
@@ -5766,6 +5839,8 @@ impl Ui {
                     self.sub_view.pan_by(dx * d, dy * d);
                 }
             }
+            Hit::TimelineRuler => self.timeline_drag(e, None, r, x),
+            Hit::TimelineTrack(folder) => self.timeline_drag(e, Some(folder), r, x),
             Hit::NavPreview => {
                 let (cw, ch) = e.canvas_size();
                 let (s, ox, oy) = images::fit(cw, ch, r.w, r.h);
@@ -6277,7 +6352,8 @@ impl Ui {
             | ToggleId::GamutReset
             | ToggleId::GamutStep(_)
             | ToggleId::WidthStep(_)
-            | ToggleId::LineTone(_) => {
+            | ToggleId::LineTone(_)
+            | ToggleId::Anim(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }
@@ -6363,6 +6439,9 @@ impl Ui {
                 let hls = matches!(self.dialog.as_ref(), Some(Dialog::ColourPick(c)) if c.hls);
                 (vec!["HSV".to_owned(), "HLS".to_owned()], Some(usize::from(hls)))
             }
+            // the Timeline palette's list of timelines, else an animation dialog's list
+            ChoiceId::Anim(animation::TIMELINE_LIST) => self.timeline_names(e),
+            ChoiceId::Anim(_) => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::Expression => {
                 let now = e.document().layer(e.layer()).map_or(0, |l| l.expression.index());
                 (craftstudiopaint_engine::fills::Expression::NAMES.iter().map(|n| (*n).to_owned()).collect(), Some(now))
@@ -6420,6 +6499,14 @@ impl Ui {
                             ))));
                         }
                     },
+                }
+            }
+            ChoiceId::Anim(animation::TIMELINE_LIST) => {
+                e.choose_timeline(i);
+            }
+            ChoiceId::Anim(_) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.choose(id, i);
                 }
             }
             ChoiceId::PrefsPage => {

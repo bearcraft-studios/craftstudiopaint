@@ -248,7 +248,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                             FileKind.TIFF -> saveTiff.launch(r.name)
                             FileKind.TGA -> saveTga.launch(r.name)
                             FileKind.CLIP -> saveClip.launch(r.name)
-                            FileKind.WEBP, FileKind.PSB, FileKind.PDF -> {
+                            FileKind.WEBP, FileKind.PSB, FileKind.PDF, FileKind.GIF, FileKind.APNG, FileKind.AVI,
+                            FileKind.WEBP_ANIM -> {
                                 exportKind = r.kind
                                 chooseExport.launch(r.name)
                             }

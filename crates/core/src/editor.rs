@@ -21,6 +21,7 @@ use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
+pub mod animating;
 pub(crate) mod clipboard;
 pub mod comic;
 pub mod comic_edit;
@@ -368,6 +369,9 @@ pub struct Editor {
     /// direct draw sub tools' settings.
     figure: Option<u8>,
     figure_settings: figures::FigureSettings,
+    /// Playback under way, and Animation › Playback settings.
+    playback: Option<animating::Playback>,
+    play: animating::PlaySettings,
 }
 
 impl Editor {
@@ -467,12 +471,17 @@ impl Editor {
             clipboard_area: craftstudiopaint_engine::geom::IRect::EMPTY,
             figure: None,
             figure_settings: figures::FigureSettings::default(),
+            playback: None,
+            play: animating::PlaySettings::default(),
         };
+        e.document.show_frame();
         e.fit();
         e
     }
 
     fn changed(&mut self) {
+        // what each animation folder shows follows the frame, the tracks and the cels
+        self.document.show_frame();
         self.revision = self.revision.wrapping_add(1);
         self.last_edit = None;
     }
@@ -496,6 +505,7 @@ impl Editor {
         std::mem::swap(&mut self.clipboard_area, &mut other.clipboard_area);
         std::mem::swap(&mut self.figure, &mut other.figure);
         std::mem::swap(&mut self.figure_settings, &mut other.figure_settings);
+        std::mem::swap(&mut self.play, &mut other.play);
         std::mem::swap(&mut self.frame_settings, &mut other.frame_settings);
         std::mem::swap(&mut self.comic, &mut other.comic);
         std::mem::swap(&mut self.ruler_shapes, &mut other.ruler_shapes);
@@ -1131,8 +1141,16 @@ impl Editor {
                         .map(|(_, l)| l.id)
                 })
             };
+            // a cel deleted: its keys go from the timelines (the official help)
+            let cel = e.document.cel_of(e.layer).filter(|c| *c == e.layer).and_then(|c| {
+                let folder = e.document.place(c).and_then(|p| p.parent)?;
+                Some((folder, e.document.layer(c)?.name.clone()))
+            });
             if !e.document.delete(e.layer) {
                 return false;
+            }
+            if let Some((folder, name)) = cel {
+                e.cel_deleted(folder, &name);
             }
             e.layer = next.or_else(|| e.document.layers.last().map(|l| l.id)).unwrap_or(PAPER);
             e.on_mask = false;
@@ -1187,6 +1205,8 @@ impl Editor {
         self.edit_document(Some(Edit::Opacity(id)), |e| match e.document.layer_mut(id) {
             Some(l) if l.opacity != v => {
                 l.opacity = v;
+                // keyframes on: the opacity keyed at the frame shown (measured)
+                e.key_opacity(id, v);
                 true
             }
             _ => false,
@@ -1949,8 +1969,9 @@ impl Editor {
         self.paint_dabs(&dabs);
     }
 
-    /// Time passes with the pen held (continuous spraying lays more).
+    /// Time passes: with the pen held continuous spraying lays more; playback moves on.
     pub fn tick(&mut self, time: f64) {
+        self.play_tick(time);
         let Some(stroke) = self.stroke.as_mut() else { return };
         let dabs = stroke.engine.tick(time);
         self.paint_dabs(&dabs);
@@ -1958,7 +1979,7 @@ impl Editor {
 
     /// Whether a stroke under way wants [`Editor::tick`] called while the pen is held.
     pub fn wants_ticks(&self) -> bool {
-        self.stroke.as_ref().is_some_and(|s| s.engine.settings().stroke.continuous)
+        self.playback.is_some() || self.stroke.as_ref().is_some_and(|s| s.engine.settings().stroke.continuous)
     }
 
     fn paint_dabs(&mut self, dabs: &[Dab]) {
@@ -1990,7 +2011,12 @@ impl Editor {
             }
             self.stroke = Some(stroke);
         }
+        // the onion skins round the cel shown are the screen's alone: laid for this picture only
+        let skins = self.document.lay_skins(self.layer);
         self.composite.update(&self.document);
+        if skins {
+            self.document.clear_skins();
+        }
         if (self.solid.width(), self.solid.height()) != (self.document.width, self.document.height) {
             self.solid = solid_raster(self.document.width, self.document.height);
         }

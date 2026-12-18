@@ -9,6 +9,8 @@ use crate::layers::LayerAction;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Cmd(Command),
+    /// The animation work's commands (the Animation menu, the Timeline palette).
+    Anim(super::animation::AnimAction),
     /// Simple Mode on (or Studio Mode back).
     SimpleMode(bool),
     /// Simple Mode's way back to Studio Mode: asked about first (unless told not to); the
@@ -566,6 +568,9 @@ pub enum ScrollId {
     Licences,
     /// The phone layout's main menu's list.
     MainMenu,
+    /// The Timeline palette's frames (across) and its tracks (down).
+    TimelineFrames,
+    TimelineTracks,
 }
 
 /// A dropdown that opens a list.
@@ -611,6 +616,8 @@ pub enum ChoiceId {
     NewTimelapse,
     /// The New dialog's Preset list.
     NewPreset,
+    /// An animation dialog's list, or the Timeline palette's (see `ui::animation`).
+    Anim(u8),
 }
 
 /// Which edge or corner of the window a press resizes it from.
@@ -737,6 +744,8 @@ pub enum ToggleId {
     GridOrigin(u8),
     /// New's preset buttons and Add to presets' checks (`new_presets::ADD`, `DELETE`, `TICK`).
     NewPreset(u8),
+    /// An animation dialog's check (see `ui::animation`).
+    Anim(u8),
 }
 
 /// A text field.
@@ -765,6 +774,8 @@ pub enum FieldId {
     FontSearch,
     /// A number typed on a Preferences page (see `dialog::PREF_ROTATION_STEP`).
     Pref(u8),
+    /// An animation dialog's field (see `ui::animation`).
+    Anim(u8),
 }
 
 /// What a rectangle of the interface does when pressed.
@@ -922,6 +933,10 @@ pub enum Hit {
     PickStep(u8),
     /// Anywhere outside the colour settings dialog while its eyedropper is on.
     PickScreen,
+    /// The Timeline palette's ruler (the frame under the pointer shown) and a track's frames (that
+    /// frame shown, the track's layer chosen).
+    TimelineRuler,
+    TimelineTrack(u64),
 }
 
 impl Hit {
@@ -951,6 +966,8 @@ impl Hit {
                 | Hit::PickValue
                 | Hit::PickStep(_)
                 | Hit::PickScreen
+                | Hit::TimelineRuler
+                | Hit::TimelineTrack(_)
         )
     }
 }

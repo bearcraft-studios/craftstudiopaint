@@ -443,6 +443,9 @@ impl Editor {
         self.name_step("Change Layer Name");
         self.edit_document(None, move |e| {
             e.quick_mask_to_selection_layer(id);
+            let old = e.document.layer(id).map(|l| l.name.clone()).unwrap_or_default();
+            // a cel renamed: the timelines follow (the official help)
+            e.cel_renamed(id, &old, &name);
             e.document.layer_mut(id).map(|l| l.name = name).is_some()
         })
     }

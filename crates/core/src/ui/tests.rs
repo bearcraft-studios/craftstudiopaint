@@ -5,6 +5,7 @@ use craftstudiopaint_engine::document::Document;
 
 use crate::touch::PointerKind;
 
+mod anim1;
 mod clip1;
 mod colours1;
 mod export1;
@@ -11937,7 +11938,8 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 209);
+    // (six more: File > Export animation's five lines and Window > Timeline)
+    assert_eq!(addable.len(), 215);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

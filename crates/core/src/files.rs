@@ -482,6 +482,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
         "palette": l.palette,
         "palette_in_folder": l.palette_in_folder,
         "palette_on_canvas": l.palette_on_canvas,
+        "animFolder": l.anim_folder,
         "open": l.open,
         "pixels": pixels,
         "mask": mask,
@@ -674,6 +675,7 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         },
         "chosen": chosen,
         "layers": layers,
+        "animation": doc.animation.as_ref().map(crate::animfile::to_json),
     });
     let text = head.to_string();
     let mut out = Vec::with_capacity(text.len() + blobs.iter().map(Vec::len).sum::<usize>() + 64);
@@ -917,6 +919,7 @@ fn layer_from(
     l.palette = v.get("palette").and_then(Value::as_u64).and_then(|c| u32::try_from(c & 0xFF_FFFF).ok());
     l.palette_in_folder = b(v, "palette_in_folder", false);
     l.palette_on_canvas = b(v, "palette_on_canvas", false);
+    l.anim_folder = kind == LayerKind::Folder && b(v, "animFolder", false);
     l.open = b(v, "open", true);
     if kind == LayerKind::Raster {
         l.pixels = pictures.raster(v.get("pixels"), doc.width, doc.height);
@@ -1335,6 +1338,9 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
     for id in redraw {
         doc.redraw(id);
     }
+    // an animation work's timelines (each folder's track by its layer's id)
+    doc.animation = crate::animfile::from_json(head.get("animation"));
+    doc.show_frame();
     let chosen = head.get("chosen").and_then(Value::as_u64).filter(|id| doc.layer(*id).is_some_and(|l| !l.is_folder()));
     let chosen = chosen.or_else(|| doc.layers.last().map(|l| l.id)).unwrap_or(0);
     Ok((doc, chosen))
@@ -1730,6 +1736,8 @@ pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions
             Ok(if kind == FileKind::Psb { psb_bytes(&d) } else { psd_bytes(&d) })
         }
         FileKind::Project | FileKind::Clip => Err("not an export".to_owned()),
+        // an animation's files are written by `animexport`
+        FileKind::Gif | FileKind::Apng | FileKind::Avi | FileKind::WebpAnim => Err("not a single picture".to_owned()),
         FileKind::Pdf => {
             let picture = export_picture(doc, o);
             let profile = if o.icc { crate::icc::srgb_profile() } else { Vec::new() };

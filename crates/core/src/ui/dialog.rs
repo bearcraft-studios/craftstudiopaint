@@ -117,6 +117,8 @@ pub struct NewCanvas {
     /// The presets added (listed after the app's), the one last chosen, Add to presets and the
     /// questions while open (see [`super::new_presets`]).
     pub user: super::new_presets::UserPresets,
+    /// The project kind Animation chosen: the animation work's settings (none: an illustration).
+    pub animation: Option<crate::editor::animating::AnimationWork>,
 }
 
 /// A length to hundredths, as the dialog shows it (read: its messages give the range in other
@@ -141,6 +143,7 @@ impl NewCanvas {
             screen: [0, 0],
             properties: false,
             user: super::new_presets::UserPresets::default(),
+            animation: None,
         }
     }
 
@@ -777,6 +780,8 @@ pub enum Dialog {
     ModifierKeys(Box<super::modifier_keys::ModifierKeysDialog>),
     /// Add from default: the tool in hand's default sub tools, one chosen.
     AddDefault(super::tool_materials::AddDefault),
+    /// An animation dialog (see `ui::animation`).
+    Anim(Box<super::animation::AnimDialog>),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -794,6 +799,8 @@ pub enum ColourTarget {
     RulerColour(u8),
     /// The gradient map's (or Edit gradient's) node worked on: its Specified color.
     GradientNode,
+    /// The onion skin settings' colour of the cels before (true) or after.
+    Onion(bool),
 }
 
 /// The colour settings dialog's colour (measured: a square and a hue bar, the colour's numbers as
@@ -1741,6 +1748,13 @@ impl Dialog {
     /// A field's text.
     pub fn field(&self, id: FieldId) -> String {
         match (self, id) {
+            (Dialog::Anim(d), FieldId::Anim(k)) => return d.field(k),
+            (Dialog::NewCanvas(n), FieldId::Anim(k)) => {
+                return n.animation.as_ref().and_then(|w| super::animation::work_field(w, k)).unwrap_or_default();
+            }
+            _ => {}
+        }
+        match (self, id) {
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_ROTATION_STEP)) => {
                 format!("{}", live.prefs.rotation_step)
             }
@@ -1840,6 +1854,16 @@ impl Dialog {
 
     /// A field typed in.
     pub fn set_field(&mut self, id: FieldId, text: &str) {
+        match (&mut *self, id) {
+            (Dialog::Anim(d), FieldId::Anim(k)) => return d.set_field(k, text),
+            (Dialog::NewCanvas(n), FieldId::Anim(k)) => {
+                if let Some(w) = n.animation.as_mut() {
+                    super::animation::set_work_field(w, k, text);
+                }
+                return;
+            }
+            _ => {}
+        }
         if let (Dialog::DisplayResolution(d), FieldId::DialogDpi) = (&mut *self, id) {
             // a number outside the range goes to its nearer end (measured)
             if let Ok(v) = text.trim().trim_end_matches("dpi").trim().parse::<f32>() {
@@ -2169,6 +2193,10 @@ impl Dialog {
     }
 
     pub fn toggle(&mut self, id: ToggleId) {
+        if let (Dialog::Anim(d), ToggleId::Anim(k)) = (&mut *self, id) {
+            d.toggle(k);
+            return;
+        }
         match (self, id) {
             (Dialog::NewCanvas(n), ToggleId::DialogPaper) => n.paper = !n.paper,
             (Dialog::DeleteLayerAsk { never }, ToggleId::DoNotAsk) => *never = !*never,
@@ -2314,6 +2342,21 @@ impl Dialog {
 
     pub fn choices(&self, id: ChoiceId) -> (Vec<String>, Option<usize>) {
         match (self, id) {
+            (Dialog::Anim(d), ChoiceId::Anim(k)) => return d.choices(k),
+            (Dialog::NewCanvas(n), ChoiceId::Anim(super::animation::NEW_FPS)) => {
+                let fps = n.animation.as_ref().map_or(0, |w| w.fps);
+                let list = craftstudiopaint_engine::animation::FPS_LIST;
+                return (list.iter().map(|f| format!("{f} fps")).collect(), list.iter().position(|f| *f == fps));
+            }
+            (Dialog::NewCanvas(n), ChoiceId::NewPreset) if n.animation.is_some() => {
+                let chosen = n.animation.as_ref().and_then(super::animation::preset_of);
+                let names = super::animation::preset_names();
+                let custom = names.len() - 1;
+                return (names, Some(chosen.unwrap_or(custom)));
+            }
+            _ => {}
+        }
+        match (self, id) {
             (Dialog::NewCanvas(n), ChoiceId::DialogSize) => {
                 (SIZES.iter().map(|(name, _)| (*name).to_owned()).collect(), Some(n.size))
             }
@@ -2432,6 +2475,23 @@ impl Dialog {
     }
 
     pub fn choose(&mut self, id: ChoiceId, i: usize) {
+        match (&mut *self, id) {
+            (Dialog::Anim(d), ChoiceId::Anim(k)) => return d.choose(k, i),
+            (Dialog::NewCanvas(n), ChoiceId::Anim(super::animation::NEW_FPS)) => {
+                if let (Some(w), Some(f)) = (n.animation.as_mut(), craftstudiopaint_engine::animation::FPS_LIST.get(i))
+                {
+                    w.fps = *f;
+                }
+                return;
+            }
+            (Dialog::NewCanvas(n), ChoiceId::NewPreset) if n.animation.is_some() => {
+                if let Some(w) = n.animation.as_mut() {
+                    super::animation::set_preset(w, i);
+                }
+                return;
+            }
+            _ => {}
+        }
         match (self, id) {
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => c.kind = i.min(2),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(VECTOR_AA_LIST)) => {
@@ -2550,6 +2610,7 @@ impl Dialog {
     /// The dialog's title.
     pub(crate) fn title(&self) -> &'static str {
         match self {
+            Dialog::Anim(d) => d.title(),
             Dialog::NewCanvas(n) if n.properties => "Canvas Properties",
             Dialog::NewCanvas(_) => "New",
             Dialog::Preferences { .. } => "Preferences",
@@ -2647,6 +2708,8 @@ impl Dialog {
     /// Its size, units (its title bar included).
     pub(crate) fn size(&self) -> (f32, f32) {
         match self {
+            Dialog::Anim(d) => d.size(),
+            Dialog::NewCanvas(n) if n.animation.is_some() => super::animation::NEW_ANIMATION_SIZE,
             Dialog::NewCanvas(_) => NEW_SIZE,
             // measured: 1124 x 763 px at 150 % (its title bar included)
             Dialog::Preferences { .. } => (1124.0 / 1.5, 763.0 / 1.5),
@@ -2814,6 +2877,16 @@ impl Dialog {
             export_settings(out, r, x, th, field);
             return;
         }
+        if let Dialog::Anim(d) = self {
+            d.draw(out, r, th, field);
+            return;
+        }
+        if let Dialog::NewCanvas(n) = self
+            && let Some(w) = &n.animation
+        {
+            super::animation::draw_new(out, r, n, w, th, field);
+            return;
+        }
         if let Dialog::NewCanvas(n) = self {
             new_canvas(out, r, n, th, field, tablet);
             // Add to presets and the questions over it
@@ -2963,6 +3036,8 @@ impl Dialog {
             }
             // drawn as a popup before the frame (see `draw`)
             Dialog::OutputCurve(_) => {}
+            // drawn above (its own form)
+            Dialog::Anim(_) => {}
             Dialog::Selection(c) => {
                 // read: their resources' rectangles (measured so on Expand's dialog)
                 let l = if c.shrink { SHRINK_LAYOUT } else { EXPAND_LAYOUT };
@@ -4333,7 +4408,17 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             if k == 0 && !tablet {
                 out.rect(b, chosen);
             }
-            out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
+            // the animation kind: its own form (`ui::animation::draw_new`)
+            let animation = k + 1 == kinds.len();
+            if animation {
+                out.hit(b, Hit::Act(Action::Anim(super::animation::AnimAction::NewKind(k as u8))));
+            }
+            let ink = match (k, animation) {
+                (0, _) => th.text_chosen,
+                (_, true) => th.icon,
+                _ => th.icon_disabled,
+            };
+            out.icon(b, *icon, 26.0, ink);
         }
         if tablet {
             let (ink, inset) = TABLET_KINDS_MARK;
@@ -4625,7 +4710,7 @@ pub(crate) const NEW_HEADING_FIT: f32 = 0.875;
 /// The project kinds' pictures in the New dialog's strip, in the reference's order (read: 1
 /// Illustration, 2 Comic, 3 Printing of fanzine, 4 Show all comic settings, 5 Animation, 6 Webtoon).
 pub const NEW_KINDS: [Icon; 6] =
-    [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
+    [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::KindAnimation];
 /// How much higher than New's Canvas Properties' unit row and its canvas block start (read from
 /// the tablet app's interface resource, units: the unit row from 70 against 125, the block's frame
 /// from 105 against 155 down to the same 635; Record timelapse where New's is).

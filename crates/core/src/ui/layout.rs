@@ -525,6 +525,9 @@ pub struct Workspace {
     /// Window › Hide All Palettes is in effect: every column folded to its bar, each one's folding
     /// before it (left, then right) kept to put back.
     pub hidden: Option<Vec<(bool, bool)>>,
+    /// Window › Timeline: the Timeline palette shows at the foot of the canvas window's column
+    /// (measured: hidden as shipped, shown there when chosen).
+    pub timeline: bool,
 }
 
 /// The tablet app's tool group column open (measured on the tablet, 2.5 px a unit: its panel 103 to
@@ -647,6 +650,7 @@ impl Workspace {
                 bars_hidden: 0,
                 always_tabs: false,
                 hidden: None,
+                timeline: false,
             },
             LayoutKind::Tablet => {
                 let mut group = tool_group_column(209.0);
@@ -674,6 +678,7 @@ impl Workspace {
                     bars_hidden: 0,
                     always_tabs: false,
                     hidden: None,
+                    timeline: false,
                 }
             }
             // its bars are its own (`super::mobile`), its palettes pop up one at a time
@@ -690,6 +695,7 @@ impl Workspace {
                 bars_hidden: 0,
                 always_tabs: false,
                 hidden: None,
+                timeline: false,
             },
         }
     }
@@ -1027,6 +1033,8 @@ pub struct Frame {
     pub command_bar: R,
     /// The documents' tab bar over the canvas window (no height with one document open).
     pub tab_bar: R,
+    /// The Timeline palette at the foot of the canvas window's column (no height when hidden).
+    pub timeline: R,
     /// The canvas window: the canvas's place (without its bars).
     pub canvas: R,
     pub bottom_bar: R,
@@ -1101,10 +1109,14 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (command_bar, r) = rest.split_top(if w.command_bar { m.command_bar } else { 0.0 });
     let (_, window) = r.split_top(m.command_line);
     let (tab_bar, window) = window.split_top(if tabs { TAB_BAR } else { 0.0 });
+    // the Timeline palette under the canvas window, across its column (measured at 150 %: 301 px tall
+    // with the 2 px line over it, the canvas window's whole width with its scroll bar)
+    let shown = if w.timeline { super::timeline::BOOTH_HEIGHT.min(window.h * 0.6) } else { 0.0 };
+    let (timeline, window) = window.split_bottom(shown);
     let (bottom_bar, r) = window.split_bottom(if w.canvas_bars { m.bottom_bar } else { 0.0 });
     // View › Scroll Bar off: the canvas window takes the vertical bar's strip too (ours, not measured)
     let (vscroll, canvas) = r.split_right(if w.scroll_bar && w.canvas_bars { SCROLL_BAR } else { 0.0 });
-    Frame { title_bar, menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right, edge, foot }
+    Frame { title_bar, menu_bar, command_bar, tab_bar, timeline, canvas, bottom_bar, vscroll, left, right, edge, foot }
 }
 
 /// A column's booths in `r` (under its header): each booth's rectangle and the splitter under it.

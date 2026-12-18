@@ -11,6 +11,8 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod animexport;
+pub mod animfile;
 pub mod applog;
 pub mod clip;
 pub mod colours;
@@ -841,6 +843,10 @@ impl Session {
     pub fn file_bytes(&self, kind: FileKind) -> Result<Vec<u8>, SessionError> {
         self.with(|st| {
             st.editor.flush();
+            // an animation's export: its file, or the image sequence's next picture
+            if let Some(made) = st.ui.anim_file(&st.editor, kind) {
+                return made.map_err(|reason| SessionError::File { reason });
+            }
             let doc = st.editor.document();
             match kind {
                 FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),

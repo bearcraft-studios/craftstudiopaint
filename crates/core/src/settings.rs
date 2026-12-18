@@ -264,6 +264,7 @@ pub(crate) fn workspace_json(w: &Workspace) -> Value {
         "command_bar": w.command_bar,
         "scroll_bar": w.scroll_bar,
         "always_tabs": w.always_tabs,
+        "timeline": w.timeline,
         "bars_hidden": w.bars_hidden,
     })
 }
@@ -279,6 +280,9 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
     }
     if let Some(b) = v.get("always_tabs").and_then(Value::as_bool) {
         w.always_tabs = b;
+    }
+    if let Some(b) = v.get("timeline").and_then(Value::as_bool) {
+        w.timeline = b;
     }
     if let Some(n) = v.get("bars_hidden").and_then(Value::as_u64) {
         w.bars_hidden = n.min(2) as u8;
@@ -1215,6 +1219,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
             screen: [0, 0],
             properties: false,
             user: Default::default(),
+            animation: None,
         };
         // (a unit kept without its lengths shows the pixels in it)
         last.set_unit(unit);
@@ -1367,6 +1372,7 @@ mod tests {
                 screen: [0, 0],
                 properties: false,
                 user: Default::default(),
+                animation: None,
             });
             if let Some(c) = ui.work.column_mut(crate::ui::Side::Left, 1) {
                 c.width = 250.0;

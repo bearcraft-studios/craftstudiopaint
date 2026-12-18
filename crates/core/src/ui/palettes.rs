@@ -3643,7 +3643,9 @@ fn layer_list(
             None => *th,
         };
         if row.visible {
-            out.icon(eye, Icon::Eye, cols.eye_icon, mk.icon);
+            // a cel the timeline doesn't show at the frame shown: its eye dimmed (measured)
+            let hidden_cel = doc.layer(row.id).is_some_and(|l| l.cel_hidden);
+            out.icon(eye, Icon::Eye, cols.eye_icon, if hidden_cel { mk.icon_disabled } else { mk.icon });
         }
         out.hit(eye, Hit::LayerEye(row.id));
         let with = !row.selected && e.is_selected(row.id);

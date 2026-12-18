@@ -8,6 +8,7 @@
 //! columns (measured: files without it open with every layer editable). The reader takes the same
 //! back, vector layers' lines as lines, and the pictures of other kinds where they were stored.
 
+mod anim;
 pub(crate) mod sqlite;
 pub(crate) mod sqlitewrite;
 mod vector;
@@ -128,6 +129,11 @@ struct Writer {
     height: u32,
     /// The Quick Mask's layer, while Quick Mask is on.
     quick_mask: Option<LayerId>,
+    /// Each layer's id string as written (the paper's apart): an animation's tracks name them.
+    uuids: HashMap<LayerId, String>,
+    paper_uuid: Option<String>,
+    /// An animation work's rows.
+    anim: Option<anim::Tables>,
 }
 
 const LAYER_COLUMNS: &[(&str, &str)] = &[
@@ -183,6 +189,19 @@ const LAYER_COLUMNS: &[(&str, &str)] = &[
     ("VectorNormalStrokeIndex", "INTEGER"),
     ("SelectAreaLayerInfo", "INTEGER"),
     ("SelectAreaQuickMask", "INTEGER"),
+    ("AnimationFolder", "INTEGER"),
+    ("TimeLineLayerKeyFrameEnabled", "INTEGER"),
+    ("TimeLineOriginalMipmap", "INTEGER"),
+    ("TimeLineOriginalLayerOpacity", "INTEGER"),
+    ("TimeLineRenderFixAspectRatio", "INTEGER"),
+    ("TimeLineRenderOriginalLeft", "INTEGER"),
+    ("TimeLineRenderOriginalTop", "INTEGER"),
+    ("TimeLineRenderOriginalRight", "INTEGER"),
+    ("TimeLineRenderOriginalBottom", "INTEGER"),
+    ("TimeLineRenderExtentLeft", "INTEGER"),
+    ("TimeLineRenderExtentTop", "INTEGER"),
+    ("TimeLineRenderExtentRight", "INTEGER"),
+    ("TimeLineRenderExtentBottom", "INTEGER"),
 ];
 
 /// A selection layer's type bit (read: set beside the raster bit), and the Quick Mask's beside it
@@ -679,12 +698,22 @@ impl Writer {
         let lines = l.kind == LayerKind::Vector;
         let masked = l.mask.is_some();
         // a vector layer's type has no raster bit (as the app's files)
-        let kind = if folder || lines { 0 } else { 1 } + if masked { 2 } else { 0 };
+        // a layer whose keyframes are on (measured: its type without the raster bit)
+        let keyed = !folder
+            && doc
+                .animation
+                .as_ref()
+                .and_then(craftstudiopaint_engine::animation::Animation::timeline)
+                .is_some_and(|t| t.keys(l.id).is_some());
+        let kind = if folder || lines || keyed { 0 } else { 1 } + if masked { 2 } else { 0 };
         let selection = l.selection && !folder && !lines;
         let quick = selection && self.quick_mask == Some(l.id);
         let kind = if selection { kind | SELECTION_TYPE } else { kind };
         let kind = if quick { kind | QUICK_MASK_TYPE } else { kind };
         let mut row = self.layer_row(id, &l.name, kind);
+        if let Some(Value::Text(u)) = row.get(col("LayerUuid")) {
+            self.uuids.insert(l.id, u.clone());
+        }
         let set = |row: &mut Vec<Value>, c: &str, v: i64| {
             if let Some(slot) = row.get_mut(col(c)) {
                 *slot = Value::Int(v);
@@ -731,6 +760,9 @@ impl Writer {
         }
         if folder {
             set(&mut row, "LayerFolder", 1);
+            if l.anim_folder {
+                set(&mut row, "AnimationFolder", 1);
+            }
             let render = self.pyramid(id, Plane::Colour, Init::Clear, None);
             set(&mut row, "LayerRenderMipmap", render);
             let thumb = self.thumbnail(id, None);
@@ -747,6 +779,34 @@ impl Writer {
             let picture = own_picture(doc, l);
             let render = self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture)));
             set(&mut row, "LayerRenderMipmap", render);
+            if keyed {
+                // its pixels before the keys move them, the output frame and where it is drawn
+                // (measured), its own opacity full
+                let original = self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture)));
+                let f = doc.animation.as_ref().and_then(|a| a.frame).unwrap_or(craftstudiopaint_engine::geom::IRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: doc.width as i32,
+                    y1: doc.height as i32,
+                });
+                let b = picture.painted_bounds();
+                for (c, v) in [
+                    ("TimeLineLayerKeyFrameEnabled", 1),
+                    ("TimeLineOriginalMipmap", original),
+                    ("TimeLineOriginalLayerOpacity", 256),
+                    ("TimeLineRenderFixAspectRatio", 1),
+                    ("TimeLineRenderOriginalLeft", i64::from(f.x0)),
+                    ("TimeLineRenderOriginalTop", i64::from(f.y0)),
+                    ("TimeLineRenderOriginalRight", i64::from(f.x1)),
+                    ("TimeLineRenderOriginalBottom", i64::from(f.y1)),
+                    ("TimeLineRenderExtentLeft", i64::from(b.x0)),
+                    ("TimeLineRenderExtentTop", i64::from(b.y0)),
+                    ("TimeLineRenderExtentRight", i64::from(b.x1)),
+                    ("TimeLineRenderExtentBottom", i64::from(b.y1)),
+                ] {
+                    set(&mut row, c, v);
+                }
+            }
             let thumb = self.thumbnail(id, None);
             set(&mut row, "LayerRenderThumbnail", thumb);
             if lines {
@@ -1092,6 +1152,9 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
         width: doc.width,
         height: doc.height,
         quick_mask,
+        uuids: HashMap::new(),
+        paper_uuid: None,
+        anim: None,
     };
     // the root folder first (it holds the tree), then the paper, then the layers bottom to top
     let root = w.ids.take("Layer");
@@ -1113,6 +1176,9 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
     if doc.paper.present {
         let id = w.ids.take("Layer");
         let mut row = w.layer_row(id, "Paper", PAPER_TYPE);
+        if let Some(Value::Text(u)) = row.get(col("LayerUuid")) {
+            w.paper_uuid = Some(u.clone());
+        }
         let render = w.pyramid(id, Plane::Colour, Init::Paper, None);
         let thumb = w.thumbnail(id, Some(doc.paper.colour));
         let c = doc.paper.colour;
@@ -1163,6 +1229,8 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
     let current =
         order.iter().position(|&id| id == chosen).and_then(|i| written.get(i).copied()).unwrap_or(first_layer);
 
+    // an animation work's timelines and tracks, their keys in chunks of their own
+    w.anim = anim::tables(doc, &w.uuids, w.paper_uuid.as_deref(), &mut w.ids, &mut w.chunks);
     let (pw, ph, png) = preview(doc);
     // the container: the chunks after a header, then the database
     let mut chunk_rows = Vec::new();
@@ -1265,6 +1333,9 @@ fn database(
     if lines {
         canvas_cols.push(("BrushStyleManager", "INTEGER"));
     }
+    // an animation work's output frame and its timeline's view settings
+    let anim_canvas = anim::canvas_columns(doc);
+    canvas_cols.extend(anim_canvas.iter().map(|(n, t, _)| (*n, *t)));
     let list_cols = [
         ("_PW_ID", "INTEGER"),
         ("MainId", "INTEGER"),
@@ -1402,6 +1473,7 @@ fn database(
     if lines {
         canvas_row.push(int(1));
     }
+    canvas_row.extend(anim_canvas.into_iter().map(|(_, _, v)| v));
     let canvas = vec![canvas_row];
     let n_styles = w.styles.len() as i64;
     // each graph once, numbered from 1 in the order the styles name them
@@ -1466,8 +1538,11 @@ fn database(
         ("MipmapInfo", w.infos.clone()),
         ("Offscreen", w.offscreens.clone()),
         ("LayerThumbnail", w.thumbs.clone()),
-        ("AnimationCutBank", vec![vec![int(1), int(2), int(0), int(0), int(0), int(0)]]),
+        ("AnimationCutBank", vec![w.anim.as_ref().map_or_else(anim::empty_cut_bank, |a| a.cut_bank.clone())]),
     ];
+    if let Some(a) = &w.anim {
+        names_and_rows.extend([("TimeLine", a.timelines.clone()), ("Track", a.tracks.clone())]);
+    }
     if lines {
         names_and_rows.extend([
             ("VectorObjectList", w.vector_lists.clone()),
@@ -1502,6 +1577,8 @@ fn database(
                 "MipmapInfo" => &info_cols,
                 "Offscreen" => &offscreen_cols,
                 "LayerThumbnail" => &thumb_cols,
+                "TimeLine" => anim::TIMELINE_COLUMNS,
+                "Track" => anim::TRACK_COLUMNS,
                 _ => &cut_cols,
             };
             let index =
@@ -2080,6 +2157,8 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         current: i64,
         vectors: &'a Rows,
         styles: &'a HashMap<u32, vector::Style>,
+        /// Each layer's id string (its hex digits) to ours, for an animation's tracks.
+        uuids: HashMap<String, LayerId>,
     }
     fn layer_of(row: &[Value], main: i64, depth: usize, ctx: &mut Ctx) -> Option<Layer> {
         let t = ctx.layers;
@@ -2119,6 +2198,10 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         };
         let mut l = ctx.base.blank_layer(id, name, kind);
         l.visible = visible;
+        if let Some(u) = t.get(row, "LayerUuid").and_then(Value::as_text) {
+            ctx.uuids.insert(anim::uuid_key(u), id);
+        }
+        l.anim_folder = folder && t.int(row, "AnimationFolder") != 0;
         l.opacity = (t.int(row, "LayerOpacity") as f32 / 256.0).clamp(0.0, 1.0);
         let composite = t.int(row, "LayerComposite");
         l.blend = if composite == THROUGH {
@@ -2187,8 +2270,12 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
                 ctx.styles,
             );
         } else if let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "LayerRenderMipmap"))
+            .filter(|_| t.int(row, "TimeLineLayerKeyFrameEnabled") == 0)
+            .or_else(|| full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "TimeLineOriginalMipmap")))
             && !p.alpha_only
         {
+            // a keyed layer's pixels before its keys move them (the app keeps no picture of it as
+            // shown: described)
             put_colour(&mut l.pixels, &p, ox, oy);
         }
         let mask = t.int(row, "LayerLayerMaskMipmap");
@@ -2220,8 +2307,10 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         current,
         vectors: &vectors,
         styles: &styles,
+        uuids: HashMap::new(),
     };
     let tree = list(root, 0, &mut ctx);
+    let uuids = std::mem::take(&mut ctx.uuids);
     let whole = layers.rows.iter().all(|r| plain(&layers, r) || vector_whole(&layers, r, &vectors, &chunks, &styles));
     if tree.is_empty() && !paper.present {
         return Err("The file holds no layers this app reads.".to_owned());
@@ -2237,6 +2326,11 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     if doc.layers.is_empty() {
         doc.add_layer();
     }
+    // an animation work's timelines, their tracks naming the folders by their id strings, and its
+    // output frame
+    anim::read(&db, &chunks, &uuids, &mut doc);
+    anim::read_frame(&canvas, c, &mut doc);
+    doc.show_frame();
     let chosen = if chosen == 0 { doc.layers.last().map_or(0, |l| l.id) } else { chosen };
     Ok((doc, chosen, whole))
 }
