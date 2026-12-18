@@ -722,6 +722,8 @@ pub struct Ui {
     pointer_at: (f32, f32),
     /// The phone layout's own state (its popped up palette, its main menu).
     pub(crate) mobile: mobile::Mobile,
+    /// How much smaller a dialog shown in the phone layout is drawn to fit the screen (1: none).
+    pub(crate) dialog_k: f32,
     /// The Timeline palette's zoom.
     pub(crate) timeline: timeline::TimelineView,
     /// The document shown is an animation work (as last drawn: the File menu lights its export).
@@ -785,6 +787,7 @@ impl Ui {
             screen_pick: None,
             pointer_at: (0.0, 0.0),
             mobile: mobile::Mobile::default(),
+            dialog_k: 1.0,
             timeline: timeline::TimelineView::default(),
             animated: false,
             anim_export: None,
@@ -922,7 +925,7 @@ impl Ui {
 
     /// The window's area and units worked out again (the scaling changed).
     fn lay_out_again(&mut self, e: &mut Editor) {
-        let d = self.app_density * self.zoom();
+        let d = self.unit_px();
         self.density = d;
         self.area = self.interface_area();
         self.sync_viewport(e);
@@ -1173,7 +1176,7 @@ impl Ui {
         if turned {
             // an open menu hung from where its title or button was (ours: closed)
             self.menu = None;
-            self.density = self.app_density * self.zoom();
+            self.density = self.unit_px();
             self.area = self.interface_area();
             e.set_fit_margin(self.fit_margin());
             e.set_viewport_keeping_view(self.viewport());
@@ -1206,7 +1209,11 @@ impl Ui {
 
     /// The window's area under the system's bars (units).
     fn whole_area(&self) -> R {
-        let d = self.density;
+        self.whole_area_at(self.density)
+    }
+
+    /// [`Ui::whole_area`] at `d` pixels a unit.
+    fn whole_area_at(&self, d: f32) -> R {
         let (w, h) = self.window;
         let i = self.insets;
         R::new(i[0] / d, i[1] / d, ((w - i[0] - i[2]) / d).max(1.0), ((h - i[1] - i[3]) / d).max(1.0))
@@ -1237,7 +1244,40 @@ impl Ui {
     /// The edge keyboard's size against the interface's units: it is laid out in the system's dp
     /// (measured: its button 50 dp across on the phone too), the phone layout's units being larger.
     pub(crate) fn edge_scale(&self) -> f32 {
-        if self.mobile_shown() { 1.0 / mobile::UNIT_DP } else { 1.0 }
+        if self.mobile_shown() { 1.0 / (mobile::UNIT_DP * self.dialog_k) } else { 1.0 }
+    }
+
+    /// Pixels a unit: the app's times Interface Scaling (and the phone layout's larger unit), times the
+    /// phone dialog's fitting ([`Ui::dialog_k`]).
+    fn unit_px(&self) -> f32 {
+        self.app_density * self.zoom() * self.dialog_k
+    }
+
+    /// How much smaller the phone layout draws the dialog shown, so that the tablet's dialog fits the
+    /// screen (ours, until a dialog has its full-page form): 1 without one, or where it fits.
+    fn dialog_scale(&self) -> f32 {
+        if !self.mobile_shown() {
+            return 1.0;
+        }
+        let Some(d) = &self.dialog else { return 1.0 };
+        let (w, h) = d.size_on(true);
+        let base = self.app_density * self.zoom();
+        let a = self.whole_area_at(base);
+        let cell = if self.edge.open { edge::CELL / mobile::UNIT_DP } else { 0.0 };
+        let k = ((a.w - cell).max(1.0) / w.max(1.0)).min(a.h / h.max(1.0));
+        if k.is_finite() { k.clamp(0.25, 1.0) } else { 1.0 }
+    }
+
+    /// The phone dialog's fitting worked out again for the dialog shown now (a frame and every input
+    /// do it first): the unit and the area follow; the canvas keeps its place (see [`Ui::viewport`]).
+    pub(crate) fn refresh_dialog_scale(&mut self) {
+        let k = self.dialog_scale();
+        if (k - self.dialog_k).abs() > 1e-6 {
+            self.dialog_k = k;
+            self.density = self.unit_px();
+            self.area = self.interface_area();
+            self.bump();
+        }
     }
 
     /// Tells the editor where the canvas window is, so the view fits and centres in it. In the
@@ -1255,11 +1295,19 @@ impl Ui {
         }
     }
 
-    /// The canvas window's place on the screen as the editor takes it.
+    /// The canvas window's place on the screen as the editor takes it (as laid out without a phone
+    /// dialog's fitting, which leaves the canvas where it is).
     fn viewport(&self) -> Viewport {
-        let d = self.density;
+        let d = self.density / self.dialog_k.max(0.01);
         let (w, h) = self.window;
-        let c = self.canvas_rect();
+        let c = if self.dialog_k == 1.0 {
+            self.canvas_rect()
+        } else {
+            let a = self.whole_area_at(d);
+            let cell = if self.edge.open { edge::CELL / mobile::UNIT_DP } else { 0.0 };
+            let a = R::new(a.x, a.y, (a.w - cell).max(1.0), a.h);
+            mobile::frame(a, self.mobile.work_only, 1.0 / d).canvas
+        };
         let bar = if self.ruler_bar && !self.simple { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
             width: w.max(1.0),
@@ -1292,7 +1340,7 @@ impl Ui {
         }
         self.simple = on;
         // the phone layout's units are larger than Simple Mode's
-        self.density = self.app_density * self.zoom();
+        self.density = self.unit_px();
         // the edge keyboard's column goes with Studio Mode and comes back with it
         self.area = self.interface_area();
         e.set_fit_margin(self.fit_margin());
@@ -1388,7 +1436,7 @@ impl Ui {
 
     /// The window laid out again with other palettes, the canvas keeping its zoom and its middle.
     fn relay_keeping_view(&mut self, e: &mut Editor) {
-        let d = self.app_density * self.zoom();
+        let d = self.unit_px();
         self.density = d;
         self.area = self.interface_area();
         let vp = self.viewport();
@@ -1835,6 +1883,7 @@ impl Ui {
 
     /// The frame as it stands.
     pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
+        self.refresh_dialog_scale();
         self.animated = e.document().animated();
         // (the tablet's grows evenly, ours)
         let large = self.desktop
@@ -1854,7 +1903,7 @@ impl Ui {
         let c = self.canvas_rect();
         let mut field = self.text_field(e);
         // the interface's units to the app's (Interface Scaling)
-        let z = self.zoom();
+        let z = self.zoom() * self.dialog_k;
         let mut shapes = out.shapes;
         if z != 1.0 {
             for s in &mut shapes {
@@ -1909,6 +1958,7 @@ impl Ui {
     }
 
     fn pointer_event(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
+        self.refresh_dialog_scale();
         let (x, y) = (ev.x / self.density, ev.y / self.density);
         if !(x.is_finite() && y.is_finite()) {
             return false;
@@ -2245,6 +2295,7 @@ impl Ui {
     /// The mouse moved with no button down (screen pixels): what it is over lights up (over the
     /// canvas, a polyline's next side follows it).
     pub fn hover(&mut self, e: &mut Editor, x: f32, y: f32) {
+        self.refresh_dialog_scale();
         let (sx, sy) = (x, y);
         let (x, y) = (x / self.density, y / self.density);
         if !(x.is_finite() && y.is_finite()) {
@@ -2277,6 +2328,7 @@ impl Ui {
 
     /// The wheel turned `notches` over (x, y) (screen pixels); true when a list took it.
     pub fn wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        self.refresh_dialog_scale();
         let (x, y) = (x / self.density, y / self.density);
         if !notches.is_finite() {
             return false;

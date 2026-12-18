@@ -328,6 +328,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     }
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(mut d) = ui.dialog.clone() {
+        // the phone layout's dialogs fill the screen (measured): its ground under the tablet's dialog,
+        // fitted (the corrections and filters stay over the canvas)
+        if ui.mobile_shown() && !matches!(d, super::Dialog::Adjust(_)) {
+            out.rect(ui.area, th.bar);
+        }
         let field = ui.field.as_ref().map(|f| f.0);
         // the watermark page's preview shows the output with the watermark, made by the core
         let dr = d.rect_in(ui.area, ui.dialog_lift());
