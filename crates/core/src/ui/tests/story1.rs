@@ -726,3 +726,32 @@ fn works_reach_the_phone_layout_its_main_menu_and_its_command_bar() {
     assert_eq!(marks(&mut r), 0);
     assert!(!lit(&mut r));
 }
+
+#[test]
+fn news_kinds_strip_moves_between_the_illustration_the_comic_and_the_animation() {
+    // measured: Illustration first, Comic third, Animation last; each form's strip takes the others
+    use crate::ui::animation::AnimAction;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let comic = Hit::Act(Action::Story(StoryAction::Kind(2)));
+    let animation = Hit::Act(Action::Anim(AnimAction::NewKind(5)));
+    let story_animation = Hit::Act(Action::Story(StoryAction::Kind(5)));
+    let is_new =
+        |r: &Rig, anim: bool| matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.animation.is_some() == anim);
+    let is_comic = |r: &Rig| matches!(&r.ui.dialog, Some(Dialog::Story(d)) if matches!(**d, StoryDialog::New(_)));
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    assert!(is_new(&r, false));
+    // the illustration's strip: the comic and the animation take a press
+    assert!(r.find(comic).is_some() && r.find(animation).is_some());
+    r.click(comic);
+    assert!(is_comic(&r));
+    // the comic's: the animation
+    r.click(story_animation);
+    assert!(is_new(&r, true));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.name.starts_with("Animation ")));
+    // the animation's: the comic
+    r.click(comic);
+    assert!(is_comic(&r));
+    // the comic's: the illustration
+    r.click(Hit::Act(Action::Story(StoryAction::Kind(0))));
+    assert!(is_new(&r, false));
+}

@@ -1179,7 +1179,7 @@ pub fn draw_new(
             Align::Right,
         );
     };
-    // the project kinds: the animation lit; the illustration and the animation take a press
+    // the project kinds: the animation lit; the illustration, the comic and the animation take a press
     label(out, 127.0, 88.0, "Project:");
     let strip = at(152.0, 51.0, 405.0, 75.0);
     out.rect(strip, th.field);
@@ -1190,7 +1190,7 @@ pub fn draw_new(
         if lit {
             out.rect(b, th.default_button);
         }
-        let live = k == 0 || k == 5;
+        let live = k == 0 || k == 2 || k == 5;
         out.icon(
             b,
             *icon,
@@ -1204,7 +1204,13 @@ pub fn draw_new(
             },
         );
         if live {
-            out.hit(b, Hit::Act(Action::Anim(AnimAction::NewKind(k as u8))));
+            // the comic: a work of many pages (`ui::story`)
+            let a = if k == 2 {
+                Action::Story(super::story::StoryAction::Kind(2))
+            } else {
+                Action::Anim(AnimAction::NewKind(k as u8))
+            };
+            out.hit(b, Hit::Act(a));
         }
     }
     label(out, 127.0, 153.0, "File name:");

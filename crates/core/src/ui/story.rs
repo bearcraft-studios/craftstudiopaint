@@ -906,7 +906,7 @@ fn new_comic(out: &mut Out, r: R, n: &NewComic, th: &Theme, field: Option<FieldI
         if chosen {
             out.rect(b, th.default_button);
         }
-        let live = !project && matches!(place, 0 | 2);
+        let live = !project && matches!(place, 0 | 2 | 5);
         out.icon(
             b,
             *icon,
@@ -1333,6 +1333,15 @@ impl Ui {
             }
             (0, Some(Dialog::Story(d))) if matches!(*d, StoryDialog::New(_)) => {
                 self.dialog = Some(self.new_dialog());
+            }
+            // the animation kind: New's animation form (`ui::animation`)
+            (5, Some(Dialog::Story(d))) if matches!(*d, StoryDialog::New(_)) => {
+                let mut d = self.new_dialog();
+                if let Dialog::NewCanvas(n) = &mut d {
+                    n.animation = Some(crate::editor::animating::AnimationWork::default());
+                    n.name = format!("Animation {}", super::dialog::today());
+                }
+                self.dialog = Some(d);
             }
             (_, d) => self.dialog = d,
         }
