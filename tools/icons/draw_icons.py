@@ -3085,6 +3085,176 @@ def pin():
     return pic([poly(head, 0.6), path(collar + [collar[0]], 1.6), cap((11.6, 12.4), (5.0, 19.0), 0.8)])
 
 
+# ---- the Timeline palette's tool row (our own drawings of each button's idea) ----
+
+def tl_sheet(x0=5.0, y0=5.0, x1=17.0, y1=17.0):
+    """A cel: a sheet's outline with a dotted band along its top (a strip's sprocket holes)."""
+    return [frame(x0, y0, x1, y1, T)] + [dot((x, y0 + 2.3), 0.55) for x in (x0 + 3.0, (x0 + x1) / 2, x1 - 3.0)]
+
+
+def tl_plus():
+    return [cut([dot((17.5, 17.5), 4.4)]), ring((17.5, 17.5), 3.3, T)] + plus_at((17.5, 17.5), 1.7, T)
+
+
+def tl_graph():
+    # a curve over a small grid in a box
+    grid = [cap((4.5, y), (19.5, y), 0.25) for y in (9.5, 14.5)] + [cap((x, 4.5), (x, 19.5), 0.25) for x in (9.5, 14.5)]
+    wave = path(smooth([(5.0, 15.5), (9.0, 8.0), (13.5, 14.0), (19.0, 7.0)]), 1.0)
+    return [frame(4.5, 4.5, 19.5, 19.5, T)] + grid + [wave]
+
+
+def tl_strip():
+    # a strip of frames: an outline split down its middle, two keys on the middle line
+    return [frame(5.5, 4.5, 18.5, 19.5, T), cap((9.0, 4.5), (9.0, 19.5), T), cap((15.0, 4.5), (15.0, 19.5), T),
+            poly([(12, 7.4), (13.6, 9.0), (12, 10.6), (10.4, 9.0)]), poly([(12, 13.4), (13.6, 15.0), (12, 16.6), (10.4, 15.0)])]
+
+
+def tl_new_timeline():
+    return moved(scaled(tl_strip(), 0.85, (12, 12)), -1.5, -1.5) + tl_plus()
+
+
+def tl_magnifier(plus):
+    lens = [ring((10.5, 10.5), 5.3, T), cap((14.4, 14.4), (19.0, 19.0), 0.8), cap((7.8, 10.5), (13.2, 10.5), T)]
+    return lens + ([cap((10.5, 7.8), (10.5, 13.2), T)] if plus else [])
+
+
+def tl_triangle(left, x0, x1):
+    tip, back = (x0, x1) if left else (x1, x0)
+    return poly([(back, 6.0), (tip, 12.0), (back, 18.0)], 0.6)
+
+
+def tl_go_start():
+    return [box(5.0, 6.0, 6.6, 18.0, 0.3), tl_triangle(True, 8.2, 18.0)]
+
+
+def tl_previous():
+    return [tl_triangle(True, 6.0, 15.4), box(17.4, 6.0, 19.0, 18.0, 0.3)]
+
+
+def tl_play():
+    return [poly([(8.0, 5.0), (19.0, 12.0), (8.0, 19.0)], 0.8)]
+
+
+def tl_stop():
+    return [box(6.5, 6.5, 17.5, 17.5, 0.8)]
+
+
+def tl_next():
+    return [box(5.0, 6.0, 6.6, 18.0, 0.3), tl_triangle(False, 8.6, 18.0)]
+
+
+def tl_go_end():
+    return [tl_triangle(False, 6.0, 15.8), box(17.4, 6.0, 19.0, 18.0, 0.3)]
+
+
+def tl_loop():
+    # two arrows chasing each other round a rounded box
+    top = path([(5.5, 13.0), (5.5, 9.5), (7.5, 7.5), (17.0, 7.5)], 1.0)
+    bottom = path([(18.5, 11.0), (18.5, 14.5), (16.5, 16.5), (7.0, 16.5)], 1.0)
+    return [top, bottom, arrowhead((19.0, 7.5), (1, 0), 2.6), arrowhead((5.0, 16.5), (-1, 0), 2.6)]
+
+
+def tl_new_folder():
+    stack = [cap((7.0, 3.5), (19.5, 3.5), T), cap((19.5, 3.5), (19.5, 14.0), T),
+             cap((5.5, 5.5), (17.5, 5.5), T), cap((17.5, 5.5), (17.5, 15.5), T)]
+    return stack + tl_sheet(3.5, 7.5, 15.5, 19.5) + tl_plus()
+
+
+def tl_new_cel():
+    return tl_sheet(4.0, 5.0, 17.0, 17.5) + tl_plus()
+
+
+def tl_link(broken):
+    left = [arc((13.6, 17.6), 2.0, 90, 270, T), cap((13.6, 15.6), (16.0, 15.6), T), cap((13.6, 19.6), (16.0, 19.6), T)]
+    right = [arc((19.0, 17.6), 2.0, -90, 90, T), cap((16.6, 15.6), (19.0, 15.6), T), cap((16.6, 19.6), (19.0, 19.6), T)]
+    if broken:
+        right = moved(right, 1.0, 0.0) + [cap((15.4, 14.2), (17.6, 21.0), T)]
+    return [cut([box(10.8, 13.2, 22.6, 22.0)])] + left + right
+
+
+def tl_assign_cel():
+    return tl_sheet(4.0, 5.0, 17.0, 17.5) + tl_link(False)
+
+
+def tl_remove_cel():
+    return tl_sheet(4.0, 5.0, 17.0, 17.5) + tl_link(True)
+
+
+def tl_onion():
+    # a solid sheet in front of a dashed one
+    dashes = [cap((x, 5.0), (x + 1.6, 5.0), T) for x in (9.0, 12.5, 16.0)] + \
+             [cap((19.0, y), (19.0, y + 1.6), T) for y in (6.0, 9.5, 13.0)]
+    return [frame(5.0, 8.5, 15.5, 19.0, T), tint([(5.5, 9.0), (15.0, 9.0), (15.0, 18.5), (5.5, 18.5)], 0.6)] + dashes
+
+
+def tl_key(c=(12, 12), r=5.0):
+    x, y = c
+    return [line([(x, y - r), (x + r, y), (x, y + r), (x - r, y)], T, True)]
+
+
+def tl_add_key():
+    return tl_key((10.5, 10.5)) + tl_plus()
+
+
+def tl_key_interp():
+    return tl_key((7.5, 12), 4.0) + tl_key((16.5, 12), 4.0) + [cap((11.5, 12), (12.5, 12), T)]
+
+
+def tl_delete_key():
+    lid = [cap((14.0, 14.5), (21.0, 14.5), T), cap((16.2, 13.2), (18.8, 13.2), T)]
+    bin_ = [line([(14.8, 15.5), (15.5, 21.0), (19.5, 21.0), (20.2, 15.5)], T)]
+    return tl_key((10.0, 10.0)) + [cut([box(12.5, 11.5, 22.5, 22.5)])] + lid + bin_
+
+
+def tl_enable_keys():
+    # a layer's sheet with a key mark at its corner
+    return [frame(5.0, 5.0, 16.5, 16.5, T), cut([dot((17.0, 17.0), 5.0)]), poly([(17.0, 12.5), (21.0, 17.0), (17.0, 21.0), (13.0, 17.0)])]
+
+
+def tl_edit_keys():
+    # a pencil over a line
+    return [path([(6.0, 18.0), (17.0, 7.0)], 2.2), poly([(4.8, 19.2), (5.2, 16.6), (7.4, 18.8)]), cap((11.0, 20.0), (20.0, 20.0), T)]
+
+
+def tl_anim_folder():
+    """An animation folder's track: a window-like sheet (a band along its top) over another behind it."""
+    return [frame(7.5, 7.5, 20.0, 19.0, T), cap((7.5, 10.6), (20.0, 10.6), T),
+            path([(4.5, 16.0), (4.5, 4.5), (17.0, 4.5)], 1.0)]
+
+
+def kind_animation():
+    """New's animation kind: a film frame (holes along its top and foot) with a play triangle in it."""
+    holes = [dot((x, y), 0.7) for x in (6.5, 10.2, 13.9, 17.6) for y in (6.6, 17.4)]
+    return [frame(3.5, 4.2, 20.5, 19.8, T), holes, poly([(10.0, 9.4), (15.0, 12.0), (10.0, 14.6)], 0.3)]
+
+
+# ---- File > Export animation's lines on the command bar ----
+
+def export_sequence():
+    """Three sheets one after another down to the right (a picture a frame)."""
+    return pic([frame(3.5, 3.5, 13.5, 13.5, T), cut([box(6.2, 6.2, 18.8, 18.8)]), frame(7.0, 7.0, 17.0, 17.0, T),
+                cut([box(9.7, 9.7, 22.3, 22.3)]), frame(10.5, 10.5, 20.5, 20.5, T)])
+
+
+def export_gif():
+    return pic([pages(7.5, 15.6), word([('g', 8.4), ('i', 13.5), ('f', 15.9)])])
+
+
+def export_apng():
+    return pic([pages(6.9, 15.0, 3.0, (7.9, 14.0)), word([('a', 5.0), ('p', 9.0), ('n', 13.7), ('g', 17.9)])])
+
+
+def export_webp_anim():
+    """A strip of film (holes along its top and foot) round the word."""
+    holes = [dot((x, y), 0.75) for x in (6.0, 10.0, 14.0, 18.0) for y in (5.4, 18.9)]
+    return pic([frame(3.0, 3.6, 21.6, 20.7, T), holes, word([('w', 4.7), ('e', 10.1), ('b', 14.25), ('p', 18.4)])])
+
+
+def export_movie():
+    """A film camera: its body and its lens's cone."""
+    return pic([frame(3.5, 7.0, 15.5, 17.5, T), poly([(16.6, 10.6), (21.0, 7.6), (21.0, 16.9), (16.6, 13.9)])])
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -3280,6 +3450,18 @@ ICONS = [
     ('ToolDownloads', tool_downloads),
     # the phone layout's palette bar, canvas window and popped up palettes
     ('QuickAccess', quick_access), ('WorkOnly', work_only), ('Pin', pin), ('SwitchArrows', switch_arrows),
+    # the Timeline palette's tool row
+    ('TlGraph', tl_graph), ('TlEditTimeline', tl_strip), ('TlNewTimeline', tl_new_timeline),
+    ('TlZoomOut', lambda: tl_magnifier(False)), ('TlZoomIn', lambda: tl_magnifier(True)),
+    ('TlStart', tl_go_start), ('TlPrevious', tl_previous), ('TlPlay', tl_play), ('TlStop', tl_stop),
+    ('TlNext', tl_next), ('TlEnd', tl_go_end), ('TlLoop', tl_loop), ('TlNewFolder', tl_new_folder),
+    ('TlNewCel', tl_new_cel), ('TlAssignCel', tl_assign_cel), ('TlRemoveCel', tl_remove_cel), ('TlOnion', tl_onion),
+    ('TlAddKey', tl_add_key), ('TlKeyInterp', tl_key_interp), ('TlDeleteKey', tl_delete_key),
+    ('TlEnableKeys', tl_enable_keys), ('TlEditKeys', tl_edit_keys),
+    ('KindAnimation', kind_animation), ('TlAnimFolder', tl_anim_folder),
+    # File > Export animation's lines on the command bar
+    ('ExportSequence', export_sequence), ('ExportGif', export_gif), ('ExportApng', export_apng),
+    ('ExportWebpAnim', export_webp_anim), ('ExportMovie', export_movie),
 ]
 
 
