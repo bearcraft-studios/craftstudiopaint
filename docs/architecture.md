@@ -168,6 +168,15 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   them back with each save request; File › Recent lists the last ten files. Pictures copied in
   other apps come in through the apps (`UiRequest::PasteClipboard`) as a new layer
   (`Editor::paste_picture`) or a new document.
+- **Works of many pages** (`crates/core/src/story.rs`, `crates/core/src/ui/story.rs`): a work is a
+  folder of page files (`.clip`, a two-page spread one file twice as wide) and a management file
+  (`.cmc`, a SQLite database of the work's settings and its pages' list). The core keeps every
+  page's file in memory as last saved and opens a page into a tab of its own when asked (its
+  `Editor` made from the file); saving a page writes its file and the management file back. The
+  pages pair into spreads by the binding and the first page's side. The page manager is the work's
+  own tab, or a strip beside an open page. The apps only write, read and remove the files the core
+  names in the folder the user picked (`UiRequest::WriteInFolder`, `ReadInFolder`,
+  `RemoveInFolder`); Batch export and the PDF export go over the pages the same way.
 - **Settings** (`crates/core/src/settings.rs`): what is kept between launches (the preferences, the
   palettes' layout, the colours, the New dialog's values, the tool in hand and every changed sub
   tool's rows) as JSON in a folder the app names, written whole whenever it changes, read leniently.

@@ -120,6 +120,8 @@ pub struct Images {
     pick: Option<super::dialog::ColourPick>,
     /// The inks the CMYK page shows (its tracks are made from them).
     inks: [f32; 4],
+    /// The page manager's pages' own pictures (by their image id).
+    pages: HashMap<u64, std::sync::Arc<crate::story::Preview>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,6 +178,11 @@ impl Images {
         self.watermark = options;
     }
 
+    /// A page's own picture for the page manager's image `id`.
+    pub fn set_page(&mut self, id: u64, picture: std::sync::Arc<crate::story::Preview>) {
+        self.pages.insert(id, picture);
+    }
+
     /// The inks the CMYK page's tracks are made from.
     pub fn set_inks(&mut self, inks: [f32; 4]) {
         self.inks = inks;
@@ -212,7 +219,10 @@ impl Images {
         {
             return Some(img.clone());
         }
-        let rgba = if id == EXPORT_PREVIEW {
+        let rgba = if (super::story::PAGE_THUMB..THUMBNAIL).contains(&id) {
+            let p = self.pages.get(&id)?;
+            scaled(p, want.width.max(1), want.height.max(1))
+        } else if id == EXPORT_PREVIEW {
             let (kind, o) = self.export.as_ref()?;
             export_preview(e, *kind, o, want.width, want.height)
         } else if id == WATERMARK_PREVIEW {
@@ -249,6 +259,35 @@ impl Images {
     pub fn clear(&mut self) {
         self.made.retain(|id, _| *id < CEL_THUMBNAIL && *id != NAVIGATOR);
     }
+}
+
+/// A page's picture scaled to `width` x `height` (each pixel the mean of those it covers), over
+/// white where clear.
+fn scaled(p: &crate::story::Preview, width: u32, height: u32) -> Vec<u8> {
+    let (pw, ph) = (p.width.max(1), p.height.max(1));
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        let (y0, y1) = (y * ph / height, ((y + 1) * ph).div_ceil(height).max(y * ph / height + 1).min(ph));
+        for x in 0..width {
+            let (x0, x1) = (x * pw / width, ((x + 1) * pw).div_ceil(width).max(x * pw / width + 1).min(pw));
+            let mut sum = [0u32; 3];
+            let mut n = 0u32;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let at = ((sy * pw + sx) * 4) as usize;
+                    let [r, g, b, a] = p.rgba.get(at..at + 4).and_then(|v| v.try_into().ok()).unwrap_or([255u8; 4]);
+                    let a = u32::from(a);
+                    for (s, v) in sum.iter_mut().zip([r, g, b]) {
+                        *s += (u32::from(v) * a + 255 * (255 - a)) / 255;
+                    }
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            out.extend_from_slice(&[(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]);
+        }
+    }
+    out
 }
 
 /// The export as it will be written, scaled to `width` × `height` (straight RGBA, clear parts as

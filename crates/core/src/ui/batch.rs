@@ -8,6 +8,7 @@ use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId};
 use super::icons::Icon;
 use super::layout::TEXT;
+use super::story::StoryAction;
 use super::theme::Theme;
 
 /// The Batch export dialog's state (measured defaults: the document's name as the prefix, PNG).
@@ -20,6 +21,15 @@ pub struct BatchExport {
     pub prefix: String,
     /// OK was pressed before a folder was chosen: it goes on once one is.
     pub waiting: bool,
+    /// A work's pages' count (its page range then live), none for a single document.
+    pub pages: Option<u32>,
+    /// The page range: 0 all, 2 the body pages from `start` to `end` (measured rows; 1, the
+    /// cover, greyed without one).
+    pub range: u8,
+    pub start: u32,
+    pub end: u32,
+    /// Split spread pages (measured: ticked at first, kept).
+    pub split: bool,
 }
 
 /// The formats Batch export writes (measured list order), with their names in it.
@@ -56,7 +66,19 @@ impl BatchExport {
 
 /// The file a batch writes a page to from prefix `prefix` (see [`BatchExport::file_name`]).
 pub fn batch_file_name(prefix: &str, kind: FileKind) -> String {
-    BatchExport { kind, folder: None, shown: String::new(), prefix: prefix.to_owned(), waiting: false }.file_name()
+    BatchExport {
+        kind,
+        folder: None,
+        shown: String::new(),
+        prefix: prefix.to_owned(),
+        waiting: false,
+        pages: None,
+        range: 0,
+        start: 1,
+        end: 1,
+        split: true,
+    }
+    .file_name()
 }
 
 /// The Export PDF format dialog: the export's settings so far and the PDF's own.
@@ -353,28 +375,65 @@ pub fn batch(out: &mut Out, r: R, b: &BatchExport, th: &Theme, typing: Option<Fi
     check(out, r.x + u(70.0), r.y + u(561.0), false, "Include layer comp in file names", th);
     label(out, 263.0, 605.0, "File name format(Y):", false);
     dropdown(out, at(272.0, 587.0, 374.0, 36.0), "Page number + layer comp name", None, th);
-    // the pages (ours: one page, all of it)
+    // the pages: a single document's one page, all of it; a work's range live (measured: All,
+    // the cover greyed without one, the body pages from and to; Split spread pages)
     header(out, lx, r.y + u(650.0), right, "Page range", th);
-    for (y, name, on) in [(687.0, "All", true), (725.0, "Only cover page", false), (800.0, "Only body pages", false)] {
+    let work = b.pages.is_some();
+    for (y, name, k) in [(687.0, "All", 0u8), (725.0, "Only cover page", 1), (800.0, "Only body pages", 2)] {
         let (cx, cy) = (r.x + u(81.0), r.y + u(y));
-        out.ring(cx, cy, 6.7, if on { th.icon } else { th.separator }, 1.0);
+        let on = b.range == k;
+        let live = k == 0 || (work && k == 2);
+        out.ring(cx, cy, 6.7, if live { th.icon } else { th.separator }, 1.0);
         if on {
             out.disc(cx, cy, 3.7, th.text);
         }
-        out.text(
-            R::new(r.x + u(96.0), cy - 9.0, 200.0, 18.0),
-            name.to_owned(),
-            TEXT,
-            if on { th.text } else { th.text_disabled },
-            Align::Left,
-        );
+        let words = R::new(r.x + u(96.0), cy - 9.0, 200.0, 18.0);
+        out.text(words, name.to_owned(), TEXT, if live { th.text } else { th.text_disabled }, Align::Left);
+        if live && work {
+            let w = super::build::text_width(name, TEXT) + 4.0;
+            out.hit(
+                R::new(cx - 8.0, cy - 9.0, words.x - cx + 8.0 + w, 18.0),
+                Hit::Act(Action::Story(StoryAction::BatchRange(k))),
+            );
+        }
     }
     dropdown(out, at(107.0, 744.0, 314.0, 35.0), "", None, th);
-    label(out, 258.0, 843.0, "Start page(B):", false);
-    field_box(out, at(264.0, 826.0, 74.0, 35.0), "1".into(), None, typing, th);
-    label(out, 258.0, 897.0, "End page:", false);
-    field_box(out, at(264.0, 878.0, 74.0, 35.0), "1".into(), None, typing, th);
-    check(out, r.x + u(64.0), r.y + u(943.0), false, "Split spread pages", th);
+    let body = work && b.range == 2;
+    label(out, 258.0, 843.0, "Start page(B):", body);
+    let (start, end) = if work { (b.start, b.end) } else { (1, 1) };
+    let id = |k: u8| body.then_some(FieldId::Adjust(k));
+    field_box(out, at(264.0, 826.0, 74.0, 35.0), start.to_string(), id(0), typing, th);
+    label(out, 258.0, 897.0, "End page:", body);
+    field_box(out, at(264.0, 878.0, 74.0, 35.0), end.to_string(), id(1), typing, th);
+    if work {
+        let x = r.x + u(64.0);
+        let y = r.y + u(943.0);
+        let bx = R::new(x, y - 7.3, 14.7, 14.7);
+        out.rect(bx, th.field);
+        if b.split {
+            out.icon(bx, Icon::Check, 12.0, th.text);
+        }
+        let words = "Split spread pages";
+        out.text(R::new(x + 17.3, y - 9.0, 300.0, 18.0), words.to_owned(), TEXT, th.text, Align::Left);
+        let w = 17.3 + super::build::text_width(words, TEXT) + 4.0;
+        out.hit(R::new(x, y - 9.0, w, 18.0), Hit::Act(Action::Story(StoryAction::BatchSplit)));
+    } else {
+        check(out, r.x + u(64.0), r.y + u(943.0), false, "Split spread pages", th);
+    }
+}
+
+impl BatchExport {
+    /// The range's page numbers typed (`k`: 0 the start, 1 the end), kept within the work's pages.
+    pub fn set_page(&mut self, k: u8, text: &str) {
+        let Some(count) = self.pages else { return };
+        let Some(v) = text.trim().parse::<u32>().ok() else { return };
+        let v = v.clamp(1, count.max(1));
+        if k == 0 {
+            self.start = v;
+        } else {
+            self.end = v;
+        }
+    }
 }
 
 /// The Export PDF format dialog, laid out as measured (906 × 323 px at 150 %).

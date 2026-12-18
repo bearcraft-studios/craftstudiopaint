@@ -761,9 +761,13 @@ fn requests(session: &Session, state: &mut UiState) {
                 let old = craftstudiopaint_core::old_project_extension();
                 let clip = FileKind::Clip.extension();
                 let picked = rfd::FileDialog::new()
-                    .add_filter("All supported files", &[ext, old.as_str(), clip, "png", "psd", "psb", "jpg", "jpeg"])
+                    .add_filter(
+                        "All supported files",
+                        &[ext, old.as_str(), clip, "cmc", "png", "psd", "psb", "jpg", "jpeg"],
+                    )
                     .add_filter(craftstudiopaint_core::APP_NAME, &[ext, old.as_str()])
                     .add_filter(".clip", &[clip])
+                    .add_filter("Management file", &["cmc"])
                     .add_filter("PNG", &["png"])
                     .add_filter("JPEG", &["jpg", "jpeg"])
                     .add_filter("Photoshop Document", &["psd"])
@@ -879,6 +883,52 @@ fn requests(session: &Session, state: &mut UiState) {
                     }
                 };
                 session.saved_in_folder(ok);
+            }
+            UiRequest::WriteInFolder { folder, name } => {
+                // (a name may lead with a folder of its own inside the one given: made when missing)
+                let path = Path::new(&folder).join(&name);
+                let ok = match session.folder_bytes(name.clone()) {
+                    Ok(bytes) => {
+                        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+                        match made.and_then(|()| write_whole(&path, &bytes)) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
+                                false
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        session.tell(e.to_string());
+                        false
+                    }
+                };
+                session.written_in_folder(name, ok);
+            }
+            UiRequest::ImportPages => {
+                let picked = rfd::FileDialog::new()
+                    .add_filter("All supported files", &["clip", "png", "psd", "jpg", "jpeg"])
+                    .pick_files();
+                for path in picked.unwrap_or_default() {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            session.import_page(file_name(&path), bytes);
+                        }
+                        Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
+                    }
+                }
+            }
+            UiRequest::RemoveInFolder { folder, name } => {
+                let path = Path::new(&folder).join(&name);
+                if let Err(e) = std::fs::remove_file(&path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    session.tell(format!("{} couldn't be removed: {e}", file_name(&path)));
+                }
+            }
+            UiRequest::ReadInFolder { folder, name } => {
+                let bytes = std::fs::read(Path::new(&folder).join(&name)).ok();
+                session.read_in_folder(name, bytes);
             }
             UiRequest::ExportSubTools => {
                 let Some(folder) = rfd::FileDialog::new().pick_folder() else { continue };

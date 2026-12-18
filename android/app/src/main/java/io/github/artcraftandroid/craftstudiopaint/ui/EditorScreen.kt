@@ -136,6 +136,9 @@ fun EditorScreen(vm: CanvasViewModel) {
     val importSubTool = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { importSubTool(context, vm, uri) }
     }
+    val importPages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.viewModelScope.launch { importPages(context, vm, uris) }
+    }
     val importColourSet = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { importColourSet(context, vm, uri) }
     }
@@ -160,6 +163,13 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
     val chooseFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
+            // kept writable after a restart (a work's pages are saved into it later)
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
             vm.session.folderChosen(uri.toString(), uri.lastPathSegment ?: uri.toString())
             vm.changed()
         }
@@ -218,12 +228,16 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
                 is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))
+                is UiRequest.ImportPages -> importPages.launch(arrayOf("*/*"))
                 is UiRequest.ExportColourSet -> exportColourSet.launch(r.name)
                 is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
                 is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
                 is UiRequest.ExportSubTools -> exportSubTools.launch(null)
                 is UiRequest.ChooseFolder -> chooseFolder.launch(null)
                 is UiRequest.SaveInFolder -> saveInFolder(context, vm, r.folder.toUri(), r.name, r.kind)
+                is UiRequest.WriteInFolder -> writeInFolder(context, vm, r.folder.toUri(), r.name)
+                is UiRequest.RemoveInFolder -> removeInFolder(context, r.folder.toUri(), r.name)
+                is UiRequest.ReadInFolder -> readInFolder(context, vm, r.folder.toUri(), r.name)
                 is UiRequest.ChooseExport -> {
                     exportKind = r.kind
                     chooseExport.launch(r.name)
@@ -671,6 +685,16 @@ private suspend fun importSubTool(context: Context, vm: CanvasViewModel, uri: Ur
     vm.changed()
 }
 
+/** Files the user picked made pages of the work shown (Story > Import Page(s)), in their order. */
+private suspend fun importPages(context: Context, vm: CanvasViewModel, uris: List<Uri>) {
+    for (uri in uris) {
+        val name = displayName(context, uri)
+        val bytes = readBytes(context, uri)
+        if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.importPage(name, bytes)
+    }
+    vm.changed()
+}
+
 /** The sub tool in hand written to the file the user picked (Export tool(s)). */
 private suspend fun exportSubTool(context: Context, vm: CanvasViewModel, uri: Uri) {
     val error = withContext(Dispatchers.IO) {
@@ -806,6 +830,95 @@ private suspend fun saveInFolder(context: Context, vm: CanvasViewModel, tree: Ur
     }
     if (error != null) vm.session.tell("$name couldn't be saved: $error")
     vm.session.savedInFolder(error == null)
+    vm.changed()
+}
+
+/**
+ * The document named [name] inside the folder [tree] the user picked ([name] may lead with folders
+ * of its own: "Comic/page0001.clip"); with [make], the folders and the file made when missing. Null
+ * when there is none.
+ */
+private fun documentIn(context: Context, tree: Uri, name: String, make: Boolean): Uri? {
+    val resolver = context.contentResolver
+    val parts = name.split('/').filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return null
+    var parent = android.provider.DocumentsContract.getTreeDocumentId(tree)
+    for ((k, part) in parts.withIndex()) {
+        val last = k == parts.size - 1
+        val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
+        var found: String? = null
+        resolver.query(
+            children,
+            arrayOf(
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            ),
+            null, null, null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1) == part) {
+                    found = c.getString(0)
+                    break
+                }
+            }
+        }
+        val id = found ?: if (!make) {
+            return null
+        } else {
+            val parentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, parent)
+            val mime = if (last) "application/octet-stream" else android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+            val made = android.provider.DocumentsContract.createDocument(resolver, parentUri, mime, part) ?: return null
+            android.provider.DocumentsContract.getDocumentId(made)
+        }
+        if (last) return android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        parent = id
+    }
+    return null
+}
+
+/** A work's file the core asked for written into the folder the user picked. */
+private suspend fun writeInFolder(context: Context, vm: CanvasViewModel, tree: Uri, name: String) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val bytes = vm.session.folderBytes(name)
+            val file = documentIn(context, tree, name, true) ?: return@withContext "no file"
+            writeWhole(context, file, name.substringAfterLast('/'), false, bytes)
+        } catch (e: SessionException) {
+            e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: SecurityException) {
+            e.message
+        } catch (e: IllegalArgumentException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("${name.substringAfterLast('/')} couldn't be saved: $error")
+    vm.session.writtenInFolder(name, error == null)
+    vm.changed()
+}
+
+/** A work's page taken out: its file removed from the work's folder. */
+private suspend fun removeInFolder(context: Context, tree: Uri, name: String) {
+    withContext(Dispatchers.IO) {
+        runCatching {
+            documentIn(context, tree, name, false)?.let {
+                android.provider.DocumentsContract.deleteDocument(context.contentResolver, it)
+            }
+        }
+    }
+}
+
+/** A work's file read from the folder the user picked, handed to the core (null when unread). */
+private suspend fun readInFolder(context: Context, vm: CanvasViewModel, tree: Uri, name: String) {
+    val bytes = withContext(Dispatchers.IO) {
+        runCatching {
+            documentIn(context, tree, name, false)?.let { uri ->
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+        }.getOrNull()
+    }
+    vm.session.readInFolder(name, bytes)
     vm.changed()
 }
 

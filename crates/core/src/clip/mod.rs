@@ -1072,6 +1072,27 @@ fn own_picture(doc: &Document, l: &Layer) -> Raster {
     }
 }
 
+/// The picture a `.clip` file keeps of itself (its preview, a PNG), when it has one.
+pub fn preview_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !is_clip(bytes) {
+        return None;
+    }
+    let first = bytes.get(16..24).and_then(|b| b.try_into().ok()).map_or(24, u64::from_be_bytes);
+    let mut at = usize::try_from(first).ok().filter(|f| (24..bytes.len()).contains(f)).unwrap_or(24);
+    while let (Some(tag), Some(len)) = (bytes.get(at..at + 8), bytes.get(at + 8..at + 16)) {
+        let len = usize::try_from(u64::from_be_bytes(len.try_into().ok()?)).ok()?;
+        let body = bytes.get(at + 16..(at + 16).saturating_add(len))?;
+        if tag == b"CHNKSQLi" {
+            let db = sqlite::open(body)?;
+            let t = Rows::of(&db, "CanvasPreview");
+            let row = t.rows.first()?;
+            return t.get(row, "ImageData").and_then(Value::as_bytes).map(<[u8]>::to_vec);
+        }
+        at += 16 + len;
+    }
+    None
+}
+
 /// The preview the file opens with: the picture halved until it fits 2048 pixels, as PNG.
 fn preview(doc: &Document) -> (u32, u32, Vec<u8>) {
     let picture = crate::files::flattened(doc);

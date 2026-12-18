@@ -37,6 +37,7 @@ mod popup_hold;
 mod prefs;
 pub mod simple;
 pub mod size_dialogs;
+pub mod story;
 pub mod theme;
 pub mod timeline;
 mod tips;
@@ -198,6 +199,27 @@ pub enum UiRequest {
         name: String,
         kind: FileKind,
     },
+    /// Write `Session::folder_bytes(name)` into `folder` as the file `name` (which may lead with
+    /// a folder of its own inside it, made when missing: "Comic/page0001.clip"), then tell
+    /// `Session::written_in_folder(name, ok)`.
+    WriteInFolder {
+        folder: String,
+        name: String,
+    },
+    /// Pick files (pictures, `.clip` or PSD documents; several at once) and hand each to
+    /// `Session::import_page` (Story › Import Page(s)).
+    ImportPages,
+    /// Remove the file `name` from `folder` (a work's page taken out); nothing is told back.
+    RemoveInFolder {
+        folder: String,
+        name: String,
+    },
+    /// Read the file `name` from `folder` and hand it to `Session::read_in_folder` (none when it
+    /// couldn't be read).
+    ReadInFolder {
+        folder: String,
+        name: String,
+    },
     /// The window drawing its own title bar: move it with the pointer held, minimise it, maximise or
     /// restore it, or resize it from an edge with the pointer held.
     Window {
@@ -230,6 +252,8 @@ pub(crate) struct DocTab {
     editor: Option<Box<Editor>>,
     /// The session's clock when it opened.
     work_from: f64,
+    /// A document of its own, a work's page or a work's page manager.
+    pub(crate) kind: story::TabKind,
 }
 
 /// How many files File › Recent keeps.
@@ -660,6 +684,10 @@ pub struct Ui {
     pub(crate) grid_default: Option<dialog::GridSettings>,
     /// A layer row dragged along the layer list: its layer and where the pointer is.
     pub(crate) layer_drag: Option<(u64, f32)>,
+    /// The works of many pages open, their page managers and the files they write.
+    pub(crate) story: story::StoryState,
+    /// New's comic page's Save to as last chosen.
+    pub(crate) story_folder: Option<(String, String)>,
     /// The tablet app's layer list split in two (its list button on): how tall its lower part is,
     /// the bar with it (units; it keeps this when the screen turns).
     pub(crate) layer_split: Option<f32>,
@@ -842,6 +870,8 @@ impl Ui {
             ruler_bar: false,
             grid_default: None,
             layer_drag: None,
+            story: story::StoryState::default(),
+            story_folder: None,
             layer_split: None,
             tile_drag: None,
             dynamics: None,
@@ -1525,6 +1555,14 @@ impl Ui {
 
     /// The window's parts as they stand (the tab bar while several documents are open).
     pub(crate) fn layout_frame(&self) -> layout::Frame {
+        let mut f = self.raw_frame();
+        // a work's page shows with its page manager's strip beside it
+        self.carve_strip(&mut f);
+        f
+    }
+
+    /// The window's parts as the workspace lays them, before the page manager's strip.
+    pub(crate) fn raw_frame(&self) -> layout::Frame {
         let title = self.own_title_bar && self.work.bars_hidden == 0;
         layout::frame(&self.work, self.area, self.tabs.len() > 1 || self.work.always_tabs, title)
     }
@@ -1532,8 +1570,16 @@ impl Ui {
     /// The window's title (measured): the document's name (a star when unsaved), its size, resolution,
     /// zoom and colour (RGB in the standard profile), and the app's name.
     pub(crate) fn window_title(&self, e: &Editor) -> String {
+        // a work's page manager: the work's name alone (measured)
+        if matches!(self.story.shown, story::TabKind::Manager { .. }) {
+            return format!("{} - {}", self.name, crate::APP_NAME);
+        }
         let d = e.document();
         let star = if self.unsaved(e) { "*" } else { "" };
+        // a work's page: its sizes in millimetres (measured)
+        if let Some(t) = self.page_title(e, star) {
+            return t;
+        }
         format!(
             "{}{star} ({} x {}px {}dpi {:.1}% : RGB:sRGB IEC61966-2.1)  - {}",
             self.name,
@@ -1612,6 +1658,7 @@ impl Ui {
             format: self.format,
             editor: None,
             work_from: self.work_from,
+            kind: self.story.shown.clone(),
         }
     }
 
@@ -1637,6 +1684,7 @@ impl Ui {
             self.location = t.location.clone();
             self.format = t.format;
             self.work_from = t.work_from;
+            self.story.shown = t.kind.clone();
         }
         self.active_tab = i;
         self.after_doc_change(e, false);
@@ -1683,7 +1731,9 @@ impl Ui {
             format,
             editor: None,
             work_from: self.clock,
+            kind: story::TabKind::Document,
         });
+        self.story.shown = story::TabKind::Document;
         self.active_tab = self.tabs.len() - 1;
         self.work_from = self.clock;
         self.name = name.to_owned();
@@ -2074,6 +2124,13 @@ impl Ui {
                     && (self.layer_drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
                 {
                     self.layer_drag = Some((id, y));
+                } else if let Hit::Page(i) = p.hit
+                    && ev.kind != PointerKind::Touch
+                    && (!self.story.reorder_ctrl || t.keys.ctrl)
+                    && (self.story.page_drag.is_some() || (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP)
+                {
+                    // a page dragged in the page manager: the chosen pages move where it lands
+                    self.story.page_drag = Some((usize::from(i), (x, y)));
                 } else if let Hit::Swatch(i) = p.hit
                     && ev.kind != PointerKind::Touch
                     && (self.tile_drag.is_some() || (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP)
@@ -2131,6 +2188,8 @@ impl Ui {
                     // Simple Mode: a thumbnail swiped to the left shows the layer's settings
                     layers::select(e, id);
                     self.open_layer_card();
+                } else if let Some((from, _)) = self.story.page_drag.take() {
+                    self.drop_page(from, (x, y));
                 } else if let Some((from, _)) = self.tile_drag.take() {
                     let to = grid_slot(&self.hits, x, y, |h| if let Hit::Swatch(i) = h { Some(*i) } else { None });
                     e.edit_colours(|c, _| c.move_tile(from, to));
@@ -2169,6 +2228,7 @@ impl Ui {
                     self.reorder = None;
                     self.layer_drag = None;
                     self.tile_drag = None;
+                    self.story.page_drag = None;
                     if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
                         d.drag = None;
                     }
@@ -2900,6 +2960,8 @@ impl Ui {
                     self.open_layer_card();
                 }
             }
+            Hit::Page(i) => self.press_page(e, usize::from(i), t.keys.ctrl, t.keys.shift),
+            Hit::PageArea => self.press_page_area(),
             Hit::LayerRow(id) => {
                 // Ctrl adds the layer to those selected (or takes it out), Shift selects the run
                 if t.keys.ctrl {
@@ -3104,16 +3166,17 @@ impl Ui {
             Action::Open if self.simple => self.simple_replace(e, Pending::Open),
             Action::Open => self.requests.push(UiRequest::Open),
             Action::Close => {
-                if self.doc_count() > 1 {
+                if self.doc_count() > 1 && !self.close_story_tab(e) {
                     self.close_then(e, Pending::Close);
                 }
             }
             Action::CloseDoc(i) => {
                 self.switch_doc(e, usize::from(i));
-                if self.doc_count() > 1 {
+                if self.doc_count() > 1 && !self.close_story_tab(e) {
                     self.close_then(e, Pending::Close);
                 }
             }
+            Action::Story(s) => self.story_action(e, s),
             Action::SwitchDoc(i) => {
                 self.switch_doc(e, usize::from(i));
             }
@@ -3140,7 +3203,11 @@ impl Ui {
                 self.dialog = None;
                 self.requests.push(UiRequest::Quit);
             }
-            Action::Save => self.request_save(),
+            Action::Save => {
+                if !self.save_page(e) {
+                    self.request_save();
+                }
+            }
             Action::SaveAs => self.requests.push(UiRequest::Save {
                 name: self.file_name(self.format),
                 kind: self.format,
@@ -3158,13 +3225,36 @@ impl Ui {
                 // measured: .pdf opens Batch export with PDF chosen; Batch export starts on PNG
                 let kind = if a == Action::ExportPdf { FileKind::Pdf } else { FileKind::Png };
                 let (folder, shown) = self.batch_folder.clone().map_or((None, String::new()), |(f, s)| (Some(f), s));
-                self.dialog = Some(Dialog::BatchExport(Box::new(batch::BatchExport {
+                // a work's: its name the prefix, its pages' range live (measured: the manager's
+                // chosen pages as the body pages, else all)
+                let mut b = batch::BatchExport {
                     kind,
                     folder,
                     shown,
                     prefix: self.name.clone(),
                     waiting: false,
-                })));
+                    pages: None,
+                    range: 0,
+                    start: 1,
+                    end: 1,
+                    split: self.story.split,
+                };
+                if let Some(w) = self.story.shown_work().and_then(|id| self.story.work(id)) {
+                    let count = w.work.count();
+                    b.prefix = w.work.name.clone();
+                    b.pages = Some(count);
+                    b.end = count;
+                    let chosen: Vec<usize> = w.work.selected.iter().copied().collect();
+                    if let (Some(&a), Some(&z), story::TabKind::Manager { .. }) =
+                        (chosen.first(), chosen.last(), &self.story.shown)
+                    {
+                        b.range = 2;
+                        b.start = w.work.number(a);
+                        let (s, t) = w.work.numbers(z);
+                        b.end = t.unwrap_or(s);
+                    }
+                }
+                self.dialog = Some(Dialog::BatchExport(Box::new(b)));
             }
             Action::BatchFolder => self.requests.push(UiRequest::ChooseFolder),
             Action::ShowPalette(p) => self.show_palette(e, p),
@@ -4503,7 +4593,9 @@ impl Ui {
             Dialog::SavePrompt { then, .. } => {
                 // saved first (the app asks where when it has no file yet), then on with it
                 self.pending = Some(then);
-                self.request_save();
+                if !self.save_page(e) {
+                    self.request_save();
+                }
             }
             Dialog::FrameFolder(f) => {
                 e.new_frame_folder(&f.name, f.draw, f.width);
@@ -4554,7 +4646,9 @@ impl Ui {
                 // kept for next time; then the preview when asked (measured: a PDF has none), or
                 // written where it was chosen to go
                 self.export_options = x.options.clone();
-                if x.options.preview && x.kind != FileKind::Pdf {
+                // (a work's batch shows no preview: the manual)
+                let pages = x.batch.is_some() && self.story.batch.is_some();
+                if x.options.preview && x.kind != FileKind::Pdf && !pages {
                     self.dialog = Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog::new(*x))));
                     self.preview_file_size(e);
                 } else {
@@ -4567,10 +4661,14 @@ impl Ui {
                 self.export_options = p.settings.options.clone();
                 self.finish_export(p.settings);
             }
+            Dialog::Story(d) => self.story_ok(e, *d),
             Dialog::PdfInfo(p) => {
                 // the PDF's information kept for next time too
                 self.export_options = p.settings.options.clone();
-                if let Some(folder) = p.settings.batch.clone() {
+                if let (Some(folder), Some(bp)) = (p.settings.batch.clone(), self.story.batch.take()) {
+                    // a work's pages in one PDF
+                    self.export_pages(&p.settings, folder, bp);
+                } else if let Some(folder) = p.settings.batch.clone() {
                     let name = batch::batch_file_name(&p.settings.name, FileKind::Pdf);
                     self.requests.push(UiRequest::SaveInFolder { folder, name, kind: FileKind::Pdf });
                 }
@@ -5044,13 +5142,24 @@ impl Ui {
     /// (measured).
     fn batch_settings(&mut self, e: &Editor, b: &batch::BatchExport, folder: String) {
         self.batch_folder = Some((folder.clone(), b.shown.clone()));
+        // a work's pages: which, for when the settings are done (Split spread pages kept: measured)
+        self.story.batch = self.batch_pages(b);
+        if b.pages.is_some() {
+            self.story.split = b.split;
+        }
         let d = e.document();
+        // a work's: its pages' size (ours: the page's, every page alike)
+        let range = self.story.batch.map(|_| self.story.range);
+        let doc = self.story.batch.and_then(|bp| self.story.work(bp.work)).map_or((d.width, d.height, d.dpi), |w| {
+            let (pw, ph) = w.work.setup.pixels(false);
+            (pw, ph, w.work.setup.dpi)
+        });
         self.dialog = Some(Dialog::ExportSettings(Box::new(dialog::ExportSettings {
             kind: b.kind,
             name: b.prefix.clone(),
             location: String::new(),
             options: self.export_options.clone(),
-            doc: (d.width, d.height, d.dpi),
+            doc,
             batch: Some(folder),
             presets: self.export_presets.clone(),
             preset_page: None,
@@ -5061,6 +5170,7 @@ impl Ui {
             watermark_image: None,
             no_picture_ask: false,
             colour_before: None,
+            range,
         })));
     }
 
@@ -5071,10 +5181,13 @@ impl Ui {
             Some(_) if x.kind == FileKind::Pdf => {
                 self.dialog = Some(Dialog::PdfInfo(Box::new(batch::PdfDialog { settings: x })));
             }
-            Some(folder) => {
-                let name = batch::batch_file_name(&x.name, x.kind);
-                self.requests.push(UiRequest::SaveInFolder { folder, name, kind: x.kind });
-            }
+            Some(folder) => match self.story.batch.take() {
+                Some(bp) => self.export_pages(&x, folder, bp),
+                None => {
+                    let name = batch::batch_file_name(&x.name, x.kind);
+                    self.requests.push(UiRequest::SaveInFolder { folder, name, kind: x.kind });
+                }
+            },
             None => self.requests.push(UiRequest::Save {
                 name: x.name,
                 kind: x.kind,
@@ -5086,8 +5199,8 @@ impl Ui {
 
     /// A folder was picked (Batch export's): `location` the system's address for it, `shown` how
     /// it reads. A batch waiting for it goes on.
-    pub fn folder_chosen(&mut self, e: &Editor, location: &str, shown: &str) {
-        if self.anim_folder_chosen(e, location, shown) {
+    pub fn folder_chosen(&mut self, e: &mut Editor, location: &str, shown: &str) {
+        if self.anim_folder_chosen(e, location, shown) || self.story_folder_chosen(e, location, shown) {
             return;
         }
         if let Some(Dialog::BatchExport(b)) = self.dialog.as_mut() {
@@ -5148,6 +5261,7 @@ impl Ui {
             watermark_image: None,
             no_picture_ask: false,
             colour_before: None,
+            range: None,
         })));
         self.bump();
     }

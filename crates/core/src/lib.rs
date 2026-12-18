@@ -33,6 +33,7 @@ pub mod prefs;
 pub mod saving;
 pub mod settings;
 pub mod spaces;
+pub mod story;
 pub mod subview;
 pub mod sut;
 pub mod touch;
@@ -870,7 +871,52 @@ impl Session {
     /// The folder asked for by `UiRequest::ChooseFolder` (`location`: the system's address for
     /// it; `shown`: how it reads, e.g. its path).
     pub fn folder_chosen(&self, location: String, shown: String) {
-        self.with(|st| st.ui.folder_chosen(&st.editor, &location, &shown));
+        self.with(|st| st.ui.folder_chosen(&mut st.editor, &location, &shown));
+    }
+
+    /// A file picked for Story › Import Page(s) (`UiRequest::ImportPages`): a picture, `.clip` or
+    /// PSD document, a new page of the work shown after its chosen page; false (the user told why)
+    /// when it can't be read.
+    pub fn import_page(&self, name: String, bytes: Vec<u8>) -> bool {
+        let read = if clip::is_clip(&bytes) {
+            clip::read(&bytes).map(|(d, chosen, _)| (d, chosen))
+        } else {
+            match imports::format_of(&bytes) {
+                Some(imports::Format::Png) => imports::read_png(&name, &bytes),
+                Some(imports::Format::Psd) => imports::read_psd(&name, &bytes),
+                Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes),
+                _ => Err(format!("{name} isn't a picture or a document that can be a page.")),
+            }
+        };
+        self.with(|st| match read {
+            Ok((doc, chosen)) => {
+                st.ui.import_page(&doc, chosen);
+                true
+            }
+            Err(e) => {
+                st.ui.tell(e);
+                false
+            }
+        })
+    }
+
+    /// The bytes of the file `UiRequest::WriteInFolder` names (a work's page or management file, a
+    /// page's export).
+    pub fn folder_bytes(&self, name: String) -> Result<Vec<u8>, SessionError> {
+        self.with(|st| {
+            st.editor.flush();
+            st.ui.folder_bytes(&st.editor, &name).map_err(|reason| SessionError::File { reason })
+        })
+    }
+
+    /// The file `UiRequest::WriteInFolder` asked for was written (`ok`), or not.
+    pub fn written_in_folder(&self, name: String, ok: bool) {
+        self.with(|st| st.ui.written_in_folder(&mut st.editor, &name, ok));
+    }
+
+    /// The file `UiRequest::ReadInFolder` asked for: its bytes, or none when it couldn't be read.
+    pub fn read_in_folder(&self, name: String, bytes: Option<Vec<u8>>) {
+        self.with(|st| st.ui.read_in_folder(&mut st.editor, &name, bytes));
     }
 
     /// The file asked for by `UiRequest::SaveInFolder` was written (`ok`), or not.
@@ -910,6 +956,11 @@ impl Session {
             .rsplit_once('.')
             .map_or(String::new(), |(_, ext)| ext.chars().take(8).collect::<String>().to_lowercase());
         applog::actions::remember(&format!("opened a .{kind} file of {} KB", bytes.len() >> 10));
+        // a work's management file: the work's pages read from its folder
+        if story::is_cmc(&bytes) {
+            self.with(|st| st.ui.open_work_file(&name, &location, &bytes));
+            return true;
+        }
         let location = Some(location).filter(|l| !l.is_empty());
         // what the file is, and whether saving goes back to it in its own format (a .clip holding
         // layers this app doesn't read is saved elsewhere, so they aren't lost)

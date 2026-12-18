@@ -179,7 +179,7 @@ fn an_image_sequence_writes_one_picture_a_frame_into_its_folder() {
     {
         settings.to = 3;
     }
-    r.ui.folder_chosen(&r.e, "C:/out", "C:/out");
+    r.ui.folder_chosen(&mut r.e, "C:/out", "C:/out");
     r.ui.requests.clear();
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     let names: Vec<String> =

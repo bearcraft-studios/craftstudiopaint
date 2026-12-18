@@ -306,6 +306,8 @@ pub struct FileInfo {
     pub timeline: bool,
     /// The document shown is an animation work (File › Export animation lit).
     pub animated: bool,
+    /// What the Story menu's lines need: a work shown, a page chosen or open.
+    pub story: crate::ui::story::MenuState,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -321,6 +323,61 @@ fn recent_items(recent: &[(String, String)]) -> Vec<Item> {
             item(&format!("{} {name}  [{location}]", i + 1), "", Action::OpenRecent(i as u8), true)
         })
         .collect()
+}
+
+/// The Story menu's lines (measured, with a work's page manager shown: nothing chosen, the page
+/// lines greyed; a page chosen, all but Split Pages live for a single page).
+pub fn story_items(st: &crate::ui::story::MenuState) -> Vec<Item> {
+    use crate::ui::story::{ManagerLayout, StoryAction as S};
+    let a = |s: S| Action::Story(s);
+    let (work, page) = (st.work, st.work && st.page);
+    let layouts: Vec<Item> = ManagerLayout::NAMES
+        .iter()
+        .enumerate()
+        .map(|(k, name)| checked(name, "", a(S::Layout(k as u8)), work, usize::from(st.layout) == k))
+        .chain([sep(), checked("Auto-scroll", "", a(S::AutoScroll), work, st.auto_scroll)])
+        .collect();
+    vec![
+        item("Open page(J)", "", a(S::OpenPage), page),
+        item("Open page with new tab(K)", "", a(S::OpenPageTab), page),
+        item("First Page", "", a(S::First), page && !st.first),
+        item("Previous Page", "", a(S::Previous), page && !st.first),
+        item("Next Page", "", a(S::Next), page && !st.last),
+        item("Last Page", "", a(S::Last), page && !st.last),
+        item("Specific Page...", "", a(S::Specific), page),
+        sep(),
+        item("Add Page(N)", "", a(S::Add), page),
+        item("Add Page (Advanced)...", "", a(S::AddAdvanced), page),
+        item("Import Page(s)...", "", a(S::Import), page),
+        off("Replace page(H)...", ""),
+        item("Duplicate Page", "", a(S::Duplicate), page),
+        item("Delete Page", "", a(S::Delete), page),
+        sep(),
+        item("Combine Pages...", "", a(S::Combine), page && st.combine),
+        item("Split Pages...", "", a(S::Split), page && st.split),
+        sep(),
+        off("Change page settings(B)...", ""),
+        item("Change project settings...", "", a(S::ProjectSettings), work),
+        item("Sort page file names", "", a(S::SortNames), work),
+        sep(),
+        item("Page Manager(W)", "", a(S::PageManager), work),
+        sub("Page Manager Layout(Q)", layouts),
+        sub(
+            "Page Reordering(Y)",
+            vec![
+                checked("Drag", "", a(S::Reorder(false)), work, !st.reorder_ctrl),
+                checked("Ctrl + Drag", "", a(S::Reorder(true)), work, st.reorder_ctrl),
+            ],
+        ),
+        sep(),
+        sub("View", vec![checked("Page-by-page", "", Action::Nothing, work, true), off("Webtoon", "")]),
+        off_sub("Webtoon reading direction(X)"),
+        sep(),
+        off("Apply layer comps(Q)...", ""),
+        off_sub("Binding process(U)"),
+        off_sub("Edit text(Z)"),
+        off_sub("Group work(T)"),
+    ]
 }
 
 /// The lines of menu `index` for the editor as it stands; `desktop` adds Quit, and the tablet app's
@@ -383,6 +440,14 @@ fn tablet_file(files: &FileInfo) -> Vec<Item> {
             vec![
                 item(".pdf(PDF format)...", "", Action::ExportPdf, true),
                 item("Batch export...", "", Action::BatchExport, true),
+                sep(),
+                off("3D Preview for Binding...", ""),
+                off("Export fanzine printing data...", ""),
+                off("Open exporting destination of fanzine printing data...", ""),
+                sep(),
+                off("Export EPUB data...", ""),
+                off("Open exporting destination of EPUB data...", ""),
+                off("Export settings for EPUB data...", ""),
             ],
         ),
         sub("Export animation", export_animation(files)),
@@ -530,6 +595,14 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                     vec![
                         item(".pdf(PDF format)...", "", Action::ExportPdf, true),
                         item("Batch export...", "", Action::BatchExport, true),
+                        sep(),
+                        off("3D Preview for Binding...", ""),
+                        off("Export fanzine printing data...", ""),
+                        off("Open exporting destination of fanzine printing data...", ""),
+                        sep(),
+                        off("Export EPUB data...", ""),
+                        off("Open exporting destination of EPUB data...", ""),
+                        off("Export settings for EPUB data...", ""),
                     ],
                 ),
                 sub("Export animation(Y)", export_animation(files)),
@@ -654,42 +727,8 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             item("Pick screen color(X)...", "", Action::PickScreenColour, true),
             off("Hide windows and pick screen color(Y)...", ""),
         ],
-        // the Story menu (measured; pages aren't built: every line greyed)
-        2 => vec![
-            off("Open page(J)", ""),
-            off("Open page with new tab(K)", ""),
-            off("First Page", ""),
-            off("Previous Page", ""),
-            off("Next Page", ""),
-            off("Last Page", ""),
-            off("Specific Page...", ""),
-            sep(),
-            off("Add Page(N)", ""),
-            off("Add Page (Advanced)...", ""),
-            off("Import Page(s)...", ""),
-            off("Replace page(H)...", ""),
-            off("Duplicate Page", ""),
-            off("Delete Page", ""),
-            sep(),
-            off("Combine Pages...", ""),
-            off("Split Pages...", ""),
-            sep(),
-            off("Change page settings(B)...", ""),
-            off("Change project settings...", ""),
-            off("Sort page file names", ""),
-            sep(),
-            off("Page Manager(W)", ""),
-            off_sub("Page Manager Layout(Q)"),
-            off_sub("Page Reordering(Y)"),
-            sep(),
-            off_sub("View"),
-            off_sub("Webtoon reading direction(X)"),
-            sep(),
-            off("Apply layer comps(Q)...", ""),
-            off_sub("Binding process(U)"),
-            off_sub("Edit text(Z)"),
-            off_sub("Group work(T)"),
-        ],
+        // the Story menu (measured; with a work shown its page lines live while a page is chosen)
+        2 => story_items(&files.story),
         // the Animation menu (measured on an animation work and on an illustration)
         3 => animation_menu(e),
         // (measured: the lines' key letters, the layer palette's menu showing them too)

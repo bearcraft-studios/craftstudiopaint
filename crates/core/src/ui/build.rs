@@ -238,6 +238,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             super::timeline::draw(&mut out, ui, e, f.timeline, th);
         }
         canvas_overlay(&mut out, ui, e, f.canvas, th);
+        // a work's page: its crop marks; its page manager: its own tab over the canvas window, or
+        // its strip beside a page
+        ui.draw_page_marks(&mut out, e, f.canvas);
+        ui.draw_story(&mut out, &f, th);
         ruler_bars(&mut out, ui, e, f.canvas);
         // the desktop window's foot: a line in the splitters' colour, then black (measured)
         if f.foot.h > 0.0 {
@@ -455,6 +459,15 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 out.hit(ui.area, Hit::Block);
                 let r = d.rect_in(ui.area, ui.dialog_lift());
                 super::modifier_keys::draw(&mut out, r, m, th, Some(ui));
+            }
+            super::Dialog::Story(s) => {
+                // New's comic page's body scrolled as the wheel or a drag left it
+                let mut s = (**s).clone();
+                if let super::story::StoryDialog::New(n) = &mut s {
+                    n.scroll = ui.scroll.get(&super::ScrollId::StoryDialog).copied().unwrap_or(0.0);
+                }
+                ui.extents.insert(super::ScrollId::StoryDialog, super::story::NEW_BODY);
+                super::Dialog::Story(Box::new(s)).draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop);
             }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
@@ -1227,6 +1240,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         text_launcher: ui.text_launcher,
         ruler_bar: ui.ruler_bar,
         revert: ui.location.is_some(),
+        story: ui.story_menu(),
     }
 }
 
@@ -1258,7 +1272,8 @@ fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
     let h = bar.bottom() - top;
     for (i, name) in names.iter().enumerate() {
         let star = if i == shown && ui.unsaved(e) { "*" } else { "" };
-        let label = format!("{name}{star}");
+        // (a work's page: the star after the work's name, measured "Comic 20261217* 3/6")
+        let label = super::story::with_star(name, star, ui.tab_is_page(i));
         let w = if i == shown {
             (TAB_TEXT_X + text_width_unkerned(&label, layout::doc_tab_text()) + 2.0 * TAB_CLOSE_RIGHT).max(TAB_W)
         } else {

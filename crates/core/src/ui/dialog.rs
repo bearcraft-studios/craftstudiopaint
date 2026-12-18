@@ -756,6 +756,8 @@ pub enum Dialog {
     },
     /// File › Export multiple pages: where, which format, the files' names.
     BatchExport(Box<super::batch::BatchExport>),
+    /// New's comic page and the Story menu's dialogs.
+    Story(Box<super::story::StoryDialog>),
     /// A PDF's document information, page layout and compression, after its settings.
     PdfInfo(Box<super::batch::PdfDialog>),
     /// The export about to be written, after its settings (when its preview is ticked).
@@ -1281,7 +1283,14 @@ pub struct ExportSettings {
     /// Advanced color settings open over the settings: its rows as they were (Cancel puts them
     /// back).
     pub colour_before: Option<(bool, bool)>,
+    /// A work's pages: Export range (0 all pages, 1 cropped to the bleed's marks, 2 to the crop
+    /// marks: measured list); none for a single document (the row greyed).
+    pub range: Option<u8>,
 }
+
+/// Export range's list (measured).
+pub const EXPORT_RANGES: [&str; 3] = ["All pages", "Crop to bleed marks", "Crop to crop marks"];
+pub const EXPORT_RANGE_LIST: u8 = 145;
 
 /// The export settings' checkboxes and radio buttons.
 pub const EXPORT_PREVIEW: u8 = 0;
@@ -1805,6 +1814,8 @@ impl Dialog {
             (Dialog::ExportSettings(x), id) => export_field(x, id),
             (Dialog::ExportPreview(p), FieldId::Adjust(0)) => p.quality().map_or(String::new(), |q| q.to_string()),
             (Dialog::BatchExport(b), FieldId::DialogName) => b.prefix.clone(),
+            (Dialog::BatchExport(b), FieldId::Adjust(k)) => (if k == 0 { b.start } else { b.end }).to_string(),
+            (Dialog::Story(d), id) => d.field_text(id).unwrap_or_default(),
             (Dialog::PdfInfo(p), FieldId::Adjust(i)) => {
                 let info = &p.settings.options.pdf;
                 [&info.title, &info.subject, &info.author, &info.keywords]
@@ -1899,6 +1910,15 @@ impl Dialog {
             return;
         }
         let clean = |t: &str| t.chars().filter(|c| !c.is_control()).take(256).collect::<String>();
+        if let (Dialog::BatchExport(b), FieldId::Adjust(k)) = (&mut *self, id) {
+            b.set_page(k, text);
+            return;
+        }
+        if let Dialog::Story(d) = &mut *self
+            && d.set_field(id, text)
+        {
+            return;
+        }
         if let (Dialog::BatchExport(b), FieldId::DialogName) = (&mut *self, id) {
             // a file's name: no folder marks in it
             b.prefix = clean(text).replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
@@ -2341,6 +2361,9 @@ impl Dialog {
     }
 
     pub fn choices(&self, id: ChoiceId) -> (Vec<String>, Option<usize>) {
+        if let Dialog::Story(d) = self {
+            return d.choices(id).unwrap_or_default();
+        }
         match (self, id) {
             (Dialog::Anim(d), ChoiceId::Anim(k)) => return d.choices(k),
             (Dialog::NewCanvas(n), ChoiceId::Anim(super::animation::NEW_FPS)) => {
@@ -2408,6 +2431,9 @@ impl Dialog {
             ),
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_size::UNIT_LIST)) => {
                 super::export_size::choices(x)
+            }
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_RANGE_LIST)) => {
+                (EXPORT_RANGES.iter().map(|s| (*s).to_owned()).collect(), x.range.map(usize::from))
             }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => {
                 (vec!["For illustration".to_owned(), "For comic".to_owned()], Some(usize::from(x.options.comic)))
@@ -2492,6 +2518,10 @@ impl Dialog {
             }
             _ => {}
         }
+        if let Dialog::Story(d) = self {
+            d.choose(id, i);
+            return;
+        }
         match (self, id) {
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => c.kind = i.min(2),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(VECTOR_AA_LIST)) => {
@@ -2505,6 +2535,11 @@ impl Dialog {
                 x.options.colour = ExpressionColour::ALL.get(i).copied().unwrap_or_default();
             }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => x.options.comic = i == 1,
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_RANGE_LIST)) => {
+                if x.range.is_some() {
+                    x.range = Some(i.min(EXPORT_RANGES.len() - 1) as u8);
+                }
+            }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_size::UNIT_LIST)) => {
                 super::export_size::choose_unit(x, i);
             }
@@ -2641,6 +2676,7 @@ impl Dialog {
             Dialog::ColourName(_) => "Change color name",
             Dialog::Reading { .. } => "Reading setting",
             Dialog::BatchExport(_) => "Batch export",
+            Dialog::Story(d) => d.title(),
             Dialog::PdfInfo(_) => "Export PDF format",
             Dialog::ExportPreview(_) => "Export preview",
             Dialog::ColourPick(_) => "Color settings",
@@ -2711,6 +2747,7 @@ impl Dialog {
             Dialog::Anim(d) => d.size(),
             Dialog::NewCanvas(n) if n.animation.is_some() => super::animation::NEW_ANIMATION_SIZE,
             Dialog::NewCanvas(_) => NEW_SIZE,
+            Dialog::Story(d) => d.size(),
             // measured: 1124 x 763 px at 150 % (its title bar included)
             Dialog::Preferences { .. } => (1124.0 / 1.5, 763.0 / 1.5),
             // measured: 459 × 164 px at 150 % (its title bar included) with a seven-letter name, 564 wide
@@ -2913,6 +2950,10 @@ impl Dialog {
         }
         if let Dialog::BatchExport(b) = self {
             super::batch::batch(out, r, b, th, field);
+            return;
+        }
+        if let Dialog::Story(d) = self {
+            d.draw(out, r, th, field);
             return;
         }
         if let Dialog::PdfInfo(p) = self {
@@ -3629,6 +3670,7 @@ impl Dialog {
             | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)
             | Dialog::BatchExport(_)
+            | Dialog::Story(_)
             | Dialog::PdfInfo(_)
             | Dialog::ExportPreview(_)
             | Dialog::ColourPick(_)
@@ -4408,12 +4450,17 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             if k == 0 && !tablet {
                 out.rect(b, chosen);
             }
-            // the animation kind: its own form (`ui::animation::draw_new`)
+            // the comic (a work of many pages) and the animation kinds: their own forms
+            // (`ui::story`, `ui::animation::draw_new`)
+            let comic = k == 2;
             let animation = k + 1 == kinds.len();
+            if comic {
+                out.hit(b, Hit::Act(Action::Story(super::story::StoryAction::Kind(2))));
+            }
             if animation {
                 out.hit(b, Hit::Act(Action::Anim(super::animation::AnimAction::NewKind(k as u8))));
             }
-            let ink = match (k, animation) {
+            let ink = match (k, comic || animation) {
                 (0, _) => th.text_chosen,
                 (_, true) => th.icon,
                 _ => th.icon_disabled,
@@ -5494,7 +5541,13 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     check(out, x0, y + 92.0, false, "Camera path", None);
     check(out, c2, y + 92.0, false, "Safety margin", None);
     out.text(R::new(x0, top + y + 107.0, 90.0, 18.0), "Export range:", TEXT, th.text, Align::Right);
-    dropdown(out, ctl(r.x + 120.0, y + 116.0, 280.0), "All pages", None);
+    let range = x.range.and_then(|k| EXPORT_RANGES.get(usize::from(k)).copied());
+    dropdown(
+        out,
+        ctl(r.x + 120.0, y + 116.0, 280.0),
+        range.unwrap_or("All pages"),
+        x.range.map(|_| ChoiceId::AdjustList(EXPORT_RANGE_LIST)),
+    );
     // the colours
     header(out, y + 141.0, "Color");
     out.text(R::new(x0, top + y + 160.0, 128.0, 18.0), "Expression color:", TEXT, th.text, Align::Right);

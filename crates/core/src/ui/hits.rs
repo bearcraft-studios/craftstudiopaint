@@ -367,6 +367,8 @@ pub enum Action {
     /// A button whose work needs an online service we don't have: a plain notice that it isn't
     /// available yet (the companion app, connecting a phone, support).
     NotYet,
+    /// The Story menu's page commands, the page manager's buttons, New's comic page's controls.
+    Story(super::story::StoryAction),
     /// Command Bar Settings opened (the command bar's last button, the menus' line).
     BarSettings,
     /// Selection Launcher Settings opened (the launcher's last button, View's line): the same
@@ -571,6 +573,9 @@ pub enum ScrollId {
     /// The Timeline palette's frames (across) and its tracks (down).
     TimelineFrames,
     TimelineTracks,
+    /// The page manager's cells, and New's comic page's body.
+    Pages,
+    StoryDialog,
 }
 
 /// A dropdown that opens a list.
@@ -798,6 +803,11 @@ pub enum Hit {
     MenuScroll(bool),
     /// Round an open menu or list: closes it.
     Backdrop,
+    /// A page of the page manager (its file's place in the work): pressed, it is chosen; pressed
+    /// twice, opened; dragged, the chosen pages move.
+    Page(u16),
+    /// The page manager's ground: a press chooses nothing.
+    PageArea,
     Act(Action),
     /// A slot of the tool palette.
     Tool(u8),

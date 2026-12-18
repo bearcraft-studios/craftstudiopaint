@@ -1275,6 +1275,23 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             ui.show_palette(e, if settings { Palette::ToolSettings } else { Palette::ToolGroup });
         });
     }
+    // a work of many pages: New's comic page, the work's page manager, a page open beside it,
+    // Batch export over the pages
+    if scene.starts_with("story") {
+        use craftstudiopaint_core::ui::story::StoryAction;
+        act(Action::New);
+        act(Action::Story(StoryAction::Kind(2)));
+        if scene != "story-new" {
+            act(Action::DialogOk);
+            session.with_ui(|ui, e, _| ui.folder_chosen(e, "C:/Users/me/Documents", "C:/Users/me/Documents"));
+        }
+        if scene == "story-page" {
+            act(Action::Story(StoryAction::First));
+        }
+        if scene == "story-batch" {
+            act(Action::BatchExport);
+        }
+    }
     // File › Export multiple pages: Batch export, a PDF's settings and information, an export's
     // preview
     if scene == "batch-export" {

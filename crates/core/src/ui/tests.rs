@@ -34,6 +34,7 @@ mod select5;
 mod select6;
 mod select7;
 mod select8;
+mod story1;
 mod text1;
 mod tools10;
 mod tools2;
@@ -2346,7 +2347,7 @@ fn a_pdf_goes_through_batch_export_its_settings_and_its_information_into_the_fol
     // OK with no folder yet: one is asked for, then it goes on to the PDF's settings
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert!(r.ui.take_requests().contains(&UiRequest::ChooseFolder));
-    r.ui.folder_chosen(&r.e, "/out", "/out");
+    r.ui.folder_chosen(&mut r.e, "/out", "/out");
     let Some(Dialog::ExportSettings(x)) = &r.ui.dialog else { panic!("no settings") };
     assert_eq!((x.kind, x.batch.as_deref()), (FileKind::Pdf, Some("/out")));
     // no preview for a PDF (measured): its information next, then the file
