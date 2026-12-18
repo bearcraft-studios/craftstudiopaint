@@ -537,7 +537,8 @@ fn saving_back_over_a_file_read_keeps_what_this_app_doesnt_write() {
     doc.paper.present = true;
     let source = with_unknowns(&write(&doc, first));
     let (mut read_doc, chosen, whole) = read(&source).unwrap();
-    assert!(whole && read_doc.kept.is_some());
+    // a text in it: saving goes elsewhere (as before), what is saved keeping the rest all the same
+    assert!(!whole && read_doc.kept.is_some());
     // one layer painted on, one hidden, one added
     let ids: Vec<LayerId> = read_doc.layers.iter().map(|l| l.id).collect();
     if let Some(l) = read_doc.layer_mut(ids[1]) {
