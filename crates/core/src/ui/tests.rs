@@ -23,6 +23,7 @@ mod licences;
 mod menuplace1;
 mod menutext1;
 mod mobile1;
+mod mobile2;
 mod new1;
 mod presets1;
 mod props1;

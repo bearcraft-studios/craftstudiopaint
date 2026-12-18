@@ -3599,8 +3599,9 @@ fn layer_list(
     let track = scroll_track(ui, track_view);
     out.rect(track, th.scroll_track);
     // the tablet app's rows follow the canvas's shape (measured)
-    let shape = cols.tablet.then(|| tablet_thumb(doc.size()));
-    let row_h = if cols.tablet { tablet_row_pitch(doc.size()) } else { ui.work.metrics().layer_row + cols.taller() };
+    let shape = cols.tablet.then(|| tablet_thumb(doc.size(), cols.thumb_box));
+    let row_h =
+        if cols.tablet { tablet_row_pitch(doc.size(), cols) } else { ui.work.metrics().layer_row + cols.taller() };
     // the rows and the paper's (none without paper: measured)
     let n = p.rows.len() + usize::from(doc.paper.present) + usize::from(pending);
     out.clip(view);
@@ -4500,6 +4501,9 @@ pub(crate) struct RowCols {
     pub thumbs: ThumbSize,
     /// The canvas's size in pixels (Largest's thumbnails follow its shape).
     pub canvas: (u32, u32),
+    /// The tablet app's thumbnails' box: its side in the measured device's pixels and that device's
+    /// pixels a unit (the tablet's 60 px at 2.5, the phone layout's 92 px at 2.57).
+    pub thumb_box: (f32, f32),
 }
 
 const DESKTOP_COLS: RowCols = RowCols {
@@ -4512,6 +4516,7 @@ const DESKTOP_COLS: RowCols = RowCols {
     tablet: false,
     thumbs: ThumbSize::Small,
     canvas: STARTUP_CANVAS,
+    thumb_box: TABLET_THUMB_BOX,
 };
 pub(crate) const TABLET_COLS: RowCols = RowCols {
     eye: 59.0 / 2.5,
@@ -4523,7 +4528,14 @@ pub(crate) const TABLET_COLS: RowCols = RowCols {
     tablet: true,
     thumbs: ThumbSize::Small,
     canvas: STARTUP_CANVAS,
+    thumb_box: TABLET_THUMB_BOX,
 };
+
+/// The tablet app's thumbnails' box (see [`tablet_thumb`]) and the phone layout's (measured: a
+/// 1080 x 2340 canvas's picture 44 x 92 px at 2.57 px a unit, its rows 116 px tall with a square
+/// canvas too).
+const TABLET_THUMB_BOX: (f32, f32) = (60.0, 2.5);
+const PHONE_THUMB_BOX: (f32, f32) = (92.0, super::mobile::PX);
 
 /// The canvas the app starts with (its size in pixels).
 const STARTUP_CANVAS: (u32, u32) = (super::dialog::DEFAULT_CANVAS.0, super::dialog::DEFAULT_CANVAS.1);
@@ -4531,7 +4543,11 @@ const STARTUP_CANVAS: (u32, u32) = (super::dialog::DEFAULT_CANVAS.0, super::dial
 impl RowCols {
     /// The rows' columns for the interface `ui` over a `canvas` of that size.
     pub(crate) fn of(ui: &Ui, canvas: (u32, u32)) -> RowCols {
-        if ui.work.app { TABLET_COLS } else { RowCols { thumbs: ui.thumbs, canvas, ..DESKTOP_COLS } }
+        match (ui.work.app, ui.work.kind) {
+            (_, super::layout::LayoutKind::Mobile) => RowCols { thumb_box: PHONE_THUMB_BOX, ..TABLET_COLS },
+            (true, _) => TABLET_COLS,
+            (false, _) => RowCols { thumbs: ui.thumbs, canvas, ..DESKTOP_COLS },
+        }
     }
 
     /// Where the row's own part begins.
@@ -4560,19 +4576,22 @@ impl RowCols {
 /// (a 1600 x 1200 canvas 60 x 44, a 1200 x 2000 one 36 x 60), in units. The short side is 60 px
 /// over the sides' ratio (a single-precision ratio, divided in double), cut to whole pixels: that
 /// gives both measured sizes (45 and 36 exactly would give 45 for the first).
-pub(crate) fn tablet_thumb(canvas: (u32, u32)) -> (f32, f32) {
+/// In a box `side` px across at `px` px a unit (the phone layout's larger).
+pub(crate) fn tablet_thumb(canvas: (u32, u32), (side, px): (f32, f32)) -> (f32, f32) {
     let (w, h) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
-    let short = |ratio: f32| (60.0 / f64::from(ratio)).floor().max(1.0) as f32;
-    let (pw, ph) = if w >= h { (60.0, short(w / h)) } else { (short(h / w), 60.0) };
-    (pw / 2.5, ph / 2.5)
+    let short = |ratio: f32| (f64::from(side) / f64::from(ratio)).floor().max(1.0) as f32;
+    let (pw, ph) = if w >= h { (side, short(w / h)) } else { (short(h / w), side) };
+    (pw / px, ph / px)
 }
 
 /// The tablet app's layer rows' pitch (measured, 2.5 px a unit): a row is 76.5 px tall or its
 /// thumbnail's rim box and 16.5 px, whichever is more, with a 3 px line under it (a 4:3 canvas: rows
 /// 77 and 76 px, 79.5 px apart; an upright one whose thumbnail is 60 px tall: 83 and 82, 85.5 apart).
-pub(crate) fn tablet_row_pitch(canvas: (u32, u32)) -> f32 {
-    let (_, h) = tablet_thumb(canvas);
-    (h + 2.0 * TABLET_COLS.rim + 16.5 / 2.5).max(76.5 / 2.5) + TABLET_COLS.line
+/// With the thumbnails' box of `cols` (the phone layout's: 92 + 6 + 16.5 px, a 116 px row, measured;
+/// its least as the tablet's in units, GUESS).
+pub(crate) fn tablet_row_pitch(canvas: (u32, u32), cols: RowCols) -> f32 {
+    let (_, h) = tablet_thumb(canvas, cols.thumb_box);
+    (h + 2.0 * cols.rim + 16.5 / 2.5).max(76.5 / 2.5) + cols.line
 }
 
 /// Where a layer list's rows stand: `pitch` apart from `top`, each a line short of the next. The

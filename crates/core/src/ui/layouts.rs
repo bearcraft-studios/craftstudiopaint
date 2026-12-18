@@ -227,6 +227,11 @@ impl Ui {
         self.layouts.device = Some(d);
         if self.layouts.class.is_none() {
             self.find_class();
+            // a phone starts in the light interface (measured on a phone; the tablet's dark); the
+            // kept settings, read after, put back one chosen since
+            if self.layouts.class == Some(DeviceClass::Phone) {
+                self.theme = super::theme::ThemeKind::Light;
+            }
             self.follow_choice(e);
         }
     }

@@ -1376,6 +1376,11 @@ impl Ui {
             if x.is_finite() && y.is_finite() {
                 self.popup = None;
                 self.canvas_at = Some(at);
+                if self.mobile_shown() {
+                    // the phone layout's: a sheet (GUESS, as its palettes' menus)
+                    self.open_sheet(CANVAS_MENU);
+                    return;
+                }
                 self.menu = Some(OpenMenu::new(CANVAS_MENU, R::new(x, y, 0.0, 0.0)));
                 self.bump();
             }
@@ -1384,6 +1389,10 @@ impl Ui {
 
     /// Opens menu `menu` of the menu bar (as a press on its title does).
     pub fn open_menu(&mut self, menu: u8) {
+        if self.mobile_shown() && mobile::menu::as_sheet(menu) {
+            self.open_sheet(menu);
+            return;
+        }
         let bar = self.layout_frame().menu_bar;
         let anchor = if menu == LOGO_MENU && !self.desktop {
             Some(build::logo_box(bar))
@@ -2255,6 +2264,11 @@ impl Ui {
     }
 
     fn toggle_menu(&mut self, i: u8, anchor: R) {
+        // the phone layout's palettes' menus fill the screen (measured)
+        if self.mobile_shown() && mobile::menu::as_sheet(i) {
+            self.open_sheet(i);
+            return;
+        }
         self.popup = None;
         self.menu = if self.menu.is_some_and(|m| m.menu == i) { None } else { Some(OpenMenu::new(i, anchor)) };
     }
@@ -2293,6 +2307,16 @@ impl Ui {
             if k == "ESCAPE" {
                 self.screen_pick = None;
                 self.bump();
+            }
+            return true;
+        }
+        // the phone layout's menu sheet: Esc (the system's back) goes up a list, or shuts it (ours)
+        if k == "ESCAPE" && self.dialog.is_none() && self.mobile.menu.is_some() {
+            if self.mobile.menu.as_ref().is_some_and(|s| s.path.is_empty()) {
+                self.mobile.menu = None;
+                self.bump();
+            } else {
+                self.main_menu_back();
             }
             return true;
         }

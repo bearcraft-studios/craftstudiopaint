@@ -1107,6 +1107,19 @@ def app_logo():
     # frame: the head's outline with its ears, the snout's two cheeks curling up at the top and the
     # nose over them; its lines made the command bar's weight, each outline moved out (or in) by as
     # much, and placed in the middle of the frame
+    weight = 2 * T
+    bear = _bear(LOGO_FRAME - 2 * weight - 2 * LOGO_MARGIN - weight)
+    a, b = 12 - LOGO_FRAME / 2 + T, 12 + LOGO_FRAME / 2 - T
+    return bear + rounded_frame(a, a, b, b, LOGO_ROUND - T, T)
+
+
+def app_mark():
+    # the app logo's bear alone, larger without its frame (the app's own settings)
+    return _bear(18.0 - 2 * T)
+
+
+def _bear(across):
+    """The app icon's bear, its head's outline `across` wide between its lines' middles."""
     head, hole = _app_icon_outlines('clip-head')
     snout, = _app_icon_outlines('clip-face')
     # the head's line is as wide all round: the ring's area over its middle's length
@@ -1114,7 +1127,7 @@ def app_logo():
     band = ring / ((_outline_length(head) + _outline_length(hole)) / 2)
     xs, ys = [x for x, _ in head], [y for _, y in head]
     weight = 2 * T
-    k = (LOGO_FRAME - 2 * weight - 2 * LOGO_MARGIN - weight) / (max(xs) - min(xs) - band)
+    k = across / (max(xs) - min(xs) - band)
     grow = (weight / k - band) / 2
     cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
 
@@ -1122,9 +1135,7 @@ def app_logo():
         edge = _outline_moved(pts, d)
         return _outline_thinned([(12 + (x - cx) * k, 12 + (y - cy) * k) for x, y in edge], 0.01)
 
-    bear = [poly(placed(head, grow))] + cut(poly(placed(hole, -grow))) + [poly(placed(snout, grow))]
-    a, b = 12 - LOGO_FRAME / 2 + T, 12 + LOGO_FRAME / 2 - T
-    return bear + rounded_frame(a, a, b, b, LOGO_ROUND - T, T)
+    return [poly(placed(head, grow))] + cut(poly(placed(hole, -grow))) + [poly(placed(snout, grow))]
 
 
 def hide_palettes():
@@ -3055,9 +3066,18 @@ def close():
 
 
 def quick_access():
-    """A ring round a solid lightning bolt (things to hand at once)."""
-    bolt = [(13.4, 4.9), (7.6, 13.1), (11.3, 13.1), (10.4, 19.1), (16.4, 10.6), (12.6, 10.6)]
-    return pic([ring((12.0, 12.0), 8.9), poly(bolt, 0.25)])
+    """A ring round a pointer's arrow aimed at its upper left (things to hand at once)."""
+    head = [(7.4, 7.4), (14.0, 8.9), (8.9, 14.0)]
+    return pic([ring((12.0, 12.0), 8.9), poly(head, 0.3), cap((10.4, 10.4), (16.6, 16.6), 0.9)])
+
+
+def save_picture():
+    """A picture's frame with hills in it, an arrow coming down into it through its top (the work
+    saved as a picture)."""
+    frame = edge(4.5, 8.0, 19.5, 20.0, 1.6, 1.0)
+    hills = poly([(6.2, 18.6), (10.0, 13.8), (12.6, 16.4), (14.9, 14.2), (17.9, 18.6)], 0.2)
+    arrow = [rod((12.0, 2.6), (12.0, 10.0), 1.0), poly([(8.9, 8.8), (15.1, 8.8), (12.0, 12.3)], 0.2)]
+    return pic([frame, hills, cut([slab(9.4, 6.0, 14.6, 13.2)]), arrow])
 
 
 def work_only():
@@ -3462,6 +3482,7 @@ ICONS = [
     # File > Export animation's lines on the command bar
     ('ExportSequence', export_sequence), ('ExportGif', export_gif), ('ExportApng', export_apng),
     ('ExportWebpAnim', export_webp_anim), ('ExportMovie', export_movie),
+    ('SavePicture', save_picture), ('AppMark', app_mark),
 ]
 
 

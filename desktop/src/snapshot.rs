@@ -12,7 +12,7 @@
 //! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme, and before
 //! those `app-` (or `app-desk-`, its desktop layout; `app-mobile-`, the phone layout, with the scenes
-//! `palette-layer`, `palette-settings`, `palette-wheel`, `menu-main`, `menu-file` and `work-only` of
+//! `palette-layer`, `palette-settings`, `palette-wheel`, `palette-menu`, `menu-main`, `menu-file` and `work-only` of
 //! its own) as the tablet app shows it.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -188,9 +188,15 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "fresh" => return,
         // the phone layout's (app-mobile-): its layer palette and Tool Settings popped up, its main
         // menu and its File menu, the bars hidden
-        "palette-layer" | "palette-settings" | "palette-wheel" | "menu-main" | "menu-file" | "work-only" => {
+        "palette-layer" | "palette-settings" | "palette-wheel" | "palette-menu" | "menu-main" | "menu-file"
+        | "work-only" => {
             match scene {
                 "palette-layer" => act(Action::BarPalette(1)),
+                // the layer palette's own menu over it (its menu number, as the core numbers it)
+                "palette-menu" => {
+                    act(Action::BarPalette(1));
+                    session.with_ui(|ui, _, _| ui.open_menu(104));
+                }
                 "palette-settings" => act(Action::BarPalette(3)),
                 "palette-wheel" => act(Action::BarPalette(4)),
                 "work-only" => act(Action::WorkOnly),

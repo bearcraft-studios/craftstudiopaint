@@ -131,10 +131,11 @@ pub const PALETTE_BUTTONS: [(Icon, BarButton); 8] = [
 ];
 
 /// The command bar as shipped, after the sub and clear colours (measured): back to the start
-/// screen (not built yet), save, undo, redo, clear, transform, copy, cut, paste.
+/// screen (not built yet), save (lit on a new canvas too, measured), undo, redo, clear, transform,
+/// copy, cut, paste.
 pub const COMMAND_BUTTONS: [(Icon, Action); 9] = [
     (Icon::ChevronLeft, Action::NotYet),
-    (Icon::Save, Action::Save),
+    (Icon::SavePicture, Action::Save),
     (Icon::Undo, Action::Cmd(Command::Undo)),
     (Icon::Redo, Action::Cmd(Command::Redo)),
     (Icon::Clear, Action::Clear),
@@ -162,8 +163,8 @@ pub struct Mobile {
     pub first_tool: u8,
     /// The tool the switch left for the eraser (the switch takes it back).
     pub before_eraser: Option<u8>,
-    /// The main menu: the rows opened from its top list down (none: shut).
-    pub menu: Option<Vec<u8>>,
+    /// The menu shown as a sheet, with the rows opened in it (none: shut).
+    pub menu: Option<menu::Sheet>,
 }
 
 impl Default for Mobile {
@@ -352,7 +353,7 @@ fn edit_bar(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk: &Loo
     let menu = edit_rect(inside, 0);
     let [bx, by, bw, bh] = MENU_BOX;
     out.rect(R::new(inside.x + bx, inside.y + by, bw, bh), lk.menu_box);
-    let lit = ui.mobile.menu.is_some();
+    let lit = ui.mobile.menu.as_ref().is_some_and(|s| s.menu.is_none());
     if lit {
         out.rect(R::new(inside.x + bx, inside.y + by, bw, bh), lk.tool_square);
     }
@@ -463,6 +464,7 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
             break;
         }
         let enabled = match a {
+            Action::Save => true,
             Action::Paste => e.can_paste(),
             _ => super::build::command_enabled(ui, e, *a),
         };

@@ -5,6 +5,7 @@
 
 use super::super::dialog::INTERFACE_PAGE;
 use super::super::layouts::{DeviceClass, LayoutChoice};
+use super::super::mobile::menu::Sheet;
 use super::super::mobile::{self, PX, UNIT_DP};
 use super::*;
 
@@ -271,7 +272,7 @@ fn the_edit_bars_sliders_set_the_brush_size_and_the_opacity() {
 fn the_main_menu_fills_the_screen_and_opens_its_lines_and_runs_their_commands() {
     let mut r = phone();
     tap(&mut r, Hit::Act(Action::MainMenu));
-    assert_eq!(r.ui.mobile.menu, Some(Vec::new()));
+    assert_eq!(r.ui.mobile.menu, Some(Sheet::main()));
     // rows 77 px tall, 27 px in, 103 px apart, 51 px between groups, the first 183 px down
     let [x, y, w, h] = px_of(&mut r, Hit::Act(Action::MainMenuRow(0)));
     assert!(near(x, 27.0, 1.0) && near(y, 183.0, 1.5) && near(w, 1026.0, 1.5) && near(h, 77.0, 1.0), "{x} {y} {w} {h}");
@@ -279,7 +280,7 @@ fn the_main_menu_fills_the_screen_and_opens_its_lines_and_runs_their_commands() 
     let [_, y3, ..] = px_of(&mut r, Hit::Act(Action::MainMenuRow(3)));
     assert!(near(y1, 286.0, 1.5) && near(y3, 414.0, 1.5), "{y1} {y3}");
     // the top list's lines: no Window
-    let (items, ..) = mobile::menu::shown(&r.ui, &r.e, &[]);
+    let (items, ..) = mobile::menu::shown(&r.ui, &r.e, &Sheet::main());
     let names: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
     assert_eq!(
         names,
@@ -301,18 +302,18 @@ fn the_main_menu_fills_the_screen_and_opens_its_lines_and_runs_their_commands() 
     assert!(finger(&mut r, &[(500.0, 1500.0), (500.0, 1500.0)]));
     // File opens in its place, its title File and a way back
     tap(&mut r, Hit::Act(Action::MainMenuRow(4)));
-    assert_eq!(r.ui.mobile.menu, Some(vec![4]));
-    let (_, _, title, parent) = mobile::menu::shown(&r.ui, &r.e, &[4]);
+    assert_eq!(r.ui.mobile.menu, Some(Sheet { menu: None, path: vec![4] }));
+    let (_, _, title, parent) = mobile::menu::shown(&r.ui, &r.e, &Sheet { menu: None, path: vec![4] });
     assert_eq!((title.as_str(), parent.as_deref()), ("File", Some("Menu")));
     tap(&mut r, Hit::Act(Action::MainMenuBack));
-    assert_eq!(r.ui.mobile.menu, Some(Vec::new()));
+    assert_eq!(r.ui.mobile.menu, Some(Sheet::main()));
     // a command: the menu shuts at once and it runs (Edit › Undo after a step)
     tap(&mut r, Hit::Act(Action::MainMenu));
     r.e.add_layer();
     let layers = r.e.document().layers.len();
     tap(&mut r, Hit::Act(Action::MainMenu));
     tap(&mut r, Hit::Act(Action::MainMenuRow(5)));
-    let (items, ..) = mobile::menu::shown(&r.ui, &r.e, &[5]);
+    let (items, ..) = mobile::menu::shown(&r.ui, &r.e, &Sheet { menu: None, path: vec![5] });
     let undo = items.iter().position(|i| i.action == Some(Action::Cmd(crate::commands::Command::Undo))).expect("Undo");
     tap(&mut r, Hit::Act(Action::MainMenuRow(undo as u8)));
     assert_eq!(r.ui.mobile.menu, None);
