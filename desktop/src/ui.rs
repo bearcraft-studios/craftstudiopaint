@@ -720,7 +720,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Reads the file at `path` and opens it (beside the documents open).
-fn open_path(session: &Session, path: &Path) {
+pub fn open_path(session: &Session, path: &Path) {
     match std::fs::read(path) {
         Ok(bytes) => {
             session.open_file_at(file_name(path), path.to_string_lossy().into_owned(), bytes);

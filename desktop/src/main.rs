@@ -135,6 +135,10 @@ impl ApplicationHandler for App {
             let n = fonts.use_font_folders(craftstudiopaint_core::system_font_folders());
             log::info!("{n} font faces listed");
         });
+        // the files named on the command line (the system's Open with) open at the start
+        for path in named_files(std::env::args().skip(1)) {
+            ui::open_path(&session, &path);
+        }
         self.session = Some(session);
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
@@ -291,13 +295,18 @@ fn window_ops(window: &Window, ui: &mut ui::UiState) {
     }
 }
 
-/// Where the settings are kept: the system's folder for an app's settings, in a folder named
-/// after the app.
+/// The files among the command line's words (the system's Open with names each file it opens).
+fn named_files(args: impl Iterator<Item = String>) -> Vec<std::path::PathBuf> {
+    args.map(std::path::PathBuf::from).filter(|p| p.is_file()).collect()
+}
+
 /// Whether the app was started for a headless snapshot.
 fn args_say_snapshot() -> bool {
     std::env::args().nth(1).is_some_and(|a| a == "--snapshot")
 }
 
+/// Where the settings are kept: the system's folder for an app's settings, in a folder named
+/// after the app.
 fn settings_folder() -> std::path::PathBuf {
     use std::path::PathBuf;
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
@@ -346,6 +355,18 @@ mod tests {
         let all = pixels.as_chunks::<4>().0;
         let coloured = all.iter().filter(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap() > 60).count();
         coloured as f32 / all.len() as f32
+    }
+
+    #[test]
+    fn only_files_named_on_the_command_line_open() {
+        let dir = std::env::temp_dir().join(format!("csp-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let file = dir.join("Work.cmc");
+        std::fs::write(&file, b"x").expect("a file");
+        let words = [file.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned(), "--flag".into()];
+        assert_eq!(named_files(words.into_iter()), vec![file.clone()]);
+        assert!(named_files(std::iter::empty()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
