@@ -56,7 +56,9 @@ fn text_layers_are_written_as_text_and_come_back_as_text() {
     let (doc, ids) = text_doc();
     let bytes = write(&doc, ids[0]);
     let (back, _, whole) = read(&bytes).unwrap();
-    assert!(whole);
+    // saving goes elsewhere still: a text can hold more than this app reads (readings and such),
+    // lost if a resized work were saved over it
+    assert!(!whole);
     let kinds: Vec<LayerKind> = back.all().iter().map(|l| l.kind).collect();
     assert_eq!(kinds.iter().filter(|k| **k == LayerKind::Text).count(), 7, "{kinds:?}");
     for k in 0..7 {
@@ -120,10 +122,10 @@ fn a_texts_records_are_laid_out_as_the_app_lays_them() {
     assert_eq!(r[&58], 1800u32.to_le_bytes());
     assert_eq!(r[&50], 0u32.to_le_bytes());
     // the box's corner at the text's point, the corners about the point in hundredths
-    let rect: Vec<i32> = r[&42].chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let rect: Vec<i32> = r[&42].as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect();
     assert_eq!(&rect[..2], &[40, 30]);
     assert_eq!(r[&72], [0i32.to_le_bytes(), 0i32.to_le_bytes()].concat());
-    let corners: Vec<i32> = r[&64].chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let corners: Vec<i32> = r[&64].as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect();
     assert_eq!(&corners[..2], &[0, 0]);
     // the added records: their length first, the faces' list empty there
     let added_len = u32::from_le_bytes(added[..4].try_into().unwrap()) as usize;
@@ -158,6 +160,95 @@ fn a_texts_records_are_laid_out_as_the_app_lays_them() {
 
 /// A text block the app saved: "AbCd" at 30 pt in (255, 50, 100), "Cd" bold, black and 40 pt
 /// (the style runs, the base colour, the caret's selection, the box, the corners and the point).
+#[test]
+fn a_text_down_the_pages_box_holds_the_characters_standing_out_of_its_column() {
+    // two letters set upright side by side in a column narrower than they are (the app cut the
+    // second off when the box kept was the column's)
+    let (doc, _) = text_doc();
+    let down = text_of(&doc, 2);
+    assert!(down.vertical);
+    let chars = down.char_boxes(0, 2, 72);
+    let (left, right) = chars.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[0]), b.max(c[2])));
+    let [x0, _, x1, _] = down.bounds(72);
+    assert!(right - left > x1 - x0 + 2.0, "the letters stand out of the column: {left}..{right} in {x0}..{x1}");
+    let (b, _) = text::block_of(down, 72, None);
+    let r = text::by_id(&b);
+    let rect: Vec<i32> = r[&42].as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect();
+    assert!(rect[0] as f32 <= left && rect[2] as f32 >= right, "{rect:?} holds {left}..{right}");
+    let extent: Vec<i32> = r[&63].as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect();
+    assert_eq!(extent[0], rect[2] - rect[0]);
+    // and it comes back where it was
+    let (back, _, _) = read(&write(&doc, 1)).unwrap();
+    let again = text_of(&back, 2);
+    assert!((again.x - down.x).abs() <= 1.0 && (again.y - down.y).abs() <= 1.0);
+}
+
+#[test]
+fn a_circles_box_reaches_a_line_out_clockwise_and_the_descent_counter_clockwise() {
+    // read: radius 100 at 30 px kept as a box 260 across clockwise and 214 counter-clockwise (the
+    // app finds the circle's middle from the box's corner by it)
+    let extent = |clockwise: bool| {
+        let mut t = TextBox::new("Ccw", 400.0, 300.0, 30.0, Rgba::BLACK);
+        t.circle = Some(TextCircle { radius: 100.0, clockwise, start: 240.0, end: 270.0, even: false });
+        let (b, _) = text::block_of(&t, 72, None);
+        let r = text::by_id(&b);
+        let e: Vec<i32> = r[&63].as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect();
+        let rect: Vec<i32> = r[&42].as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect();
+        // its middle the circle's
+        assert_eq!((rect[0] + rect[2], rect[1] + rect[3]), (800, 600));
+        e[0]
+    };
+    assert_eq!(extent(true), 260);
+    let ccw = extent(false);
+    assert!((210..=220).contains(&ccw), "counter-clockwise box {ccw} (the app's 214 for its face)");
+}
+
+#[test]
+fn a_face_this_device_hasnt_keeps_its_name() {
+    let mut t = TextBox::new("Hi", 10.0, 10.0, 30.0, Rgba::BLACK);
+    t.font = "Madeupface-Bold".into();
+    let (b, _) = text::block_of(&t, 72, None);
+    let r = text::by_id(&b);
+    assert_eq!(r[&31], b"Madeupface Bold");
+    let list = String::from_utf8_lossy(&r[&57]).into_owned();
+    assert!(list.contains("Madeupface Bold") && list.contains("Madeupface-Bold"), "{list}");
+    t.font = "Madeupface".into();
+    let (b, _) = text::block_of(&t, 72, None);
+    assert_eq!(text::by_id(&b)[&31], b"Madeupface Regular");
+}
+
+#[test]
+fn a_layer_keyed_after_the_file_was_read_is_written_keyed() {
+    use crate::editor::Editor;
+    use crate::editor::animating::AnimationWork;
+    let mut doc = AnimationWork::default().document();
+    let layer = doc.add_above(None, LayerKind::Raster);
+    doc.layer_mut(layer).unwrap().pixels.set_pixel(100, 60, [0, 0, 0, 255]);
+    let (read_doc, _, _) = read(&write(&doc, layer)).unwrap();
+    assert!(read_doc.kept.is_some());
+    let id = read_doc.all().into_iter().find(|l| l.pixels.pixel(100, 60) == [0, 0, 0, 255]).map(|l| l.id).unwrap();
+    let mut e = Editor::new(read_doc);
+    e.select_layer(id);
+    e.toggle_keyframes();
+    e.go_to_frame(1);
+    e.set_layer_opacity(0.4);
+    e.go_to_frame(9);
+    e.set_layer_opacity(1.0);
+    let bytes = write(e.document(), e.layer());
+    // its row as a keyed layer's (the kept one was not)
+    let (tables, _) = keep::tests_parse(&bytes);
+    let layers = tables.iter().find(|(n, _)| n == "Layer").map(|(_, t)| t).unwrap();
+    let at = |c: &str| layers.columns.iter().position(|(n, _)| n == c).unwrap();
+    let keyed: Vec<&Vec<Value>> =
+        layers.rows.iter().filter(|r| r[at("TimeLineLayerKeyFrameEnabled")] == Value::Int(1)).collect();
+    assert_eq!(keyed.len(), 1);
+    assert_eq!(keyed[0][at("LayerType")].as_int().map(|t| t & 1), Some(0), "a keyed layer's type has no raster bit");
+    let (back, _, _) = read(&bytes).unwrap();
+    let t = back.animation.as_ref().unwrap().timeline().unwrap();
+    assert_eq!(t.keyed.len(), 1);
+    assert_eq!(back.layer(t.keyed[0].layer).unwrap().pixels.pixel(100, 60), [0, 0, 0, 255]);
+}
+
 #[test]
 fn a_saved_texts_runs_read_as_its_characters_looks() {
     let hex = |s: &str| -> Vec<u8> {
@@ -467,7 +558,7 @@ fn saving_back_over_a_file_read_keeps_what_this_app_doesnt_write() {
     assert_eq!(odd.rows.len(), 1);
     assert!(odd.rows[0].contains(&Value::Text("kept".into())));
     assert_eq!(
-        chunks.get(&b"extrnlidODDODDODDODDODDODDODDODDODDODD00".to_vec()).map(Vec::as_slice),
+        chunks.get(b"extrnlidODDODDODDODDODDODDODDODDODDODD00".as_slice()).map(Vec::as_slice),
         Some(&b"odd payload"[..])
     );
     // kept layers keep their own column and their number; the changed one its number; the new one
@@ -784,18 +875,28 @@ fn an_animation_work_with_text_and_balloon_layers_goes_out_and_comes_back_and_sa
         assert!(
             d.all().iter().any(|l| l.kind == LayerKind::Text && l.text.as_ref().is_some_and(|t| t.text == "Title"))
         );
-        assert!(d.all().iter().any(|l| l.kind == LayerKind::Balloon && l.texts.iter().any(|t| t.text == "Hey")));
+        assert!(
+            d.all()
+                .iter()
+                .any(|l| l.kind == LayerKind::Balloon && l.text.iter().chain(&l.texts).any(|t| t.text == "Hey"))
+        );
     };
-    let (back, _, _) = read(&write(&doc, chosen)).unwrap();
+    let first = write(&doc, chosen);
+    let (back, _, _) = read(&first).unwrap();
     check(&back);
-    // saved back over the file read: kept layers and the timelines both come back
+    // saved back over the file read: kept layers and the timelines both come back, the file's own
+    // timelines not carried beside the ones written anew (no more chunks than before)
     assert!(back.kept.is_some());
     let chosen = back.layers[0].id;
-    let (again, _, _) = read(&write(&back, chosen)).unwrap();
+    let second = write(&back, chosen);
+    let (again, _, _) = read(&second).unwrap();
     check(&again);
+    let chunks = |b: &[u8]| b.windows(8).filter(|w| *w == b"CHNKExta").count();
+    assert_eq!(chunks(&second), chunks(&first));
     let folder = |d: &Document| d.all().into_iter().find(|l| l.anim_folder).map(|l| l.id).unwrap();
     let keys = |d: &Document| {
         d.animation.as_ref().and_then(|a| a.timelines.first()).and_then(|t| t.track(folder(d))).map(|t| t.keys.clone())
     };
+    assert!(keys(&back).is_some_and(|k| !k.is_empty()));
     assert_eq!(keys(&again), keys(&back), "the cel track still names its folder");
 }

@@ -1807,7 +1807,9 @@ fn database(
         .filter(|(_, cols, rows)| !rows.is_empty() && cols.iter().any(|(c, _)| c == "_PW_ID"))
         .map(|(n, _, rows)| vec![Value::Text(n.clone()), int(rows.len() as i64)])
         .collect();
-    let sqls: Vec<(String, Option<(String, String, usize)>)> = specs
+    // each table's CREATE line and its index's name, line and column
+    type Sql = (String, Option<(String, String, usize)>);
+    let sqls: Vec<Sql> = specs
         .iter()
         .map(|(n, cols, _)| {
             let named: Vec<(&str, &str)> = cols.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
@@ -2626,9 +2628,9 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     anim::read_frame(&canvas, c, &mut doc);
     doc.show_frame();
     let chosen = if chosen == 0 { doc.layers.last().map_or(0, |l| l.id) } else { chosen };
-    // the file kept with it: saved back, what this app doesn't read goes back as it was
+    // the file kept with it: saved back, what this app doesn't read goes back as it was (whether
+    // saving may go over the file stays the layers' say: a resized work carries none of it)
     doc.kept = keep::kept(bytes, &doc);
-    let whole = whole || doc.kept.is_some();
     Ok((doc, chosen, whole))
 }
 

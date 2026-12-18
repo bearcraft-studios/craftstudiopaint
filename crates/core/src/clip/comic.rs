@@ -192,6 +192,9 @@ fn word(v: f32) -> u32 {
     b * 0x0101_0101
 }
 
+/// A point as written: its place, its handle (quadratic pieces), its flags and its spike.
+type Point = (Vec2, Option<Vec2>, u32, [f32; 3]);
+
 /// One object: its kind, flags, colours, styles, radius and points (each its place, flags, spike
 /// and, for quadratic pieces, its handle), as the app writes balloons and frames.
 #[allow(clippy::too_many_arguments)]
@@ -203,7 +206,7 @@ fn object(
     style: u32,
     fill: u32,
     radius: f32,
-    points: &[(Vec2, Option<Vec2>, u32, [f32; 3])],
+    points: &[Point],
     seed: u32,
 ) -> (Vec<u8>, Vec2) {
     let quad = points.iter().any(|p| p.1.is_some());
@@ -308,7 +311,7 @@ pub(super) fn balloon_list(
     let mut out = Vec::new();
     let mut middles = Vec::new();
     for b in balloons {
-        let (flags, points): (u32, Vec<(Vec2, Option<Vec2>, u32, [f32; 3])>) = match &b.shape {
+        let (flags, points): (u32, Vec<Point>) = match &b.shape {
             BalloonShape::Rounded { on, corners } => {
                 let mut pts = Vec::new();
                 for (p, c) in on.iter().zip(corners) {

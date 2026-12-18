@@ -53,9 +53,7 @@ impl Block {
     }
 
     fn i32s(&self, id: u32) -> Vec<i32> {
-        self.get(id).map_or_else(Vec::new, |b| {
-            b.chunks_exact(4).map(|c| <[u8; 4]>::try_from(c).map_or(0, i32::from_le_bytes)).collect()
-        })
+        self.get(id).map_or_else(Vec::new, |b| b.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect())
     }
 }
 
@@ -197,10 +195,28 @@ fn postscript(shown: &str, list: &[(String, String)]) -> String {
         .map_or_else(|| list.first().map_or_else(String::new, |(_, ps)| ps.clone()), |f| f.info.postscript.clone())
 }
 
-/// A face's name as listed and its PostScript name, for a text's `font` (empty: the default).
+/// A face's name as listed and its PostScript name, for a text's `font` (empty: the default). A
+/// face this device hasn't keeps its name (listed as its family and style, GUESS from the
+/// PostScript name's parts: "Tahoma" listed "Tahoma Regular", as read).
 fn face_names(font: &str) -> (String, String) {
     let f = fonts::chosen(font);
+    if !font.is_empty() && f.info.postscript != font {
+        let (family, style) = font.split_once('-').unwrap_or((font, "Regular"));
+        return (format!("{family} {style}"), font.to_owned());
+    }
     (f.info.display(), f.info.postscript.clone())
+}
+
+/// How far a text round a circle counter-clockwise reaches beyond it (its characters stand inside
+/// it, their descent outside): measured across its first character (the caret's line runs from
+/// the character's top to its foot).
+fn reach_outside(t: &TextBox, radius: f32, dpi: u32) -> f32 {
+    let px = t.size_px(dpi);
+    let ((x0, y0), (x1, y1)) = t.caret(0, dpi);
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len = (dx * dx + dy * dy).sqrt();
+    let out = ((x1 - t.x) * dx + (y1 - t.y) * dy) / len - radius;
+    if out.is_finite() { out.clamp(0.0, px) } else { px / 4.0 }
 }
 
 /// The text of block `b` on a layer moved by `offset` (canvas pixels) at `dpi`; `middles` the
@@ -262,7 +278,7 @@ pub(super) fn text_of(b: &Block, offset: Vec2, dpi: u32, middles: &[Vec2]) -> Te
         let name: String = body
             .get(18..18 + name_len * 2)
             .map(|u| {
-                char::decode_utf16(u.chunks_exact(2).map(|c| <[u8; 2]>::try_from(c).map_or(0, u16::from_le_bytes)))
+                char::decode_utf16(u.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)))
                     .filter_map(Result::ok)
                     .collect()
             })
@@ -341,7 +357,7 @@ pub(super) fn text_of(b: &Block, offset: Vec2, dpi: u32, middles: &[Vec2]) -> Te
         // where our box's top right meets the file's
         t.x = x0;
         t.y = y0;
-        let [_, by0, bx1, _] = t.bounds(dpi);
+        let [_, by0, bx1, _] = laid_box(&t, dpi);
         t.x += (x0 + w) - bx1;
         t.y += y0 - by0;
     } else {
@@ -349,6 +365,20 @@ pub(super) fn text_of(b: &Block, offset: Vec2, dpi: u32, middles: &[Vec2]) -> Te
         t.y = y0 - uy;
     }
     t
+}
+
+/// A text's box, upright, as the file keeps it: ours, a text down the page's widened to the
+/// characters standing out of its column (read: the app draws such a text within the box kept,
+/// cutting off what stands out of it).
+fn laid_box(t: &TextBox, dpi: u32) -> [f32; 4] {
+    let b = t.bounds(dpi);
+    if !t.vertical {
+        return b;
+    }
+    t.char_boxes(0, t.text.chars().count(), dpi)
+        .iter()
+        .filter(|c| c.iter().all(|v| v.is_finite()))
+        .fold(b, |[x0, y0, x1, y1], &[cx0, cy0, cx1, cy1]| [x0.min(cx0), y0.min(cy0), x1.max(cx1), y1.max(cy1)])
 }
 
 /// The records of one text block as the app writes them for a plain text, with `t`'s own: its
@@ -438,7 +468,7 @@ pub(super) fn block_of(t: &TextBox, dpi: u32, balloon: Option<(u32, Vec2)>) -> (
         let mut i = 0;
         while i < n {
             let on = styles.get(i).is_some_and(f);
-            let len = styles.iter().skip(i).take_while(|s| f(*s) == on).count().max(1);
+            let len = styles.iter().skip(i).take_while(|s| f(s) == on).count().max(1);
             if on {
                 out.push((i, len, 1u16.to_le_bytes().to_vec()));
             }
@@ -460,11 +490,19 @@ pub(super) fn block_of(t: &TextBox, dpi: u32, balloon: Option<(u32, Vec2)>) -> (
     let px = t.size_px(dpi);
     let (bx0, by0, bx1, by1, ax, ay) = match t.circle {
         Some(c) => {
-            let r = c.radius + px;
+            // the box round the circle as the app keeps it (the app finds the circle's middle
+            // from the box's corner by it): clockwise, a line beyond the circle (read: radius
+            // 100 at 30 px, 130); counter-clockwise, the characters' descent (read: 107, a
+            // face reaching 6.2 below its line; whole pixels up, GUESS)
+            let r = if c.clockwise || t.vertical {
+                c.radius + px
+            } else {
+                c.radius + reach_outside(t, c.radius, dpi).ceil()
+            };
             (t.x - r, t.y - r, t.x + r, t.y + r, t.x, t.y)
         }
         None => {
-            let [x0, y0, x1, y1] = t.bounds(dpi);
+            let [x0, y0, x1, y1] = laid_box(t, dpi);
             let (ax, ay) = if t.vertical && t.frame_size().is_none() { (x1, y0) } else { (t.x, t.y) };
             (x0, y0, x1, y1, ax, ay)
         }

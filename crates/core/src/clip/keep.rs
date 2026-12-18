@@ -90,8 +90,11 @@ impl Carry {
     }
 }
 
+/// A file's tables by name and its chunks by name.
+type Parsed = (Vec<(String, Table)>, HashMap<Vec<u8>, Vec<u8>>);
+
 /// The file's tables and chunks (none when it can't be read).
-fn parse(bytes: &[u8]) -> Option<(Vec<(String, Table)>, HashMap<Vec<u8>, Vec<u8>>)> {
+fn parse(bytes: &[u8]) -> Option<Parsed> {
     let mut chunks = HashMap::new();
     let mut sqli = None;
     let first = bytes.get(16..24).and_then(|b| b.try_into().ok()).map_or(24, u64::from_be_bytes);
@@ -260,6 +263,20 @@ impl Writer {
         let main = *carry.kept.get(&l.id)?;
         let layers = carry.table("Layer")?;
         let row = layers.rows.iter().find(|r| layers.int(r, "MainId") == main)?.clone();
+        // its keyframes turned on or off since: its row written anew (its type and its pictures
+        // before the keys differ), under its old number and id string
+        let keyed = doc
+            .animation
+            .as_ref()
+            .and_then(craftstudiopaint_engine::animation::Animation::timeline)
+            .is_some_and(|t| t.keys(l.id).is_some());
+        if keyed != (layers.int(&row, "TimeLineLayerKeyFrameEnabled") != 0) {
+            let uuid = layers.at("LayerUuid").and_then(|k| row.get(k)).and_then(Value::as_text).unwrap_or_default();
+            let uuid = uuid.to_owned();
+            carry.kept.remove(&l.id);
+            carry.changed.insert(l.id, (main, uuid));
+            return None;
+        }
         let mut fixed = vec![Value::Null; LAYER_COLUMNS.len()];
         let mut extra = Vec::new();
         for ((name, kind), v) in layers.columns.iter().zip(row.iter()) {
@@ -379,8 +396,10 @@ impl Writer {
                 }
             }
         }
+        // (an animation written anew: the file's own timelines and tracks not carried)
+        let anim = self.anim.is_some();
         for (name, t) in &carry.tables {
-            if carried_whole(name) {
+            if carried_whole(name) && !(anim && matches!(name.as_str(), "TimeLine" | "Track")) {
                 for row in &t.rows {
                     for v in row {
                         look(v);
@@ -564,7 +583,7 @@ fn first_links(tables: &mut [Spec]) {
 
 /// A file's tables and chunks (for checks).
 #[cfg(test)]
-pub(super) fn tests_parse(bytes: &[u8]) -> (Vec<(String, Table)>, HashMap<Vec<u8>, Vec<u8>>) {
+pub(super) fn tests_parse(bytes: &[u8]) -> Parsed {
     parse(bytes).expect("a file")
 }
 

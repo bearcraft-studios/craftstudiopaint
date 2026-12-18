@@ -11,10 +11,10 @@ use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::fills::{Border, Tone};
 
 /// The tone section's settings as the app writes them at first (read, a new file of the app's,
-/// the effect on), after its on word: 72.0, 0, 1, 0, 20, the frequency 60.0, 0.0, 1, 0, the angle
-/// 45, 30, then seven zero words.
-const TONE_FREQUENCY_AT: usize = 4 + 8 + 16;
-const TONE_ANGLE_AT: usize = TONE_FREQUENCY_AT + 8 + 8 + 8;
+/// the effect on), after its on word: 72.0, 1, 0, 20, the frequency 60.0, 1, 0, the angle 45, 30,
+/// then seven zero words.
+const TONE_FREQUENCY_AT: usize = 4 + 8 + 12;
+const TONE_ANGLE_AT: usize = TONE_FREQUENCY_AT + 8 + 8;
 
 /// The sections after the tone's as the app writes them at first (read): the texture, the
 /// opacity, the tone area's colour and posterization, the watercolour edge, the line extraction.
@@ -75,8 +75,7 @@ fn sections(b: &[u8]) -> Vec<(String, &[u8])> {
         if (6..=40).contains(&n)
             && let Some(raw) = b.get(at + 4..at + 4 + 2 * n)
         {
-            let units: Vec<u16> =
-                raw.chunks_exact(2).map(|c| <[u8; 2]>::try_from(c).map_or(0, u16::from_be_bytes)).collect();
+            let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
             if let Ok(s) = String::from_utf16(&units)
                 && s.starts_with("Effect")
                 && s.chars().all(|c| c.is_ascii_alphanumeric())
@@ -167,9 +166,8 @@ pub(super) fn blob(border: &Border, tone: Option<&Tone>) -> Vec<u8> {
     let t = tone.unwrap_or(&default);
     words(&mut body, &[u32::from(tone.is_some())]);
     body.extend_from_slice(&72f64.to_be_bytes());
-    words(&mut body, &[0, 1, 0, 20]);
+    words(&mut body, &[1, 0, 20]);
     body.extend_from_slice(&f64::from(t.frequency).to_be_bytes());
-    body.extend_from_slice(&0f64.to_be_bytes());
     words(&mut body, &[1, 0, t.angle.round().clamp(0.0, 360.0) as u32, 30, 0, 0, 0, 0, 0, 0, 0]);
     body.extend(hex(LATER));
     let mut out = ((body.len() + 4) as u32).to_be_bytes().to_vec();
