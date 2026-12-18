@@ -2787,6 +2787,19 @@ pub(crate) fn command_groups(desktop: bool, layout: Option<&[Vec<String>]>) -> V
     layout.iter().map(|g| g.iter().filter_map(|k| known(k)).collect::<Vec<_>>()).filter(|g| !g.is_empty()).collect()
 }
 
+/// The commands Command Bar Settings' Add put on the bar beyond its first layout, in the bar's
+/// order: each one's picture and what it runs (the phone's own bar shows them after its own).
+pub(crate) fn added_commands(ui: &Ui, e: &Editor) -> Vec<(Icon, Action)> {
+    let Some(kept) = e.prefs().command_bar.as_deref() else { return Vec::new() };
+    let first: Vec<&str> = default_groups(ui.desktop).iter().flatten().map(|b| b.key).collect();
+    command_groups(ui.desktop, Some(kept))
+        .into_iter()
+        .flatten()
+        .filter(|b| b.list.is_none() && !first.contains(&b.key))
+        .map(|b| (b.icon, b.action))
+        .collect()
+}
+
 /// The command bar laid out: each shown button's group, place in it and rectangle, the separators'
 /// lines, and on the tablet the chevron holding the buttons that didn't fit (from group `hidden`'s
 /// button `cut`).
@@ -2906,46 +2919,7 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
     let (hit, lit, enabled) = match (b.list, b.action) {
         (Some(m), _) => (Hit::MenuTitle(m), ui.menu.is_some_and(|o| o.menu == m), true),
         (None, a) => {
-            let lit = match a {
-                // the tablet app's reads "use different tools with fingers and pen": lit while a
-                // finger doesn't draw (measured: unlit with fingers drawing); the desktop's lit
-                // while they do (measured lit)
-                Action::TouchGestures => t.settings.finger_drawing != ui.work.app,
-                Action::Cmd(Command::FlipHorizontal) => e.flipped(),
-                // measured: lit while its dialog shows (the launcher's: ours, the same)
-                Action::BarSettings | Action::LauncherSettings => settings_shown(ui, a),
-                // the switches Add puts on the bar lit while on, as the flip button (ours: not
-                // measured for them)
-                Action::Grid => e.grid().shown,
-                Action::RulerBar => ui.ruler_bar,
-                Action::QuickMask => e.quick_mask_on(),
-                Action::SnapRulers => e.snap_rulers(),
-                Action::SnapSpecial => e.snap_special(),
-                Action::SnapGrid => e.snap_grid(),
-                Action::SnapGuides => e.snap_switches().guides,
-                Action::SnapCanvas => e.snap_switches().canvas,
-                Action::Layout(kind) => ui.work.kind == kind,
-                // Window's and View's switches lit while their menu lines are ticked (ours)
-                Action::CommandBar
-                | Action::Advanced
-                | Action::AlwaysTabs
-                | Action::TogglePalette(_)
-                | Action::ScrollBar
-                | Action::SelectionBorder
-                | Action::SelectionLauncher
-                | Action::TextLauncher
-                | Action::Story(crate::ui::story::StoryAction::CropMarks) => ticked(&file_info(ui), e, a),
-                // the layer's switches lit while their menu lines are ticked (ours)
-                Action::Layer(
-                    LayerAction::MaskOnOff
-                    | LayerAction::ShowMaskArea
-                    | LayerAction::MaskLink
-                    | LayerAction::ShowLayer
-                    | LayerAction::PaletteInFolder
-                    | LayerAction::PaletteOnCanvas,
-                ) => ticked(&menus::FileInfo::default(), e, a),
-                _ => false,
-            };
+            let lit = button_lit(ui, e, t, a);
             let enabled = command_enabled(ui, e, a);
             (Hit::Act(a), lit, enabled)
         }
@@ -2960,6 +2934,51 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
     out.icon(r, b.icon, size, if enabled { th.icon } else { th.icon_disabled });
     if enabled {
         out.hit(r, hit);
+    }
+}
+
+/// Whether a bar's button running `a` shows lit: a switch while it is on, a settings button while
+/// its dialog shows.
+pub(super) fn button_lit(ui: &Ui, e: &Editor, t: &Touches, a: Action) -> bool {
+    match a {
+        // the tablet app's reads "use different tools with fingers and pen": lit while a
+        // finger doesn't draw (measured: unlit with fingers drawing); the desktop's lit
+        // while they do (measured lit)
+        Action::TouchGestures => t.settings.finger_drawing != ui.work.app,
+        Action::Cmd(Command::FlipHorizontal) => e.flipped(),
+        // measured: lit while its dialog shows (the launcher's: ours, the same)
+        Action::BarSettings | Action::LauncherSettings => settings_shown(ui, a),
+        // the switches Add puts on the bar lit while on, as the flip button (ours: not
+        // measured for them)
+        Action::Grid => e.grid().shown,
+        Action::RulerBar => ui.ruler_bar,
+        Action::QuickMask => e.quick_mask_on(),
+        Action::SnapRulers => e.snap_rulers(),
+        Action::SnapSpecial => e.snap_special(),
+        Action::SnapGrid => e.snap_grid(),
+        Action::SnapGuides => e.snap_switches().guides,
+        Action::SnapCanvas => e.snap_switches().canvas,
+        Action::Layout(kind) => ui.work.kind == kind,
+        // Window's and View's switches lit while their menu lines are ticked (ours)
+        Action::CommandBar
+        | Action::Advanced
+        | Action::AlwaysTabs
+        | Action::TogglePalette(_)
+        | Action::ScrollBar
+        | Action::SelectionBorder
+        | Action::SelectionLauncher
+        | Action::TextLauncher
+        | Action::Story(crate::ui::story::StoryAction::CropMarks) => ticked(&file_info(ui), e, a),
+        // the layer's switches lit while their menu lines are ticked (ours)
+        Action::Layer(
+            LayerAction::MaskOnOff
+            | LayerAction::ShowMaskArea
+            | LayerAction::MaskLink
+            | LayerAction::ShowLayer
+            | LayerAction::PaletteInFolder
+            | LayerAction::PaletteOnCanvas,
+        ) => ticked(&menus::FileInfo::default(), e, a),
+        _ => false,
     }
 }
 

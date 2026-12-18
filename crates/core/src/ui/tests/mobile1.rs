@@ -279,7 +279,7 @@ fn the_main_menu_fills_the_screen_and_opens_its_lines_and_runs_their_commands() 
     let [_, y1, ..] = px_of(&mut r, Hit::Act(Action::MainMenuRow(1)));
     let [_, y3, ..] = px_of(&mut r, Hit::Act(Action::MainMenuRow(3)));
     assert!(near(y1, 286.0, 1.5) && near(y3, 414.0, 1.5), "{y1} {y3}");
-    // the top list's lines: no Window
+    // the top list's lines: no Window; Story after Edit (ours: the measured grade has no Story)
     let (items, ..) = mobile::menu::shown(&r.ui, &r.e, &Sheet::main());
     let names: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
     assert_eq!(
@@ -290,6 +290,7 @@ fn the_main_menu_fills_the_screen_and_opens_its_lines_and_runs_their_commands() 
             "App Settings",
             "File",
             "Edit",
+            "Story",
             "Animation",
             "Layer",
             "Select",

@@ -327,10 +327,13 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
         out.rect(R::new(f.canvas.right(), f.canvas.y, l, f.canvas.h), th.splitter);
     }
     super::build::canvas_overlay(out, ui, e, f.canvas, th);
+    // a work's page: its crop marks; its page manager: its own tab over the canvas window
+    ui.draw_page_marks(out, e, f.canvas);
+    ui.draw_story_phone(out, th);
     if !ui.mobile.work_only {
         edit_bar(out, ui, e, f.edit_bar, th, &lk);
         palette_bar(out, ui, e, f.palette_bar, th);
-        command_bar(out, ui, e, f.command_bar, th);
+        command_bar(out, ui, e, t, f.command_bar, th);
         colour_cells(out, ui, e, &f, th, &lk);
     }
     // the work only button at the canvas window's top right
@@ -465,10 +468,13 @@ fn palette_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
     }
 }
 
-fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
+fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
     out.rect(bar, th.bar);
     out.hit(bar, Hit::Block);
-    for (i, (icon, a)) in COMMAND_BUTTONS.iter().enumerate() {
+    // the bar as shipped, then the commands Command Bar Settings' Add put on the bar (ours: after the
+    // phone's own, each lit while on as on the other layouts' bar, GUESS)
+    let added = super::build::added_commands(ui, e);
+    for (i, (icon, a)) in COMMAND_BUTTONS.iter().chain(added.iter()).enumerate() {
         let r = button_rect(bar, i);
         if r.x >= bar.right() {
             break;
@@ -478,6 +484,9 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
             Action::Paste => e.can_paste(),
             _ => super::build::command_enabled(ui, e, *a),
         };
+        if i >= COMMAND_BUTTONS.len() && super::build::button_lit(ui, e, t, *a) {
+            out.rect(r, th.chosen);
+        }
         let size = if *icon == Icon::ChevronLeft { BACK_ICON } else { BAR_ICON };
         out.icon(r, *icon, size, if enabled { th.icon } else { th.icon_disabled });
         if enabled {

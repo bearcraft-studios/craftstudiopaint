@@ -1134,6 +1134,10 @@ impl Ui {
     /// The page manager's rectangle in the frame and whether it is the whole tab (else a strip
     /// beside the open page); none when no manager shows.
     pub(crate) fn manager_area(&self, f: &super::layout::Frame) -> Option<(R, bool)> {
+        // the phone layout: the whole canvas window, the manager's own tab only
+        if self.mobile_shown() {
+            return matches!(self.story.shown, TabKind::Manager { .. }).then(|| (self.canvas_rect(), true));
+        }
         match &self.story.shown {
             TabKind::Manager { .. } => {
                 let bottom = f.bottom_bar.bottom().max(f.canvas.bottom());
@@ -1151,7 +1155,8 @@ impl Ui {
     /// Takes the page manager's strip out of the canvas window while a work's page shows beside it
     /// (Page Manager Layout: Left, Right, Top or Bottom): its rectangle.
     pub(crate) fn carve_strip(&self, f: &mut super::layout::Frame) -> Option<R> {
-        if !matches!(self.story.shown, TabKind::Page { .. }) || self.simple {
+        // (the phone layout keeps the manager a tab of its own)
+        if !matches!(self.story.shown, TabKind::Page { .. }) || self.simple || self.mobile_shown() {
             return None;
         }
         let c = f.canvas;
@@ -1204,6 +1209,18 @@ impl Ui {
     /// strip), with its pictures asked for.
     pub(crate) fn draw_story(&mut self, out: &mut Out, f: &super::layout::Frame, th: &Theme) {
         let Some((area, whole)) = self.manager_area(f) else { return };
+        self.draw_manager_in(out, area, whole, th);
+    }
+
+    /// The phone layout's page manager: its own tab over the whole canvas window, never a strip beside
+    /// a page (GUESS: not seen on a phone).
+    pub(crate) fn draw_story_phone(&mut self, out: &mut Out, th: &Theme) {
+        let f = self.layout_frame();
+        self.draw_story(out, &f, th);
+    }
+
+    /// The shown work's page manager drawn in `area`: the whole canvas window (`whole`) or a strip.
+    fn draw_manager_in(&mut self, out: &mut Out, area: R, whole: bool, th: &Theme) {
         let Some(id) = self.story.shown_work() else { return };
         let open = match &self.story.shown {
             TabKind::Page { file, .. } => {

@@ -107,13 +107,15 @@ struct Top {
 }
 
 /// The top list as shipped (measured): Return to Home and Switch to Simple Mode, then App Settings
-/// and the menu bar's menus without Window (and without Story, which the measured grade hasn't).
-const TOP_LINES: [Top; 11] = [
+/// and the menu bar's menus without Window. Story after Edit, as on the menu bar (the measured grade
+/// hasn't Story: its place and picture GUESS).
+const TOP_LINES: [Top; 12] = [
     Top { label: "Return to Home", icon: Icon::AppLogo, menu: None, action: Some(Action::NotYet) },
     Top { label: "Switch to Simple Mode", icon: Icon::SimpleMode, menu: None, action: Some(Action::SimpleMode(true)) },
     Top { label: "App Settings", icon: Icon::AppMark, menu: None, action: None },
     Top { label: "File", icon: Icon::Open, menu: Some(0), action: None },
     Top { label: "Edit", icon: Icon::PenEdit, menu: Some(1), action: None },
+    Top { label: "Story", icon: Icon::FramePanels, menu: Some(2), action: None },
     Top { label: "Animation", icon: Icon::Timeline, menu: Some(3), action: None },
     Top { label: "Layer", icon: Icon::TabLayer, menu: Some(4), action: None },
     Top { label: "Select", icon: Icon::SelectRectangle, menu: Some(5), action: None },

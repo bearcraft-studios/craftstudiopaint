@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::story::{self, Binding, Side};
+use crate::ui::mobile::menu::Sheet;
 use crate::ui::story::{ManagerLayout, StoryAction, StoryDialog, TabKind};
 
 fn act(r: &mut Rig, a: StoryAction) {
@@ -602,4 +603,126 @@ fn the_documents_palettes_stand_empty_while_the_page_manager_shows() {
     let shapes = r.frame().shapes;
     assert!(navigator(&shapes));
     assert!(rows(&r) >= 1, "the page's layer");
+}
+
+/// A press and lift on `hit` in the phone layout, in the screen's pixels (its events are pixels,
+/// its units larger than the rig's), `after` seconds after the last.
+fn tap_px(r: &mut Rig, hit: Hit, after: f64) {
+    r.frame();
+    let [x, y, w, h] = r.ui.hit_pixels(hit).unwrap_or_else(|| panic!("{hit:?} isn't shown on top"));
+    r.clock += after;
+    for phase in [Phase::Down, Phase::Up] {
+        r.clock += 0.01;
+        let ev = PointerEvent::new(1, phase, PointerKind::Mouse, x + w / 2.0, y + h / 2.0, 1.0, 0.0, r.clock);
+        let took = r.ui.pointer(&mut r.e, &mut r.t, &ev);
+        assert!(took || phase == Phase::Up, "{hit:?} not taken");
+    }
+}
+
+#[test]
+fn works_reach_the_phone_layout_its_main_menu_and_its_command_bar() {
+    // the phone layout (as its own tests set it up): New's comic page, the manager as a tab over the
+    // whole canvas window (no strip beside a page on the phone: GUESS), the Story menu in the main
+    // menu after Edit, File › Export multiple pages, View › Crop marks and the bar's added button
+    let mut r = Rig {
+        e: Editor::new(Document::new(1080, 2340, 72)),
+        t: Touches::default(),
+        ui: Ui::new(LayoutKind::Tablet, false),
+        clock: 0.0,
+    };
+    r.ui.set_window(&mut r.e, 1080.0, 2156.0, 2.056, [0.0; 4]);
+    r.ui.act(&mut r.e, &mut r.t, Action::Layout(LayoutKind::Mobile));
+    r.frame();
+    assert!(r.ui.mobile_shown());
+    // New's comic page from its kinds strip, as on the other layouts
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    tap_px(&mut r, Hit::Act(Action::Story(StoryAction::Kind(2))), 1.0);
+    let Some(Dialog::Story(d)) = r.ui.dialog.as_mut() else { panic!("no comic page: {:?}", r.ui.dialog) };
+    assert!(d.set_field(FieldId::DialogWidth, "10"));
+    assert!(d.set_field(FieldId::DialogHeight, "12"));
+    assert!(d.set_field(FieldId::DialogAmount, "4"));
+    d.choose(ChoiceId::AdjustList(crate::ui::story::EXPRESSION_LIST), 0);
+    d.choose(ChoiceId::AdjustList(crate::ui::story::DPI_LIST), 0);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(r.ui.take_requests().contains(&UiRequest::ChooseFolder));
+    r.ui.folder_chosen(&mut r.e, "/w", "/w");
+    let reqs = r.ui.take_requests();
+    write_all(&mut r, &reqs);
+    assert!(matches!(r.ui.story.shown, TabKind::Manager { .. }));
+    let canvas = r.ui.canvas_rect();
+    let area = r.rect(Hit::PageArea);
+    assert!((area.x - canvas.x).abs() < 1e-3 && (area.w - canvas.w).abs() < 1e-3, "{area:?} {canvas:?}");
+    let z = r.ui.zoom();
+    let shapes = r.frame().shapes;
+    let cells = rects_of(&shapes, crate::ui::story::PM_CELL);
+    let inside = |b: &R| b.x >= canvas.x * z - 1e-3 && b.right() <= canvas.right() * z + 1e-3;
+    assert_eq!(cells.iter().filter(|b| inside(b)).count(), 3, "cells {cells:?}");
+    // the main menu: Story after Edit, its page lines live with a page chosen
+    tap_px(&mut r, Hit::Page(1), 1.0);
+    let id = r.ui.story.shown_work().unwrap();
+    assert_eq!(r.ui.story.work(id).unwrap().work.selected.iter().copied().collect::<Vec<_>>(), [1]);
+    let (top, ..) = crate::ui::mobile::menu::shown(&r.ui, &r.e, &Sheet::main());
+    let names: Vec<&str> = top.iter().map(|i| i.label.as_str()).collect();
+    let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or(usize::MAX);
+    assert_eq!(at("Story"), at("Edit") + 1, "{names:?}");
+    let under = |i: usize| Sheet { menu: None, path: vec![i as u8] };
+    let (story_lines, ..) = crate::ui::mobile::menu::shown(&r.ui, &r.e, &under(at("Story")));
+    let live = |items: &[crate::ui::menus::Item], label: &str| {
+        fn find<'a>(items: &'a [crate::ui::menus::Item], label: &str) -> Option<&'a crate::ui::menus::Item> {
+            items.iter().find_map(|i| if i.label.starts_with(label) { Some(i) } else { find(&i.sub, label) })
+        }
+        find(items, label).map(|i| (i.enabled, i.checked))
+    };
+    for line in ["Add Page", "Duplicate Page", "Delete Page", "Page Manager"] {
+        assert_eq!(live(&story_lines, line).map(|l| l.0), Some(true), "{line}");
+    }
+    // opened from the main menu in its sheet: Story's commands carry the quick access mark as the
+    // other menus' commands do
+    tap_px(&mut r, Hit::Act(Action::MainMenu), 1.0);
+    tap_px(&mut r, Hit::Act(Action::MainMenuRow(at("Story") as u8)), 1.0);
+    assert_eq!(r.ui.mobile.menu, Some(under(at("Story"))));
+    let add = story_lines.iter().position(|i| i.label.starts_with("Add Page")).expect("Add Page");
+    r.frame();
+    let [_, ry, _, rh] = r.ui.hit_pixels(Hit::Act(Action::MainMenuRow(add as u8))).expect("its row");
+    let d = r.ui.density;
+    let marked =
+        r.ui.hits.iter().any(|(b, h)| {
+            *h == Hit::Act(Action::NotYet) && (b.y + b.h / 2.0) * d > ry && (b.y + b.h / 2.0) * d < ry + rh
+        });
+    assert!(marked, "Add Page's quick access mark");
+    tap_px(&mut r, Hit::Act(Action::MainMenu), 1.0);
+    assert_eq!(r.ui.mobile.menu, None);
+    let (file, ..) = crate::ui::mobile::menu::shown(&r.ui, &r.e, &under(at("File")));
+    assert_eq!(live(&file, "Batch export").map(|l| l.0), Some(true));
+    assert_eq!(live(&file, ".pdf(PDF format)").map(|l| l.0), Some(true));
+    // a double tap opens the page in the canvas window, its marks over it, no strip beside it
+    tap_px(&mut r, Hit::Page(1), 1.0);
+    tap_px(&mut r, Hit::Page(1), 0.0);
+    assert!(matches!(r.ui.story.shown, TabKind::Page { .. }));
+    assert!(r.find(Hit::PageArea).is_none());
+    let marks = |r: &mut Rig| {
+        let shapes = r.frame().shapes;
+        shapes.iter().filter(|s| matches!(s, Shape::Line { colour, .. } if colour & 0xFF_FFFF == 0xABABCD)).count()
+    };
+    assert_eq!(marks(&mut r), 4);
+    let (view, ..) = crate::ui::mobile::menu::shown(&r.ui, &r.e, &under(at("View")));
+    assert_eq!(live(&view, "Crop marks/Inner border"), Some((true, true)));
+    // put on the bar with Command Bar Settings' Add: shown after the phone's own, lit, and it turns
+    let cm = Action::Story(StoryAction::CropMarks);
+    assert!(r.find(Hit::Act(cm)).is_none());
+    let mut kept = build::default_bar(r.ui.desktop);
+    kept.push(vec!["cropMarks".to_owned()]);
+    let mut prefs = r.e.prefs().clone();
+    prefs.command_bar = Some(kept);
+    r.e.set_prefs(prefs);
+    let b = r.rect(Hit::Act(cm));
+    let bar = crate::ui::mobile::frame_of(&r.ui).command_bar;
+    assert!(b.y >= bar.y - 1e-3 && b.bottom() <= bar.bottom() + 1e-3, "{b:?} in {bar:?}");
+    let chosen = r.ui.theme.colours().chosen & 0xFF_FFFF;
+    let lit =
+        |r: &mut Rig| draw::colour_at(&r.frame().shapes, (b.x + 1.0) * z, (b.y + 1.0) * z, 0) & 0xFF_FFFF == chosen;
+    assert!(lit(&mut r));
+    tap_px(&mut r, Hit::Act(cm), 1.0);
+    assert_eq!(marks(&mut r), 0);
+    assert!(!lit(&mut r));
 }
