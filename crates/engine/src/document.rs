@@ -229,6 +229,14 @@ pub struct Layer {
     /// Its palette colour shows on the folder holding it, and over the canvas.
     pub palette_in_folder: bool,
     pub palette_on_canvas: bool,
+    /// An animation folder: its layers are cels, shown one at a time as the timeline says.
+    pub anim_folder: bool,
+    /// A cel the timeline doesn't show at the frame shown (worked out from the animation by
+    /// [`Document::show_frame`], never set by hand).
+    pub cel_hidden: bool,
+    /// Shown as an onion skin round the cel shown (only while the editor works the picture out for
+    /// the screen: [`Document::lay_skins`]).
+    pub skin: Option<crate::animation::Skin>,
 }
 
 /// The palette colours offered (measured: red, orange, yellow, green, blue and purple).
@@ -285,7 +293,15 @@ impl Layer {
             palette: None,
             palette_in_folder: false,
             palette_on_canvas: false,
+            anim_folder: false,
+            cel_hidden: false,
+            skin: None,
         }
+    }
+
+    /// Whether the layer shows: its eye open and, a cel, shown at the frame shown.
+    pub fn shows(&self) -> bool {
+        self.visible && !self.cel_hidden
     }
 
     pub fn is_folder(&self) -> bool {
@@ -308,14 +324,15 @@ impl Layer {
         topmost(&self.children)
     }
 
-    /// Whether strokes can go onto this layer: a visible, unlocked raster or vector layer.
+    /// Whether strokes can go onto this layer: a visible, unlocked raster or vector layer (a cel
+    /// only while the timeline shows it: the official help).
     pub fn paintable(&self) -> bool {
-        matches!(self.kind, LayerKind::Raster | LayerKind::Vector) && self.visible && !self.locked
+        matches!(self.kind, LayerKind::Raster | LayerKind::Vector) && self.shows() && !self.locked
     }
 
     /// Whether strokes can go onto this layer's mask: any visible, unlocked layer with one.
     pub fn mask_paintable(&self) -> bool {
-        self.mask.is_some() && self.visible && !self.locked
+        self.mask.is_some() && self.shows() && !self.locked
     }
 
     /// Whether the layer shows something everywhere (a fill or a gradient), not only where it
@@ -368,6 +385,8 @@ pub struct Document {
     /// The basic expression colour: new raster and vector layers are expressed so (the official
     /// help; colour unless the canvas was made otherwise).
     pub basic: Expression,
+    /// An animation work's timelines (none: an illustration).
+    pub animation: Option<crate::animation::Animation>,
 }
 
 impl Document {
@@ -394,8 +413,16 @@ impl Document {
     /// and vector layer added later, expressed so.
     pub fn expressed(width: u32, height: u32, dpi: u32, basic: Expression) -> Document {
         let (width, height) = (width.clamp(MIN_SIDE, MAX_SIDE), height.clamp(MIN_SIDE, MAX_SIDE));
-        let mut d =
-            Document { width, height, dpi: dpi.max(1), paper: Paper::WHITE, layers: Vec::new(), next_id: 1, basic };
+        let mut d = Document {
+            width,
+            height,
+            dpi: dpi.max(1),
+            paper: Paper::WHITE,
+            layers: Vec::new(),
+            next_id: 1,
+            basic,
+            animation: None,
+        };
         d.add_layer();
         d
     }
@@ -413,6 +440,7 @@ impl Document {
             layers,
             next_id: top + 1,
             basic: Expression::Colour,
+            animation: None,
         }
     }
 
@@ -445,6 +473,16 @@ impl Document {
         crate::canvas::map_shapes(&mut layers, &|p| crate::geom::Vec2::new(p.x - dx, p.y - dy), 1.0);
         let mut out = Document::from_parts(w, h, self.dpi, self.paper, layers);
         out.basic = self.basic;
+        // an animation's timelines stay, its output frame moved with the cut
+        out.animation = self.animation.clone().map(|mut a| {
+            a.frame = a.frame.map(|f| IRect {
+                x0: f.x0 - rect.x0,
+                y0: f.y0 - rect.y0,
+                x1: f.x1 - rect.x0,
+                y1: f.y1 - rect.y0,
+            });
+            a
+        });
         // a frame folder's mask and line drawn again for the new edges
         let mut frames = Vec::new();
         visit(&out.layers, 0, &mut |_, l| {
@@ -1108,7 +1146,7 @@ impl Document {
         let (ux, uy) = (x as u32, y as u32);
         fn go(list: &[Layer], x: u32, y: u32) -> Option<LayerId> {
             for l in list.iter().rev() {
-                if !l.visible {
+                if !l.shows() {
                     continue;
                 }
                 if l.is_folder() {

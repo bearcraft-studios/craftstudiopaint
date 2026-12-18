@@ -235,6 +235,16 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
     map_shapes(&mut layers, &|p| Vec2::new(p.x * sx, p.y * sy), (sx * sy).sqrt());
     let mut out = Document::from_parts(width, height, dpi, doc.paper, layers);
     out.basic = doc.basic;
+    // an animation's timelines stay, its output frame scaled with the canvas
+    out.animation = doc.animation.clone().map(|mut a| {
+        a.frame = a.frame.map(|f| crate::geom::IRect {
+            x0: (f.x0 as f32 * sx).round() as i32,
+            y0: (f.y0 as f32 * sy).round() as i32,
+            x1: (f.x1 as f32 * sx).round() as i32,
+            y1: (f.y1 as f32 * sy).round() as i32,
+        });
+        a
+    });
     redraw_all(&mut out);
     out
 }
@@ -274,6 +284,8 @@ pub fn turned(doc: &Document, turn: Turn) -> Document {
     let (nw, nh) = if turn.swaps() { (doc.height, doc.width) } else { (doc.width, doc.height) };
     let mut out = Document::from_parts(nw, nh, doc.dpi, doc.paper, layers);
     out.basic = doc.basic;
+    // an animation's timelines stay (its output frame left as it was: GUESS)
+    out.animation = doc.animation.clone();
     out
 }
 

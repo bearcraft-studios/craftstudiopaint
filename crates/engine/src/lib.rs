@@ -4,6 +4,7 @@
 
 pub mod abr;
 pub mod adjust;
+pub mod animation;
 pub mod blend;
 pub mod canvas;
 pub mod colormatch;

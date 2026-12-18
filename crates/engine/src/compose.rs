@@ -296,7 +296,7 @@ fn lay_selection_layers(shown: &[&Layer], buf: &mut Buf, tx: u32, ty: u32, dpi: 
 /// The selection layers that show (they and their folders shown), bottom to top.
 fn shown_selection_layers(layers: &[Layer]) -> Vec<&Layer> {
     let mut out = Vec::new();
-    for l in layers.iter().filter(|l| l.visible) {
+    for l in layers.iter().filter(|l| l.shows()) {
         if l.selection {
             out.push(l);
         } else if l.is_folder() {
@@ -383,7 +383,7 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
             continue;
         }
         if base.kind == LayerKind::Correction {
-            if base.visible {
+            if base.shows() {
                 correct(base, back, tx, ty);
             }
             // a correction layer is no clipping base: the layers clipped to it draw as their own
@@ -392,10 +392,10 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
             }
             continue;
         }
-        if !base.visible {
+        if !base.shows() {
             continue;
         }
-        let shown: Vec<&Layer> = clipped.iter().filter(|l| l.visible).collect();
+        let shown: Vec<&Layer> = clipped.iter().filter(|l| l.shows()).collect();
         if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() && plain(base) {
             through(base, back, tx, ty, dpi, quick);
             continue;
@@ -493,6 +493,7 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
         },
         LayerKind::Folder => {
             let mut buf = vec![[0.0; 4]; TILE_PX];
+            lay_skins(layer, &mut buf, tx, ty, dpi, quick);
             compose_list(&layer.children, &mut buf, tx, ty, dpi, quick);
             buf
         }
@@ -695,6 +696,7 @@ fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
 /// opacity and mask.
 fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
     let before = back.clone();
+    lay_skins(folder, back, tx, ty, dpi, quick);
     compose_list(&folder.children, back, tx, ty, dpi, quick);
     let fade = folder.opacity.clamp(0.0, 1.0);
     let factors = mask_factors(folder, tx, ty);
@@ -703,6 +705,33 @@ fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bo
     }
     for ((b, was), k) in back.iter_mut().zip(&before).zip(factors) {
         *b = blend::lerp4(*was, *b, fade * k);
+    }
+}
+
+/// An animation folder's onion skins onto `back`, under its cels: the farther first, each cel's
+/// picture in its skin's colour (or its own) at its skin's opacity.
+fn lay_skins(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
+    if !folder.anim_folder {
+        return;
+    }
+    let mut skins: Vec<&Layer> = folder.children.iter().filter(|l| l.skin.is_some() && l.visible).collect();
+    if skins.is_empty() {
+        return;
+    }
+    skins.sort_by_key(|l| std::cmp::Reverse(l.skin.map_or(0, |s| s.order)));
+    for l in skins {
+        let Some(skin) = l.skin else { continue };
+        let mut shown = l.clone();
+        shown.cel_hidden = false;
+        shown.skin = None;
+        let own = content(&shown, tx, ty, dpi, quick);
+        for (b, s) in back.iter_mut().zip(&own) {
+            let a = s[3] * skin.opacity * l.opacity.clamp(0.0, 1.0);
+            if a > 0.0 {
+                let rgb = skin.tint.unwrap_or_else(|| blend::straight(*s));
+                *b = blend::normal_over(*b, rgb, a);
+            }
+        }
     }
 }
 
@@ -720,7 +749,11 @@ fn properties_key(doc: &Document) -> u64 {
         h.add(list.len() as u64);
         for l in list {
             h.add(l.id);
-            h.add(u64::from(l.visible) | u64::from(l.clip) << 1 | (l.kind as u64) << 2);
+            h.add(u64::from(l.shows()) | u64::from(l.clip) << 1 | (l.kind as u64) << 2);
+            h.add(l.skin.map_or(0, |s| {
+                let t = s.tint.map_or(0, |c| c.iter().fold(0u64, |h, v| (h << 16) ^ u64::from(v.to_bits() >> 16)));
+                (1 + (u64::from(s.opacity.to_bits()) << 8)) ^ t ^ u64::from(s.order)
+            }));
             h.add(u64::from(l.opacity.to_bits()));
             h.add(l.blend.code() as u64);
             h.add(l.mask.as_ref().map_or(0, |m| 1 + u64::from(m.enabled)));
