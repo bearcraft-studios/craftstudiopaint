@@ -5136,59 +5136,36 @@ pub(super) fn preferences(
         super::palettes::scroll_list(out, ui, super::hits::ScrollId::Preferences, view, content, th) * 1.5
     });
     out.clip(view);
-    // a live check box (measured: 24 px, rounded, its words 5 px after it)
-    let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
-        let b = at(x, cy - 12.0, 24.0, 24.0);
-        pref_check(out, b, th);
-        let live = id.is_some();
-        if on {
-            out.icon(b, Icon::Check, 12.0, if live { th.text } else { th.text_disabled });
-        }
-        let t = R::new(b.right() + px(5.0), b.y - 2.0, super::build::text_width(text, TEXT) + 6.0, b.h + 4.0);
-        out.text(t, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Left);
-        if let Some(id) = id {
-            out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(id));
-        }
-    };
-    let label = |out: &mut Out, right: f32, cy: f32, text: &str, live: bool| {
-        let w = super::build::text_width(text, TEXT) + 4.0;
-        let b = R::new(r.x + px(right) - w, r.y + px(cy) - 9.0, w, 18.0);
-        out.text(b, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
-    };
-    let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>| {
-        out.rect(b, th.pref_box);
-        out.outline(b, th.pref_box_rim, 1.0 / 1.5, 0.0);
-        let colour = if id.is_some() { th.text } else { th.text_disabled };
-        out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, colour, Align::Centre);
-        out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
-        if let Some(c) = id {
-            out.hit(b, Hit::Choice(c));
-        }
-    };
     if let Some((items, _)) = table {
         super::prefs::draw(out, r, items, offset, th);
     }
+    super::prefs::draw_live(out, r, &super::prefs::live(page, live, app), offset, th, field);
     if page == INTERFACE_PAGE {
+        use super::prefs::{INTERFACE_TOUCH, INTERFACE_TOUCH_APP, L, SMALL_SCALING};
         // the settings the app has, where measured (the page scrolled)
         let at = |x: f32, y: f32, w: f32, h: f32| at(x, y - offset, w, h);
         let name = if theme == ThemeKind::Dark { "Dark mode" } else { "Light mode" };
-        label(out, 474.0, 235.0 - offset, "Interface color:", true);
-        dropdown(out, at(483.0, 216.0, 150.0, 38.0), name, Some(ChoiceId::Theme));
+        let colour = [
+            L::Label(474.0, 235.0, "Interface color:"),
+            L::Drop(483.0, 216.0, 150.0, 38.0, name.to_owned(), ChoiceId::Theme),
+        ];
+        super::prefs::draw_live(out, r, &colour, offset, th, field);
         // the layout's group moves up under the tablet app's shorter touch operations group
         let mut lift = 0.0;
         if let Some(size) = size {
-            use super::prefs::{INTERFACE_TOUCH, INTERFACE_TOUCH_APP, SMALL_SCALING};
             super::prefs::draw(out, r, if app { INTERFACE_TOUCH_APP } else { INTERFACE_TOUCH }, offset, th);
             let on = live.layout.touch_sized(kind, size);
             // (the tablet layout on the tablet app always in the touch sizes: the check greyed)
             let touch = (!app || kind == LayoutKind::Desktop).then_some(ToggleId::TouchSize);
-            check(out, 255.0, 353.5 - offset, on, "Make the interface suit touch input", touch);
+            let check = L::Check(255.0, 353.5, on, "Make the interface suit touch input", touch);
+            super::prefs::draw_live(out, r, &[check], offset, th, field);
             // Interface Scaling: its buttons (measured: Default 60 x 30, Large 80 x 40, the chosen one
             // filled; Small before them in newer versions), greyed with the touch option off
             let now = scaling.unwrap_or_default();
             let [x, y, w, h] = SMALL_SCALING;
-            label(out, x - 10.0, 408.0 - offset, "Interface Scaling:", on);
             let colour = if on { th.text } else { th.text_disabled };
+            let words = at(x - 10.0 - 300.0, 408.0 - 13.5, 300.0, 27.0);
+            out.text(words, "Interface Scaling:", TEXT, colour, Align::Right);
             for (s, b) in [
                 (Scaling::Small, at(x, y, w, h)),
                 (Scaling::Default, at(496.0, 391.0, 60.0, 30.0)),
@@ -5217,120 +5194,25 @@ pub(super) fn preferences(
         let (items, label_right) =
             if app { (super::prefs::INTERFACE_LAYOUT_APP, 474.0) } else { (super::prefs::INTERFACE_LAYOUT, 692.0) };
         super::prefs::draw(out, r, items, offset + lift, th);
-        let cy = 632.5 - offset - lift;
+        let mut group = vec![
+            L::Label(label_right, 632.5, "Layout:"),
+            L::Drop(
+                label_right + 9.0,
+                613.5,
+                222.0,
+                38.0,
+                live.layout.choice.label().to_owned(),
+                ChoiceId::Pref(PREF_LAYOUT),
+            ),
+        ];
         if !app {
             let tablet = kind == LayoutKind::Tablet;
-            check(out, 255.0, cy, tablet, "Use the tablet layout", Some(ToggleId::TabletLayout));
+            group.push(L::Check(255.0, 632.5, tablet, "Use the tablet layout", Some(ToggleId::TabletLayout)));
         }
-        label(out, label_right, cy, "Layout:", true);
-        let b = at(label_right + 9.0, 613.5 - lift, 222.0, 38.0);
-        dropdown(out, b, live.layout.choice.label(), Some(ChoiceId::Pref(PREF_LAYOUT)));
+        super::prefs::draw_live(out, r, &group, offset + lift, th, field);
     }
     if page == CANVAS_PAGE {
-        canvas_prefs(out, r, live, th, ui, field);
-    }
-    if page == PERFORMANCE_PAGE {
-        let (x, y) = if app { super::prefs::PERFORMANCE_APP_UNDO } else { (783.0, 420.0) };
-        let b = at(x, y - offset, 60.0, 38.0);
-        pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
-        if app {
-            let (x, cy) = super::prefs::PERFORMANCE_APP_CLIPBOARD;
-            let on = live.prefs.copy_picture;
-            let id = Some(ToggleId::Pref(PREF_COPY_PICTURE));
-            check(out, x, cy - offset, on, "Also put copied images on the system clipboard", id);
-        }
-    }
-    if page == TOOLS_PAGE {
-        let on = live.prefs.tool_hold;
-        let id = Some(ToggleId::Pref(PREF_TOOL_HOLD));
-        check(out, 243.0, 110.0 - offset, on, "Hold a shortcut key down to switch tools for a moment", id);
-        let b = at(723.0, 143.0 - offset, 98.0, 37.0);
-        pref_box(out, b, live.prefs.tool_hold_ms.to_string(), FieldId::Pref(PREF_TOOL_HOLD_MS), field, th);
-        // Minimum drag distance (measured place; read: its box 65 units across and its slider's
-        // button 5 after it, 25 across, the selection dialogs' kind)
-        label(out, 617.0, 266.5 - offset, "Minimum drag length:", true);
-        let b = at(633.0, 248.0 - offset, 98.0, 37.0);
-        pref_box(out, b, live.prefs.min_drag.to_string(), FieldId::Pref(PREF_MIN_DRAG), field, th);
-        out.hit(at(738.5, 248.0 - offset, 37.5, 37.0), Hit::Toggle(ToggleId::WidthPopup));
-        let on = live.prefs.double_press_shape;
-        let id = Some(ToggleId::Pref(PREF_DOUBLE_PRESS_SHAPE));
-        check(out, 243.0, 883.0 - offset, on, "Finish a shape with a double click or double tap", id);
-        let on = live.prefs.transparent_white;
-        let id = Some(ToggleId::Pref(PREF_TRANSPARENT_WHITE));
-        check(out, 243.0, 975.0 - offset, on, "Don't paint transparent color on layers with locked transparency", id);
-    }
-    if page == COMMAND_PAGE {
-        let on = live.prefs.double_press_finish;
-        let id = Some(ToggleId::Pref(PREF_DOUBLE_PRESS_FINISH));
-        check(out, 258.0, 200.0 - offset, on, "Finish a transform with a double click or double tap", id);
-    }
-    if page == LAYER_PAGE {
-        // copy naming's list (measured place; its rows the three forms)
-        label(out, 467.0, 116.5 - offset, "Copy naming:", true);
-        let b = at(483.0, 98.0 - offset, 150.0, 37.0);
-        let naming = crate::prefs::copy_naming_name(live.prefs.copy_naming);
-        dropdown(out, b, naming, Some(ChoiceId::Pref(PREF_COPY_NAMING)));
-        let on = live.prefs.folders_through;
-        let id = Some(ToggleId::Pref(PREF_FOLDERS_THROUGH));
-        check(out, 258.0, 162.0 - offset, on, "New layer folders use the [Through] blend mode", id);
-        // the frame border's gutters (measured places, two decimals)
-        let gutters = [
-            ("Vertical gutter:", 566.5, 548.0, 37.0, live.prefs.vertical_gutter, PREF_VERTICAL_GUTTER),
-            ("Horizontal gutter:", 619.0, 600.0, 38.0, live.prefs.horizontal_gutter, PREF_HORIZONTAL_GUTTER),
-        ];
-        // the mask's area colour (a tile, the colour 7 px in: measured), its opacity and check
-        label(out, 437.0, 409.0 - offset, "Area color:", true);
-        let well = at(468.0, 390.0 - offset, 80.0, 38.0);
-        out.rect(well, th.pref_box);
-        out.outline(well, th.pref_box_rim, 1.0 / 1.5, 0.0);
-        out.rect(at(474.0, 396.0 - offset, 68.0, 26.0), th.list);
-        out.rect(at(475.0, 397.0 - offset, 66.0, 24.0), live.prefs.mask_colour);
-        out.hit(well, Hit::Act(Action::PrefMaskColour));
-        // the selection layers' first opacity (measured place; read 1 to 100)
-        let b = at(633.0, 188.0 - offset, 60.0, 37.0);
-        let text = live.prefs.selection_opacity.to_string();
-        pref_box(out, b, text, FieldId::Pref(PREF_SELECTION_OPACITY), field, th);
-        label(out, 782.0, 409.0 - offset, "Mask opacity:", true);
-        let b = at(798.0, 390.0 - offset, 60.0, 38.0);
-        pref_box(out, b, live.prefs.mask_opacity.to_string(), FieldId::Pref(PREF_MASK_OPACITY), field, th);
-        let on = live.prefs.mask_shown_on_make;
-        let id = Some(ToggleId::Pref(PREF_MASK_SHOWN));
-        check(out, 258.0, 455.0 - offset, on, "Show the masked area while making a mask", id);
-        for (name, cy, y, h, value, id) in gutters {
-            label(out, 497.0, cy - offset, name, true);
-            pref_box(out, at(528.0, y - offset, 98.0, h), format!("{value:.2}"), FieldId::Pref(id), field, th);
-        }
-    }
-    if page == RULER_PAGE {
-        // the six colours: wells as the mask's area colour's (the same kind of button, read), each
-        // opening the colour settings dialog; the opacity they are drawn at (measured places)
-        for (k, (x, y, h, right, cy, words)) in RULER_WELLS.into_iter().enumerate() {
-            label(out, right, cy - offset, words, true);
-            let well = at(x, y - offset, 80.0, h);
-            out.rect(well, th.pref_box);
-            out.outline(well, th.pref_box_rim, 1.0 / 1.5, 0.0);
-            out.rect(at(x + 6.0, y + 6.0 - offset, 68.0, h - 12.0), th.list);
-            let colour = live.prefs.ruler_colours.get(k).copied().unwrap_or(0);
-            out.rect(at(x + 7.0, y + 7.0 - offset, 66.0, h - 14.0), colour);
-            out.hit(well, Hit::Act(Action::PrefRulerColour(k as u8)));
-        }
-        label(out, 586.0, 281.0 - offset, "Ruler, grid and crop mark opacity:", true);
-        let b = at(618.0, 263.0 - offset, 60.0, 37.0);
-        pref_box(out, b, live.prefs.ruler_opacity.to_string(), FieldId::Pref(PREF_RULER_OPACITY), field, th);
-        // the length unit's list (measured place; read: px and mm)
-        label(out, 436.0, 454.0 - offset, "Length unit:", true);
-        let b = at(468.0, 435.0 - offset, 98.0, 38.0);
-        dropdown(out, b, live.prefs.length_unit.name(), Some(ChoiceId::Pref(PREF_LENGTH_UNIT)));
-        // the text unit's beside it (measured place; read: pt and Q)
-        label(out, 744.0, 454.0 - offset, "Text unit:", true);
-        let b = at(776.0, 435.0 - offset, 97.0, 38.0);
-        dropdown(out, b, live.prefs.text_unit.name(), Some(ChoiceId::Pref(PREF_TEXT_UNIT)));
-    }
-    if page == FILE_PAGE {
-        // the PNG group's list (the page scrolled)
-        label(out, 579.0, 877.0 - offset, "PNG compression level:", true);
-        let b = at(588.0, 859.0 - offset, 300.0, 38.0);
-        dropdown(out, b, live.prefs.png_level.name(), Some(ChoiceId::Pref(PREF_PNG_LEVEL)));
+        scale_list(out, r, live, th, ui);
     }
     out.unclip();
     out.unclip();
@@ -5364,7 +5246,7 @@ pub(super) fn pref_check(out: &mut Out, b: R, th: &Theme) {
 
 /// A Preferences page's live number field `id` at `b` showing `text` (measured: #585858 inside a
 /// #7B7B7B rim), its words hidden while it is typed into.
-fn pref_box(out: &mut Out, b: R, text: String, id: FieldId, field: Option<FieldId>, th: &Theme) {
+pub(super) fn pref_box(out: &mut Out, b: R, text: String, id: FieldId, field: Option<FieldId>, th: &Theme) {
     out.rect(b, th.pref_box);
     out.outline(b, th.pref_box_rim, 1.0 / 1.5, 0.0);
     if field != Some(id) {
@@ -5373,30 +5255,11 @@ fn pref_box(out: &mut Out, b: R, text: String, id: FieldId, field: Option<FieldI
     out.hit(b, Hit::Field(id));
 }
 
-/// The canvas page's live settings (its page doesn't scroll): the rotate commands' step, the scale
-/// list (largest first, a row chosen) with the scale field and its buttons (measured places).
-fn canvas_prefs(out: &mut Out, r: R, live: &PrefsEdit, th: &Theme, ui: Option<&mut super::Ui>, field: Option<FieldId>) {
+/// The canvas page's scale list (its page doesn't scroll; largest first, a row chosen) with its
+/// buttons (measured places).
+fn scale_list(out: &mut Out, r: R, live: &PrefsEdit, th: &Theme, ui: Option<&mut super::Ui>) {
     let px = |v: f32| v / 1.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
-    let value_box = |out: &mut Out, b: R, text: String, id: FieldId| pref_box(out, b, text, id, field, th);
-    value_box(
-        out,
-        at(767.0, 300.0, 60.0, 38.0),
-        format!("{}", live.prefs.rotation_step),
-        FieldId::Pref(PREF_ROTATION_STEP),
-    );
-    value_box(out, at(422.0, 300.0, 98.0, 38.0), live.scale_text.clone(), FieldId::Pref(PREF_SCALE));
-    // Transparency's two colours: wells as the mask's area colour's (the same kind of button, read),
-    // each opening the colour settings dialog
-    for (k, x) in [(0u8, 482.0), (1, 797.0)] {
-        let well = at(x, 188.0, 80.0, 38.0);
-        out.rect(well, th.pref_box);
-        out.outline(well, th.pref_box_rim, 1.0 / 1.5, 0.0);
-        out.rect(at(x + 6.0, 194.0, 68.0, 26.0), th.list);
-        let colour = live.prefs.checker.get(usize::from(k)).copied().unwrap_or(0xFF_FFFF);
-        out.rect(at(x + 7.0, 195.0, 66.0, 24.0), colour);
-        out.hit(well, Hit::Act(Action::PrefChecker(k)));
-    }
     // the scale list: dark, without a rim, 32 px rows from 2 px down, scrolling (measured)
     let (row, list) = (px(32.0), at(250.0, 300.0, 150.0, 300.0));
     out.rect(list, th.list_box);

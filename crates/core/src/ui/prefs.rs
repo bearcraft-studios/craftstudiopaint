@@ -2,11 +2,14 @@
 //! buttons, labels, fields, dropdowns, colour wells, buttons and sliders, at their places in
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
-//! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels, the tablet app's clipboard check, the temporary tool switch, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
-//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press, the length and text units, the transparency colours, the minimum drag distance, the rulers' colours and opacity) are drawn by the dialog itself.
+//! which nothing works, in the page's own colours). The live ones are listed by [`live`] at their
+//! places, with what each shows and does: a setting made live leaves its table and goes there. The
+//! dialog draws both lists; only the interface page's choices and the canvas page's scale list are
+//! its own.
 
+use super::dialog::{self, PrefsEdit};
 use super::draw::{Align, Out, R};
+use super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
 use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
@@ -36,6 +39,24 @@ pub(super) enum P {
     Slider(f32, f32, f32, f32),
     /// A note's sign (its box's top left; measured 42 px square, rounded, an "i" in it).
     Note(f32, f32),
+}
+
+/// A live control on a page: its place (dialog pixels at 150 %, as [`P`]'s of its kind), what it
+/// shows and what a press on it does.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum L {
+    /// A check box: the box's left, its middle's height, ticked, its words (no press: greyed).
+    Check(f32, f32, bool, &'static str, Option<ToggleId>),
+    /// Words ending at x, their middle's height (a live control's, not greyed).
+    Label(f32, f32, &'static str),
+    /// A number's field and what it shows.
+    Field(f32, f32, f32, f32, String, FieldId),
+    /// A dropdown and what it shows.
+    Drop(f32, f32, f32, f32, String, ChoiceId),
+    /// A colour well, its colour and what a press on it opens.
+    Well(f32, f32, f32, f32, u32, Action),
+    /// Where a ">" of the table takes a press (a pop-up slider's button).
+    Popup(f32, f32, f32, f32, Hit),
 }
 
 /// The page area in the dialog (measured: x 218-958, y 51-741, the scroll bar after it).
@@ -198,6 +219,185 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
                 out.disc(r.x + px(x + 21.0), r.y + px(y + 9.0 - offset), px(4.0), th.list);
                 out.round(at(x + 18.0, y + 15.0, 6.0, 21.0), th.list, px(1.0));
             }
+        }
+    }
+}
+
+/// Page `n`'s live controls as `edit` holds them (`app`: the tablet app's pages). The interface page's
+/// follow the dialog's own choices and are listed by it; the canvas page's scale list, with its buttons,
+/// is drawn by hand.
+pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
+    use dialog::*;
+    let p = &edit.prefs;
+    let toggle = |id: u8| Some(ToggleId::Pref(id));
+    let field = |x: f32, y: f32, w: f32, h: f32, text: String, id: u8| L::Field(x, y, w, h, text, FieldId::Pref(id));
+    let list =
+        |x: f32, y: f32, w: f32, h: f32, text: &str, id: u8| L::Drop(x, y, w, h, text.to_owned(), ChoiceId::Pref(id));
+    match n {
+        TOOLS_PAGE => vec![
+            L::Check(
+                243.0,
+                110.0,
+                p.tool_hold,
+                "Hold a shortcut key down to switch tools for a moment",
+                toggle(PREF_TOOL_HOLD),
+            ),
+            field(723.0, 143.0, 98.0, 37.0, p.tool_hold_ms.to_string(), PREF_TOOL_HOLD_MS),
+            // Minimum drag distance (measured place; read: its box 65 units across and its slider's
+            // button 5 after it, 25 across, the selection dialogs' kind)
+            L::Label(617.0, 266.5, "Minimum drag length:"),
+            field(633.0, 248.0, 98.0, 37.0, p.min_drag.to_string(), PREF_MIN_DRAG),
+            L::Popup(738.5, 248.0, 37.5, 37.0, Hit::Toggle(ToggleId::WidthPopup)),
+            L::Check(
+                243.0,
+                883.0,
+                p.double_press_shape,
+                "Finish a shape with a double click or double tap",
+                toggle(PREF_DOUBLE_PRESS_SHAPE),
+            ),
+            L::Check(
+                243.0,
+                975.0,
+                p.transparent_white,
+                "Don't paint transparent color on layers with locked transparency",
+                toggle(PREF_TRANSPARENT_WHITE),
+            ),
+        ],
+        COMMAND_PAGE => vec![L::Check(
+            258.0,
+            200.0,
+            p.double_press_finish,
+            "Finish a transform with a double click or double tap",
+            toggle(PREF_DOUBLE_PRESS_FINISH),
+        )],
+        PERFORMANCE_PAGE => {
+            let (x, y) = if app { PERFORMANCE_APP_UNDO } else { (783.0, 420.0) };
+            let mut v = vec![field(x, y, 60.0, 38.0, p.undo_levels.to_string(), PREF_UNDO_LEVELS)];
+            if app {
+                let (x, cy) = PERFORMANCE_APP_CLIPBOARD;
+                let words = "Also put copied images on the system clipboard";
+                v.push(L::Check(x, cy, p.copy_picture, words, toggle(PREF_COPY_PICTURE)));
+            }
+            v
+        }
+        LAYER_PAGE => vec![
+            // copy naming's list (measured place; its rows the three forms)
+            L::Label(467.0, 116.5, "Copy naming:"),
+            list(483.0, 98.0, 150.0, 37.0, crate::prefs::copy_naming_name(p.copy_naming), PREF_COPY_NAMING),
+            L::Check(
+                258.0,
+                162.0,
+                p.folders_through,
+                "New layer folders use the [Through] blend mode",
+                toggle(PREF_FOLDERS_THROUGH),
+            ),
+            // the selection layers' first opacity (measured place; read 1 to 100)
+            field(633.0, 188.0, 60.0, 37.0, p.selection_opacity.to_string(), PREF_SELECTION_OPACITY),
+            // the mask's area colour (a tile, the colour 7 px in: measured), its opacity and check
+            L::Label(437.0, 409.0, "Area color:"),
+            L::Well(468.0, 390.0, 80.0, 38.0, p.mask_colour, Action::PrefMaskColour),
+            L::Label(782.0, 409.0, "Mask opacity:"),
+            field(798.0, 390.0, 60.0, 38.0, p.mask_opacity.to_string(), PREF_MASK_OPACITY),
+            L::Check(
+                258.0,
+                455.0,
+                p.mask_shown_on_make,
+                "Show the masked area while making a mask",
+                toggle(PREF_MASK_SHOWN),
+            ),
+            // the frame border's gutters (measured places, two decimals)
+            L::Label(497.0, 566.5, "Vertical gutter:"),
+            field(528.0, 548.0, 98.0, 37.0, format!("{:.2}", p.vertical_gutter), PREF_VERTICAL_GUTTER),
+            L::Label(497.0, 619.0, "Horizontal gutter:"),
+            field(528.0, 600.0, 98.0, 38.0, format!("{:.2}", p.horizontal_gutter), PREF_HORIZONTAL_GUTTER),
+        ],
+        RULER_PAGE => {
+            // the six colours: wells as the mask's area colour's (the same kind of button, read), each
+            // opening the colour settings dialog; the opacity they are drawn at (measured places)
+            let mut v = Vec::new();
+            for (k, (x, y, h, right, cy, words)) in RULER_WELLS.into_iter().enumerate() {
+                let colour = p.ruler_colours.get(k).copied().unwrap_or(0);
+                v.push(L::Label(right, cy, words));
+                v.push(L::Well(x, y, 80.0, h, colour, Action::PrefRulerColour(k as u8)));
+            }
+            v.extend([
+                L::Label(586.0, 281.0, "Ruler, grid and crop mark opacity:"),
+                field(618.0, 263.0, 60.0, 37.0, p.ruler_opacity.to_string(), PREF_RULER_OPACITY),
+                // the length unit's list (measured place; read: px and mm), the text unit's beside it
+                // (measured place; read: pt and Q)
+                L::Label(436.0, 454.0, "Length unit:"),
+                list(468.0, 435.0, 98.0, 38.0, p.length_unit.name(), PREF_LENGTH_UNIT),
+                L::Label(744.0, 454.0, "Text unit:"),
+                list(776.0, 435.0, 97.0, 38.0, p.text_unit.name(), PREF_TEXT_UNIT),
+            ]);
+            v
+        }
+        CANVAS_PAGE => {
+            // Transparency's two colours, the scale typed, the rotate commands' step
+            let colour = |k: usize| p.checker.get(k).copied().unwrap_or(0xFF_FFFF);
+            vec![
+                L::Well(482.0, 188.0, 80.0, 38.0, colour(0), Action::PrefChecker(0)),
+                L::Well(797.0, 188.0, 80.0, 38.0, colour(1), Action::PrefChecker(1)),
+                field(422.0, 300.0, 98.0, 38.0, edit.scale_text.clone(), PREF_SCALE),
+                field(767.0, 300.0, 60.0, 38.0, format!("{}", p.rotation_step), PREF_ROTATION_STEP),
+            ]
+        }
+        // the PNG group's list
+        FILE_PAGE => vec![
+            L::Label(579.0, 877.0, "PNG compression level:"),
+            list(588.0, 859.0, 300.0, 38.0, p.png_level.name(), PREF_PNG_LEVEL),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Draws the live controls `items` in the dialog at `r`, the page scrolled `offset` dialog pixels
+/// down; the field being typed in (`typing`) without its words.
+pub(super) fn draw_live(out: &mut Out, r: R, items: &[L], offset: f32, th: &Theme, typing: Option<FieldId>) {
+    let px = |v: f32| v / 1.5;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y - offset), px(w), px(h));
+    for item in items {
+        match item {
+            // (measured: 24 px, rounded, its words 5 px after it)
+            L::Check(x, cy, on, text, id) => {
+                let b = at(*x, cy - CHECK / 2.0, CHECK, CHECK);
+                dialog::pref_check(out, b, th);
+                let ink = if id.is_some() { th.text } else { th.text_disabled };
+                if *on {
+                    out.icon(b, Icon::Check, 12.0, ink);
+                }
+                let w = super::build::text_width(text, TEXT) + 6.0;
+                let t = R::new(b.right() + px(GAP), b.y - 2.0, w, b.h + 4.0);
+                out.text(t, *text, TEXT, ink, Align::Left);
+                if let Some(id) = id {
+                    out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(*id));
+                }
+            }
+            L::Label(right, cy, text) => {
+                let w = super::build::text_width(text, TEXT) + 4.0;
+                let b = R::new(r.x + px(*right) - w, r.y + px(cy - offset) - 9.0, w, 18.0);
+                out.text(b, *text, TEXT, th.text, Align::Right);
+            }
+            L::Field(x, y, w, h, text, id) => {
+                dialog::pref_box(out, at(*x, *y, *w, *h), text.clone(), *id, typing, th);
+            }
+            L::Drop(x, y, w, h, text, id) => {
+                let b = at(*x, *y, *w, *h);
+                out.rect(b, th.pref_box);
+                out.outline(b, th.pref_box_rim, 1.0 / 1.5, 0.0);
+                out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text.clone(), TEXT, th.text, Align::Centre);
+                out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
+                out.hit(b, Hit::Choice(*id));
+            }
+            L::Well(x, y, w, h, rgb, action) => {
+                let b = at(*x, *y, *w, *h);
+                out.rect(b, th.pref_box);
+                out.outline(b, th.pref_box_rim, 1.0 / 1.5, 0.0);
+                out.rect(at(x + 6.0, y + 6.0, w - 12.0, h - 12.0), th.list);
+                out.rect(at(x + 7.0, y + 7.0, w - 14.0, h - 14.0), *rgb);
+                out.hit(b, Hit::Act(*action));
+            }
+            L::Popup(x, y, w, h, hit) => out.hit(at(*x, *y, *w, *h), *hit),
         }
     }
 }
