@@ -31,6 +31,7 @@ pub mod figures;
 pub mod frames;
 pub mod grid;
 mod hold_shape;
+pub mod keying;
 mod layering;
 pub mod liquifying;
 mod made_up;
@@ -184,6 +185,8 @@ struct Stroke {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Edit {
     Opacity(LayerId),
+    /// One number of a keyed layer's key (its layer, the channel, the frame).
+    Key(LayerId, u8, u32),
     /// The border's thickness, the black and white expression's thresholds.
     Border(LayerId),
     Threshold(LayerId),
@@ -234,6 +237,13 @@ pub struct Editor {
     picked: Option<layering::Picked>,
     /// The object tool's drag under way, and whether scaling lines changes their thickness.
     object_drag: Option<object::ObjectDrag>,
+    /// A keyed layer's box being dragged, how a new key moves on to the next, and Move within
+    /// transformation frame by dragging › Enable on all layers.
+    key_drag: Option<keying::KeyDrag>,
+    key_interp: craftstudiopaint_engine::animation::Interp,
+    object_move_all: bool,
+    /// The tool settings' Transform rows of a keyed layer shown.
+    key_rows_open: bool,
     comic_pick: Option<comic_edit::ComicPick>,
     comic_drag: Option<comic_edit::ComicDrag>,
     /// The perspective ruler's vanishing points and guides the object tool picked.
@@ -401,6 +411,10 @@ impl Editor {
             comic_drag: None,
             perspective_picks: None,
             object_thickness: false,
+            key_drag: None,
+            key_interp: craftstudiopaint_engine::animation::Interp::Smooth,
+            object_move_all: false,
+            key_rows_open: true,
             object_for_now: false,
             object_select: 0,
             transparent_open: false,
@@ -489,6 +503,9 @@ impl Editor {
     }
 
     fn changed(&mut self) {
+        if self.key_editing() {
+            self.key_editing_follows();
+        }
         // what each animation folder shows follows the frame, the tracks and the cels
         self.document.show_frame();
         self.revision = self.revision.wrapping_add(1);
@@ -525,6 +542,9 @@ impl Editor {
         std::mem::swap(&mut self.ruler_lines, &mut other.ruler_lines);
         std::mem::swap(&mut self.ruler_mirror, &mut other.ruler_mirror);
         std::mem::swap(&mut self.object_thickness, &mut other.object_thickness);
+        std::mem::swap(&mut self.key_interp, &mut other.key_interp);
+        std::mem::swap(&mut self.object_move_all, &mut other.object_move_all);
+        std::mem::swap(&mut self.key_rows_open, &mut other.key_rows_open);
         std::mem::swap(&mut self.object_select, &mut other.object_select);
         std::mem::swap(&mut self.transparent_open, &mut other.transparent_open);
         std::mem::swap(&mut self.object_area, &mut other.object_area);
@@ -613,7 +633,12 @@ impl Editor {
         if s.document.size() != self.document.size() {
             self.composite = Composite::new(s.document.width, s.document.height);
         }
+        // (a keyed layer being drawn on stays so: no step of its own)
+        let editing = self.animation().and_then(|a| a.editing);
         self.document = s.document;
+        if let Some(a) = self.document.animation.as_mut() {
+            a.editing = editing.filter(|id| a.timeline().is_some_and(|t| t.keys(*id).is_some()));
+        }
         self.layer = s.layer;
         self.on_mask = s.on_mask;
         self.selection = s.selection.filter(|sel| sel.fits(self.document.size()));
@@ -860,7 +885,7 @@ impl Editor {
         self.name_step("Delete");
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
-            if l.locked {
+            if l.fixed() {
                 return false;
             }
             if on_mask {
@@ -897,7 +922,7 @@ impl Editor {
         self.name_step("Fill");
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
-            if l.locked {
+            if l.fixed() {
                 return false;
             }
             let (target, keep_alpha) = if on_mask {
@@ -1207,10 +1232,14 @@ impl Editor {
 
     /// The chosen layer's opacity, 0..1 (a run of changes is one undo step).
     pub fn set_layer_opacity(&mut self, opacity: f32) -> bool {
+        self.set_opacity_of(self.layer, opacity)
+    }
+
+    /// Layer `id`'s opacity (see [`Editor::set_layer_opacity`]).
+    fn set_opacity_of(&mut self, id: LayerId, opacity: f32) -> bool {
         if !opacity.is_finite() {
             return false;
         }
-        let id = self.layer;
         let v = opacity.clamp(0.0, 1.0);
         self.name_step("Change layer opacity");
         self.edit_document(Some(Edit::Opacity(id)), |e| match e.document.layer_mut(id) {

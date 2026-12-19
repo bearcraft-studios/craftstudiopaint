@@ -600,7 +600,7 @@ impl Editor {
         let nearest = |own: bool| {
             let mut best: Option<(f32, LayerId, usize, f32, &Arc<VectorStroke>)> = None;
             for l in &self.document.layers {
-                if l.kind != LayerKind::Vector || !l.visible || l.locked || (l.id == self.layer) != own {
+                if l.kind != LayerKind::Vector || !l.visible || l.fixed() || (l.id == self.layer) != own {
                     continue;
                 }
                 for (i, line) in l.strokes.iter().enumerate() {
@@ -727,7 +727,7 @@ impl Editor {
         self.end_stroke();
         self.width_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
-        let Some(l) = self.document.layer(self.layer).filter(|l| l.visible && !l.locked) else { return false };
+        let Some(l) = self.document.layer(self.layer).filter(|l| l.visible && !l.fixed()) else { return false };
         let raster = l.kind == LayerKind::Raster;
         if raster && (self.on_mask || l.lock_alpha || self.line_width.on_pixels().is_none()) {
             return false;
@@ -1237,7 +1237,8 @@ impl Editor {
         self.width_redraw_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let reach = (2.0 * self.redraw_width.size).max(REDRAW_PICK * self.screen_px());
-        let Some(l) = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.locked)
+        let Some(l) =
+            self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.fixed())
         else {
             return false;
         };
@@ -1332,7 +1333,8 @@ impl Editor {
             return false;
         }
         let Some(p) = self.screen_to_canvas(at) else { return false };
-        let Some(l) = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.locked)
+        let Some(l) =
+            self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.fixed())
         else {
             return false;
         };
@@ -1471,7 +1473,7 @@ impl Editor {
         let (_, reach) = self.point_reach();
         let Some((layer, line)) = self.point_line_at(p, reach) else { return false };
         let Some(s) = self.document.layer(layer).and_then(|l| l.strokes.get(line)).cloned() else { return false };
-        if self.document.layer(layer).is_some_and(|l| l.locked) {
+        if self.document.layer(layer).is_some_and(|l| l.fixed()) {
             return false;
         }
         let before = self.snapshot();

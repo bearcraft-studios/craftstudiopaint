@@ -234,10 +234,23 @@ pub struct Layer {
     /// A cel the timeline doesn't show at the frame shown (worked out from the animation by
     /// [`Document::show_frame`], never set by hand).
     pub cel_hidden: bool,
+    /// The map its keyframes draw its picture through at the frame shown (none: it stands where it
+    /// is), worked out with the frame as `cel_hidden` is. Its own pixels are never moved.
+    pub moved: Option<crate::geom::Affine>,
+    /// Its keyframes, or its folder's, are on: it can't be drawn on (the official help; measured: a
+    /// pencil and a padlock on its row). Worked out with the frame.
+    pub keyed: bool,
+    /// Shown half see-through, while another layer's picture before its keys is drawn on (the
+    /// screen's alone, as `skin`).
+    pub faint: bool,
     /// Shown as an onion skin round the cel shown (only while the editor works the picture out for
     /// the screen: [`Document::lay_skins`]).
     pub skin: Option<crate::animation::Skin>,
 }
+
+/// How see-through the other layers are while a keyed layer is edited (the official help:
+/// semi-transparent; GUESS: half, from its picture).
+pub const FAINT: f32 = 0.5;
 
 /// The palette colours offered (measured: red, orange, yellow, green, blue and purple).
 pub const PALETTE_COLOURS: [(&str, u32); 6] = [
@@ -295,6 +308,9 @@ impl Layer {
             palette_on_canvas: false,
             anim_folder: false,
             cel_hidden: false,
+            moved: None,
+            keyed: false,
+            faint: false,
             skin: None,
         }
     }
@@ -302,6 +318,16 @@ impl Layer {
     /// Whether the layer shows: its eye open and, a cel, shown at the frame shown.
     pub fn shows(&self) -> bool {
         self.visible && !self.cel_hidden
+    }
+
+    /// Whether it can't be changed: locked, or following its keyframes.
+    pub fn fixed(&self) -> bool {
+        self.locked || self.keyed
+    }
+
+    /// The opacity it shows at.
+    pub fn shown_opacity(&self) -> f32 {
+        self.opacity.clamp(0.0, 1.0) * if self.faint { FAINT } else { 1.0 }
     }
 
     pub fn is_folder(&self) -> bool {
@@ -325,14 +351,15 @@ impl Layer {
     }
 
     /// Whether strokes can go onto this layer: a visible, unlocked raster or vector layer (a cel
-    /// only while the timeline shows it: the official help).
+    /// only while the timeline shows it, a keyed layer only while its keys are set aside: the
+    /// official help).
     pub fn paintable(&self) -> bool {
-        matches!(self.kind, LayerKind::Raster | LayerKind::Vector) && self.shows() && !self.locked
+        matches!(self.kind, LayerKind::Raster | LayerKind::Vector) && self.shows() && !self.fixed()
     }
 
     /// Whether strokes can go onto this layer's mask: any visible, unlocked layer with one.
     pub fn mask_paintable(&self) -> bool {
-        self.mask.is_some() && self.shows() && !self.locked
+        self.mask.is_some() && self.shows() && !self.fixed()
     }
 
     /// Whether the layer shows something everywhere (a fill or a gradient), not only where it
@@ -521,6 +548,7 @@ impl Document {
                 x1: f.x1 - rect.x0,
                 y1: f.y1 - rect.y0,
             });
+            a.follow_canvas(&|p| crate::geom::Vec2::new(p.x - dx, p.y - dy), false, false);
             a
         });
         // a frame folder's mask and line drawn again for the new edges
@@ -533,6 +561,8 @@ impl Document {
         for id in frames {
             out.refresh_frame(id);
         }
+        // what the keys move stands by the new canvas
+        out.show_frame();
         out
     }
 
@@ -590,7 +620,10 @@ impl Document {
     pub fn duplicate(&mut self, id: LayerId, naming: CopyNaming) -> Option<LayerId> {
         let mut copy = self.layer(id)?.clone();
         copy.name = self.copy_name(&copy.name, naming);
-        Some(self.insert_above(Some(id), copy))
+        let made = self.insert_above(Some(id), copy);
+        // its keyframes and cels with it (GUESS)
+        self.copy_tracks(id, made);
+        Some(made)
     }
 
     /// The canvas's size in pixels.
@@ -1184,30 +1217,17 @@ impl Document {
             return None;
         }
         let (ux, uy) = (x as u32, y as u32);
-        fn go(list: &[Layer], x: u32, y: u32) -> Option<LayerId> {
-            for l in list.iter().rev() {
-                if !l.shows() {
-                    continue;
-                }
-                if l.is_folder() {
-                    if let Some(id) = go(&l.children, x, y) {
-                        return Some(id);
-                    }
-                    continue;
-                }
-                let shown = l.mask.as_ref().filter(|m| m.enabled).is_none_or(|m| m.hidden.pixel(x, y)[3] < 255);
-                let drawn = match l.kind {
-                    LayerKind::Fill | LayerKind::Gradient => true,
-                    LayerKind::Correction | LayerKind::Folder => false,
-                    _ => l.pixels.pixel(x, y)[3] > 0,
-                };
-                if shown && drawn {
-                    return Some(l.id);
-                }
-            }
-            None
+        drawn_at(&self.layers, ux, uy, None)
+    }
+
+    /// Whether layer `id`, or a layer it holds, shows something drawn at canvas pixel (`x`, `y`)
+    /// where it stands at the frame shown, whatever lies over it.
+    pub fn drawn_in(&self, id: LayerId, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return false;
         }
-        go(&self.layers, ux, uy)
+        let outer = self.place(id).and_then(|p| p.parent).and_then(|p| self.shown_map(p));
+        self.layer(id).is_some_and(|l| drawn_at(std::slice::from_ref(l), x as u32, y as u32, outer).is_some())
     }
 
     /// Layer `id` made a raster layer of what it shows on its own (a vector or text layer's
@@ -1309,6 +1329,38 @@ impl Document {
     }
 }
 
+/// The topmost of `layers` showing something drawn at canvas pixel (`x`, `y`), each looked at where
+/// its keys and its folders' have moved it (`outer`: the folders' holding them).
+fn drawn_at(layers: &[Layer], x: u32, y: u32, outer: Option<crate::geom::Affine>) -> Option<LayerId> {
+    for l in layers.iter().rev().filter(|l| l.shows()) {
+        let map = crate::motion::joined(l.moved, outer);
+        if l.is_folder() {
+            if let Some(id) = drawn_at(&l.children, x, y, map) {
+                return Some(id);
+            }
+            continue;
+        }
+        // the pixel of its own picture that shows there (none: off it)
+        let at = match map {
+            None => Some((x, y)),
+            Some(m) => m.inverse().and_then(|back| {
+                let p = back.apply(crate::geom::Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
+                (p.x >= 0.0 && p.y >= 0.0).then_some((p.x as u32, p.y as u32))
+            }),
+        };
+        let drawn = match l.kind {
+            LayerKind::Fill | LayerKind::Gradient => true,
+            LayerKind::Correction | LayerKind::Folder => false,
+            _ => at.is_some_and(|(x, y)| l.pixels.pixel(x, y)[3] > 0),
+        };
+        let mask = l.mask.as_ref().filter(|m| m.enabled);
+        if drawn && mask.is_none_or(|m| at.is_none_or(|(x, y)| m.hidden.pixel(x, y)[3] < 255)) {
+            return Some(l.id);
+        }
+    }
+    None
+}
+
 impl Document {
     /// The layer a clipped layer `id` sits on: the nearest under it in its folder without the
     /// clip flag.
@@ -1373,6 +1425,8 @@ impl Document {
         merged.reference = l.reference;
         merged.draft = l.draft;
         *l = merged;
+        // what their keys did is in the picture now
+        self.drop_keys(&order);
         true
     }
 
@@ -1415,7 +1469,7 @@ impl Document {
     /// vector layers, neither locked (measured: greyed over the paper).
     pub fn can_transfer_down(&self, id: LayerId) -> bool {
         let (Some(l), Some(b)) = (self.layer(id), self.below(id)) else { return false };
-        l.kind == b.kind && matches!(l.kind, LayerKind::Raster | LayerKind::Vector) && !l.locked && !b.locked
+        l.kind == b.kind && matches!(l.kind, LayerKind::Raster | LayerKind::Vector) && !l.fixed() && !b.fixed()
     }
 
     /// Layer `id`'s picture moved into the layer under it, drawn there as it showed (by its
@@ -1517,6 +1571,9 @@ impl Document {
         l.pixels = pixels;
         let id = l.id;
         self.layers = vec![l];
+        for t in self.animation.iter_mut().flat_map(|a| &mut a.timelines) {
+            t.keyed.clear();
+        }
         self.paper = Paper { colour: self.paper.colour, ..Paper::NONE };
         id
     }

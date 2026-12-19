@@ -462,6 +462,9 @@ fn as_read(l: &Layer, read: &Layer) -> bool {
     c.palette_on_canvas = read.palette_on_canvas;
     c.rulers = read.rulers.clone();
     c.cel_hidden = read.cel_hidden;
+    c.moved = read.moved;
+    c.keyed = read.keyed;
+    c.faint = read.faint;
     c.skin = read.skin;
     if let (Some(m), Some(n)) = (c.mask.as_mut(), read.mask.as_ref()) {
         m.enabled = n.enabled;
@@ -690,6 +693,16 @@ impl Writer {
         let (mut fixed, mut extra) = split(layers, row);
         let source = carry.source.clone();
         patch(l, &source.layers.get(&l.id)?.layer, &mut fixed, &mut extra);
+        // its keys' own settings as they are now
+        let keys = doc
+            .animation
+            .as_ref()
+            .and_then(craftstudiopaint_engine::animation::Animation::timeline)
+            .and_then(|t| t.keys(l.id));
+        if let Some(k) = keys {
+            set(&mut fixed, "TimeLineOriginalLayerOpacity", Value::Int(super::anim::steps(k.own_opacity())));
+            set(&mut fixed, "TimeLineRenderFixAspectRatio", Value::Int(i64::from(k.keep_aspect)));
+        }
         self.carry_hanging(main, &|_, _, _| true);
         self.kept_extra.entry(main).or_default().extend(extra);
         // its id string as the file had it (an animation's tracks name the layer by it)

@@ -354,6 +354,7 @@ impl Editor {
         self.end_stroke();
         self.object_drag = None;
         self.comic_drag = None;
+        self.key_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let reach_screen = self.handle_reach();
         let reach = reach_screen / self.zoom().max(1e-3);
@@ -392,6 +393,10 @@ impl Editor {
         }
         if !lines_only {
             self.perspective_unpick();
+            // a keyed layer's box: its handles, its frame, its drawing
+            if self.key_press(at, p) {
+                return true;
+            }
         }
         // Shift adds the line pressed (measured), as the selection mode's add does
         let mode = if self.held.0 { 1 } else { self.object_select };
@@ -400,7 +405,7 @@ impl Editor {
             let hit = self
                 .document
                 .layer(layer)
-                .filter(|l| l.kind == LayerKind::Vector && l.visible)
+                .filter(|l| l.kind == LayerKind::Vector && l.visible && !l.keyed)
                 .and_then(|l| vector::line_at(&l.strokes, p.x, p.y, reach));
             if let Some(line) = hit {
                 let mut lines = self.picked.take().map(|pk| pk.lines).unwrap_or_default();
@@ -472,7 +477,7 @@ impl Editor {
         }
         // a line of the chosen vector layer, else of the top vector layer with one there, else
         // the top layer drawn there
-        let chosen = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible);
+        let chosen = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.keyed);
         let hit = chosen
             .and_then(|l| vector::line_at(&l.strokes, p.x, p.y, reach).map(|i| (l.id, i)))
             .or_else(|| self.vector_line_at(p, reach));
@@ -486,10 +491,9 @@ impl Editor {
             return true;
         }
         let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
-        let own = self
-            .document
-            .layer(self.layer)
-            .is_some_and(|l| l.visible && px >= 0 && py >= 0 && l.pixels.pixel(px as u32, py as u32)[3] > 0);
+        let own = self.document.layer(self.layer).is_some_and(|l| {
+            l.visible && !l.keyed && px >= 0 && py >= 0 && l.pixels.pixel(px as u32, py as u32)[3] > 0
+        });
         // Select area by dragging on (measured): a drag from the chosen layer's clear part draws
         // a rectangle; the lines wholly inside are picked when it is let go
         if !lines_only && !own && self.object_area {
@@ -510,6 +514,11 @@ impl Editor {
         if id != self.layer {
             self.select_layer(id);
         }
+        // a layer its keyframes move: its key is dragged, not its pixels
+        if self.document.layer(id).is_some_and(|l| l.keyed) {
+            self.key_press_drawing(p);
+            return true;
+        }
         match self.document.layer(id).filter(|l| l.kind == LayerKind::Raster && !l.locked).cloned() {
             Some(was) => self.object_start(ObjDrag::Pixels { layer: id, from: p, was: Box::new(was) }, Vec::new()),
             None => true,
@@ -522,7 +531,7 @@ impl Editor {
             .all()
             .into_iter()
             .rev()
-            .filter(|l| l.kind == LayerKind::Vector && l.visible)
+            .filter(|l| l.kind == LayerKind::Vector && l.visible && !l.keyed)
             .find_map(|l| vector::line_at(&l.strokes, p.x, p.y, reach).map(|i| (l.id, i)))
     }
 
@@ -533,6 +542,10 @@ impl Editor {
 
     /// The object tool's drag goes on to screen point `at`.
     pub fn object_to(&mut self, at: Vec2) {
+        if self.key_dragging() {
+            self.key_drag_to(at);
+            return;
+        }
         if self.comic_dragging() {
             self.comic_object_to(at);
             return;
@@ -654,6 +667,10 @@ impl Editor {
 
     /// The object tool's drag ends: one undo step when it changed anything.
     pub fn object_release(&mut self) {
+        if self.key_dragging() {
+            self.key_release();
+            return;
+        }
         if self.comic_dragging() {
             self.comic_object_release();
             return;
@@ -786,7 +803,7 @@ impl Editor {
         let Some(p) = self.picked.clone().filter(|p| !p.lines.is_empty()) else { return false };
         self.name_step("Delete");
         self.edit_document(None, |e| {
-            let Some(l) = e.document.layer_mut(p.layer).filter(|l| !l.locked) else { return false };
+            let Some(l) = e.document.layer_mut(p.layer).filter(|l| !l.fixed()) else { return false };
             let before = l.strokes.len();
             let mut i = 0;
             l.strokes.retain(|_| {
@@ -804,12 +821,12 @@ impl Editor {
 
     /// Whether a drag with the object tool is under way.
     pub fn object_dragging(&self) -> bool {
-        self.object_drag.is_some() || self.comic_dragging()
+        self.object_drag.is_some() || self.comic_dragging() || self.key_dragging()
     }
 }
 
 /// Whether `p` is inside the four-cornered shape `q`.
-fn inside_quad(q: &[Vec2; 4], p: Vec2) -> bool {
+pub(super) fn inside_quad(q: &[Vec2; 4], p: Vec2) -> bool {
     let mut sign = 0.0f32;
     for i in 0..4 {
         let (Some(&a), Some(&b)) = (q.get(i), q.get((i + 1) % 4)) else { continue };

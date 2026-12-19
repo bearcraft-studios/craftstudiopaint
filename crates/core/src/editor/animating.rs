@@ -724,127 +724,6 @@ impl Editor {
         })
     }
 
-    // ---- keyframes ----
-
-    /// Whether the chosen layer's keyframes are on (on the timeline shown).
-    pub fn keyframes_on(&self) -> bool {
-        self.timeline().is_some_and(|t| t.keys(self.layer).is_some())
-    }
-
-    /// The chosen layer's key at the frame shown.
-    pub fn key_here_on_layer(&self) -> Option<craftstudiopaint_engine::animation::NumKey> {
-        let t = self.timeline()?;
-        t.keys(self.layer)?.opacity.iter().find(|k| k.frame == t.current).copied()
-    }
-
-    /// Edit track › Enable keyframes on this layer: on (no keys yet) or off (its keys gone, its
-    /// opacity as shown kept).
-    pub fn toggle_keyframes(&mut self) -> bool {
-        let id = self.layer;
-        if self.timeline().is_none() || self.document.layer(id).is_none() {
-            return false;
-        }
-        self.name_step("Enable keyframes on this layer");
-        self.edit_document(None, |e| {
-            let Some(t) = e.document.animation.as_mut().and_then(Animation::timeline_mut) else { return false };
-            if t.keys(id).is_some() {
-                t.keyed.retain(|k| k.layer != id);
-            } else {
-                t.keyed.push(craftstudiopaint_engine::animation::LayerKeys { layer: id, opacity: Vec::new() });
-            }
-            true
-        })
-    }
-
-    /// Layer `id`'s opacity `v` keyed at the frame shown, when its keyframes are on (inside the
-    /// opacity's own edit).
-    pub(crate) fn key_opacity(&mut self, id: LayerId, v: f32) {
-        if let Some(t) = self.document.animation.as_mut().and_then(Animation::timeline_mut) {
-            let frame = t.current;
-            if let Some(k) = t.keys_mut(id) {
-                k.set_opacity(frame, v);
-            }
-        }
-    }
-
-    /// Edit track › Add keyframe: the chosen layer's opacity as shown keyed at the frame shown.
-    pub fn add_keyframe(&mut self) -> bool {
-        let id = self.layer;
-        let Some(v) = self.document.layer(id).map(|l| l.opacity) else { return false };
-        if !self.keyframes_on() || self.key_here_on_layer().is_some() {
-            return false;
-        }
-        self.name_step("Add keyframe");
-        self.edit_document(None, |e| {
-            e.key_opacity(id, v);
-            true
-        })
-    }
-
-    /// Edit track › Switch keyframe to hold / linear / smooth interpolation: the key at the frame shown.
-    pub fn set_key_interp(&mut self, interp: craftstudiopaint_engine::animation::Interp) -> bool {
-        let id = self.layer;
-        if self.key_here_on_layer().is_none_or(|k| k.interp == interp) {
-            return false;
-        }
-        self.name_step("Keyframe interpolation");
-        self.edit_document(None, |e| {
-            let Some(t) = e.document.animation.as_mut().and_then(Animation::timeline_mut) else { return false };
-            let frame = t.current;
-            let Some(k) = t.keys_mut(id).and_then(|k| k.opacity.iter_mut().find(|k| k.frame == frame)) else {
-                return false;
-            };
-            k.interp = interp;
-            true
-        })
-    }
-
-    /// Edit track › Delete all keyframes (the layer's keyframes stay on).
-    pub fn delete_all_keyframes(&mut self) -> bool {
-        let id = self.layer;
-        if self.timeline().and_then(|t| t.keys(id)).is_none_or(|k| k.opacity.is_empty()) {
-            return false;
-        }
-        self.name_step("Delete all keyframes");
-        self.edit_document(None, |e| {
-            let Some(k) = e.document.animation.as_mut().and_then(Animation::timeline_mut).and_then(|t| t.keys_mut(id))
-            else {
-                return false;
-            };
-            k.opacity.clear();
-            true
-        })
-    }
-
-    /// The timeline's Delete keyframe: the chosen layer's key at the frame shown.
-    pub fn delete_keyframe(&mut self) -> bool {
-        let id = self.layer;
-        if self.key_here_on_layer().is_none() {
-            return false;
-        }
-        self.name_step("Delete keyframe");
-        self.edit_document(None, |e| {
-            let Some(t) = e.document.animation.as_mut().and_then(Animation::timeline_mut) else { return false };
-            let frame = t.current;
-            let Some(k) = t.keys_mut(id) else { return false };
-            k.opacity.retain(|k| k.frame != frame);
-            true
-        })
-    }
-
-    /// Move frame › Previous / Next keyframe: the chosen layer's key before or after the frame shown.
-    pub fn go_to_key(&mut self, next: bool) -> bool {
-        let Some(t) = self.timeline() else { return false };
-        let Some(k) = t.keys(self.layer) else { return false };
-        let now = t.current;
-        let to = if next {
-            k.opacity.iter().find(|k| k.frame > now).map(|k| k.frame)
-        } else {
-            k.opacity.iter().rev().find(|k| k.frame < now).map(|k| k.frame)
-        };
-        to.is_some_and(|f| self.go_to_frame(f))
-    }
-
     // ---- playback ----
 
     /// Playback under way.
@@ -869,6 +748,13 @@ impl Editor {
         if self.playback.take().is_some() {
             self.mark_changed();
             return true;
+        }
+        // a keyed layer being drawn on plays moved again
+        if self.key_editing() {
+            if let Some(a) = self.document.animation.as_mut() {
+                a.editing = None;
+            }
+            self.changed();
         }
         let Some(t) = self.timeline() else { return false };
         let from = if t.current >= t.end || t.current < t.start { t.start } else { t.current };
@@ -1095,8 +981,10 @@ mod tests {
 
     #[test]
     fn keyed_opacity_follows_the_frame_and_the_opacity_set_keys_it() {
-        let mut e = work();
-        let one = e.layer();
+        let mut doc = AnimationWork::default().document();
+        let one = doc.add_above(None, LayerKind::Raster);
+        let mut e = Editor::new(doc);
+        e.select_layer(one);
         assert!(!e.keyframes_on() && !e.add_keyframe());
         assert!(e.toggle_keyframes() && e.keyframes_on());
         e.go_to_frame(1);
@@ -1117,6 +1005,7 @@ mod tests {
         assert!((op(&e) - 0.4).abs() < 1e-6, "held");
         assert!(e.delete_all_keyframes());
         assert!(e.toggle_keyframes() && !e.keyframes_on());
+        assert_eq!(op(&e), 1.0, "its own opacity again");
     }
 
     #[test]

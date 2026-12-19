@@ -23,6 +23,11 @@ use crate::editor::transforming::{MESH_DRAGS, MESH_PICKS, REFERENCE_NAMES, Trans
 use crate::prefs::TextUnit;
 use crate::ui::icons::Icon;
 
+mod keyrows;
+
+pub use keyrows::{is_key_row, key_colour};
+use keyrows::{key_row_of, key_rows, set_key_row};
+
 /// The panel's width, interface units (on the screen's right).
 pub const PANEL_WIDTH: f32 = 280.0;
 /// A list row's and a property row's height, interface units.
@@ -186,6 +191,18 @@ pub enum Control {
     Label,
 }
 
+/// A keyed setting's key button (the official help): its key at the frame shown, whole or of only
+/// some of the row's parts (none: neither), the colour it is drawn in, and whether the row has keys
+/// before and after that frame to go to.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct KeyMark {
+    pub whole: bool,
+    pub part: bool,
+    pub colour: u32,
+    pub before: bool,
+    pub after: bool,
+}
+
 /// A row of the tool settings panel: the item it shows, its label and its control.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PropertyRow {
@@ -200,11 +217,26 @@ pub struct PropertyRow {
     pub plus: Option<bool>,
     /// A row under a "+" row, on its tree line (the last one under it or not).
     pub under: Option<bool>,
+    /// The key button at its right (none: it has none).
+    pub key: Option<KeyMark>,
 }
 
 impl PropertyRow {
     fn new(item: u32, label: &str, control: Control) -> PropertyRow {
-        PropertyRow { item, label: label.to_owned(), control, check: None, enabled: true, plus: None, under: None }
+        PropertyRow {
+            item,
+            label: label.to_owned(),
+            control,
+            check: None,
+            enabled: true,
+            plus: None,
+            under: None,
+            key: None,
+        }
+    }
+
+    fn keyed(self, key: KeyMark) -> PropertyRow {
+        PropertyRow { key: Some(key), ..self }
     }
 
     fn plus(self, open: bool) -> PropertyRow {
@@ -976,6 +1008,16 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
 /// Button `i` of row `id` pressed: a button chosen, a flag turned over, a level cell's value set.
 pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
     let Some(row) = find_row(e, id).filter(|r| r.enabled) else { return false };
+    // a key button (the official help): the key before, the key here set or taken away, the key after
+    if row.key.is_some()
+        && let Some(keys) = key_row_of(id)
+    {
+        return match i {
+            0 => e.go_to_key_of(&[keys], false),
+            1 => e.toggle_row_key(keys, true),
+            _ => e.go_to_key_of(&[keys], true),
+        };
+    }
     match &row.control {
         // a lines tool's disarray: a quarter a cell from none (measured: 25 % lights two)
         Control::Levels { .. }
@@ -2112,6 +2154,10 @@ pub fn toggle_plus(e: &mut Editor, id: u32) {
         e.toggle_transparent_open();
         return;
     }
+    if id == operation_item::KEY_TRANSFORM {
+        e.toggle_key_rows_open();
+        return;
+    }
     if (comic_item::STREAM..comic_item::STREAM_END).contains(&id) {
         let r = (id - comic_item::STREAM) % 32;
         e.comic_settings_mut().open ^= plus_bit(r);
@@ -2551,7 +2597,22 @@ pub mod operation_item {
     pub const PERSPECTIVE_SNAP: u32 = 9332;
     pub const PERSPECTIVE_FIX: u32 = 9333;
     pub const PERSPECTIVE_FISHEYE: u32 = 9334;
-    pub const LAST: u32 = 9334;
+    // a keyed layer's keys (the official help's rows): the whole transform, where it stands, its
+    // scale, its turn, its centre of rotation, its opacity
+    pub const KEY_TRANSFORM: u32 = 9335;
+    pub const KEY_PLACE: u32 = 9336;
+    pub const KEY_PLACE_X: u32 = 9337;
+    pub const KEY_PLACE_Y: u32 = 9338;
+    pub const KEY_SCALE: u32 = 9339;
+    pub const KEY_SCALE_W: u32 = 9340;
+    pub const KEY_SCALE_H: u32 = 9341;
+    pub const KEY_ASPECT: u32 = 9342;
+    pub const KEY_TURN: u32 = 9343;
+    pub const KEY_CENTRE: u32 = 9344;
+    pub const KEY_CENTRE_X: u32 = 9345;
+    pub const KEY_CENTRE_Y: u32 = 9346;
+    pub const KEY_OPACITY: u32 = 9347;
+    pub const LAST: u32 = 9347;
 }
 
 /// The object sub tool's rows (measured): its two folded sections and the selection mode; with a
@@ -2573,7 +2634,7 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
         .plus(e.transparent_open()),
     ];
     // its rows (measured, with their ticks); only Select area by dragging and its "Objects in
-    // this layer" are built
+    // this layer", and a keyed layer moved from inside its box, are built
     if e.transparent_open() {
         let tick = |id, label: &str, on: bool| PropertyRow::new(id, label, Control::Toggle { on }).under(false);
         let area = e.object_area();
@@ -2595,7 +2656,7 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             .under(false)
             .greyed_if(!area),
             PropertyRow::new(T_MOVE, "Move within transformation frame by dragging:", Control::Label).under(false),
-            tick(T_ALL, "Enable on all layers", false).greyed(),
+            tick(T_ALL, "Enable on all layers", e.object_move_all()),
             tick(T_CAMERA, "Enable for 2D camera folders only", true).under(true).greyed(),
         ]);
     }
@@ -2611,6 +2672,11 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             },
         ),
     ]);
+    // a layer its keyframes move: its keys at the frame shown
+    if let Some(keys) = key_rows(e) {
+        rows.extend(keys);
+        return rows;
+    }
     // an image material layer chosen (measured): its placing
     if let Some(m) = e.image_material() {
         let keep = (m.scale_x - m.scale_y).abs() < 1e-3;
@@ -2755,6 +2821,9 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 }
 
 fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
+    if (operation_item::KEY_TRANSFORM..=operation_item::KEY_OPACITY).contains(&id) {
+        return set_key_row(e, id, value);
+    }
     // an image material layer's placing: the scale keeping its ratio when both are alike
     if (operation_item::IMAGE_BUTTONS..=operation_item::TILING_DIRECTION).contains(&id) && e.image_material().is_some()
     {
@@ -2797,6 +2866,10 @@ fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
     match id {
         operation_item::T_AREA => {
             e.set_object_area(value >= 0.5);
+            true
+        }
+        operation_item::T_ALL => {
+            e.set_object_move_all(value >= 0.5);
             true
         }
         operation_item::T_AREA_OF => {

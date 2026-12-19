@@ -687,6 +687,59 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             return;
         }
+        // a layer moved by its keys, the object tool in hand, its first key chosen half way to the next
+        // (`anim-keys-edit`: being drawn on, the others faint)
+        "anim-keys" | "anim-keys-edit" => {
+            use craftstudiopaint_core::engine::animation::Channel;
+            use craftstudiopaint_core::engine::document::LayerKind;
+            use craftstudiopaint_core::ui::animation::AnimAction as A;
+            session.with_editor(|e| {
+                let mut doc = craftstudiopaint_core::editor::animating::AnimationWork::default().document();
+                let top = doc.layers.last().map(|l| l.id);
+                let cel = doc.layers.last().and_then(|l| l.children.first()).map_or(0, |l| l.id);
+                let ball = doc.add_above(top, LayerKind::Raster);
+                // a striped ball, and a beam on cel 1 that stays
+                for (id, name) in [(ball, "Ball"), (cel, "1")] {
+                    let Some(l) = doc.layer_mut(id) else { continue };
+                    l.name = name.to_owned();
+                    for y in 0..648u32 {
+                        for x in 0..864u32 {
+                            let (dx, dy) = (x as f32 - 200.0, y as f32 - 400.0);
+                            let ink = match (id == ball, dx.hypot(dy) < 60.0, dx.abs() < 14.0) {
+                                (true, true, true) => [250, 240, 200, 255],
+                                (true, true, false) => [214, 64, 48, 255],
+                                (false, ..) if (470..490).contains(&y) => [120, 190, 110, 255],
+                                _ => continue,
+                            };
+                            l.pixels.set_pixel(x, y, ink);
+                        }
+                    }
+                }
+                e.replace_document(doc);
+                e.select_layer(ball);
+                e.toggle_keyframes();
+                e.add_keyframe();
+                e.go_to_frame(16);
+                for (c, v) in [(Channel::PlaceX, 660.0), (Channel::PlaceY, 120.0), (Channel::Turn, 40.0)] {
+                    e.set_key_number(c, v);
+                }
+                e.set_key_opacity(0.8);
+                if scene == "anim-keys" {
+                    e.go_to_frame(8);
+                }
+            });
+            act(Action::Anim(A::TimelinePalette));
+            session.with_ui(|ui, e, t| {
+                ui.take_slot(e, t, craftstudiopaint_core::ui::operation_slot() as u8);
+                ui.show_palette(e, Palette::ToolSettings);
+                ui.choose_key(Some((e.layer(), 0)));
+            });
+            session.with_editor(|e| e.fit());
+            if scene == "anim-keys-edit" {
+                act(Action::Anim(A::EditKeyed));
+            }
+            return;
+        }
         // an animation work: New with the animation kind (its dialog left open for `new-anim`), three
         // cels at frames 1, 3 and 6, the Timeline palette shown; its dialogs open for `anim-*`
         "new-anim" | "anim" | "anim-settings" | "anim-fps" | "anim-new-timeline" | "anim-menu" => {

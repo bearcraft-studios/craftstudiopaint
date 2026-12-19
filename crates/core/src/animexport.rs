@@ -117,6 +117,11 @@ pub fn frame_picture(doc: &Document, frame: u32, width: u32, height: u32) -> Ras
     }
     d.show_frame();
     d.clear_skins();
+    // keys move pixels in from the blank space round the output frame, and each layer is read once at
+    // its own size: such a frame is worked out whole, then cut and scaled as one picture
+    if d.all().iter().any(|l| l.moved.is_some()) {
+        d = as_one_picture(&d);
+    }
     if let Some(r) = frame_rect(&d).filter(|r| (r.width(), r.height()) != (d.width, d.height) || r.x0 != 0 || r.y0 != 0)
     {
         d = d.cropped(r);
@@ -125,6 +130,22 @@ pub fn frame_picture(doc: &Document, frame: u32, width: u32, height: u32) -> Ras
         d = craftstudiopaint_engine::canvas::resampled(&d, width, height, d.dpi, Default::default());
     }
     crate::files::flattened(&d)
+}
+
+/// The document as exports show it made one layer without paper, its output frame kept.
+fn as_one_picture(d: &Document) -> Document {
+    let picture = crate::files::flattened(d);
+    let mut one = Document::new(d.width, d.height, d.dpi);
+    one.paper = craftstudiopaint_engine::document::Paper::NONE;
+    if let Some(l) = one.layers.first_mut() {
+        l.pixels = picture;
+    }
+    one.animation = d.animation.clone().map(|mut a| {
+        // (its tracks name layers no longer there)
+        a.timelines.clear();
+        a
+    });
+    one
 }
 
 /// Straight RGBA of a picture, or on white when transparency isn't kept.

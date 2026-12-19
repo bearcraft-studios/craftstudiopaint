@@ -810,7 +810,7 @@ impl Editor {
         self.name_step(if outside { "Mask Outside Selection" } else { "Mask Selection" });
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(e.layer) else { return false };
-            if l.locked {
+            if l.fixed() {
                 return false;
             }
             let mut hidden = Raster::new(w, h);

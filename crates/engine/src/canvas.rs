@@ -244,9 +244,11 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
             x1: (f.x1 as f32 * sx).round() as i32,
             y1: (f.y1 as f32 * sy).round() as i32,
         });
+        a.follow_canvas(&|p| Vec2::new(p.x * sx, p.y * sy), false, false);
         a
     });
     redraw_all(&mut out);
+    out.show_frame();
     out
 }
 
@@ -288,6 +290,14 @@ pub fn turned(doc: &Document, turn: Turn) -> Document {
     out.kept = doc.kept.as_ref().map(crate::document::Kept::reshaped);
     // an animation's timelines stay (its output frame left as it was: GUESS)
     out.animation = doc.animation.clone();
+    if let Some(a) = out.animation.as_mut() {
+        a.follow_canvas(
+            &|p| turn.point(p, w, h),
+            turn.swaps(),
+            matches!(turn, Turn::FlipHorizontal | Turn::FlipVertical),
+        );
+    }
+    out.show_frame();
     out
 }
 

@@ -6841,6 +6841,7 @@ impl Ui {
             }
             // the Timeline palette's list of timelines, else an animation dialog's list
             ChoiceId::Anim(animation::TIMELINE_LIST) => self.timeline_names(e),
+            ChoiceId::Anim(animation::KEY_INTERP_LIST) => self.key_interps(e),
             ChoiceId::Anim(_) => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::Expression => {
                 let now = e.document().layer(e.layer()).map_or(0, |l| l.expression.index());
@@ -6906,6 +6907,7 @@ impl Ui {
             ChoiceId::Anim(animation::TIMELINE_LIST) => {
                 e.choose_timeline(i);
             }
+            ChoiceId::Anim(animation::KEY_INTERP_LIST) => self.choose_key_interp(e, i),
             ChoiceId::Anim(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.choose(id, i);

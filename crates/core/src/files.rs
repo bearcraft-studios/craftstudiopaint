@@ -1339,7 +1339,9 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
         doc.redraw(id);
     }
     // an animation work's timelines (each folder's track by its layer's id)
-    doc.animation = crate::animfile::from_json(head.get("animation"));
+    let saved = |id: u64| doc.layer(id).map_or(1.0, |l| l.opacity);
+    let animation = crate::animfile::from_json(head.get("animation"), doc.first_centre(), &saved);
+    doc.animation = animation;
     doc.show_frame();
     let chosen = head.get("chosen").and_then(Value::as_u64).filter(|id| doc.layer(*id).is_some_and(|l| !l.is_folder()));
     let chosen = chosen.or_else(|| doc.layers.last().map(|l| l.id)).unwrap_or(0);
@@ -1957,8 +1959,11 @@ fn blend_key(b: LayerBlend) -> &'static [u8; 4] {
 }
 
 /// A layer's own picture for a PSD: its pixels (a fill's or gradient's colours), its tone and
-/// layer colour applied and its mask taken in; premultiplied.
+/// layer colour applied and its mask taken in, where its keyframes have it at the frame shown;
+/// premultiplied.
 fn layer_picture(doc: &Document, l: &Layer) -> Raster {
+    let moved = doc.shown_map(l.id).map(|m| craftstudiopaint_engine::compose::layer_through(l, m));
+    let l = moved.as_ref().unwrap_or(l);
     let mut r = Raster::new(doc.width, doc.height);
     let (cols, rows) = r.grid();
     for ty in 0..rows {

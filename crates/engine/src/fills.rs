@@ -238,7 +238,12 @@ impl Gradient {
 
     /// [`Gradient::at`] read off `ramp` (from [`Gradient::ramp`]), between its two places.
     pub fn at_on(&self, ramp: &[Px], x: u32, y: u32) -> Px {
-        let Some(t) = self.place(x, y) else { return [0.0; 4] };
+        self.at_point(ramp, x as f32 + 0.5, y as f32 + 0.5)
+    }
+
+    /// [`Gradient::at_on`] at canvas point (`px`, `py`).
+    pub fn at_point(&self, ramp: &[Px], px: f32, py: f32) -> Px {
+        let Some(t) = self.place_at(px, py) else { return [0.0; 4] };
         let Some(last) = ramp.len().checked_sub(1) else { return [0.0; 4] };
         let f = t.clamp(0.0, 1.0) * last as f32;
         let i = (f.floor() as usize).min(last.saturating_sub(1));
@@ -254,7 +259,11 @@ impl Gradient {
     /// How far along (0..1, past the ends as the edge says) the centre of pixel (`x`, `y`) is;
     /// None where nothing shows.
     fn place(&self, x: u32, y: u32) -> Option<f32> {
-        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        self.place_at(x as f32 + 0.5, y as f32 + 0.5)
+    }
+
+    /// How far along canvas point (`px`, `py`) is (see [`Gradient::place`]).
+    fn place_at(&self, px: f32, py: f32) -> Option<f32> {
         let (dx, dy) = (self.end.0 - self.start.0, self.end.1 - self.start.1);
         let len2 = dx * dx + dy * dy;
         let t = if len2 <= 1e-6 {

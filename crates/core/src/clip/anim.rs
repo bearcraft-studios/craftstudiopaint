@@ -12,9 +12,9 @@
 use std::collections::HashMap;
 
 use craftstudiopaint_engine::animation::{
-    Animation, CelKey, CelTrack, OnionColour, OnionSkin, TICKS_PER_SECOND, Timeline,
+    Animation, CelKey, CelTrack, Channel, Interp, LayerKeys, NumKey, OnionColour, OnionSkin, TICKS_PER_SECOND, Timeline,
 };
-use craftstudiopaint_engine::document::{Document, LayerId};
+use craftstudiopaint_engine::document::{Document, LayerId, LayerKind};
 
 use super::sqlite::{self, Value};
 
@@ -30,6 +30,50 @@ const FOLDER_FLAG: i64 = 768;
 /// The curve naming an animation folder's cel (its value the cel's place among the folder's layers,
 /// from the bottom; its tag the cel's name).
 const CEL_CURVE: &str = "ImageCelName";
+
+/// A keyed layer's values in the order the app keeps them (by name, as measured): each one's name and
+/// the channels it holds, two an axis each.
+const VALUES: [(&str, &[Channel]); 5] = [
+    ("ImageAspectScale", &[Channel::ScaleX, Channel::ScaleY]),
+    ("ImageCenter", &[Channel::CentreX, Channel::CentreY]),
+    ("ImagePosition", &[Channel::PlaceX, Channel::PlaceY]),
+    ("ImageRotation", &[Channel::Turn]),
+    ("Opacity", &[Channel::Opacity]),
+];
+/// What scales whole (a layer folder, a gradient layer: the official help; described for a 2D
+/// camera) keeps one scale under this name in place of the two (GUESS: the folder's and the
+/// gradient's too).
+const WHOLE_SCALE: &str = "ImageScale";
+
+/// An opacity on the layer opacity's 256 steps.
+pub(super) fn steps(opacity: f32) -> i64 {
+    (opacity.clamp(0.0, 1.0) * 256.0).round() as i64
+}
+
+/// Channel `c`'s value as the file keeps it: an opacity in percent on its 256 steps.
+fn kept_value(c: Channel, v: f32) -> f64 {
+    if c == Channel::Opacity { steps(v) as f64 / 256.0 * 100.0 } else { f64::from(v) }
+}
+
+fn read_value(c: Channel, v: f64) -> f32 {
+    c.clean(if c == Channel::Opacity { (v / 100.0) as f32 } else { v as f32 })
+}
+
+/// A layer's row's columns for its keyframes (measured): on, its own opacity, its proportions kept,
+/// the output frame.
+pub(super) fn key_columns(doc: &Document, k: &LayerKeys) -> [(&'static str, i64); 7] {
+    let whole = craftstudiopaint_engine::geom::IRect::from_size(doc.width, doc.height);
+    let f = doc.animation.as_ref().and_then(|a| a.frame).unwrap_or(whole);
+    [
+        ("TimeLineLayerKeyFrameEnabled", 1),
+        ("TimeLineOriginalLayerOpacity", steps(k.own_opacity())),
+        ("TimeLineRenderFixAspectRatio", i64::from(k.keep_aspect)),
+        ("TimeLineRenderOriginalLeft", i64::from(f.x0)),
+        ("TimeLineRenderOriginalTop", i64::from(f.y0)),
+        ("TimeLineRenderOriginalRight", i64::from(f.x1)),
+        ("TimeLineRenderOriginalBottom", i64::from(f.y1)),
+    ]
+}
 
 /// A node of the document: its name, value, attributes and children.
 #[derive(Clone, Debug, PartialEq)]
@@ -412,9 +456,11 @@ pub(super) fn unchunk(payload: &[u8]) -> Option<Vec<u8>> {
 /// sets: their frames in ticks, their places in the folder from the bottom, flat slopes, held, their
 /// names; the value without keys the cel shown). The paper's has no curves. `double`: the
 /// "0110" version's (its General marked 2.1.0, the other's 2.0.0). The app's software line is left
-/// out (measured: its files open without it).
-fn track_doc(t: &Timeline, cels: Option<(&CelTrack, &[String])>, double: bool) -> Node {
-    let mut info = Vec::new();
+/// out (measured: its files open without it). `keys`: the folder's own keyframes, beside its cels
+/// (GUESS: the values first, then the curves, as a layer's).
+fn track_doc(t: &Timeline, cels: Option<(&CelTrack, &[String])>, keys: Option<&Keyed>, double: bool) -> Node {
+    let (mut info, curves) = keys.map(|k| key_nodes(t, k)).unwrap_or_default();
+    let mut cel_curve = Vec::new();
     if let Some((track, names)) = cels.filter(|(tr, _)| !tr.keys.is_empty()) {
         let place = |c: &Option<String>| c.as_deref().and_then(|c| names.iter().position(|n| n == c));
         // the cel shown at the frame shown (measured: the app's layer row names the folder by this
@@ -425,10 +471,10 @@ fn track_doc(t: &Timeline, cels: Option<(&CelTrack, &[String])>, double: bool) -
         let param = Node::new("Param", Val::Int(place(&last).map_or(-1, |p| p as i32)))
             .attr("Name", CEL_CURVE)
             .attr("Tag", last.as_deref().unwrap_or(""));
-        info.push(param);
+        info.insert(usize::from(!info.is_empty()), param);
         let keys: &[CelKey] = &track.keys;
         let zeros = Val::Reals(vec![0.0; keys.len()]);
-        info.push(Node::new("FCurve", Val::Null).attr("Type", CEL_CURVE).with(vec![
+        cel_curve.push(Node::new("FCurve", Val::Null).attr("Type", CEL_CURVE).with(vec![
             Node::new("Frame", Val::Reals(keys.iter().map(|k| t.ticks(k.frame)).collect())),
             // an empty key: no place, no name (GUESS)
             Node::new("Value", Val::Reals(keys.iter().map(|k| place(&k.cel).map_or(-1.0, |p| p as f64)).collect())),
@@ -439,6 +485,8 @@ fn track_doc(t: &Timeline, cels: Option<(&CelTrack, &[String])>, double: bool) -
             Node::new("Tag", Val::Strs(keys.iter().map(|k| k.cel.clone().unwrap_or_default()).collect())),
         ]));
     }
+    info.extend(cel_curve);
+    info.extend(curves);
     skeleton(t, info, double)
 }
 
@@ -474,43 +522,92 @@ fn skeleton(t: &Timeline, info: Vec<Node>, double: bool) -> Node {
 /// The track document's root node's name as the format has it (measured), kept as its bytes.
 const ROOT: [u8; 14] = [0x63, 0x65, 0x6C, 0x73, 0x79, 0x73, 0x64, 0x6F, 0x63, 0x75, 0x6D, 0x65, 0x6E, 0x74];
 
-/// A keyed layer's track's document (measured: the transform's values without keys, the canvas's
-/// middle its centre and place, then the opacity's curve: its frames in ticks, its values in percent
-/// on the layer opacity's 256 steps, held as moving on; a way of moving on other than the smooth
-/// default listed (GUESS)).
-fn keys_doc(t: &Timeline, k: &craftstudiopaint_engine::animation::LayerKeys, centre: [f64; 2], double: bool) -> Node {
-    use craftstudiopaint_engine::animation::Interp;
-    let percent = |v: f32| (f64::from(v.clamp(0.0, 1.0)) * 256.0).round() / 256.0 * 100.0;
-    let last = k.opacity.last().map_or(100.0, |key| percent(key.value));
-    let mut info = vec![
-        Node::new("Param", Val::Pair([100.0, 100.0])).attr("Name", "ImageAspectScale"),
-        Node::new("Param", Val::Pair(centre)).attr("Name", "ImageCenter"),
-        Node::new("Param", Val::Pair(centre)).attr("Name", "ImagePosition"),
-        Node::new("Param", Val::Double(0.0)).attr("Name", "ImageRotation"),
-        Node::new("Param", Val::Double(last)).attr("Name", "Opacity"),
-    ];
-    if !k.opacity.is_empty() {
-        let mut curve = vec![
-            Node::new("Frame", Val::Reals(k.opacity.iter().map(|key| t.ticks(key.frame)).collect())),
-            Node::new("Value", Val::Reals(k.opacity.iter().map(|key| percent(key.value)).collect())),
+/// A layer's keyframes as its track keeps them, and whether it scales whole.
+struct Keyed {
+    keys: LayerKeys,
+    whole: bool,
+}
+
+/// A layer's keyframes as a track's values (its last key's, else its value without keys: measured)
+/// and its curves (measured: a curve's frames in ticks, the opacity's values in percent on the layer
+/// opacity's 256 steps, held as moving on; a way of moving on other than the smooth default listed
+/// (GUESS: for every key then); described: the place, the centre and the scale a curve an axis).
+fn key_nodes(t: &Timeline, k: &Keyed) -> (Vec<Node>, Vec<Node>) {
+    let (mut values, mut curves) = (Vec::new(), Vec::new());
+    let last = |c: Channel| kept_value(c, k.keys.curve(c).last().map_or(k.keys.value(c, 0), |key| key.value));
+    let curve = |name: &str, axis: Option<&str>, c: Channel| {
+        let keys = k.keys.curve(c);
+        let mut parts = vec![
+            Node::new("Frame", Val::Reals(keys.iter().map(|key| t.ticks(key.frame)).collect())),
+            Node::new("Value", Val::Reals(keys.iter().map(|key| kept_value(c, key.value)).collect())),
         ];
-        if k.opacity.iter().any(|key| key.interp != Interp::Smooth) {
-            curve.push(Node::new(
-                "Interp",
-                Val::Strs(k.opacity.iter().map(|key| key.interp.code().to_owned()).collect()),
-            ));
+        if keys.iter().any(|key| key.interp != Interp::Smooth) {
+            parts.push(Node::new("Interp", Val::Strs(keys.iter().map(|key| key.interp.code().to_owned()).collect())));
         }
-        curve.push(Node::new("ReviseConstant", Val::Bytes(vec![1; k.opacity.len()])));
-        info.push(Node::new("FCurve", Val::Null).attr("Type", "Opacity").with(curve));
+        parts.push(Node::new("ReviseConstant", Val::Bytes(vec![1; keys.len()])));
+        let node = Node::new("FCurve", Val::Null).attr("Type", name);
+        match axis {
+            Some(a) => node.attr("Axis", a),
+            None => node,
+        }
+        .with(parts)
+    };
+    for (name, channels) in VALUES {
+        match channels {
+            [x, y] if !(k.whole && *x == Channel::ScaleX) => {
+                values.push(Node::new("Param", Val::Pair([last(*x), last(*y)])).attr("Name", name));
+                for (c, axis) in [(*x, "X"), (*y, "Y")] {
+                    if !k.keys.curve(c).is_empty() {
+                        curves.push(curve(name, Some(axis), c));
+                    }
+                }
+            }
+            [c, ..] => {
+                let name = if channels.len() > 1 { WHOLE_SCALE } else { name };
+                values.push(Node::new("Param", Val::Double(last(*c))).attr("Name", name));
+                if !k.keys.curve(*c).is_empty() {
+                    curves.push(curve(name, None, *c));
+                }
+            }
+            [] => {}
+        }
     }
+    (values, curves)
+}
+
+/// A keyed layer's track's document.
+fn keys_doc(t: &Timeline, k: &Keyed, double: bool) -> Node {
+    let (mut info, curves) = key_nodes(t, k);
+    info.extend(curves);
     skeleton(t, info, double)
 }
 
-/// A keyed layer's values at the frame shown (measured: the scale, the centre and place, the turn
-/// and the opacity in percent; points as two numbers, type 3, the others type 0).
-fn keys_value_map(opacity: f32, centre: [f64; 2]) -> Vec<u8> {
+/// A value at the frame shown.
+enum Now {
+    Cel(i32),
+    Numbers(Vec<f64>),
+}
+
+/// A keyed layer's values at the frame shown (measured: the scale, the centre and place, the turn and
+/// the opacity in percent).
+fn keys_now(k: &Keyed, frame: u32) -> Vec<(&'static str, String, Now)> {
+    VALUES
+        .iter()
+        .map(|(name, channels)| {
+            let whole = k.whole && channels.first() == Some(&Channel::ScaleX);
+            let count = if whole { 1 } else { channels.len() };
+            let numbers = channels.iter().take(count).map(|c| kept_value(*c, k.keys.value(*c, frame))).collect();
+            (if whole { WHOLE_SCALE } else { *name }, String::new(), Now::Numbers(numbers))
+        })
+        .collect()
+}
+
+/// A track's values at the frame shown, as the format keeps them (big-endian): 8, the count, then
+/// each item's size, name and tag (UTF-16, their lengths first), type (0 a number, 2 a whole one, 3
+/// two numbers) and value.
+fn value_map(items: &[(&str, String, Now)]) -> Vec<u8> {
     let mut out = 8u32.to_be_bytes().to_vec();
-    out.extend_from_slice(&5u32.to_be_bytes());
+    out.extend_from_slice(&(items.len() as u32).to_be_bytes());
     let text = |s: &str| {
         let units: Vec<u16> = s.encode_utf16().collect();
         let mut b = (units.len() as u32).to_be_bytes().to_vec();
@@ -519,45 +616,21 @@ fn keys_value_map(opacity: f32, centre: [f64; 2]) -> Vec<u8> {
         }
         b
     };
-    let percent = (f64::from(opacity.clamp(0.0, 1.0)) * 256.0).round() / 256.0 * 100.0;
-    let items: [(&str, Vec<f64>); 5] = [
-        ("ImageAspectScale", vec![100.0, 100.0]),
-        ("ImageCenter", centre.to_vec()),
-        ("ImagePosition", centre.to_vec()),
-        ("ImageRotation", vec![0.0]),
-        ("Opacity", vec![percent]),
-    ];
-    for (name, values) in items {
+    for (name, tag, value) in items {
         let mut body = text(name);
-        body.extend(text(""));
-        body.extend_from_slice(&(if values.len() == 2 { 3u32 } else { 0 }).to_be_bytes());
-        for v in values {
-            body.extend_from_slice(&v.to_be_bytes());
-        }
-        out.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
-        out.extend(body);
-    }
-    out
-}
-
-/// A track's values at the frame shown, as the format keeps them (big-endian): 8, the count, then
-/// each item's size, name and tag (UTF-16, their lengths first), type (2: a whole number) and value.
-fn value_map(item: Option<(&str, i32)>) -> Vec<u8> {
-    let mut out = 8u32.to_be_bytes().to_vec();
-    out.extend_from_slice(&u32::from(item.is_some()).to_be_bytes());
-    if let Some((tag, value)) = item {
-        let text = |s: &str| {
-            let units: Vec<u16> = s.encode_utf16().collect();
-            let mut b = (units.len() as u32).to_be_bytes().to_vec();
-            for u in units {
-                b.extend_from_slice(&u.to_be_bytes());
-            }
-            b
-        };
-        let mut body = text(CEL_CURVE);
         body.extend(text(tag));
-        body.extend_from_slice(&2u32.to_be_bytes());
-        body.extend_from_slice(&value.to_be_bytes());
+        match value {
+            Now::Cel(v) => {
+                body.extend_from_slice(&2u32.to_be_bytes());
+                body.extend_from_slice(&v.to_be_bytes());
+            }
+            Now::Numbers(v) => {
+                body.extend_from_slice(&(if v.len() == 2 { 3u32 } else { 0 }).to_be_bytes());
+                for x in v {
+                    body.extend_from_slice(&x.to_be_bytes());
+                }
+            }
+        }
         out.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
         out.extend(body);
     }
@@ -622,11 +695,12 @@ pub(super) const TRACK_COLUMNS: &[(&str, &str)] = &[
 /// A track's row to write: its kind, its layer's id, what it keeps, its value map, its option flag.
 type TrackRow = (i64, Vec<u8>, Body, Vec<u8>, i64);
 
-/// What a track keeps: nothing (the paper's), a folder's cels, a layer's keys about its centre.
+/// What a track keeps: nothing (the paper's), a folder's cels (and its keyframes), a layer's
+/// keyframes.
 enum Body {
     Paper,
-    Cels(CelTrack, Vec<String>),
-    Keys(craftstudiopaint_engine::animation::LayerKeys, [f64; 2]),
+    Cels(CelTrack, Vec<String>, Option<Keyed>),
+    Keys(Keyed),
 }
 
 /// The rows an animation work adds: the cut bank's, the timelines' and the tracks'.
@@ -682,8 +756,14 @@ pub(super) fn tables(
         // the paper's track first, then each folder's, then the keyed layers' (measured)
         let mut rows: Vec<TrackRow> = Vec::new();
         if let Some(p) = paper {
-            rows.push((PAPER, uuid_bytes(p), Body::Paper, value_map(None), FLAG));
+            rows.push((PAPER, uuid_bytes(p), Body::Paper, value_map(&[]), FLAG));
         }
+        let keyed = |id: LayerId| {
+            let l = doc.layer(id)?;
+            let whole = l.kind == LayerKind::Gradient || (l.is_folder() && !l.anim_folder);
+            let keys = t.keyed.iter().find(|k| k.layer == id).cloned()?;
+            Some(Keyed { keys, whole })
+        };
         for f in &folders {
             let Some(uuid) = uuids.get(f) else { continue };
             let names: Vec<String> =
@@ -692,22 +772,25 @@ pub(super) fn tables(
             let track = t.track(*f).unwrap_or(&empty);
             let now = track.cel_at(t.current);
             let place = now.and_then(|c| names.iter().position(|n| n == c));
-            let map = value_map(Some((now.unwrap_or(""), place.map_or(-1, |p| p as i32))));
-            rows.push((CELS, uuid_bytes(uuid), Body::Cels(track.clone(), names), map, FOLDER_FLAG));
+            let cel = (CEL_CURVE, now.unwrap_or("").to_owned(), Now::Cel(place.map_or(-1, |p| p as i32)));
+            let keys = keyed(*f);
+            let mut items = keys.as_ref().map(|k| keys_now(k, t.current)).unwrap_or_default();
+            items.insert(usize::from(!items.is_empty()), cel);
+            let map = value_map(&items);
+            rows.push((CELS, uuid_bytes(uuid), Body::Cels(track.clone(), names, keys), map, FOLDER_FLAG));
         }
-        let centre = [f64::from(doc.width) / 2.0, f64::from(doc.height) / 2.0];
-        for k in &t.keyed {
-            let Some(uuid) = uuids.get(&k.layer) else { continue };
-            let now = k.opacity_at(t.current).or_else(|| doc.layer(k.layer).map(|l| l.opacity)).unwrap_or(1.0);
-            rows.push((KEYS, uuid_bytes(uuid), Body::Keys(k.clone(), centre), keys_value_map(now, centre), FLAG));
+        for k in t.keyed.iter().filter(|k| !folders.contains(&k.layer)) {
+            let Some((uuid, k)) = uuids.get(&k.layer).zip(keyed(k.layer)) else { continue };
+            let map = value_map(&keys_now(&k, t.current));
+            rows.push((KEYS, uuid_bytes(uuid), Body::Keys(k), map, FLAG));
         }
         let n = rows.len() as i64;
         for (k, (kind, layer, body, map, flag)) in rows.into_iter().enumerate() {
             let main = first_track + k as i64;
             let doc_of = |double: bool| match &body {
-                Body::Paper => track_doc(t, None, double),
-                Body::Cels(tr, names) => track_doc(t, Some((tr, names.as_slice())), double),
-                Body::Keys(keys, centre) => keys_doc(t, keys, *centre, double),
+                Body::Paper => track_doc(t, None, None, double),
+                Body::Cels(tr, names, keys) => track_doc(t, Some((tr, names.as_slice())), keys.as_ref(), double),
+                Body::Keys(keys) => keys_doc(t, keys, double),
             };
             let single = encode(&doc_of(false), false);
             let double = encode(&doc_of(true), true);
@@ -870,46 +953,100 @@ pub(super) fn read_frame(canvas: &super::Rows, c: &[Value], doc: &mut Document) 
         Some(craftstudiopaint_engine::geom::IRect { x0, y0, x1: x0 + w.round() as i32, y1: y0 + h.round() as i32 });
 }
 
-/// The opacity keys of a keyed layer's track read back (frames at `fps`, values from percent).
-fn opacity_keys_of(node: &Node, fps: f64) -> Vec<craftstudiopaint_engine::animation::NumKey> {
-    use craftstudiopaint_engine::animation::{Interp, NumKey};
-    let Some(info) = node.child("General").and_then(|g| g.child("ActionNodeClip")).and_then(|c| c.child("AnimInfo"))
-    else {
-        return Vec::new();
+/// A track's document's clip and what moves in it.
+fn clip_of(node: &Node) -> Option<(&Node, &Node)> {
+    let clip = node.child("General")?.child("ActionNodeClip")?;
+    Some((clip, clip.child("AnimInfo")?))
+}
+
+/// The frame at `fps` a key at `ticks` of a track's document's motion stands on: the clip maps its
+/// motion onto the timeline's time (described: stretched when the frame rate was changed, the keys
+/// staying on their frames).
+fn frame_of(clip: &Node, ticks: f64, fps: f64) -> u32 {
+    let span = |name: &str| {
+        let number = |n: &str| match clip.child(name)?.child(n)?.value {
+            Val::Double(v) => Some(v),
+            _ => None,
+        };
+        Some((number("Start")?, number("End")?))
     };
-    let Some(curve) = info.children.iter().find(|c| c.name == "FCurve" && c.attr_of("Type") == Some("Opacity")) else {
-        return Vec::new();
+    let time = match (span("TimeClip"), span("MotionClip")) {
+        (Some((t0, t1)), Some((m0, m1))) if m1 > m0 => t0 + (ticks - m0) * (t1 - t0) / (m1 - m0),
+        _ => ticks,
     };
-    let reals = |n: &str| match curve.child(n).map(|c| &c.value) {
-        Some(Val::Reals(v)) => v.clone(),
-        _ => Vec::new(),
-    };
-    let interps = match curve.child("Interp").map(|c| &c.value) {
-        Some(Val::Strs(v)) => v.clone(),
-        _ => Vec::new(),
-    };
-    let values = reals("Value");
-    let mut keys: Vec<NumKey> = reals("Frame")
-        .iter()
-        .zip(&values)
-        .enumerate()
-        .map(|(k, (ticks, v))| NumKey {
-            frame: (ticks * fps / TICKS_PER_SECOND).round().clamp(0.0, f64::from(u32::MAX >> 1)) as u32,
-            value: ((v / 100.0) as f32).clamp(0.0, 1.0),
-            interp: interps.get(k).map_or(Interp::Smooth, |s| Interp::of_code(s)),
-        })
-        .collect();
-    keys.sort_by_key(|k| k.frame);
-    keys.dedup_by_key(|k| k.frame);
-    keys
+    (time * fps / TICKS_PER_SECOND).round().clamp(0.0, f64::from(u32::MAX >> 1)) as u32
+}
+
+/// The channels a value or a curve called `name` (on `axis`) sets.
+fn channels_of(name: &str, axis: Option<&str>) -> Vec<Channel> {
+    if name == WHOLE_SCALE {
+        return vec![Channel::ScaleX, Channel::ScaleY];
+    }
+    let all = VALUES.iter().find(|(n, _)| *n == name).map_or(&[][..], |(_, c)| c);
+    match axis {
+        Some("X") => all.first().copied().into_iter().collect(),
+        Some("Y") => all.get(1).copied().into_iter().collect(),
+        _ => all.to_vec(),
+    }
+}
+
+/// A track's document's keyframes read into `keys` (frames at `fps`); whether it has any curve of a
+/// layer's.
+fn read_keys(node: &Node, fps: f64, keys: &mut LayerKeys) -> bool {
+    let Some((clip, info)) = clip_of(node) else { return false };
+    let mut any = false;
+    for n in &info.children {
+        if n.name == "Param" {
+            let values = match &n.value {
+                Val::Pair(v) => v.to_vec(),
+                Val::Double(v) => vec![*v; 2],
+                _ => continue,
+            };
+            // (the opacity's is its last key's, measured; the layer's own is in its row)
+            let channels = channels_of(n.attr_of("Name").unwrap_or(""), None).into_iter();
+            for (c, v) in channels.zip(values).filter(|(c, _)| *c != Channel::Opacity) {
+                if let Some(slot) = keys.base.get_mut(c as usize) {
+                    *slot = read_value(c, v);
+                }
+            }
+        }
+        if n.name != "FCurve" {
+            continue;
+        }
+        let reals = |name: &str| match n.child(name).map(|c| &c.value) {
+            Some(Val::Reals(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        let interps = match n.child("Interp").map(|c| &c.value) {
+            Some(Val::Strs(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        let (frames, values) = (reals("Frame"), reals("Value"));
+        for c in channels_of(n.attr_of("Type").unwrap_or(""), n.attr_of("Axis")) {
+            let mut curve: Vec<NumKey> = frames
+                .iter()
+                .zip(&values)
+                .enumerate()
+                .map(|(k, (ticks, v))| NumKey {
+                    frame: frame_of(clip, *ticks, fps),
+                    value: read_value(c, *v),
+                    interp: interps.get(k).map_or(Interp::Smooth, |s| Interp::of_code(s)),
+                })
+                .collect();
+            curve.sort_by_key(|k| k.frame);
+            curve.dedup_by_key(|k| k.frame);
+            any |= !curve.is_empty();
+            if let Some(slot) = keys.curve_mut(c) {
+                *slot = curve;
+            }
+        }
+    }
+    any
 }
 
 /// The cel keys of a track's document read back (frames at `fps`).
 fn keys_of(node: &Node, fps: f64) -> Vec<CelKey> {
-    let Some(info) = node.child("General").and_then(|g| g.child("ActionNodeClip")).and_then(|c| c.child("AnimInfo"))
-    else {
-        return Vec::new();
-    };
+    let Some((clip, info)) = clip_of(node) else { return Vec::new() };
     let Some(curve) = info.children.iter().find(|c| c.name == "FCurve" && c.attr_of("Type") == Some(CEL_CURVE)) else {
         return Vec::new();
     };
@@ -923,7 +1060,7 @@ fn keys_of(node: &Node, fps: f64) -> Vec<CelKey> {
     };
     let mut keys: Vec<CelKey> = Vec::new();
     for (k, ticks) in reals("Frame").iter().enumerate() {
-        let frame = (ticks * fps / TICKS_PER_SECOND).round().clamp(0.0, f64::from(u32::MAX >> 1)) as u32;
+        let frame = frame_of(clip, *ticks, fps);
         let cel = tags.get(k).filter(|t| !t.is_empty()).cloned();
         if let Some(last) = keys.last_mut().filter(|l| l.frame == frame) {
             last.cel = cel;
@@ -936,13 +1073,15 @@ fn keys_of(node: &Node, fps: f64) -> Vec<CelKey> {
 }
 
 /// The animation of a file read back into `doc`: its timelines and their cel tracks (each folder's
-/// by its id string, `uuids` mapping the layers' to ours).
+/// by its id string, `uuids` mapping the layers' to ours; `layers` their rows).
 pub(super) fn read(
     db: &sqlite::Database,
     chunks: &HashMap<Vec<u8>, &[u8]>,
     uuids: &HashMap<String, LayerId>,
+    layers: &super::Rows,
     doc: &mut Document,
 ) {
+    let centre = doc.first_centre();
     let bank = super::Rows::of(db, "AnimationCutBank");
     let lines = super::Rows::of(db, "TimeLine");
     let track_rows = super::Rows::of(db, "Track");
@@ -979,26 +1118,34 @@ pub(super) fn read(
                 .and_then(Value::as_bytes)
                 .and_then(|u| uuids.get(&uuid_hex(u)))
                 .copied();
-            if kind == CELS
-                && let Some(folder) = layer
+            if (kind == CELS || kind == KEYS)
+                && let Some(layer) = layer
             {
                 // the double version where it reads, else the single one
                 let doc_node = ["TrackActionMixer2", "TrackActionMixer"].iter().find_map(|c| {
                     let name = track_rows.get(&tr, c).and_then(Value::as_bytes)?;
                     decode(&unchunk(chunks.get(name)?)?)
                 });
-                let keys = doc_node.map(|n| keys_of(&n, f64::from(fps))).unwrap_or_default();
-                t.tracks.push(CelTrack { folder, keys });
-            }
-            if kind == KEYS
-                && let Some(layer) = layer
-            {
-                let doc_node = ["TrackActionMixer2", "TrackActionMixer"].iter().find_map(|c| {
-                    let name = track_rows.get(&tr, c).and_then(Value::as_bytes)?;
-                    decode(&unchunk(chunks.get(name)?)?)
+                if kind == CELS {
+                    let keys = doc_node.as_ref().map(|n| keys_of(n, f64::from(fps))).unwrap_or_default();
+                    t.tracks.push(CelTrack { folder: layer, keys });
+                }
+                // its keyframes: the layer's row says whether they are on, its own opacity and whether
+                // its proportions are kept
+                let row = layers.rows.iter().find(|r| {
+                    let uuid = layers.get(r, "LayerUuid").and_then(Value::as_text);
+                    uuid.is_some_and(|u| uuids.get(&uuid_key(u)) == Some(&layer))
                 });
-                let opacity = doc_node.map(|n| opacity_keys_of(&n, f64::from(fps))).unwrap_or_default();
-                t.keyed.push(craftstudiopaint_engine::animation::LayerKeys { layer, opacity });
+                let number = |c: &str| row.and_then(|r| layers.get(r, c)).and_then(Value::as_int);
+                let shown = doc.layer(layer).map_or(1.0, |l| l.opacity);
+                let own = number("TimeLineOriginalLayerOpacity").map_or(shown, |v| v as f32 / 256.0);
+                let mut keys = LayerKeys::new(layer, centre, Channel::Opacity.clean(own));
+                keys.on = number("TimeLineLayerKeyFrameEnabled").is_some_and(|v| v != 0);
+                keys.keep_aspect = number("TimeLineRenderFixAspectRatio").is_none_or(|v| v != 0);
+                let any = doc_node.is_some_and(|n| read_keys(&n, f64::from(fps), &mut keys));
+                if keys.on || any {
+                    t.keyed.push(keys);
+                }
             }
             tid = track_rows.int(&tr, "TrackNextIndex");
         }
@@ -1118,7 +1265,7 @@ mod tests {
         t.current = 4;
         let names = ["A".to_owned(), "B".to_owned()];
         let tr = t.track(9).unwrap().clone();
-        track_doc(&t, Some((&tr, &names)), true)
+        track_doc(&t, Some((&tr, &names)), None, true)
     }
 
     #[test]
@@ -1182,7 +1329,7 @@ mod tests {
         tr.set(3, Some("B".into()));
         t.current = 2;
         let tr = t.track(9).unwrap().clone();
-        let n2 = track_doc(&t, Some((&tr, &["A".to_owned(), "B".to_owned()])), false);
+        let n2 = track_doc(&t, Some((&tr, &["A".to_owned(), "B".to_owned()])), None, false);
         let info = n2.child("General").unwrap().child("ActionNodeClip").unwrap().child("AnimInfo").unwrap();
         let p2 = info.children.iter().find(|c| c.name == "Param").unwrap();
         assert_eq!((p2.value.clone(), p2.attr_of("Tag")), (Val::Int(0), Some("A")));
@@ -1198,13 +1345,13 @@ mod tests {
 
     #[test]
     fn value_maps_and_ids_are_kept_as_described() {
-        let m = value_map(Some(("2", 1)));
+        let m = value_map(&[(CEL_CURVE, "2".to_owned(), Now::Cel(1))]);
         assert_eq!(&m[..8], &[0, 0, 0, 8, 0, 0, 0, 1]);
         // the item: its size, "ImageCelName" (12 units), "2" (1 unit), type 2, value 1
         let size = u32::from_be_bytes(m[8..12].try_into().unwrap()) as usize;
         assert_eq!(size, 4 + 4 + 24 + 4 + 2 + 4 + 4);
         assert_eq!(m.len(), 8 + size);
-        assert_eq!(value_map(None), [0, 0, 0, 8, 0, 0, 0, 0]);
+        assert_eq!(value_map(&[]), [0, 0, 0, 8, 0, 0, 0, 0]);
         assert_eq!(uuid_hex(&uuid_bytes("6013b23e52-194d-a8a6-f6bc-e5ef4fb526")), "6013b23e52194da8a6f6bce5ef4fb526");
         assert_eq!(uuid_key("6013B23E52-194D-A8A6-F6BC-E5EF4FB526"), "6013b23e52194da8a6f6bce5ef4fb526");
     }
@@ -1293,7 +1440,10 @@ mod tests {
         assert_eq!(l.pixels.pixel(100, 60), [0, 0, 0, 255], "its pixels come back from the original");
         // 40 % kept on 256 steps (measured 39.84375)
         assert_eq!(
-            k.opacity.iter().map(|k| (k.frame, (k.value * 256.0).round() as u32, k.interp)).collect::<Vec<_>>(),
+            k.curve(Channel::Opacity)
+                .iter()
+                .map(|k| (k.frame, (k.value * 256.0).round() as u32, k.interp))
+                .collect::<Vec<_>>(),
             [(1, 102, Interp::Linear), (9, 256, Interp::Smooth)]
         );
         // the track's document: the opacity's frames in ticks and values in percent (measured)
@@ -1306,7 +1456,8 @@ mod tests {
         let tracks = super::super::Rows::of(&db, "Track");
         let kinds: Vec<i64> = tracks.rows.iter().map(|r| tracks.int(r, "TrackKind")).collect();
         assert_eq!(kinds, [PAPER, CELS, KEYS]);
-        let k = keys_doc(t, &t.keyed[0], [432.0, 324.0], false);
+        let keyed = Keyed { keys: t.keyed[0].clone(), whole: false };
+        let k = keys_doc(t, &keyed, false);
         let fc = k.child("General").unwrap().child("ActionNodeClip").unwrap().child("AnimInfo").unwrap();
         let curve = fc.children.iter().find(|c| c.name == "FCurve").unwrap();
         assert_eq!(curve.child("Frame").unwrap().value, Val::Reals(vec![2.0, 18.0]), "measured: 2 and 18 ticks");
@@ -1315,7 +1466,109 @@ mod tests {
         let row = layers.rows.iter().find(|r| layers.int(r, "TimeLineLayerKeyFrameEnabled") == 1).unwrap();
         assert_eq!((layers.int(row, "LayerType"), layers.int(row, "TimeLineRenderOriginalLeft")), (0, 72));
         assert!(layers.int(row, "TimeLineOriginalMipmap") != 0);
-        assert_eq!(keys_value_map(1.0, [432.0, 324.0]).len(), 8 + 64 + 54 + 58 + 50 + 38, "measured: 272 bytes");
+        assert_eq!(value_map(&keys_now(&keyed, 9)).len(), 8 + 64 + 54 + 58 + 50 + 38, "measured: 272 bytes");
+        // the values as measured without transform keys: the scale, then the canvas's middle twice
+        let pairs: Vec<&Val> = fc.children.iter().filter(|c| c.name == "Param").map(|c| &c.value).take(3).collect();
+        assert_eq!(pairs, [&Val::Pair([100.0, 100.0]), &Val::Pair([432.0, 324.0]), &Val::Pair([432.0, 324.0])]);
+    }
+
+    /// The document read back from the `.clip` it writes.
+    fn back(doc: &Document, layer: LayerId) -> Document {
+        super::super::read(&super::super::write(doc, layer)).expect("reads back").0
+    }
+
+    #[test]
+    fn a_moving_layer_an_animation_folder_and_a_layer_folder_come_back_from_a_clip_with_their_keys() {
+        use crate::editor::Editor;
+        use crate::editor::animating::AnimationWork;
+        use craftstudiopaint_engine::animation::KeyRow;
+        use craftstudiopaint_engine::geom::Vec2;
+        let mut doc = AnimationWork::default().document();
+        let ball = doc.add_above(None, LayerKind::Raster);
+        doc.layer_mut(ball).unwrap().name = "Ball".into();
+        doc.layer_mut(ball).unwrap().pixels.set_pixel(100, 60, [0, 0, 0, 255]);
+        let inner = doc.add_above(None, LayerKind::Raster);
+        let group = doc.group(&[inner]).unwrap();
+        let mut e = Editor::new(doc);
+        let cel = e.document().layers.iter().find(|l| l.anim_folder).unwrap().children[0].id;
+        let mut want = Vec::new();
+        for (id, spin) in [(ball, 30.0), (cel, -45.0), (group, 10.0)] {
+            e.select_layer(id);
+            assert!(e.toggle_keyframes());
+            e.go_to_frame(3);
+            e.set_key_interp(Interp::Smooth);
+            assert!(e.set_key_number(Channel::PlaceX, 500.5));
+            assert!(e.set_key_interp(Interp::Linear));
+            e.go_to_frame(20);
+            assert!(e.set_key_number(Channel::Turn, spin) && e.set_key_number(Channel::ScaleX, 60.0));
+            assert!(e.set_key_number(Channel::CentreY, 100.0));
+            want.push((e.document().layer(e.key_target()).unwrap().name.clone(), e.chosen_keys().unwrap().clone()));
+        }
+        // a layer's keys turned off are kept
+        e.select_layer(ball);
+        assert!(e.toggle_keyframes());
+        want[0].1.on = false;
+        let read = back(e.document(), ball);
+        let t = read.animation.as_ref().unwrap().timeline().unwrap();
+        assert_eq!(t.keyed.len(), 3);
+        let named = |name: &str| read.all().into_iter().find(|l| l.name == name).unwrap();
+        for (name, was) in &want {
+            let k = t.keyed.iter().find(|k| k.layer == named(name).id).unwrap();
+            assert_eq!(k.on, was.on, "{name}");
+            assert_eq!(k.curves, was.curves, "{name}: every curve, its frames, values and ways of moving on");
+            for f in [0, 3, 9, 15, 20, 60] {
+                let p = Vec2::new(100.0, 60.0);
+                let (a, b) = (k.motion_at(f).map().apply(p), was.motion_at(f).map().apply(p));
+                assert!(a.distance(b) < 0.01, "{name} at {f}: {a:?} {b:?}");
+            }
+            assert_eq!(k.frames(KeyRow::Transform), [3, 20]);
+        }
+        let ball = named("Ball");
+        assert_eq!(ball.pixels.pixel(100, 60), [0, 0, 0, 255], "its own pixels, not the moved ones");
+        assert!(ball.moved.is_none() && named("Animation folder").moved.is_some());
+        assert_eq!((t.tracks.len(), t.tracks[0].cel_at(0)), (1, Some("1")), "its cels beside its keys");
+        // saved over what was read: the same once more
+        let again = back(&read, ball.id);
+        let keyed = |d: &Document| {
+            let t = d.animation.as_ref().unwrap().timeline().unwrap().clone();
+            t.keyed.into_iter().map(|k| (k.on, k.own_opacity(), k.curves, k.keep_aspect)).collect::<Vec<_>>()
+        };
+        assert_eq!(keyed(&again), keyed(&read));
+    }
+
+    #[test]
+    fn a_layer_folders_one_scale_and_each_axis_curve_are_written_as_described() {
+        use craftstudiopaint_engine::geom::Vec2;
+        let t = Timeline::new("T", 30, 120);
+        let mut keys = LayerKeys::new(4, Vec2::new(432.0, 324.0), 1.0);
+        keys.set(Channel::PlaceX, 10, 200.0, Interp::Hold);
+        keys.set(Channel::ScaleX, 10, 80.0, Interp::Smooth);
+        keys.set(Channel::ScaleY, 10, 80.0, Interp::Smooth);
+        let curves = |whole: bool| -> Vec<String> {
+            let n = keys_doc(&t, &Keyed { keys: keys.clone(), whole }, true);
+            let (_, info) = clip_of(&n).unwrap();
+            let curves = info.children.iter().filter(|c| c.name == "FCurve");
+            curves.map(|c| format!("{} {}", c.attr_of("Type").unwrap(), c.attr_of("Axis").unwrap_or("-"))).collect()
+        };
+        assert_eq!(curves(false), ["ImageAspectScale X", "ImageAspectScale Y", "ImagePosition X"]);
+        assert_eq!(curves(true), ["ImageScale -", "ImagePosition X"]);
+    }
+
+    #[test]
+    fn a_clip_stretched_by_a_new_frame_rate_keeps_its_keys_on_their_frames() {
+        // described: 24 to 12 frames a second makes the time twice as long (90 to 180 ticks), the keys
+        // staying on their frames
+        let mut n = sample();
+        fn stretch(n: &mut Node) {
+            if n.name == "TimeClip" {
+                for c in n.children.iter_mut().filter(|c| c.name == "End") {
+                    c.value = Val::Double(180.0);
+                }
+            }
+            n.children.iter_mut().for_each(stretch);
+        }
+        stretch(&mut n);
+        assert_eq!(keys_of(&n, 12.0).iter().map(|k| k.frame).collect::<Vec<_>>(), [0, 3]);
     }
 
     /// Writes an animation work of ours for the app to open, into the folder `CRAFT_ANIM_SAMPLE`

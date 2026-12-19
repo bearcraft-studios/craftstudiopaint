@@ -84,7 +84,8 @@ impl Editor {
         self.end_stroke();
         self.liquify_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
-        let ok = self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && l.visible && !l.locked);
+        let ok =
+            self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && l.visible && !l.fixed());
         if !ok || self.on_mask || self.transforming() {
             return false;
         }

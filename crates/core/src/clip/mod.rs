@@ -822,7 +822,8 @@ impl Writer {
         let masked = l.mask.is_some() && !frame;
         // a vector layer's type has no raster bit (as the app's files)
         // a layer whose keyframes are on (measured: its type without the raster bit)
-        let keyed = !folder && keep::keyed(doc, l.id);
+        let keys = doc.animation.iter().flat_map(|a| &a.timelines).find_map(|t| t.keys(l.id));
+        let keyed = !folder && keys.is_some();
         let kind = if folder || lines || texts || material || fill || gradient || keyed { 0 } else { 1 }
             + if masked { 2 } else { 0 };
         let selection = l.selection && !folder && !lines && !texts;
@@ -892,6 +893,12 @@ impl Writer {
             set(&mut row, "LayerRenderMipmap", render);
             let thumb = self.thumbnail(id, None);
             set(&mut row, "LayerRenderThumbnail", thumb);
+            if let Some(k) = keys {
+                // (GUESS: marked as a layer's row is, less the pixels it hasn't)
+                for (c, v) in anim::key_columns(doc, k) {
+                    set(&mut row, c, v);
+                }
+            }
         } else {
             // the expression colour by its list index; Black and White on unless switched off
             let (black, white) = match l.expression {
@@ -920,26 +927,16 @@ impl Writer {
                 Expression::Colour => self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture))),
             };
             set(&mut row, "LayerRenderMipmap", render);
-            if keyed {
+            if let Some(k) = keys {
                 // its pixels before the keys move them, the output frame and where it is drawn
-                // (measured), its own opacity full
+                // (measured), its own opacity
                 let original = self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture)));
-                let f = doc.animation.as_ref().and_then(|a| a.frame).unwrap_or(craftstudiopaint_engine::geom::IRect {
-                    x0: 0,
-                    y0: 0,
-                    x1: doc.width as i32,
-                    y1: doc.height as i32,
-                });
+                for (c, v) in anim::key_columns(doc, k) {
+                    set(&mut row, c, v);
+                }
                 let b = picture.painted_bounds();
                 for (c, v) in [
-                    ("TimeLineLayerKeyFrameEnabled", 1),
                     ("TimeLineOriginalMipmap", original),
-                    ("TimeLineOriginalLayerOpacity", 256),
-                    ("TimeLineRenderFixAspectRatio", 1),
-                    ("TimeLineRenderOriginalLeft", i64::from(f.x0)),
-                    ("TimeLineRenderOriginalTop", i64::from(f.y0)),
-                    ("TimeLineRenderOriginalRight", i64::from(f.x1)),
-                    ("TimeLineRenderOriginalBottom", i64::from(f.y1)),
                     ("TimeLineRenderExtentLeft", i64::from(b.x0)),
                     ("TimeLineRenderExtentTop", i64::from(b.y0)),
                     ("TimeLineRenderExtentRight", i64::from(b.x1)),
@@ -2724,7 +2721,7 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
     }
     // an animation work's timelines, their tracks naming the folders by their id strings, and its
     // output frame
-    anim::read(&db, &chunks, &uuids, &mut doc);
+    anim::read(&db, &chunks, &uuids, &layers, &mut doc);
     anim::read_frame(&canvas, c, &mut doc);
     doc.show_frame();
     let chosen = if chosen == 0 { doc.layers.last().map_or(0, |l| l.id) } else { chosen };

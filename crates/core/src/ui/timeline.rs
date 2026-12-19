@@ -4,7 +4,7 @@
 //! animation folder (and the paper's) with the layers' names, eyes and cel thumbnails at the left
 //! and their frames at the right.
 
-use craftstudiopaint_engine::animation::Timeline;
+use craftstudiopaint_engine::animation::{KeyRow, LayerKeys, RowKey, Timeline};
 use craftstudiopaint_engine::document::{Layer, LayerId};
 
 use super::Ui;
@@ -82,15 +82,25 @@ mod colour {
     pub const TRACK_LIT_OUT: u32 = 0x424244;
 }
 
-/// The palette's state: its zoom step.
+/// A key's diamond (the official help's pictures at 100 %: 11 px across, its middle 17.5 px under its
+/// track's top; the one chosen framed two pixels round in #FF5252), as the size its picture is
+/// drawn at.
+pub const KEY_MARK: f32 = 11.0 * (24.0 / 20.0) / super::draw::GLYPH_SCALE;
+const KEY_DOWN: f32 = 17.5;
+const KEY_CHOSEN: u32 = 0xFF5252;
+/// How far from a key's middle a press still takes it.
+const KEY_REACH: f32 = 6.0;
+
+/// The palette's state: its zoom step and the key pressed on a track (the layer it is of, its frame).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimelineView {
     pub zoom: usize,
+    pub key: Option<(LayerId, u32)>,
 }
 
 impl Default for TimelineView {
     fn default() -> Self {
-        TimelineView { zoom: FIRST_ZOOM }
+        TimelineView { zoom: FIRST_ZOOM, key: None }
     }
 }
 
@@ -144,24 +154,37 @@ fn buttons(e: &Editor, playing: bool) -> Vec<Button> {
         Button { x: at(1118.0), icon: Icon::TlAssignCel, action: some(AnimAction::AssignCelDialog, e.can_new_cel()) },
         Button { x: at(1160.0), icon: Icon::TlRemoveCel, action: some(AnimAction::RemoveCel, e.key_here().is_some()) },
         Button { x: at(1215.0), icon: Icon::TlOnion, action: some(AnimAction::Onion, anim) },
-        Button {
-            x: at(1272.0),
-            icon: Icon::TlAddKey,
-            action: some(AnimAction::AddKeyframe, e.keyframes_on() && e.key_here_on_layer().is_none()),
-        },
-        Button {
-            x: at(1300.0),
-            icon: Icon::TlKeyInterp,
-            action: some(AnimAction::KeyInterp(1), e.key_here_on_layer().is_some()),
-        },
+        Button { x: at(1272.0), icon: Icon::TlAddKey, action: some(AnimAction::AddKeyframe, e.can_add_keyframe()) },
         Button {
             x: at(1340.0),
             icon: Icon::TlDeleteKey,
             action: some(AnimAction::DeleteKeyframe, e.key_here_on_layer().is_some()),
         },
         Button { x: at(1380.0), icon: Icon::TlEnableKeys, action: some(AnimAction::ToggleKeyframes, anim) },
-        Button { x: at(1423.0), icon: Icon::TlEditKeys, action: None },
+        Button { x: at(1423.0), icon: Icon::TlEditKeys, action: some(AnimAction::EditKeyed, e.keyframes_on()) },
     ]
+}
+
+/// The Keyframe interpolation list's arrow (measured: its middle at 1300 px, a box 24 x 36 px with an
+/// arrow, boxed while the chosen layer's keyframes are on).
+const INTERP_ARROW: (f32, f32) = ((1300.0 - 444.0) / 1.5, 24.0 / 1.5);
+
+/// A key's diamond with its middle at (`x`, `y`): in its interpolation's colour, small and hollow when
+/// only some of the row is keyed, framed red when chosen.
+fn key_mark(out: &mut Out, x: f32, y: f32, key: RowKey, chosen: bool) {
+    let at = R::new(x - 8.0, y - 8.0, 16.0, 16.0);
+    if chosen {
+        out.icon(at, Icon::KeyWhole, KEY_MARK * 15.0 / 11.0, KEY_CHOSEN);
+    }
+    let icon = if key.whole { Icon::KeyWhole } else { Icon::KeyPart };
+    out.icon(at, icon, KEY_MARK, crate::panels::key_colour(key.interp));
+}
+
+/// The frame of the key of `keys` under `x` in a frames area starting at `x0` (none: no key is).
+pub fn key_under(keys: &LayerKeys, x0: f32, x: f32, fw: f32, scroll: f32) -> Option<u32> {
+    let off = |f: u32| (frame_x(x0, f, fw, scroll) - x).abs();
+    let frames = keys.frames(KeyRow::Transform).into_iter();
+    frames.filter(|f| off(*f) <= KEY_REACH).min_by(|a, b| off(*a).total_cmp(&off(*b)))
 }
 
 /// A button's square (measured: the loop button's lit square 36 px).
@@ -169,22 +192,21 @@ const BUTTON: f32 = 36.0 / 1.5;
 /// The lit button's colour (measured: loop play on).
 const BUTTON_LIT: u32 = 0x677187;
 
-/// The tracks listed top first: each animation folder (by its place in the layer palette), then
-/// the paper's.
+/// The tracks listed top first: each animation folder and each layer outside them, in the layer
+/// palette's order (measured: a layer has a track before its keyframes are on), a layer folder's
+/// layers under it while the palette shows them (GUESS: folded with the palette's), then the
+/// paper's.
 pub fn tracks(e: &Editor) -> Vec<Option<LayerId>> {
-    // the animation folders and the layers whose keyframes are on, in the layer palette's order
-    let keyed: Vec<LayerId> = e.timeline().map(|t| t.keyed.iter().map(|k| k.layer).collect()).unwrap_or_default();
-    fn go(list: &[Layer], keyed: &[LayerId], out: &mut Vec<Option<LayerId>>) {
+    fn go(list: &[Layer], out: &mut Vec<Option<LayerId>>) {
         for l in list.iter().rev() {
-            if l.anim_folder || keyed.contains(&l.id) {
-                out.push(Some(l.id));
-            } else if l.is_folder() {
-                go(&l.children, keyed, out);
+            out.push(Some(l.id));
+            if l.is_folder() && !l.anim_folder && l.open {
+                go(&l.children, out);
             }
         }
     }
     let mut out = Vec::new();
-    go(&e.document().layers, &keyed, &mut out);
+    go(&e.document().layers, &mut out);
     if e.document().paper.present {
         out.push(None);
     }
@@ -192,7 +214,12 @@ pub fn tracks(e: &Editor) -> Vec<Option<LayerId>> {
 }
 
 fn track_height(e: &Editor, t: Option<LayerId>) -> f32 {
-    if t.is_some_and(|id| e.document().layer(id).is_some_and(|l| l.anim_folder)) { FOLDER_TRACK } else { LAYER_TRACK }
+    match t.and_then(|id| e.document().layer(id)) {
+        Some(l) if l.anim_folder => FOLDER_TRACK,
+        // a layer folder's is its name row alone (the official help's picture)
+        Some(l) if l.is_folder() => NAME_ROW,
+        _ => LAYER_TRACK,
+    }
 }
 
 /// Where the parts of the booth `r` are: the tab row, the buttons, the list and ruler, the heads and
@@ -270,7 +297,13 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let looped = e.play_settings().looped;
     for b in buttons(e, playing) {
         let sq = R::new(r.x + b.x - BUTTON / 2.0, p.tools.y + (p.tools.h - BUTTON) / 2.0, BUTTON, BUTTON);
-        let lit = b.action == Some(AnimAction::PlaySetting(2)) && looped;
+        // (measured: loop play, and Enable keyframes on this layer while they are on)
+        let lit = match b.action {
+            Some(AnimAction::PlaySetting(2)) => looped,
+            Some(AnimAction::ToggleKeyframes) => e.keyframes_on(),
+            Some(AnimAction::EditKeyed) => e.key_editing(),
+            _ => false,
+        };
         if lit {
             out.rect(sq, BUTTON_LIT);
         }
@@ -281,6 +314,20 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             None => out.hit(sq, Hit::Block),
         }
     }
+    let arrow = R::new(
+        r.x + INTERP_ARROW.0 - INTERP_ARROW.1 / 2.0,
+        p.tools.y + (p.tools.h - BUTTON) / 2.0,
+        INTERP_ARROW.1,
+        BUTTON,
+    );
+    if e.keyframes_on() {
+        out.rect(arrow, colour::LIST_RIM);
+        out.rect(arrow.inset(LINE), colour::LIST_BOX);
+        out.hit(arrow, Hit::Choice(ChoiceId::Anim(super::animation::KEY_INTERP_LIST)));
+    } else {
+        out.hit(arrow, Hit::Block);
+    }
+    out.icon(arrow, Icon::ChevronDown, 11.0, th.icon);
     let Some(t) = e.timeline() else {
         // no timeline: the palette's rows empty
         out.rect(p.ruler, th.bar);
@@ -415,11 +462,12 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
     out.clip(all);
     let mut y = p.heads.y - top;
     let chosen_folder = e.chosen_anim_folder();
+    let ui_key = ui.timeline.key;
     let doc = e.document();
     for track in list {
         let h = track_height(e, track);
         let folder_track = track.filter(|id| doc.layer(*id).is_some_and(|l| l.anim_folder));
-        let keyed_track = track.filter(|_| folder_track.is_none());
+        let layer_track = track.filter(|_| folder_track.is_none());
         let row = R::new(p.frames.x, y, p.frames.w, h);
         let head = R::new(p.heads.x, y, p.heads.w, h);
         // the frames: seconds lit in turn, a line after each frame, heavier at the division
@@ -446,19 +494,36 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
         out.rect(R::new(cx, row.y, fw, h), colour::CURRENT_TRACK);
         let sx = frame_x(row.x, t.start, fw, scroll);
         out.rect(R::new(sx - LINE, row.y, LINE, h), colour::RANGE);
-        if let Some(layer) = keyed_track {
-            // its keys (measured at 150 %: a caret's outline on the track's foot, its tip 7 px up at
-            // the key frame's left edge, 13 px across, #B0B0B0)
-            if let Some(k) = t.keys(layer) {
-                let px = 1.0 / 1.5;
-                let foot = row.y + h - 2.0 * px;
-                for key in &k.opacity {
-                    let x = frame_x(row.x, key.frame, fw, scroll);
-                    out.line(x - 6.0 * px, foot, x, foot - 7.0 * px, colour::KEY, LINE);
-                    out.line(x, foot - 7.0 * px, x + 6.0 * px, foot, colour::KEY, LINE);
-                    out.rect(R::new(x - 6.5 * px, foot - LINE / 2.0, 13.0 * px, LINE), colour::KEY);
+        let keys = track.and_then(|id| t.keys(id));
+        // its transform's keys on its name row; those of what its other rows hold, folded away, as
+        // carets on its foot (the official help's pictures; measured at 150 %: a caret's outline, its
+        // tip 7 px up at the key frame's left edge, 13 px across, #B0B0B0)
+        let marks = |out: &mut Out, cels: &[u32]| {
+            let Some(k) = keys else { return };
+            let px = 1.0 / 1.5;
+            let foot = row.y + h - 2.0 * px;
+            for f in k.frames(KeyRow::Opacity).iter().chain(cels) {
+                let x = frame_x(row.x, *f, fw, scroll);
+                out.line(x - 6.0 * px, foot, x, foot - 7.0 * px, colour::KEY, LINE);
+                out.line(x, foot - 7.0 * px, x + 6.0 * px, foot, colour::KEY, LINE);
+                out.rect(R::new(x - 6.5 * px, foot - LINE / 2.0, 13.0 * px, LINE), colour::KEY);
+            }
+            for f in k.frames(KeyRow::Transform) {
+                if let Some(key) = k.key_at(KeyRow::Transform, f) {
+                    let chosen = ui_key == Some((k.layer, f));
+                    key_mark(out, frame_x(row.x, f, fw, scroll), row.y + KEY_DOWN, key, chosen);
                 }
             }
+        };
+        if let Some(layer) = layer_track {
+            // it starts with the layer's picture (measured)
+            if doc.layer(layer).is_some_and(|l| !l.is_folder()) {
+                let x = frame_x(row.x, 0, fw, scroll);
+                if x + THUMB_W > row.x && x < row.right() {
+                    cel_thumb(out, ui, e, layer, R::new(x, row.y + NAME_ROW, THUMB_W, THUMB_H));
+                }
+            }
+            marks(out, &[]);
             out.unclip();
             out.hit(R::new(row.x, row.y.max(p.frames.y), row.w, h), Hit::TimelineTrack(layer));
         } else if let Some(folder) = folder_track {
@@ -495,6 +560,9 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
                     out.unclip();
                 }
             }
+            let cels: Vec<u32> =
+                t.track(folder).map(|tr| tr.keys.iter().map(|k| k.frame).collect()).unwrap_or_default();
+            marks(out, &cels);
             out.unclip();
             out.hit(R::new(row.x, row.y.max(p.frames.y), row.w, h), Hit::TimelineTrack(folder));
         } else {
@@ -506,7 +574,7 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
         let eye_w = 29.0 / 1.5;
         let name_row = R::new(head.x + eye_w + LINE, head.y, head.w - eye_w - LINE, NAME_ROW);
         out.rect(R::new(head.x + eye_w, head.y, LINE, head.h), th.splitter);
-        let chosen = track.is_some() && (track == chosen_folder || (keyed_track.is_some() && track == Some(e.layer())));
+        let chosen = track.is_some() && (track == chosen_folder || (layer_track.is_some() && track == Some(e.layer())));
         if chosen {
             out.rect(name_row, colour::CHOSEN_TRACK);
         }
@@ -516,11 +584,14 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
                 (
                     l.map_or_else(String::new, |l| l.name.clone()),
                     l.is_some_and(|l| l.visible),
-                    // a keyed layer's row reads its transform (measured: "Layer 1 : Transform")
-                    if keyed_track.is_some() {
+                    // a keyed layer's row reads its transform (measured: "Layer 1 : Transform", "Layer
+                    // 1 :" before its keyframes are on)
+                    if keys.is_some() {
                         "Transform".to_owned()
-                    } else {
+                    } else if folder_track.is_some() {
                         doc.shown_cel(f).map(str::to_owned).unwrap_or_default()
+                    } else {
+                        String::new()
                     },
                 )
             }
@@ -541,8 +612,9 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
         // wide, the box 40 px in and 17 px across, the name from 63 px; the box opens the track's
         // own rows: not built)
         let kind = R::new(name_row.x + 8.0 / 1.5, name_row.y, 22.0 / 1.5, name_row.h);
-        let kind_icon = match (folder_track, keyed_track) {
+        let kind_icon = match (folder_track, layer_track) {
             (Some(_), _) => Icon::TlAnimFolder,
+            (None, Some(l)) if doc.layer(l).is_some_and(Layer::is_folder) => Icon::Folder,
             (None, Some(_)) => Icon::NewRaster,
             _ => Icon::Paper,
         };
@@ -590,10 +662,12 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
                 out.hit(thumb, Hit::LayerRow(*id));
             }
             out.unclip();
-        } else if let Some(l) = keyed_track {
+        } else if let Some(l) = layer_track {
             out.hit(name_row, Hit::LayerRow(l));
-            let thumb = R::new(name_row.x + 1.0, head.y + NAME_ROW, THUMB_W, THUMB_H);
-            cel_thumb(out, ui, e, l, thumb);
+            if doc.layer(l).is_some_and(|l| !l.is_folder()) {
+                let thumb = R::new(name_row.x + 1.0, head.y + NAME_ROW, THUMB_W, THUMB_H);
+                cel_thumb(out, ui, e, l, thumb);
+            }
         } else {
             out.hit(name_row, Hit::PaperRow);
         }
@@ -648,6 +722,6 @@ mod tests {
         let mut v = TimelineView::default();
         assert_eq!(v.frame_w(), FRAME_W);
         assert!(v.zoom_by(1) && v.frame_w() > FRAME_W);
-        assert!(!TimelineView { zoom: ZOOMS.len() - 1 }.zoom_by(1));
+        assert!(!TimelineView { zoom: ZOOMS.len() - 1, key: None }.zoom_by(1));
     }
 }

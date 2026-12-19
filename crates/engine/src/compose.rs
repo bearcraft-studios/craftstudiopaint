@@ -12,6 +12,9 @@
 //! - A fill or gradient layer shows its colours everywhere; a vector or text layer its drawn
 //!   pixels. A layer's tone turns its own pixels into dots, its border goes round them, its
 //!   expression colour shows them in grey or black and white, then its layer colour recolours them.
+//! - A layer its keyframes move is drawn from its own pixels through its map joined to its folders'
+//!   ([`crate::motion`]), so whatever moves it, its pixels are read once; its tone stays on the canvas
+//!   and its border goes round it where it stands (both GUESS).
 //!
 //! [`Composite`] keeps the result and works out again only the tiles whose layers changed (several
 //! at once on the machine's kept threads), and what that took ([`timing`]).
@@ -24,7 +27,8 @@ use std::time::Instant;
 use crate::blend::{self, Px};
 use crate::document::{Document, Layer, LayerBlend, LayerKind};
 use crate::fills::Expression;
-use crate::geom::IRect;
+use crate::geom::{Affine, IRect, Vec2};
+use crate::motion::{Past, joined, moved_tile, moved_versions};
 use crate::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
 use crate::selection::distance_to;
 use crate::subtool::BlendMode;
@@ -277,7 +281,7 @@ fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool)
         [0.0; 4]
     };
     let mut buf = vec![paper; TILE_PX];
-    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick);
+    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick, None);
     if overlay {
         lay_selection_layers(&shown_selection_layers(&doc.layers), &mut buf, tx, ty, doc.dpi, quick);
     }
@@ -288,8 +292,8 @@ fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool)
 /// opacity and mode, bottom to top (read).
 fn lay_selection_layers(shown: &[&Layer], buf: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
     for l in shown {
-        let own = content(l, tx, ty, dpi, quick);
-        place(l, &own, buf, tx, ty);
+        let own = content(l, tx, ty, dpi, quick, l.moved);
+        place(l, &own, buf, tx, ty, l.moved);
     }
 }
 
@@ -315,7 +319,7 @@ pub fn compose_layers(layers: &[Layer], width: u32, height: u32, dpi: u32) -> Ra
     for ty in 0..rows {
         for tx in 0..cols {
             let mut buf = vec![[0.0; 4]; TILE_PX];
-            compose_list(layers, &mut buf, tx, ty, dpi, true);
+            compose_list(layers, &mut buf, tx, ty, dpi, true, None);
             if buf.iter().all(|p| p[3] <= 0.0) {
                 continue;
             }
@@ -331,7 +335,8 @@ pub fn compose_layers(layers: &[Layer], width: u32, height: u32, dpi: u32) -> Ra
 }
 
 /// One layer's own picture as it shows by itself (`content`: a folder's layers worked out, a
-/// fill's or gradient's colours, its effects worked in), before its opacity and mask.
+/// fill's or gradient's colours, its effects worked in), before its opacity and mask and before its
+/// keyframes move it.
 pub fn layer_picture(layer: &Layer, width: u32, height: u32, dpi: u32) -> Raster {
     let mut out = Raster::new(width, height);
     let (cols, rows) = out.grid();
@@ -341,7 +346,7 @@ pub fn layer_picture(layer: &Layer, width: u32, height: u32, dpi: u32) -> Raster
             if !everywhere && layer.pixels.tile(tx, ty).is_none() {
                 continue;
             }
-            let buf = content(layer, tx, ty, dpi, true);
+            let buf = content(layer, tx, ty, dpi, true, None);
             if buf.iter().all(|p| p[3] <= 0.0) {
                 continue;
             }
@@ -356,6 +361,43 @@ pub fn layer_picture(layer: &Layer, width: u32, height: u32, dpi: u32) -> Raster
     out
 }
 
+/// `layer` with its picture and its mask drawn through `m` for good (its own pixels read once): what
+/// a file or a selection taking the layer as it shows gets. A gradient layer becomes a raster one.
+pub fn layer_through(layer: &Layer, m: Affine) -> Layer {
+    let mut out = layer.clone();
+    let (cols, rows) = layer.pixels.grid();
+    let each = |tile: &dyn Fn(u32, u32) -> Option<Buf>| {
+        let mut r = Raster::new(layer.pixels.width(), layer.pixels.height());
+        for ty in 0..rows {
+            for tx in 0..cols {
+                if let Some(t) = tile(tx, ty) {
+                    r.set_tile(tx, ty, Some(Arc::new(tile_from(&t))));
+                }
+            }
+        }
+        r.drop_clear_tiles();
+        r
+    };
+    if layer.kind == LayerKind::Gradient {
+        let bare = Layer {
+            tone: None,
+            colour: crate::fills::LayerColour::default(),
+            expression: Expression::Colour,
+            ..layer.clone()
+        };
+        out.pixels = each(&|tx, ty| Some(content(&bare, tx, ty, 72, true, Some(m))));
+        out.kind = LayerKind::Raster;
+        out.gradient = None;
+    } else {
+        out.pixels = each(&|tx, ty| moved_tile(&layer.pixels, m, tx, ty, Past::Clear));
+    }
+    if let (Some(to), Some(from)) = (out.mask.as_mut(), layer.mask.as_ref()) {
+        to.hidden = each(&|tx, ty| moved_tile(&from.hidden, m, tx, ty, Past::Edge));
+    }
+    out.moved = None;
+    out
+}
+
 /// The pixel at (`x`, `y`) of the document worked out, premultiplied 0..1.
 pub fn pixel(doc: &Document, x: u32, y: u32) -> Px {
     let buf = compose_tile(doc, x / TILE, y / TILE);
@@ -363,8 +405,9 @@ pub fn pixel(doc: &Document, x: u32, y: u32) -> Px {
 }
 
 /// `layers` (bottom to top) worked onto `back` (at the document's `dpi`, for tones); `quick` takes
-/// the short cut for the layers showing just their own pixels ([`place_pixels`]).
-fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
+/// the short cut for the layers showing just their own pixels ([`place_pixels`]); `outer` is the map
+/// the folder holding them is drawn through (none: it stands where it is).
+fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool, outer: Option<Affine>) {
     let mut i = 0;
     while let Some(base) = layers.get(i) {
         // the layers clipped to this one: those right above it with the flag
@@ -378,17 +421,17 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
             // never in the picture (laid over it after: `compose_tile_by`), and no clipping base (read):
             // the layers clipped to it draw as their own
             for c in clipped {
-                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick);
+                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick, outer);
             }
             continue;
         }
         if base.kind == LayerKind::Correction {
             if base.shows() {
-                correct(base, back, tx, ty);
+                correct(base, back, tx, ty, joined(base.moved, outer));
             }
             // a correction layer is no clipping base: the layers clipped to it draw as their own
             for c in clipped {
-                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick);
+                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick, outer);
             }
             continue;
         }
@@ -396,44 +439,44 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
             continue;
         }
         let shown: Vec<&Layer> = clipped.iter().filter(|l| l.shows()).collect();
+        let map = joined(base.moved, outer);
         if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() && plain(base) {
-            through(base, back, tx, ty, dpi, quick);
+            through(base, back, tx, ty, dpi, quick, map);
             continue;
         }
-        if quick && shown.is_empty() && pixels_alone(base) {
+        if quick && shown.is_empty() && map.is_none() && pixels_alone(base) {
             place_pixels(base, back, tx, ty);
             continue;
         }
-        let mut own = content(base, tx, ty, dpi, quick);
+        let mut own = content(base, tx, ty, dpi, quick, map);
         for c in shown {
+            let theirs_map = joined(c.moved, outer);
             if c.kind == LayerKind::Correction {
                 // a clipped correction works on the base's own pixels alone
-                correct(c, &mut own, tx, ty);
+                correct(c, &mut own, tx, ty, theirs_map);
                 continue;
             }
-            let theirs = content(c, tx, ty, dpi, quick);
+            let theirs = content(c, tx, ty, dpi, quick, theirs_map);
             let fade = own_fade(c);
             let mode = mode_of(c);
-            for ((o, s), k) in own.iter_mut().zip(&theirs).zip(mask_factors(c, tx, ty)) {
+            for ((o, s), k) in own.iter_mut().zip(&theirs).zip(mask_factors(c, tx, ty, theirs_map)) {
                 if s[3] > 0.0 && o[3] > 0.0 {
                     *o = blend::layer_over(mode, *o, blend::straight(*s), s[3] * fade * k, true);
                 }
             }
         }
-        place(base, &own, back, tx, ty);
+        place(base, &own, back, tx, ty, map);
         if base.frame.as_ref().is_some_and(|f| f.draw) {
-            frame_lines(base, back, tx, ty);
+            frame_lines(base, back, tx, ty, map);
         }
     }
 }
 
 /// A frame folder's border lines (its own pixels) over what it shows, by its opacity, outside
 /// its mask too (measured: the line centred on the frame's edge shows whole).
-fn frame_lines(folder: &Layer, back: &mut Buf, tx: u32, ty: u32) {
-    let Some(tile) = folder.pixels.tile(tx, ty) else { return };
-    let fade = folder.opacity.clamp(0.0, 1.0);
-    for (b, p) in back.iter_mut().zip(tile.px.as_chunks::<4>().0) {
-        let s = p.map(|v| f32::from(v) / 255.0);
+fn frame_lines(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
+    let fade = folder.shown_opacity();
+    for (b, s) in back.iter_mut().zip(own_pixels(folder, tx, ty, map)) {
         let a = s[3] * fade;
         if a > 0.0 {
             *b = blend::layer_over(BlendMode::Normal, *b, blend::straight(s), a, false);
@@ -442,13 +485,13 @@ fn frame_lines(folder: &Layer, back: &mut Buf, tx: u32, ty: u32) {
 }
 
 /// A correction layer worked on what is under it (`back`), as far as its opacity and mask let it.
-fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
+fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
     let Some(c) = &layer.correction else { return };
     let started = timing::start();
-    let fade = layer.opacity.clamp(0.0, 1.0);
+    let fade = layer.shown_opacity();
     // a correction going by brightness alone: its colours worked out once
     let by_brightness = c.by_brightness();
-    for (p, k) in back.iter_mut().zip(mask_factors(layer, tx, ty)) {
+    for (p, k) in back.iter_mut().zip(mask_factors(layer, tx, ty, map)) {
         let a = p[3];
         let t = fade * k;
         if a <= 0.0 || t <= 0.0 {
@@ -478,23 +521,33 @@ fn plain(layer: &Layer) -> bool {
         && layer.frame.is_none()
 }
 
-/// A layer's own pixels in a tile (a folder's layers worked out on their own), its tone and layer
-/// colour applied, before its opacity and mask.
-fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
+/// A layer's stored pixels in a tile, drawn through `map` when something moves it.
+fn own_pixels(layer: &Layer, tx: u32, ty: u32, map: Option<Affine>) -> Buf {
+    let clear = || vec![[0.0; 4]; TILE_PX];
+    match map {
+        None => layer
+            .pixels
+            .tile(tx, ty)
+            .map_or_else(clear, |t| t.px.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect()),
+        Some(m) => moved_tile(&layer.pixels, m, tx, ty, Past::Clear).unwrap_or_else(clear),
+    }
+}
+
+/// A layer's own pixels in a tile (a folder's layers worked out on their own), drawn through `map`
+/// (its own joined to its folders'; none: where they are), its tone and layer colour applied, before
+/// its opacity and mask.
+fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<Affine>) -> Buf {
     let mut buf = match layer.kind {
         LayerKind::Raster
         | LayerKind::Vector
         | LayerKind::Text
         | LayerKind::Balloon
         | LayerKind::Streams
-        | LayerKind::Image => match layer.pixels.tile(tx, ty) {
-            Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect(),
-            None => vec![[0.0; 4]; TILE_PX],
-        },
+        | LayerKind::Image => own_pixels(layer, tx, ty, map),
         LayerKind::Folder => {
             let mut buf = vec![[0.0; 4]; TILE_PX];
-            lay_skins(layer, &mut buf, tx, ty, dpi, quick);
-            compose_list(&layer.children, &mut buf, tx, ty, dpi, quick);
+            lay_skins(layer, &mut buf, tx, ty, dpi, quick, map);
+            compose_list(&layer.children, &mut buf, tx, ty, dpi, quick, map);
             buf
         }
         LayerKind::Fill => {
@@ -504,7 +557,18 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
         LayerKind::Gradient => match &layer.gradient {
             Some(g) => {
                 let ramp = g.layer_ramp();
-                (0..TILE_PX as u32).map(|i| g.at_on(&ramp, tx * TILE + i % TILE, ty * TILE + i / TILE)).collect()
+                let at = |i: u32| (tx * TILE + i % TILE, ty * TILE + i / TILE);
+                match map.map(Affine::inverse) {
+                    None => (0..TILE_PX as u32).map(|i| g.at_on(&ramp, at(i).0, at(i).1)).collect(),
+                    Some(Some(back)) => (0..TILE_PX as u32)
+                        .map(|i| {
+                            let p = back.apply(Vec2::new(at(i).0 as f32 + 0.5, at(i).1 as f32 + 0.5));
+                            g.at_point(&ramp, p.x, p.y)
+                        })
+                        .collect(),
+                    // scaled to nothing
+                    Some(None) => vec![[0.0; 4]; TILE_PX],
+                }
             }
             None => vec![[0.0; 4]; TILE_PX],
         },
@@ -514,7 +578,7 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
     if let Some(tone) = &layer.tone {
         let started = timing::start();
         // with Reflect layer opacity the opacity works inside the tone (see `own_fade`)
-        let k = if tone.reflect_opacity { layer.opacity.clamp(0.0, 1.0) } else { 1.0 };
+        let k = if tone.reflect_opacity { layer.shown_opacity() } else { 1.0 };
         for (i, p) in buf.iter_mut().enumerate() {
             let i = i as u32;
             *p = tone.apply_at(*p, tx * TILE + i % TILE, ty * TILE + i / TILE, dpi, k);
@@ -523,7 +587,7 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
     }
     if layer.border.on && (layer.kind == LayerKind::Raster || layer.kind.drawn()) {
         let started = timing::start();
-        border(layer, &mut buf, tx, ty);
+        border(layer, &mut buf, tx, ty, map);
         timing::record(timing::BORDER, layer, started);
     }
     if layer.expression != Expression::Colour {
@@ -545,7 +609,7 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
 
 /// A layer's border band put under its pixels in tile (`tx`, `ty`): each pixel covered by how far
 /// it is from the nearest drawn pixel (within the band's reach, across the tiles round it).
-fn border(layer: &Layer, buf: &mut Buf, tx: u32, ty: u32) {
+fn border(layer: &Layer, buf: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
     let b = &layer.border;
     let reach = b.reach() as i32;
     let size = TILE as i32 + 2 * reach;
@@ -555,11 +619,7 @@ fn border(layer: &Layer, buf: &mut Buf, tx: u32, ty: u32) {
     let mut on = vec![false; n * n];
     let mut any = false;
     for (cx, cy) in layer.pixels.tiles_in(area) {
-        let Some(tile) = layer.pixels.tile(cx, cy) else { continue };
-        for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
-            if p[3] == 0 {
-                continue;
-            }
+        let mut mark = |i: usize| {
             let (x, y) = (
                 (cx * TILE) as i32 + (i as u32 % TILE) as i32 - x0,
                 (cy * TILE) as i32 + (i as u32 / TILE) as i32 - y0,
@@ -572,6 +632,21 @@ fn border(layer: &Layer, buf: &mut Buf, tx: u32, ty: u32) {
             {
                 *o = true;
                 any = true;
+            }
+        };
+        match map {
+            None => {
+                let Some(tile) = layer.pixels.tile(cx, cy) else { continue };
+                for (i, _) in tile.px.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 0) {
+                    mark(i);
+                }
+            }
+            // drawn where it has been moved to (a share too small for a byte is clear)
+            Some(m) => {
+                let Some(tile) = moved_tile(&layer.pixels, m, cx, cy, Past::Clear) else { continue };
+                for (i, _) in tile.iter().enumerate().filter(|(_, p)| p[3] * 255.0 >= 0.5) {
+                    mark(i);
+                }
             }
         }
     }
@@ -592,11 +667,18 @@ fn border(layer: &Layer, buf: &mut Buf, tx: u32, ty: u32) {
     }
 }
 
-/// How much of each pixel a layer's mask lets through (all of it without a mask, or with it off).
-fn mask_factors(layer: &Layer, tx: u32, ty: u32) -> Vec<f32> {
-    match layer.mask.as_ref().filter(|m| m.enabled).and_then(|m| m.hidden.tile(tx, ty)) {
-        Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| 1.0 - f32::from(p[3]) / 255.0).collect(),
-        None => vec![1.0; TILE_PX],
+/// How much of each pixel a layer's mask lets through (all of it without a mask, or with it off),
+/// the mask drawn through `map` with its layer: what it hides at the canvas's edge, it hides past it.
+fn mask_factors(layer: &Layer, tx: u32, ty: u32, map: Option<Affine>) -> Vec<f32> {
+    let whole = || vec![1.0; TILE_PX];
+    let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled) else { return whole() };
+    match map {
+        None => mask
+            .hidden
+            .tile(tx, ty)
+            .map_or_else(whole, |t| t.px.as_chunks::<4>().0.iter().map(|p| 1.0 - f32::from(p[3]) / 255.0).collect()),
+        Some(m) => moved_tile(&mask.hidden, m, tx, ty, Past::Edge)
+            .map_or_else(whole, |t| t.iter().map(|p| 1.0 - p[3]).collect()),
     }
 }
 
@@ -609,10 +691,10 @@ fn mode_of(layer: &Layer) -> BlendMode {
 
 /// `own` (a layer's or a clipping group's pixels) onto `back` by the layer's mode, opacity and
 /// mask.
-fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32) {
+fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
     let fade = own_fade(layer);
     let mode = mode_of(layer);
-    for ((b, s), k) in back.iter_mut().zip(own).zip(mask_factors(layer, tx, ty)) {
+    for ((b, s), k) in back.iter_mut().zip(own).zip(mask_factors(layer, tx, ty, map)) {
         let a = s[3] * fade * k;
         if a > 0.0 {
             *b = blend::layer_over(mode, *b, blend::straight(*s), a, false);
@@ -623,7 +705,7 @@ fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32) {
 /// How far a layer's own pixels are faded as they go on: by its opacity, unless its tone took the
 /// opacity in already (Reflect layer opacity), then not at all.
 fn own_fade(layer: &Layer) -> f32 {
-    if layer.tone.is_some_and(|t| t.reflect_opacity) { 1.0 } else { layer.opacity.clamp(0.0, 1.0) }
+    if layer.tone.is_some_and(|t| t.reflect_opacity) { 1.0 } else { layer.shown_opacity() }
 }
 
 /// Whether a layer shows just its own pixels: nothing to work out between them and [`place`].
@@ -663,7 +745,7 @@ fn unit(v: u8) -> f32 {
 /// the layer has no tile), and by the normal mode's own sums when that is its mode.
 fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
     let Some(tile) = layer.pixels.tile(tx, ty) else { return };
-    let fade = layer.opacity.clamp(0.0, 1.0);
+    let fade = layer.shown_opacity();
     let mode = mode_of(layer);
     let normal = mode == BlendMode::Normal;
     let put = |b: &mut Px, p: &[u8; 4], k: f32| {
@@ -694,12 +776,12 @@ fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
 
 /// A folder passing through: its layers straight onto `back`, the change faded by the folder's
 /// opacity and mask.
-fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
+fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<Affine>) {
     let before = back.clone();
-    lay_skins(folder, back, tx, ty, dpi, quick);
-    compose_list(&folder.children, back, tx, ty, dpi, quick);
-    let fade = folder.opacity.clamp(0.0, 1.0);
-    let factors = mask_factors(folder, tx, ty);
+    lay_skins(folder, back, tx, ty, dpi, quick, map);
+    compose_list(&folder.children, back, tx, ty, dpi, quick, map);
+    let fade = folder.shown_opacity();
+    let factors = mask_factors(folder, tx, ty, map);
     if fade >= 1.0 && factors.iter().all(|k| *k >= 1.0) {
         return;
     }
@@ -710,7 +792,7 @@ fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bo
 
 /// An animation folder's onion skins onto `back`, under its cels: the farther first, each cel's
 /// picture in its skin's colour (or its own) at its skin's opacity.
-fn lay_skins(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
+fn lay_skins(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<Affine>) {
     if !folder.anim_folder {
         return;
     }
@@ -724,7 +806,7 @@ fn lay_skins(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: 
         let mut shown = l.clone();
         shown.cel_hidden = false;
         shown.skin = None;
-        let own = content(&shown, tx, ty, dpi, quick);
+        let own = content(&shown, tx, ty, dpi, quick, joined(joined(l.moved, skin.moved), map));
         for (b, s) in back.iter_mut().zip(&own) {
             let a = s[3] * skin.opacity * l.opacity.clamp(0.0, 1.0);
             if a > 0.0 {
@@ -754,7 +836,10 @@ fn properties_key(doc: &Document) -> u64 {
                 let t = s.tint.map_or(0, |c| c.iter().fold(0u64, |h, v| (h << 16) ^ u64::from(v.to_bits() >> 16)));
                 (1 + (u64::from(s.opacity.to_bits()) << 8)) ^ t ^ u64::from(s.order)
             }));
-            h.add(u64::from(l.opacity.to_bits()));
+            for m in [l.moved, l.skin.and_then(|s| s.moved)] {
+                h.add(m.map_or(0, |m| 1 + map_key(m)));
+            }
+            h.add(u64::from(l.shown_opacity().to_bits()));
             h.add(l.blend.code() as u64);
             h.add(l.mask.as_ref().map_or(0, |m| 1 + u64::from(m.enabled)));
             h.add(u64::from(u32::from_le_bytes(l.fill.premultiplied_bytes())));
@@ -772,14 +857,41 @@ fn properties_key(doc: &Document) -> u64 {
     h.0
 }
 
+/// A map as a number.
+fn map_key(m: Affine) -> u64 {
+    let mut h = Hasher::new();
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f] {
+        h.add(u64::from(v.to_bits()));
+    }
+    h.0 >> 1
+}
+
 /// What tile (`tx`, `ty`) is worked out from: the properties and every picture's version there;
 /// and whether anything is painted there at all.
 fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
     let mut h = Hasher::new();
     h.add(props);
     let mut painted = false;
-    fn go(list: &[Layer], h: &mut Hasher, painted: &mut bool, tx: u32, ty: u32) {
+    fn go(list: &[Layer], h: &mut Hasher, painted: &mut bool, tx: u32, ty: u32, outer: Option<Affine>) {
         for l in list {
+            // moved, as itself or as an onion skin: the tiles it is drawn from, wherever they are
+            let map = joined(l.moved, outer);
+            let skin = l.skin.map(|s| joined(joined(l.moved, s.moved), outer)).filter(|m| *m != map);
+            for m in [map, skin.flatten()].into_iter().flatten() {
+                let reach = if l.border.on { l.border.reach() as f32 } else { 0.0 };
+                *painted |= moved_versions(&l.pixels, m, (tx, ty), reach, Past::Clear, &mut |v| h.add(v));
+                if let Some(mask) = &l.mask {
+                    moved_versions(&mask.hidden, m, (tx, ty), 0.0, Past::Edge, &mut |v| h.add(v));
+                }
+            }
+            if let Some(Some(m)) = skin {
+                go(&l.children, h, painted, tx, ty, Some(m));
+            }
+            if map.is_some() {
+                *painted |= l.covers_all() || l.kind == LayerKind::Correction;
+                go(&l.children, h, painted, tx, ty, map);
+                continue;
+            }
             let v = l.pixels.tile_version(tx, ty);
             let m = l.mask.as_ref().map_or(0, |m| m.hidden.tile_version(tx, ty));
             *painted |= v != 0 || l.covers_all() || l.kind == LayerKind::Correction;
@@ -800,10 +912,10 @@ fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
                     }
                 }
             }
-            go(&l.children, h, painted, tx, ty);
+            go(&l.children, h, painted, tx, ty, None);
         }
     }
-    go(&doc.layers, &mut h, &mut painted, tx, ty);
+    go(&doc.layers, &mut h, &mut painted, tx, ty, None);
     (h.0.max(1), painted)
 }
 

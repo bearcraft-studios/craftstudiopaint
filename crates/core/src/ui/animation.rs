@@ -67,6 +67,8 @@ pub enum AnimAction {
     KeyInterp(u8),
     DeleteKeyframe,
     DeleteKeyframes,
+    /// Edit track › Edit layers with active keyframes.
+    EditKeyed,
     PreviousKey,
     NextKey,
     /// Light table › 0 Enable light table, 1 Lock current animation cel as editing target, 2 Register
@@ -84,6 +86,14 @@ pub const FPS_CHOICE: u8 = 1;
 pub const NEW_PRESET: u8 = 2;
 pub const NEW_FPS: u8 = 3;
 pub const CEL_CHOICE: u8 = 4;
+/// The Timeline palette's Keyframe interpolation list, its lines in the menu's order (the official
+/// help's names).
+pub const KEY_INTERP_LIST: u8 = 8;
+pub const KEY_INTERPS: [(&str, craftstudiopaint_engine::animation::Interp); 3] = [
+    ("Hold", craftstudiopaint_engine::animation::Interp::Hold),
+    ("Linear", craftstudiopaint_engine::animation::Interp::Linear),
+    ("Smooth", craftstudiopaint_engine::animation::Interp::Smooth),
+];
 
 /// The dialogs' fields, by their rows.
 pub const F_NAME: u8 = 0;
@@ -1565,14 +1575,9 @@ impl Ui {
             AnimAction::AddKeyframe => {
                 e.add_keyframe();
             }
-            AnimAction::KeyInterp(k) => {
-                use craftstudiopaint_engine::animation::Interp;
-                e.set_key_interp(
-                    [Interp::Hold, Interp::Linear, Interp::Smooth]
-                        .get(usize::from(k))
-                        .copied()
-                        .unwrap_or(Interp::Smooth),
-                );
+            AnimAction::KeyInterp(k) => self.choose_key_interp(e, usize::from(k)),
+            AnimAction::EditKeyed => {
+                e.toggle_key_editing();
             }
             AnimAction::DeleteKeyframe => {
                 e.delete_keyframe();
@@ -1642,7 +1647,13 @@ impl Ui {
     /// under the pointer shown; on a track, the cel it shows chosen (else its folder; GUESS).
     pub(crate) fn timeline_drag(&mut self, e: &mut Editor, track: Option<LayerId>, r: R, x: f32) {
         let scroll = self.scroll.get(&super::hits::ScrollId::TimelineFrames).copied().unwrap_or(0.0);
-        let Some(f) = super::timeline::frame_at(r.x, x, self.timeline.frame_w(), scroll) else { return };
+        // a key pressed on the track: its frame, the key chosen (its diamond reaches into the frame
+        // before its own)
+        let fw = self.timeline.frame_w();
+        let keys = track.and_then(|id| e.timeline().and_then(|t| t.keys(id)));
+        let key = keys.and_then(|k| super::timeline::key_under(k, r.x, x, fw, scroll).map(|f| (k.layer, f)));
+        let Some(f) = key.map(|k| k.1).or_else(|| super::timeline::frame_at(r.x, x, fw, scroll)) else { return };
+        self.timeline.key = key;
         e.stop_playing();
         e.go_to_frame(f);
         // the track's layer chosen: an animation folder's cel shown there (else the folder); with the
@@ -1666,6 +1677,24 @@ impl Ui {
             }
         }
         self.bump();
+    }
+
+    /// The key shown chosen on the timeline (a layer's, at a frame).
+    pub fn choose_key(&mut self, key: Option<(LayerId, u32)>) {
+        self.timeline.key = key;
+    }
+
+    /// The Keyframe interpolation list: its names, and the key at the frame shown's (else the one new
+    /// keys take).
+    pub(crate) fn key_interps(&self, e: &Editor) -> (Vec<String>, Option<usize>) {
+        let now = e.key_here_on_layer().map_or(e.key_interp(), |k| k.interp);
+        (KEY_INTERPS.iter().map(|(n, _)| (*n).to_owned()).collect(), KEY_INTERPS.iter().position(|(_, i)| *i == now))
+    }
+
+    pub(crate) fn choose_key_interp(&mut self, e: &mut Editor, i: usize) {
+        if let Some((_, interp)) = KEY_INTERPS.get(i) {
+            e.set_key_interp(*interp);
+        }
     }
 
     /// The timeline list chosen from: that timeline shown.

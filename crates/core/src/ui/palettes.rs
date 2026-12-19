@@ -1304,6 +1304,8 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             Some(if speed { "[Editing Speed lines]" } else { "[Editing Focus lines]" })
         }
         ToolMode::Operation(0) if e.chosen_frame().is_some() => Some("[Editing Frame Border]"),
+        // (the official help's picture)
+        ToolMode::Operation(0) if e.keyframes_on() && !e.key_editing() => Some("[Editing Animation]"),
         ToolMode::Operation(0) if e.image_material().is_some() => Some("[Editing Image settings]"),
         _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),
         _ => None,
@@ -1424,7 +1426,14 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if top + row_h < body.y || top > body.bottom() {
             continue;
         }
+        // a keyed layer's rows leave room at their right for the key buttons
+        let keys_w = if panels::is_key_row(row.item) { KEY_BUTTONS } else { 0.0 };
+        if let Some(mark) = row.key {
+            let right = if tablet { body.right() - TABLET_TRACK } else { body.x + w };
+            key_buttons(out, &row, mark, R::new(right - keys_w, top, keys_w, row_h), th);
+        }
         if tablet {
+            let body = R { w: body.w - keys_w, ..body };
             tablet_setting_row(out, ui, e, &row, body, top, row_h, line, th);
             continue;
         }
@@ -1433,13 +1442,40 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let dynamic = crate::detail::effector(e.settings(), row.item).is_some() && e.tools().op().is_none();
         let dyn_w = if dynamic { super::advanced::DYN_BUTTON + 2.0 } else { 0.0 };
         let named = panels::PropertyRow { label: palette_label(&row.label), ..row.clone() };
-        setting_row(out, ui, &named, body.x, top, w - dyn_w, row_h, th);
+        setting_row(out, ui, &named, body.x, top, w - dyn_w - keys_w, row_h, th);
         if dynamic {
             let b = R::new(body.x + w - dyn_w, top + (row_h - 22.7) / 2.0, super::advanced::DYN_BUTTON, 22.7);
             super::advanced::dynamics_button(out, e, row.item, b, row.enabled, th);
         }
     }
     out.unclip();
+}
+
+/// The room of a keyed setting's buttons (the official help's picture at 100 %: the box 23 px across,
+/// an arrow either side).
+const KEY_BUTTONS: f32 = 45.0;
+
+/// A keyed setting's buttons in `r`: the key before, the box showing the key at the frame shown (a
+/// press sets it or takes it away), the key after.
+fn key_buttons(out: &mut Out, row: &panels::PropertyRow, mark: panels::KeyMark, r: R, th: &Theme) {
+    let arrow = (r.w - 23.0) / 2.0;
+    let side = 22.0f32.min(r.h - 2.0);
+    let b = R::new(r.x + arrow, r.y + (r.h - side) / 2.0, 23.0, side);
+    out.rect(b, th.segment);
+    out.outline(b, th.segment_rim, 1.0, 0.0);
+    if mark.whole || mark.part {
+        out.icon(b, if mark.whole { Icon::KeyWhole } else { Icon::KeyPart }, super::timeline::KEY_MARK, mark.colour);
+    }
+    out.hit(b, Hit::PropButton(row.item, 1));
+    for (at, icon, live, k) in
+        [(r.x, Icon::ChevronLeft, mark.before, 0), (b.right(), Icon::ChevronRight, mark.after, 2)]
+    {
+        let a = R::new(at, b.y, arrow, b.h);
+        out.icon(a, icon, 8.0, if live { th.icon } else { th.icon_disabled });
+        if live {
+            out.hit(a, Hit::PropButton(row.item, k));
+        }
+    }
 }
 
 /// The tablet app's Tool Settings sizes and colours (measured on the tablet, 2.5 px a unit): the
@@ -1777,7 +1813,11 @@ pub(super) fn setting_row(
             let shown = if step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
             let _ = unit;
             let value_c = if row.enabled { th.text } else { th.text_disabled };
-            out.text(R::new(x, top, w - 30.0, row_h), shown, TEXT, value_c, Align::Right);
+            // beside its name, or under a name that reaches it in a narrow palette (the official
+            // help's picture of a keyed layer's rows; ours elsewhere)
+            let reaches = label_x + text_width(&row.label, TEXT) + 4.0 > x + w - 30.0 - text_width(&shown, TEXT);
+            let down = if reaches { label_h } else { 0.0 };
+            out.text(R::new(x, top + down, w - 30.0, row_h - down), shown, TEXT, value_c, Align::Right);
             if row.enabled {
                 let up = R::new(x + w - 28.0, top + 5.0, 14.0, 11.0);
                 let down = R::new(x + w - 28.0, top + 17.0, 14.0, 11.0);
@@ -3836,10 +3876,16 @@ fn layer_list(
             // measured: the draft, lock and lock transparency marks at the row's right end, 20 px
             // from it, 27 px apart
             let marks: Vec<Icon> = layer.map_or(Vec::new(), |l| {
-                [(l.draft, Icon::Draft), (l.locked, Icon::Lock), (l.lock_alpha, Icon::LockAlpha)]
-                    .into_iter()
-                    .filter_map(|(on, i)| on.then_some(i))
-                    .collect()
+                // (measured: a layer its keyframes are on carries a pencil and a padlock there)
+                [
+                    (l.draft, Icon::Draft),
+                    (l.locked, Icon::Lock),
+                    (l.lock_alpha, Icon::LockAlpha),
+                    (l.keyed, Icon::KeyLocked),
+                ]
+                .into_iter()
+                .filter_map(|(on, i)| on.then_some(i))
+                .collect()
             });
             // the tablet app's as the paper's lock (measured) and the desktop's apart
             for (k, icon) in marks.iter().rev().enumerate() {

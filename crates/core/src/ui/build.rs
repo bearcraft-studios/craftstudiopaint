@@ -3706,6 +3706,34 @@ struct BoxMarks {
 }
 
 fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], marks: BoxMarks, canvas: R, th: &Theme) {
+    box_marks(out, d, corners, marks, canvas);
+    let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
+    // the bar, centred under the box, kept in the canvas window
+    let bottom = p.iter().fold(f32::NEG_INFINITY, |a, q| a.max(q.1));
+    let (x0, x1) = p.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), q| (a.min(q.0), b.max(q.0)));
+    let w = 112.0;
+    let x = ((x0 + x1) / 2.0 - w / 2.0).clamp(canvas.x, (canvas.right() - w).max(canvas.x));
+    let y = (bottom + TEXT_BAR_GAP).clamp(canvas.y, (canvas.bottom() - 30.0).max(canvas.y));
+    if !(x.is_finite() && y.is_finite()) {
+        return;
+    }
+    let bar = R::new(x, y, w, 28.0);
+    out.round(bar, th.launcher, 2.0);
+    for (i, (icon, action)) in
+        [(Icon::PenEdit, None), (Icon::Check, Some(Action::TransformOk)), (Icon::Close, Some(Action::TransformCancel))]
+            .into_iter()
+            .enumerate()
+    {
+        let b = R::new(bar.x + 4.0 + i as f32 * 36.0, bar.y, 34.0, bar.h);
+        out.icon(b, icon, 16.0, if action.is_some() { th.icon } else { th.icon_disabled });
+        if let Some(a) = action {
+            out.hit(b, Hit::Act(a));
+        }
+    }
+}
+
+/// A box's lines, handles and marks (see [`transform_box`]).
+fn box_marks(out: &mut Out, d: f32, corners: &[Vec2; 4], marks: BoxMarks, canvas: R) {
     let BoxMarks { turn, ring, pivot } = marks;
     let k = out.handle();
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
@@ -3745,28 +3773,6 @@ fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], marks: BoxMarks, ca
     out.line(c.0 - 5.0, c.1, c.0 + 5.0, c.1, 0x555555, 1.0);
     out.line(c.0, c.1 - 5.0, c.0, c.1 + 5.0, 0x555555, 1.0);
     out.unclip();
-    // the bar, centred under the box, kept in the canvas window
-    let bottom = p.iter().fold(f32::NEG_INFINITY, |a, q| a.max(q.1));
-    let (x0, x1) = p.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), q| (a.min(q.0), b.max(q.0)));
-    let w = 112.0;
-    let x = ((x0 + x1) / 2.0 - w / 2.0).clamp(canvas.x, (canvas.right() - w).max(canvas.x));
-    let y = (bottom + TEXT_BAR_GAP).clamp(canvas.y, (canvas.bottom() - 30.0).max(canvas.y));
-    if !(x.is_finite() && y.is_finite()) {
-        return;
-    }
-    let bar = R::new(x, y, w, 28.0);
-    out.round(bar, th.launcher, 2.0);
-    for (i, (icon, action)) in
-        [(Icon::PenEdit, None), (Icon::Check, Some(Action::TransformOk)), (Icon::Close, Some(Action::TransformCancel))]
-            .into_iter()
-            .enumerate()
-    {
-        let b = R::new(bar.x + 4.0 + i as f32 * 36.0, bar.y, 34.0, bar.h);
-        out.icon(b, icon, 16.0, if action.is_some() { th.icon } else { th.icon_disabled });
-        if let Some(a) = action {
-            out.hit(b, Hit::Act(a));
-        }
-    }
 }
 
 /// A mesh's grid lines and square points (measured: blue lines, white squares with a blue rim).
@@ -4241,6 +4247,13 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
     out.unclip();
     if let Some(f) = e.object_frame() {
         object_box(out, d, &f, canvas);
+    }
+    // the object tool on a keyed layer (the official help): its box with its handles, the handle
+    // turning it and the cross its turn goes about
+    if matches!(super::palettes::slot_mode(ui.slot), crate::touch::ToolMode::Operation(0))
+        && let Some(b) = e.key_box()
+    {
+        box_marks(out, d, &b.corners, BoxMarks { turn: Some(b.turn), ring: None, pivot: Some(b.centre) }, canvas);
     }
     // Select area by dragging (measured): a 1 px #555555 rectangle while it is dragged out
     if let Some((a, b)) = e.object_area_rect() {

@@ -2,10 +2,10 @@
 //! layers, which keep their ids).
 
 use craftstudiopaint_engine::animation::{
-    Animation, CelKey, CelTrack, Interp, LayerKeys, NumKey, OnionColour, OnionSkin, Timeline,
+    Animation, CelKey, CelTrack, Channel, Interp, LayerKeys, NumKey, OnionColour, OnionSkin, Timeline,
 };
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::geom::IRect;
+use craftstudiopaint_engine::geom::{IRect, Vec2};
 use serde_json::{Value, json};
 
 fn hex(b: &[u8]) -> String {
@@ -32,6 +32,60 @@ fn from_rgb(v: Option<&Value>, default: Rgba) -> Rgba {
     })
 }
 
+/// A layer's keyframes as the project file keeps them: the opacity's keys where files have always had
+/// them, the other channels' by their names, and each channel's value without keys.
+fn keyed_json(k: &LayerKeys) -> Value {
+    let keys =
+        |c: Channel| k.curve(c).iter().map(|key| json!([key.frame, key.value, key.interp.code()])).collect::<Vec<_>>();
+    let moves: serde_json::Map<String, Value> = Channel::ALL
+        .iter()
+        .zip(Channel::NAMES)
+        .filter(|(c, _)| **c != Channel::Opacity && !k.curve(**c).is_empty())
+        .map(|(c, n)| (n.to_owned(), json!(keys(*c))))
+        .collect();
+    json!({
+        "layer": k.layer, "on": k.on, "opacity": keys(Channel::Opacity), "moves": moves,
+        "base": k.base, "aspect": k.keep_aspect,
+    })
+}
+
+/// A layer's keyframes read back (files from before layers could be moved hold opacity keys alone; the
+/// layer stands still about `centre` then, its own opacity what `opacity` says it was saved at).
+fn keyed_from(v: &Value, centre: Vec2, opacity: &dyn Fn(u64) -> f32) -> Option<LayerKeys> {
+    let real = |v: Option<&Value>| v.and_then(Value::as_f64).map(|x| x as f32);
+    let layer = v.get("layer")?.as_u64()?;
+    let mut k = LayerKeys::new(layer, centre, Channel::Opacity.clean(opacity(layer)));
+    k.on = v.get("on").and_then(Value::as_bool).unwrap_or(true);
+    k.keep_aspect = v.get("aspect").and_then(Value::as_bool).unwrap_or(true);
+    let base = v.get("base").and_then(Value::as_array);
+    for ((i, c), name) in Channel::ALL.iter().enumerate().zip(Channel::NAMES) {
+        if let (Some(b), Some(slot)) = (real(base.and_then(|b| b.get(i))), k.base.get_mut(i)) {
+            *slot = c.clean(b);
+        }
+        let keys = if *c == Channel::Opacity { v.get(name) } else { v.get("moves").and_then(|m| m.get(name)) };
+        let mut keys: Vec<NumKey> = keys
+            .and_then(Value::as_array)
+            .map(|keys| {
+                keys.iter()
+                    .filter_map(|key| {
+                        Some(NumKey {
+                            frame: u32::try_from(key.get(0)?.as_u64()?).ok()?,
+                            value: c.clean(real(key.get(1))?),
+                            interp: Interp::of_code(key.get(2).and_then(Value::as_str).unwrap_or("")),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        keys.sort_by_key(|key| key.frame);
+        keys.dedup_by_key(|key| key.frame);
+        if let Some(curve) = k.curve_mut(*c) {
+            *curve = keys;
+        }
+    }
+    Some(k)
+}
+
 /// `a` as the project file keeps it.
 pub fn to_json(a: &Animation) -> Value {
     let timelines: Vec<Value> = a
@@ -47,10 +101,7 @@ pub fn to_json(a: &Animation) -> Value {
                 "name": t.name, "fps": t.fps, "start": t.start, "end": t.end, "current": t.current,
                 "biggestEnd": t.biggest_end, "division": t.division, "scene": t.scene, "shot": t.shot,
                 "uuid": hex(&t.uuid), "tracks": tracks,
-                "keyed": t.keyed.iter().map(|k| json!({
-                    "layer": k.layer,
-                    "opacity": k.opacity.iter().map(|key| json!([key.frame, key.value, key.interp.code()])).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
+                "keyed": t.keyed.iter().map(keyed_json).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -78,8 +129,9 @@ fn u(v: &Value, k: &str, default: u32) -> u32 {
     v.get(k).and_then(Value::as_u64).map_or(default, |x| u32::try_from(x).unwrap_or(u32::MAX))
 }
 
-/// An animation read back (none: not one, or no timeline).
-pub fn from_json(v: Option<&Value>) -> Option<Animation> {
+/// An animation read back (none: not one, or no timeline); `centre` the canvas's middle, where a
+/// layer turns about when its file doesn't say, and `opacity` each layer's as saved.
+pub fn from_json(v: Option<&Value>, centre: Vec2, opacity: &dyn Fn(u64) -> f32) -> Option<Animation> {
     let v = v.filter(|v| v.is_object())?;
     let timelines: Vec<Timeline> = v
         .get("timelines")?
@@ -127,33 +179,7 @@ pub fn from_json(v: Option<&Value>) -> Option<Animation> {
             tl.keyed = t
                 .get("keyed")
                 .and_then(Value::as_array)
-                .map(|ks| {
-                    ks.iter()
-                        .filter_map(|k| {
-                            let layer = k.get("layer")?.as_u64()?;
-                            let mut opacity: Vec<NumKey> = k
-                                .get("opacity")
-                                .and_then(Value::as_array)
-                                .map(|o| {
-                                    o.iter()
-                                        .filter_map(|key| {
-                                            Some(NumKey {
-                                                frame: u32::try_from(key.get(0)?.as_u64()?).ok()?,
-                                                value: (key.get(1)?.as_f64()? as f32).clamp(0.0, 1.0),
-                                                interp: Interp::of_code(
-                                                    key.get(2).and_then(Value::as_str).unwrap_or(""),
-                                                ),
-                                            })
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            opacity.sort_by_key(|k| k.frame);
-                            opacity.dedup_by_key(|k| k.frame);
-                            Some(LayerKeys { layer, opacity })
-                        })
-                        .collect()
-                })
+                .map(|ks| ks.iter().filter_map(|k| keyed_from(k, centre, opacity)).collect())
                 .unwrap_or_default();
             tl
         })
@@ -216,13 +242,17 @@ mod tests {
         t.track_mut(7).unwrap().set(5, None);
         t.current = 9;
         t.uuid = [3; 16];
-        t.keyed.push(LayerKeys {
-            layer: 4,
-            opacity: vec![
-                NumKey { frame: 2, value: 0.5, interp: Interp::Linear },
-                NumKey { frame: 8, value: 1.0, interp: Interp::Smooth },
-            ],
-        });
+        let mut k = LayerKeys::new(4, Vec2::new(432.0, 324.0), 0.75);
+        k.set(Channel::Opacity, 2, 0.5, Interp::Linear);
+        k.set(Channel::Opacity, 8, 1.0, Interp::Smooth);
+        k.set(Channel::PlaceX, 0, -120.25, Interp::Smooth);
+        k.set(Channel::Turn, 3, 33.5, Interp::Hold);
+        k.keep_aspect = false;
+        t.keyed.push(k);
+        let mut off = LayerKeys::new(5, Vec2::new(10.0, 20.0), 1.0);
+        off.set(Channel::ScaleY, 7, 250.0, Interp::Linear);
+        off.on = false;
+        t.keyed.push(off);
         let mut a = Animation::with(t);
         a.timelines.push(Timeline::new("Second", 12, 6));
         a.current = 1;
@@ -234,9 +264,20 @@ mod tests {
         a.light.register(Some(7), 9);
         a.light.register(None, 3);
         let text = to_json(&a).to_string();
-        let back = from_json(Some(&serde_json::from_str(&text).unwrap())).unwrap();
+        let back = from_json(Some(&serde_json::from_str(&text).unwrap()), Vec2::ZERO, &|_| 1.0).unwrap();
         assert_eq!(back, a);
-        assert!(from_json(Some(&json!({ "timelines": [] }))).is_none());
-        assert!(from_json(Some(&json!("x"))).is_none());
+        assert!(from_json(Some(&json!({ "timelines": [] })), Vec2::ZERO, &|_| 1.0).is_none());
+        assert!(from_json(Some(&json!("x")), Vec2::ZERO, &|_| 1.0).is_none());
+    }
+
+    #[test]
+    fn a_file_from_before_layers_moved_keeps_its_opacity_keys_and_stands_still() {
+        let v = json!({ "timelines": [{ "name": "T", "fps": 24, "start": 0, "end": 10, "keyed": [
+            { "layer": 9, "opacity": [[0, 0.25, "Linear"], [4, 1.0, "Default"]] }
+        ] }] });
+        let a = from_json(Some(&v), Vec2::new(50.0, 40.0), &|id| if id == 9 { 0.5 } else { 1.0 }).unwrap();
+        let k = a.timelines[0].keys(9).expect("on");
+        assert_eq!((k.opacity_at(0), k.opacity_at(4), k.map_at(3)), (Some(0.25), Some(1.0), None));
+        assert_eq!((k.motion_at(0).centre, k.own_opacity()), (Vec2::new(50.0, 40.0), 0.5));
     }
 }

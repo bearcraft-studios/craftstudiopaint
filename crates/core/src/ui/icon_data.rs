@@ -410,6 +410,9 @@ pub enum Icon {
     TlEditKeys,
     KindAnimation,
     TlAnimFolder,
+    KeyWhole,
+    KeyPart,
+    KeyLocked,
     ExportSequence,
     ExportGif,
     ExportApng,
@@ -434,7 +437,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 420] = [
+    pub const ALL: [Icon; 423] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -835,6 +838,9 @@ impl Icon {
         Icon::TlEditKeys,
         Icon::KindAnimation,
         Icon::TlAnimFolder,
+        Icon::KeyWhole,
+        Icon::KeyPart,
+        Icon::KeyLocked,
         Icon::ExportSequence,
         Icon::ExportGif,
         Icon::ExportApng,
@@ -10382,6 +10388,26 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[4.000, 16.000, 4.000, 4.500, 5.000, 4.500, 5.000, 16.000] },
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[4.500, 4.000, 17.000, 4.000, 17.000, 5.000, 4.500, 5.000] },
         Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[4.500, 4.500] },
+        ],
+        Icon::KeyWhole => &[
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[12.000, 2.000, 22.000, 12.000, 12.000, 22.000, 2.000, 12.000] },
+        ],
+        Icon::KeyPart => &[
+        Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[12.000, 6.900, 17.100, 12.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[17.100, 12.000, 12.000, 17.100] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[12.000, 17.100, 6.900, 12.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[6.900, 12.000, 12.000, 6.900] },
+        ],
+        Icon::KeyLocked => &[
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[5.681, 12.981, 13.681, 4.981, 15.519, 6.819, 7.519, 14.819] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[4.400, 17.600, 5.000, 14.600, 7.500, 17.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.400, 18.400, 11.000, 18.400] },
+        Prim { kind: Kind::Poly, cut: true, r: 1.000, v: &[12.200, 13.200, 20.800, 13.200, 20.800, 20.600, 12.200, 20.600] },
+        Prim { kind: Kind::Disc, cut: true, r: 3.600, v: &[16.500, 11.600] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[14.300, 11.600, 14.300, 13.600] },
+        Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[16.500, 11.600, 2.200, 180.000, 360.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[18.700, 11.600, 18.700, 13.600] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.800, v: &[13.200, 14.200, 19.800, 14.200, 19.800, 19.600, 13.200, 19.600] },
         ],
         Icon::ExportSequence => &[
         Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[3.605, 3.605, 13.481, 3.605] },

@@ -118,17 +118,22 @@ fn animation_menu(e: &Editor) -> Vec<Item> {
         sub(
             "Edit track",
             vec![
-                item("Delete", "", a(AnimAction::RemoveCel), e.key_here().is_some()),
+                // the keyframe here when there is one (the official help), else the cel set here
+                if key.is_some() {
+                    item("Delete", "", a(AnimAction::DeleteKeyframe), true)
+                } else {
+                    item("Delete", "", a(AnimAction::RemoveCel), e.key_here().is_some())
+                },
                 off("Cut", ""),
                 off("Copy", ""),
                 off("Paste", ""),
                 sep(),
                 checked("Enable keyframes on this layer", "", a(AnimAction::ToggleKeyframes), anim, keyed),
-                item("Add keyframe", "", a(AnimAction::AddKeyframe), keyed && key.is_none()),
+                item("Add keyframe", "", a(AnimAction::AddKeyframe), e.can_add_keyframe()),
                 item("Switch keyframe to hold interpolation(Q)", "", a(AnimAction::KeyInterp(0)), key.is_some()),
                 item("Switch keyframe to linear interpolation", "", a(AnimAction::KeyInterp(1)), key.is_some()),
                 item("Switch keyframe to smooth interpolation", "", a(AnimAction::KeyInterp(2)), key.is_some()),
-                off("Edit layers with active keyframes", ""),
+                checked("Edit layers with active keyframes", "", a(AnimAction::EditKeyed), keyed, e.key_editing()),
                 item("Delete all keyframes", "", a(AnimAction::DeleteKeyframes), keyed),
                 sep(),
                 item("Assign cel to frame...", "", a(AnimAction::AssignCelDialog), folder),

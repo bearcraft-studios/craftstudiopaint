@@ -3306,6 +3306,24 @@ def tl_edit_keys():
     return [path([(6.0, 18.0), (17.0, 7.0)], 2.2), poly([(4.8, 19.2), (5.2, 16.6), (7.4, 18.8)]), cap((11.0, 20.0), (20.0, 20.0), T)]
 
 
+def key_whole():
+    # a keyframe on a track: a solid diamond (drawn in its interpolation's colour; measured 11 px across)
+    return [poly([(12, 2), (22, 12), (12, 22), (2, 12)])]
+
+
+def key_part():
+    # a keyframe setting only some of its values: a small hollow diamond (measured 7 px beside 11)
+    return [line([(12, 6.9), (17.1, 12), (12, 17.1), (6.9, 12)], 0.9, True)]
+
+
+def key_locked():
+    # a layer its keyframes are on, so it can't be drawn on: a pencil over a line, a padlock before it
+    body = box(12.4, 13.4, 20.6, 20.4, 0.8)
+    shackle = [cap((14.3, 11.6), (14.3, 13.6), T), arc((16.5, 11.6), 2.2, 180, 360, T), cap((18.7, 11.6), (18.7, 13.6), T)]
+    pencil = [path([(6.6, 13.9), (14.6, 5.9)], 2.6), poly([(4.4, 17.6), (5.0, 14.6), (7.5, 17.0)]), cap((4.4, 18.4), (11.0, 18.4), T)]
+    return pencil + [cut([box(11.2, 12.2, 21.8, 21.6, 1.0), dot((16.5, 11.6), 3.6)])] + shackle + [body]
+
+
 def tl_anim_folder():
     """An animation folder's track: a window-like sheet (a band along its top) over another behind it."""
     return [frame(7.5, 7.5, 20.0, 19.0, T), cap((7.5, 10.6), (20.0, 10.6), T),
@@ -3549,6 +3567,7 @@ ICONS = [
     ('TlAddKey', tl_add_key), ('TlKeyInterp', tl_key_interp), ('TlDeleteKey', tl_delete_key),
     ('TlEnableKeys', tl_enable_keys), ('TlEditKeys', tl_edit_keys),
     ('KindAnimation', kind_animation), ('TlAnimFolder', tl_anim_folder),
+    ('KeyWhole', key_whole), ('KeyPart', key_part), ('KeyLocked', key_locked),
     # File > Export animation's lines on the command bar
     ('ExportSequence', export_sequence), ('ExportGif', export_gif), ('ExportApng', export_apng),
     ('ExportWebpAnim', export_webp_anim), ('ExportMovie', export_movie),

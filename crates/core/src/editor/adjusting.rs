@@ -54,7 +54,7 @@ impl Editor {
     /// Whether corrections and filters can be used: the chosen layer is a raster layer that can
     /// be changed (its picture, not its mask).
     pub fn can_adjust(&self) -> bool {
-        !self.on_mask && self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && !l.locked)
+        !self.on_mask && self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && !l.fixed())
     }
 
     /// Begins a change set in a dialog: the layer as it is now is what it works from. False when

@@ -344,7 +344,9 @@ impl Editor {
         let (w, h) = self.canvas_size();
         let dpi = self.document.dpi;
         let Some(l) = self.document.layer(self.layer).filter(|l| !l.is_folder()) else { return false };
-        let picture = craftstudiopaint_engine::compose::layer_picture(l, w, h, dpi);
+        // (a layer its keyframes move: where it shows)
+        let moved = self.document.shown_map(l.id).map(|m| craftstudiopaint_engine::compose::layer_through(l, m));
+        let picture = craftstudiopaint_engine::compose::layer_picture(moved.as_ref().unwrap_or(l), w, h, dpi);
         let mut cover = vec![0u8; w as usize * h as usize];
         for (k, c) in cover.iter_mut().enumerate() {
             let (x, y) = ((k % w as usize) as u32, (k / w as usize) as u32);
@@ -1802,7 +1804,7 @@ impl Editor {
             .all()
             .into_iter()
             .rev()
-            .filter(|l| l.visible && !l.locked)
+            .filter(|l| l.visible && !l.fixed())
             .find(|l| l.text.as_ref().is_some_and(|t| t.contains(p.x, p.y, dpi)))
             .map(|l| l.id)
     }
@@ -1815,7 +1817,7 @@ impl Editor {
             .all()
             .into_iter()
             .rev()
-            .filter(|l| l.visible && !l.locked && l.kind == LayerKind::Balloon)
+            .filter(|l| l.visible && !l.fixed() && l.kind == LayerKind::Balloon)
             .find_map(|l| l.texts.iter().position(|t| t.contains(p.x, p.y, dpi)).map(|k| (l.id, k)))
     }
 

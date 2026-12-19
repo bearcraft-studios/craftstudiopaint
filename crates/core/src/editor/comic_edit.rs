@@ -274,7 +274,7 @@ impl Editor {
         let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
         let drawn = |l: &Layer| px >= 0 && py >= 0 && l.pixels.pixel(px as u32, py as u32)[3] > 0;
         let pick = |l: &Layer| -> Option<ComicPick> {
-            if !l.visible || l.locked {
+            if !l.visible || l.fixed() {
                 return None;
             }
             match l.kind {

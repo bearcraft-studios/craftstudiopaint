@@ -795,7 +795,7 @@ impl Editor {
     /// tool adds to it (measured), else none (a new one).
     fn balloon_target(&self, tool: &BalloonTool) -> Option<LayerId> {
         let l = self.document.layer(self.layer)?;
-        (tool.add_to_selected && !l.locked && matches!(l.kind, LayerKind::Balloon | LayerKind::Text)).then_some(l.id)
+        (tool.add_to_selected && !l.fixed() && matches!(l.kind, LayerKind::Balloon | LayerKind::Text)).then_some(l.id)
     }
 
     /// A balloon of `shape` made with `tool`: onto the chosen balloon layer (a text layer
@@ -846,7 +846,7 @@ impl Editor {
                     .all()
                     .into_iter()
                     .rev()
-                    .filter(|l| l.kind == LayerKind::Balloon && l.visible && !l.locked),
+                    .filter(|l| l.kind == LayerKind::Balloon && l.visible && !l.fixed()),
             )
             .find_map(|l| comic::balloon_at(&l.balloons, p).map(|i| (l.id, i)))
     }

@@ -415,7 +415,7 @@ impl Editor {
         if self.transform.is_some() {
             return true;
         }
-        let ok = self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && !l.locked);
+        let ok = self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && !l.fixed());
         if !ok || self.on_mask {
             return false;
         }
@@ -1832,7 +1832,7 @@ fn inside(c: &[Vec2; 4], p: Vec2) -> bool {
 /// The placement after handle `i` is dragged to canvas point `p` (measured: the opposite side
 /// stays put; with the aspect kept a side handle scales both ways, the other way about the
 /// middle).
-fn scaled_by_handle(was: Placement, i: usize, p: Vec2, keep: bool) -> Placement {
+pub(super) fn scaled_by_handle(was: Placement, i: usize, p: Vec2, keep: bool) -> Placement {
     let (sx, sy) = HANDLES.get(i).copied().unwrap_or((0.0, 0.0));
     let [x0, y0, x1, y1] = was.from;
     let (hw, hh) = (((x1 - x0) / 2.0).max(0.5), ((y1 - y0) / 2.0).max(0.5));

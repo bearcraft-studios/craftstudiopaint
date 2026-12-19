@@ -199,7 +199,7 @@ impl Editor {
     fn menu_line_at(&self, at: Vec2) -> Option<(usize, Option<usize>)> {
         let p = self.screen_to_canvas(at)?;
         let screen = self.handle_reach();
-        let l = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.locked)?;
+        let l = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.fixed())?;
         let line = vector::line_at(&l.strokes, p.x, p.y, screen / self.zoom().max(1e-3))?;
         let s = l.strokes.get(line)?;
         let m = self.to_screen();
