@@ -114,6 +114,7 @@ impl Ui {
         };
         let since = *h.since.get_or_insert(now);
         let (lift, tablet, area, density) = (self.dialog_lift(), !self.desktop, self.area, self.density);
+        let page = self.dialog.as_ref().is_some_and(|d| super::mobile::page::shows(self, d));
         let Some(d) = self.dialog.as_mut() else {
             self.popup_hold = None;
             return;
@@ -127,6 +128,14 @@ impl Ui {
                 let opened = match (p.hit, &mut *d) {
                     (Hit::Toggle(ToggleId::Export(k)), Dialog::ExportSettings(x)) => {
                         export_popup::hold(x, k.saturating_sub(export_popup::OPEN), at)
+                    }
+                    // the phone's: by its button, twice the tablet's (measured)
+                    (_, d) if page => {
+                        let place = d.slider_popup().map_or(0.0, |s| s.1);
+                        let (_, left) = super::mobile::page::popup_lefts(area);
+                        let y = p.start.1 - area.y;
+                        let scale = super::mobile::page::POPUP_SCALE;
+                        d.hold_slider_popup_by(left - area.x, y, scale).map(|track| (track, place))
                     }
                     (_, d) => {
                         let place = d.slider_popup().map_or(0.0, |s| s.1);
@@ -146,7 +155,9 @@ impl Ui {
                 }
                 if let Some(q) = self.press.as_mut() {
                     q.hit = Hit::Slider(slider);
-                    q.rect = R::new(r.x + track.x, r.y + track.y, track.w, track.h);
+                    // (the phone page's from the page's corner)
+                    let (ox, oy) = if page { (area.x, area.y) } else { (r.x, r.y) };
+                    q.rect = R::new(ox + track.x, oy + track.y, track.w, track.h);
                 }
                 self.bump();
                 return;

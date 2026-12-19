@@ -358,6 +358,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             ui.images.set_watermark(None);
         }
         match &d {
+            // the phone layout's full pages
+            _ if super::mobile::page::shows(ui, &d) => super::mobile::page::draw(&mut out, ui, &d, th),
             // the corrections and filters open over the canvas (measured)
             super::Dialog::Adjust(a) => {
                 a.draw(&mut out, ui.area, ui.dialog_lift(), th, field);

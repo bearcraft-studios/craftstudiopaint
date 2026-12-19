@@ -105,3 +105,90 @@ fn the_edge_keyboard_keeps_its_size_under_a_fitted_dialog_and_the_phones_ground_
         if near(*x, a.x * z, 0.01) && near(*y, a.y * z, 0.01) && near(*w, a.w * z, 0.01) && near(*h, a.h * z, 0.01)
             && *colour == ground)));
 }
+
+/// Blur border, measured on the phone: a full page, its box, its ">" and Cancel / OK where measured.
+#[test]
+fn blur_border_is_a_full_page_on_the_phone_with_its_parts_where_measured() {
+    let mut r = phone();
+    r.ui.dialog = Some(Dialog::BlurBorder(1.0, crate::prefs::LengthUnit::Px, None));
+    r.frame();
+    assert_eq!(r.ui.dialog_k, 1.0, "laid out for the phone, not fitted");
+    let by = 1.5;
+    let [x, y, w, h] = px_of(&mut r, Hit::Field(FieldId::DialogAmount));
+    assert!(near(x, 757.0, by) && near(y, 102.0, by) && near(w, 211.0, by) && near(h, 64.0, by), "{x} {y} {w} {h}");
+    let [x, y, w, h] = px_of(&mut r, Hit::Toggle(ToggleId::WidthPopup));
+    assert!(near(x + w / 2.0, 1008.0, by) && near(y + h / 2.0, 134.0, by), "{x} {y}");
+    for (hit, left) in [(Hit::Act(Action::DialogCancel), 39.0), (Hit::Act(Action::DialogOk), 553.0)] {
+        // (the close button takes Cancel too: the foot's is the lower)
+        let b =
+            r.ui.hits
+                .iter()
+                .rev()
+                .filter(|(_, h)| *h == hit)
+                .map(|(b, _)| *b)
+                .fold(None, |m: Option<R>, b| Some(m.map_or(b, |m| if b.y > m.y { b } else { m })));
+        let b = b.expect("a button");
+        let d = r.ui.density;
+        let [x, y, w, h] = [b.x * d, b.y * d, b.w * d, b.h * d];
+        assert!(
+            near(x, left, by) && near(w, 488.0, by) && near(y + h, 2156.0 - 39.0, by) && near(h, 72.0, by),
+            "{hit:?} {x} {y} {w} {h}"
+        );
+    }
+    // the tablet layout keeps the tablet's dialog
+    let mut t = Rig::tablet(1280.0, 800.0);
+    t.ui.dialog = Some(Dialog::BlurBorder(1.0, crate::prefs::LengthUnit::Px, None));
+    t.frame();
+    assert!(!super::super::mobile::page::shows(&t.ui, t.ui.dialog.as_ref().expect("a dialog")));
+}
+
+#[test]
+fn the_pop_up_slider_is_twice_the_tablets_and_stands_by_its_button_whatever_the_press() {
+    let mut r = phone();
+    r.ui.dialog = Some(Dialog::BlurBorder(1.0, crate::prefs::LengthUnit::Px, None));
+    tap(&mut r, Hit::Toggle(ToggleId::WidthPopup));
+    let (open, _) = r.ui.dialog.as_ref().and_then(|d| d.slider_popup()).expect("its pop-up");
+    let open = open.expect("open");
+    let d = r.ui.density;
+    let a = r.ui.area;
+    assert_eq!(open.scale, 2.0);
+    // the tap kind: 76 units across (195 px), its left 120 px before the ">"'s middle (measured 886 for
+    // a ">" at 1006)
+    let left = (a.x + open.at.0) * d;
+    assert!(near(left, 1008.0 - 120.0, 1.5), "{left}");
+    let panel = super::super::dialog::WIDTH_POPUP.0 * open.scale * d;
+    assert!(near(panel, 76.0 * PX_UNIT, 1.0), "{panel}");
+    // its track a press drags: the width follows
+    let [x, y, w, h] = px_of(&mut r, Hit::Slider(SliderId::WidthPopup));
+    assert!(x > left && x + w < left + panel, "{x} {w}");
+    let before = r.ui.dialog.as_ref().and_then(|d| d.width_place());
+    for (phase, yy) in [(Phase::Down, y + h * 0.9), (Phase::Move, y + h * 0.5), (Phase::Up, y + h * 0.5)] {
+        r.clock += 0.05;
+        let ev = PointerEvent::new(6, phase, PointerKind::Touch, x + w / 2.0, yy, 1.0, 0.0, r.clock);
+        r.ui.pointer(&mut r.e, &mut r.t, &ev);
+    }
+    assert_ne!(r.ui.dialog.as_ref().and_then(|d| d.width_place()), before);
+    // pressed again: closed
+    tap(&mut r, Hit::Toggle(ToggleId::WidthPopup));
+    assert_eq!(r.ui.dialog.as_ref().and_then(|d| d.slider_popup()).and_then(|p| p.0), None);
+}
+
+/// The measured phone's pixels a unit.
+const PX_UNIT: f32 = super::super::mobile::PX;
+
+#[test]
+fn expand_and_shrink_are_full_pages_with_their_type_buttons_where_measured() {
+    for shrink in [false, true] {
+        let mut r = phone();
+        r.ui.dialog = Some(Dialog::selection_change(shrink));
+        r.frame();
+        assert_eq!(r.ui.dialog_k, 1.0);
+        // measured on Expand's: two 103 px squares, the round one from 930 px, 192 px down
+        let [x, y, w, h] = px_of(&mut r, Hit::Toggle(ToggleId::DialogRound(true)));
+        assert!(near(x, 930.0, 1.5) && near(y, 192.0, 1.5) && near(w, 103.0, 1.0) && near(h, 103.0, 1.0), "{x} {y}");
+        tap(&mut r, Hit::Toggle(ToggleId::DialogRound(true)));
+        assert!(matches!(&r.ui.dialog, Some(Dialog::Selection(c)) if c.round));
+        // Shrink's edge (GUESS: its own row under the type)
+        assert_eq!(r.ui.hit_pixels(Hit::Toggle(ToggleId::DialogEdge)).is_some(), shrink);
+    }
+}

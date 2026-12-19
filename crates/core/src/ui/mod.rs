@@ -1260,6 +1260,9 @@ impl Ui {
             return 1.0;
         }
         let Some(d) = &self.dialog else { return 1.0 };
+        if mobile::page::built(d) {
+            return 1.0;
+        }
         let (w, h) = d.size_on(true);
         let base = self.app_density * self.zoom();
         let a = self.whole_area_at(base);
@@ -1954,6 +1957,8 @@ impl Ui {
         let taken = self.pointer_event(e, t, ev);
         self.line_tone_sync(e);
         self.export_preset_sync();
+        // (a dialog opened or closed: the phone's unit follows at once)
+        self.refresh_dialog_scale();
         taken
     }
 
@@ -2407,6 +2412,7 @@ impl Ui {
     /// A key pressed; true when the interface took it.
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let taken = self.key_event(e, t, key, ctrl, shift, alt);
+        self.refresh_dialog_scale();
         self.line_tone_sync(e);
         self.export_preset_sync();
         taken
@@ -3136,6 +3142,7 @@ impl Ui {
     /// Runs an action.
     pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
         self.act_now(e, t, a);
+        self.refresh_dialog_scale();
         self.line_tone_sync(e);
         self.export_preset_sync();
         self.new_preset_sync();
@@ -5252,6 +5259,12 @@ impl Ui {
     /// A folder was picked (Batch export's): `location` the system's address for it, `shown` how
     /// it reads. A batch waiting for it goes on.
     pub fn folder_chosen(&mut self, e: &mut Editor, location: &str, shown: &str) {
+        self.folder_chosen_now(e, location, shown);
+        // (a dialog closed: the phone's unit follows at once)
+        self.refresh_dialog_scale();
+    }
+
+    fn folder_chosen_now(&mut self, e: &mut Editor, location: &str, shown: &str) {
         if self.anim_folder_chosen(e, location, shown) || self.story_folder_chosen(e, location, shown) {
             return;
         }
@@ -6477,9 +6490,16 @@ impl Ui {
             // release point (read) or closes
             ToggleId::WidthPopup | ToggleId::GamutPopup => {
                 let (lift, tablet, (x, y)) = (self.dialog_lift(), !self.desktop, self.release);
+                let (area, page) = (self.area, self.dialog.as_ref().is_some_and(|d| mobile::page::shows(self, d)));
                 if let Some(d) = self.dialog.as_mut() {
-                    let r = d.rect_on(self.area, lift, tablet);
-                    d.flip_slider_popup((x - r.x, y - r.y));
+                    if page {
+                        // the phone's: by its button, twice the tablet's (measured)
+                        let (left, _) = mobile::page::popup_lefts(area);
+                        d.flip_slider_popup_by(left - area.x, y - area.y, mobile::page::POPUP_SCALE);
+                    } else {
+                        let r = d.rect_on(self.area, lift, tablet);
+                        d.flip_slider_popup((x - r.x, y - r.y));
+                    }
                 }
             }
             ToggleId::Target(t) => {

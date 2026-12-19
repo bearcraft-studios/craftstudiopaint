@@ -284,10 +284,14 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::GridSettings);
             return;
         }
-        "expand" | "shrink" => {
+        "expand" | "shrink" | "blur" => {
             tool("M", 1, 1);
             mouse(800.0, 364.0, 1400.0, 864.0);
-            act(if scene == "shrink" { Action::ShrinkSelection } else { Action::ExpandSelection });
+            act(match scene {
+                "shrink" => Action::ShrinkSelection,
+                "blur" => Action::BlurBorder,
+                _ => Action::ExpandSelection,
+            });
             return;
         }
         "lasso" | "rectangle" | "ellipse" | "polyline" => {

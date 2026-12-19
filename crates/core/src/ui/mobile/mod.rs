@@ -7,6 +7,7 @@
 //! far: a landscape window is laid out the same way.
 
 pub mod menu;
+pub mod page;
 
 use super::Ui;
 use super::draw::{Align, Out, R};

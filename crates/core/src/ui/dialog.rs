@@ -336,6 +336,8 @@ pub struct SelectionChange {
 pub struct SliderPopup {
     pub at: (f32, f32),
     pub hold: bool,
+    /// How much larger than the tablet's it is drawn (the phone layout's twice, measured).
+    pub scale: f32,
 }
 
 impl SliderPopup {
@@ -344,14 +346,24 @@ impl SliderPopup {
     /// before the point and its knob level with it (read).
     pub fn opened(at: (f32, f32), place: f32, hold: bool) -> SliderPopup {
         let (top, track) = WIDTH_POPUP_TRACK;
-        SliderPopup { at: (at.0 - 9.0, at.1 - (top + track) + place.clamp(0.0, 1.0) * track), hold }
+        SliderPopup { at: (at.0 - 9.0, at.1 - (top + track) + place.clamp(0.0, 1.0) * track), hold, scale: 1.0 }
+    }
+
+    /// Opened with its left at `left` and its knob, at `place`, level with `y` (units from the
+    /// dialog's corner), `scale` times the tablet's size: the phone layout's, placed by its button
+    /// and not by the press (measured).
+    pub fn placed(left: f32, y: f32, place: f32, hold: bool, scale: f32) -> SliderPopup {
+        let (top, track) = WIDTH_POPUP_TRACK;
+        let at = (left, y - (top + track) * scale + place.clamp(0.0, 1.0) * track * scale);
+        SliderPopup { at, hold, scale }
     }
 
     /// Where its track takes presses, units from the dialog's corner (the track and 6 units either
     /// side of it).
     pub fn track(&self) -> R {
         let (top, track) = WIDTH_POPUP_TRACK;
-        R::new(self.at.0 + WIDTH_POPUP_KNOB_X - 8.0, self.at.1 + top, 16.0, track)
+        let s = self.scale;
+        R::new(self.at.0 + (WIDTH_POPUP_KNOB_X - 8.0) * s, self.at.1 + top * s, 16.0 * s, track * s)
     }
 }
 
@@ -1695,6 +1707,25 @@ impl Dialog {
         if let Some(popup) = self.slider_popup_mut() {
             *popup = if popup.is_some() { None } else { Some(SliderPopup::opened(at, place, false)) };
         }
+    }
+
+    /// The phone layout's pop-up slider's ">" let go: the tap kind opens with its left at `left`,
+    /// its knob level with `y`, `scale` times the tablet's (see [`SliderPopup::placed`]), or closes.
+    pub fn flip_slider_popup_by(&mut self, left: f32, y: f32, scale: f32) {
+        let place = self.slider_popup().map_or(0.0, |p| p.1);
+        if let Some(popup) = self.slider_popup_mut() {
+            *popup = if popup.is_some() { None } else { Some(SliderPopup::placed(left, y, place, false, scale)) };
+        }
+    }
+
+    /// The phone layout's ">" held: the hold kind opens with its left at `left`, its knob level with
+    /// the press at `y`. Its track's press place.
+    pub fn hold_slider_popup_by(&mut self, left: f32, y: f32, scale: f32) -> Option<R> {
+        let place = self.slider_popup().map(|p| p.1)?;
+        let popup = self.slider_popup_mut()?;
+        let open = SliderPopup::placed(left, y, place, true, scale);
+        *popup = Some(open);
+        Some(open.track())
     }
 
     /// A pop-up slider's ">" held half a second at `at` (read): the hold kind opens there, its
@@ -5991,9 +6022,10 @@ fn width_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: Option<f3
 /// kind with its step buttons (`hits`: a press beside it, the track, the steps), the hold kind
 /// without.
 pub(super) fn slider_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: f32, hits: (Hit, Hit, [Hit; 4])) {
-    let Some(SliderPopup { at: (left, top), hold }) = popup else { return };
+    let Some(SliderPopup { at: (left, top), hold, scale }) = popup else { return };
     let (outside, track, steps) = hits;
-    popup_slider(out, r, (left * 1.5, top * 1.5), place, outside, track, (!hold).then_some(steps));
+    let steps = (!hold).then_some(steps);
+    popup_slider(out, r, (left * 1.5, top * 1.5), place, outside, track, steps, scale);
 }
 
 /// A field's stepper (measured at 150 %, px / 1.5, beside the H field): a [`popup_slider`] its
@@ -6004,7 +6036,7 @@ fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
     let t = ((now - lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
     let steps = [10i8, 1, -1, -10].map(|by| Hit::Act(Action::PickStepBy(k, by)));
     let outside = Hit::Act(Action::PickStepper(u8::MAX));
-    popup_slider(out, r, (left, field_top - 28.0), t, outside, Hit::PickStep(k), Some(steps));
+    popup_slider(out, r, (left, field_top - 28.0), t, outside, Hit::PickStep(k), Some(steps), 1.0);
 }
 
 /// A pop-up slider at `at` (its top left in the dialog `r`'s pixels at 150 %; measured beside the
@@ -6013,7 +6045,8 @@ fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
 /// the way up from its foot) and four buttons down its right side (two chevrons up, one up, one
 /// down, two down, 10 px wide, `#BFBFBF`), pressed as `steps` in that order; without `steps` (the
 /// hold kind, read: 18 units wide) only the slider, 27 px wide. A press elsewhere in the dialog is
-/// `outside` (it closes the popup).
+/// `outside` (it closes the popup). `scale` times as large (its place at `at` kept).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn popup_slider(
     out: &mut Out,
     r: R,
@@ -6022,10 +6055,11 @@ pub(super) fn popup_slider(
     outside: Hit,
     track: Hit,
     steps: Option<[Hit; 4]>,
+    scale: f32,
 ) {
-    let p = 1.0 / 1.5;
-    let (left, top) = at;
-    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + (left + x) * p, r.y + (top + y) * p, w * p, h * p);
+    let p = scale / 1.5;
+    let (left, top) = (at.0 / 1.5, at.1 / 1.5);
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + left + x * p, r.y + top + y * p, w * p, h * p);
     out.hit(r, outside);
     let wide = if steps.is_some() { WIDTH_POPUP.0 } else { WIDTH_POPUP_HOLD };
     let panel = at(0.0, 0.0, wide * 1.5, 114.0);
@@ -6043,8 +6077,8 @@ pub(super) fn popup_slider(
     let Some(steps) = steps else { return };
     // the buttons: their chevrons' tops (px from the popup's top)
     let chevron = |out: &mut Out, y: f32, up: bool| {
-        let (x0, x1, xm) = (r.x + (left + 35.0) * p, r.x + (left + 45.0) * p, r.x + (left + 40.0) * p);
-        let (yt, yb) = (r.y + (top + y + 0.5) * p, r.y + (top + y + 5.5) * p);
+        let (x0, x1, xm) = (r.x + left + 35.0 * p, r.x + left + 45.0 * p, r.x + left + 40.0 * p);
+        let (yt, yb) = (r.y + top + (y + 0.5) * p, r.y + top + (y + 5.5) * p);
         let (tip, foot) = if up { (yt, yb) } else { (yb, yt) };
         out.line(x0, foot, xm, tip, STEPPER_INK, p);
         out.line(xm, tip, x1, foot, STEPPER_INK, p);
