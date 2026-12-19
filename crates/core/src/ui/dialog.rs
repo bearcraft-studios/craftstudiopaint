@@ -1976,7 +1976,7 @@ impl Dialog {
             return;
         }
         if let (
-            Dialog::GroupName(n) | Dialog::RegisterMaterial(super::tool_materials::RegisterMaterial { name: n }),
+            Dialog::GroupName(n) | Dialog::RegisterMaterial(super::tool_materials::RegisterMaterial { name: n, .. }),
             FieldId::DialogName,
         ) = (&mut *self, id)
         {
@@ -2715,6 +2715,8 @@ impl Dialog {
             Dialog::LinesTones(_) => "Convert to lines and tones",
             Dialog::BarSettings(b) => b.bar.title(),
             Dialog::GroupName(_) => "Rename tool group",
+            // measured: Register Image as Material's is "Material properties"
+            Dialog::RegisterMaterial(m) if m.picture.is_some() => "Material properties",
             Dialog::RegisterMaterial(_) => "Material property",
             Dialog::AddTool(_) => "Add tool",
             Dialog::ModifierKeys(_) => "Modifier Key Settings",
@@ -3290,7 +3292,9 @@ impl Dialog {
                 let line = R::new(list.x + 1.0, list.y + 1.0, list.w - 2.0, super::tool_materials::ROW - 2.0);
                 out.rect(line, th.chosen_row);
                 let words = R::new(line.x + 6.0, line.y, line.w - 12.0, line.h);
-                out.text(words, super::tool_materials::FOLDER, TEXT, th.text, Align::Left);
+                // a picture: the material palette's folder it goes to
+                let folder = m.picture.as_deref().unwrap_or(super::tool_materials::FOLDER);
+                out.text(words, folder, TEXT, th.text, Align::Left);
             }
             // GUESS (no facts on its look): the tool materials' list, Add to palette (lit with one
             // chosen) and Cancel under it

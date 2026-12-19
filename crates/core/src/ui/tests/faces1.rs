@@ -63,7 +63,7 @@ fn the_titles_tabs_and_tips_are_in_the_systems_face_and_every_other_word_in_the_
     let (x, y) = r.find(Hit::Tool(1)).expect("the pen");
     r.ui.set_clock(1.0);
     r.ui.hover(&mut r.e, x, y);
-    r.ui.set_clock(1.6);
+    r.ui.set_clock(1.7);
     assert!(system(&r.frame()).iter().any(|t| t == "Pen(P)"));
 }
 

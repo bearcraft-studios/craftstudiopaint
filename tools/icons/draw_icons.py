@@ -3071,6 +3071,69 @@ def quick_access():
     return pic([ring((12.0, 12.0), 8.9), poly(head, 0.3), cap((10.4, 10.4), (16.6, 16.6), 0.9)])
 
 
+def material_illustration():
+    """A folder holding a five-pointed star (the illustrations' material palette)."""
+    star = [(12.0 + (4.7 if k % 2 == 0 else 2.0) * math.sin(math.radians(36 * k)), 13.9 - (4.7 if k % 2 == 0 else 2.0) * math.cos(math.radians(36 * k))) for k in range(10)]
+    return pic([material_folder(), poly(star, 0.2)], 18, STRIP_S)
+
+
+def material_cube():
+    """A folder holding a box seen from above a corner (the 3D material palette)."""
+    rim = [(12.0, 9.3), (16.1, 11.3), (16.1, 16.2), (12.0, 18.2), (7.9, 16.2), (7.9, 11.3)]
+    return pic([material_folder(), path(rim, 0.95, True), path([(7.9, 11.3), (12.0, 13.3), (16.1, 11.3)], 0.9), rod((12.0, 13.3), (12.0, 18.2), 0.9)], 18, STRIP_S)
+
+
+def dock_width():
+    """Two upright edges, an arrow between them pointing out to each (the dock's width kept)."""
+    return pic([rod((4.4, 5.0), (4.4, 19.0), 1.6), rod((19.6, 5.0), (19.6, 19.0), 1.6), cap((9.4, 12.0), (14.6, 12.0)),
+                arrowhead((6.6, 12.0), (-1, 0), 3.3), arrowhead((17.4, 12.0), (1, 0), 3.3)])
+
+
+def lock_height():
+    """An arrow up and down beside a padlock (the palettes' heights kept)."""
+    legs = [cap((x, 10.0), (x, 12.0), 0.85) for x in (13.1, 18.3)]
+    return pic([cap((6.4, 8.6), (6.4, 15.4)), arrowhead((6.4, 4.6), (0, -1), 3.3), arrowhead((6.4, 19.4), (0, 1), 3.3),
+                box(11.6, 12.0, 19.8, 19.2, 1.0), arc((15.7, 10.0), 2.6, 180, 360, 0.85)] + legs)
+
+
+def magnifier():
+    """A magnifying glass (a search field's)."""
+    return pic([ring((10.3, 10.3), 5.7, 0.85), cap((14.9, 14.9), (19.6, 19.6), 1.15)])
+
+
+def search_options():
+    """Three lines, a knob on each at its own place (what a search looks through)."""
+    return pic([[rod((3.6, y), (20.4, y), 1.1) for y in (6.6, 12.0, 17.4)], [dot((x, y), 2.3) for x, y in ((15.4, 6.6), (8.2, 12.0), (13.2, 17.4))]])
+
+
+def folder_pane():
+    """A window with a list down its left side (the folders shown beside the materials)."""
+    return pic([edge(3.8, 5.0, 20.2, 19.0, 1.5, 1.2), rod((10.0, 5.0), (10.0, 19.0), 1.1), [rod((5.7, y), (8.2, y), 1.1) for y in (8.6, 12.0, 15.4)]])
+
+
+def sort_list():
+    """Four squares, the last an arrow down (how a list shows and in what order)."""
+    return pic([[slab(x, y, x + 5.6, y + 5.6, 0.4) for x, y in ((4.6, 4.6), (13.4, 4.6), (4.6, 13.4))], rod((16.2, 13.0), (16.2, 17.0), 1.6), tri((12.8, 15.8), (19.6, 15.8), (16.2, 20.0))])
+
+
+def tag_filter():
+    """A label with its hole, a funnel over its corner (the tags a list is narrowed to)."""
+    tag = corners([(3.4, 11.0), (8.2, 5.2), (19.8, 5.2), (19.8, 16.8), (8.2, 16.8)], 1.3)
+    funnel = [(12.2, 12.6), (21.8, 12.6), (18.3, 16.8), (18.3, 21.4), (15.7, 20.0), (15.7, 16.8)]
+    return pic([path(tag, 1.2, True), dot((8.6, 11.0), 1.4), cut([poly(funnel, 1.2)]), poly(funnel, 0.2)])
+
+
+def open_out():
+    """A box open at its upper right corner, an arrow going out through it (somewhere else opened)."""
+    box_ = path(corners([(12.0, 6.0), (4.8, 6.0), (4.8, 19.2), (18.0, 19.2), (18.0, 12.0)], [0, 1.8, 1.8, 1.8, 0], closed=False), 1.2)
+    return pic([box_, rod((10.4, 13.6), (19.0, 5.0), 1.2), path([(14.0, 4.4), (19.6, 4.4), (19.6, 10.0)], 1.2)])
+
+
+def heart():
+    """A solid heart (favourites)."""
+    return pic([poly(corners([(12.0, 20.0), (4.2, 12.0), (4.2, 7.6), (6.6, 5.2), (9.6, 5.2), (12.0, 7.8), (14.4, 5.2), (17.4, 5.2), (19.8, 7.6), (19.8, 12.0)], [0.4, 1.6, 1.8, 1.6, 1.6, 0, 1.6, 1.6, 1.8, 1.6]))])
+
+
 def save_picture():
     """A picture's frame with hills in it, an arrow coming down into it through its top (the work
     saved as a picture)."""
@@ -3492,6 +3555,12 @@ ICONS = [
     ('SavePicture', save_picture), ('AppMark', app_mark), ('SplitList', split_list),
     # View > Crop marks/Inner border (no picture of its own: the View menu's)
     ('CropMarks', view_menu),
+    # Window > Material's and Palette dock's lines on the command bar
+    ('MaterialIllustration', material_illustration), ('MaterialCube', material_cube),
+    ('DockWidth', dock_width), ('LockHeight', lock_height),
+    # the material palettes' rows
+    ('Magnifier', magnifier), ('SearchOptions', search_options), ('FolderPane', folder_pane), ('SortList', sort_list),
+    ('TagFilter', tag_filter), ('OpenOut', open_out), ('Heart', heart),
 ]
 
 

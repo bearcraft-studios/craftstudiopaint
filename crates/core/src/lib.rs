@@ -26,6 +26,7 @@ pub mod imports;
 pub mod layers;
 pub mod licences;
 mod local_time;
+pub mod matlib;
 pub mod modkeys;
 pub mod panels;
 pub mod pdf;
@@ -179,6 +180,9 @@ impl State {
             }
             if let Err(e) = settings::keep_watermark_files(dir, &self.ui) {
                 log::warn!("keeping the watermarks' pictures in {}: {e}", dir.display());
+            }
+            if let Err(e) = crate::ui::materials::keep_files(dir, &self.ui) {
+                log::warn!("keeping the materials' pictures in {}: {e}", dir.display());
             }
             if let Err(e) = settings::save(dir, &now) {
                 log::warn!("keeping the settings in {}: {e}", dir.display());
@@ -772,6 +776,7 @@ impl Session {
                 settings::apply(st, v);
                 settings::apply_sub_view(&mut st.ui, v, &dir);
                 settings::apply_watermark(&mut st.ui, v, &dir);
+                crate::ui::materials::put_back(&mut st.ui, v, &dir);
             }
             st.settings_dir = Some(dir);
             st.kept = kept;

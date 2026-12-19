@@ -74,6 +74,15 @@ pub enum Action {
     TogglePalette(super::layout::Palette),
     /// A palette's menu's Hide line.
     HidePalette(super::layout::Palette),
+    /// A right strip's material button: that material palette shown on the dock's page, or put away.
+    ShowMaterial(u8),
+    /// A material palette's button or menu line (`super::materials`).
+    Material(u8, super::materials::MatAction),
+    /// The Quick Access palette's item, set tab, menu line or button (`super::quick_access`).
+    Quick(super::quick_access::QuickAction),
+    /// Window › Palette dock's ticks: Fix the width of palette dock (0), Lock palette height (1), Lock
+    /// palette position (2).
+    PaletteDock(u8),
     /// The Intermediate Color palette's menu: how its grid is divided.
     BlendGrid(crate::colours::BlendGrid),
     /// The Intermediate Color palette's menu's Show grid.
@@ -576,6 +585,10 @@ pub enum ScrollId {
     /// The page manager's cells, and New's comic page's body.
     Pages,
     StoryDialog,
+    /// A material palette's tree and list, and the Quick Access palette's items.
+    MaterialTree(u8),
+    MaterialList(u8),
+    QuickAccess,
 }
 
 /// A dropdown that opens a list.
@@ -623,6 +636,8 @@ pub enum ChoiceId {
     NewPreset,
     /// An animation dialog's list, or the Timeline palette's (see `ui::animation`).
     Anim(u8),
+    /// A material palette's tag filter.
+    MaterialTag(u8),
 }
 
 /// Which edge or corner of the window a press resizes it from.
@@ -781,6 +796,9 @@ pub enum FieldId {
     Pref(u8),
     /// An animation dialog's field (see `ui::animation`).
     Anim(u8),
+    /// A material palette's search, and Quick Access's.
+    MaterialSearch(u8),
+    QuickSearch,
 }
 
 /// What a rectangle of the interface does when pressed.
@@ -836,6 +854,29 @@ pub enum Hit {
         side: Side,
         col: u8,
     },
+    /// A booth's tab row's empty part: dragged, it takes the booth whole (`super::docking`).
+    BoothGrip {
+        side: Side,
+        col: u8,
+        booth: u8,
+    },
+    /// A floating window's title bar (dragged, it moves the window), its fold and close buttons, its
+    /// frame (dragged, it resizes the window) and its tabs.
+    FloatTitle(u8),
+    FloatFold(u8),
+    FloatClose(u8),
+    FloatEdge(u8, WindowEdge),
+    FloatTab(u8, u8),
+    /// A material palette's tree line (its folder shown), its opener, a material of its list (chosen;
+    /// dragged onto the canvas, pasted there), its check box, the splitter beside the tree (dragged).
+    MatFolder(u8, u16),
+    MatOpen(u8, u16),
+    MatItem(u8, u64),
+    MatCheck(u8, u64),
+    MatSplit(u8),
+    /// A Quick Access item (by its place in the set shown): pressed, it does what it holds; dragged, it
+    /// moves along the set.
+    QuickItem(u16),
     /// A collapsed column's icon: opens it with that palette in front.
     StripIcon {
         side: Side,
@@ -961,6 +1002,9 @@ impl Hit {
                 | Hit::TextArc(_)
                 | Hit::ColumnSplit { .. }
                 | Hit::BoothSplit { .. }
+                | Hit::FloatTitle(_)
+                | Hit::FloatEdge(..)
+                | Hit::MatSplit(_)
                 | Hit::LayerSplitBar
                 | Hit::ColourRing
                 | Hit::ColourSquare

@@ -400,7 +400,31 @@ pub enum Palette {
     ApproximateColour,
     /// The memory in use, the pointer's place on the canvas and the work time.
     Information,
+    /// One of the ten material palettes (Window › Material ›), each showing a folder of the
+    /// materials' tree (`super::materials`).
+    Material(u8),
+    /// Commands, tools and colours gathered in sets (`super::quick_access`).
+    QuickAccess,
 }
+
+/// The material palettes' names, as Window › Material › lists them (measured), each opening on its
+/// own folder.
+pub const MATERIAL_PALETTES: [&str; 10] = [
+    "Material: Color pattern",
+    "Material: Background",
+    "Material: Monochromatic pattern",
+    "Material: Manga material",
+    "Material: Image material",
+    "Material: Illustration",
+    "Material: 3D",
+    "Material: Body type",
+    "Material: Head",
+    "Material: Pose",
+];
+
+/// The material palettes the right strips hold buttons for, in order (measured: Color pattern, then
+/// the body type, head and pose palettes).
+pub const STRIP_MATERIALS: [u8; 4] = [0, 7, 8, 9];
 
 impl Palette {
     /// The palette's name on its tab.
@@ -423,7 +447,47 @@ impl Palette {
             Palette::Layer => "Layer",
             Palette::LayerProperty => "Layer Properties",
             Palette::History => "History",
+            Palette::Material(k) => MATERIAL_PALETTES.get(usize::from(k)).copied().unwrap_or("Material"),
+            Palette::QuickAccess => "Quick Access",
         }
+    }
+
+    /// Every palette a workspace can hold, in the Window menu's order.
+    pub fn all() -> Vec<Palette> {
+        let mut v = vec![
+            Palette::QuickAccess,
+            Palette::Tool,
+            Palette::ToolGroup,
+            Palette::ToolSettings,
+            Palette::ToolSlider,
+            Palette::BrushSize,
+            Palette::ColourWheel,
+            Palette::ColourSlider,
+            Palette::ColourSet,
+            Palette::IntermediateColour,
+            Palette::ApproximateColour,
+            Palette::ColourHistory,
+            Palette::Layer,
+            Palette::LayerProperty,
+            Palette::Navigator,
+            Palette::SubView,
+            Palette::History,
+            Palette::Information,
+        ];
+        v.extend((0..MATERIAL_PALETTES.len() as u8).map(Palette::Material));
+        v
+    }
+
+    /// The palette of a kept name.
+    pub fn named(name: &str) -> Option<Palette> {
+        Palette::all().into_iter().find(|p| p.name() == name)
+    }
+
+    /// It opens in the right dock's column on a page of its own, the others there put aside while it
+    /// shows (measured: a material palette and Quick Access shown from the strip or the Window menu
+    /// take the whole column).
+    pub fn paged(self) -> bool {
+        matches!(self, Palette::Material(_) | Palette::QuickAccess)
     }
 }
 
@@ -467,11 +531,26 @@ pub struct Column {
     /// icon opens and closes the column beside the strip).
     pub pinned_strip: bool,
     pub booths: Vec<Booth>,
+    /// The booth shown alone, the others put aside (the right dock's page of a material palette or
+    /// Quick Access, measured: the column shows it alone); none: every booth.
+    pub page: Option<u8>,
 }
 
 impl Column {
-    fn new(width: f32, booths: Vec<Booth>) -> Column {
-        Column { width, collapsed: false, strip: true, pinned_strip: false, booths }
+    pub(crate) fn new(width: f32, booths: Vec<Booth>) -> Column {
+        Column { width, collapsed: false, strip: true, pinned_strip: false, booths, page: None }
+    }
+
+    /// Whether booth `i` takes room: it shows a palette and is on the page shown.
+    pub fn booth_shown(&self, i: usize) -> bool {
+        let paged = |b: &Booth| !b.all.is_empty() && b.all.iter().all(|p| p.paged());
+        let Some(b) = self.booths.get(i).filter(|b| !b.tabs.is_empty()) else { return false };
+        match self.page {
+            Some(p) => usize::from(p) == i,
+            // a page booth beside the column's own booths shows only as its page (measured: the dock's
+            // own booths back, the material palette put aside)
+            None => !paged(b) || self.booths.iter().all(paged),
+        }
     }
 
     /// Every palette it holds is hidden (measured: the Tool palette hidden from the Window menu, its
@@ -528,6 +607,31 @@ pub struct Workspace {
     /// Window › Timeline: the Timeline palette shows at the foot of the canvas window's column
     /// (measured: hidden as shipped, shown there when chosen).
     pub timeline: bool,
+    /// Palettes floating in windows of their own (`super::docking`), back to front.
+    pub floats: Vec<Float>,
+    /// Window › Palette dock: Lock palette position (no palette dragged out or docked), Fix the width
+    /// of palette dock (the columns' splitters still), Lock palette height (the booths' splitters
+    /// still). All off as shipped (measured).
+    pub locked: bool,
+    pub fixed_width: bool,
+    pub fixed_height: bool,
+}
+
+/// A palette (or palettes framed together) floating in a window of its own (measured: the window's
+/// content as big as the palette was in its booth, its own title bar and frame).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Float {
+    /// Its palettes; a float whose palettes are all hidden keeps its place and size to show them again
+    /// there (measured).
+    pub booth: Booth,
+    /// The window's top left in the interface's area, units.
+    pub x: f32,
+    pub y: f32,
+    /// Its content's size (the palette's room), units.
+    pub w: f32,
+    pub h: f32,
+    /// Folded to its title bar (its fold button).
+    pub folded: bool,
 }
 
 /// The tablet app's tool group column open (measured on the tablet, 2.5 px a unit: its panel 103 to
@@ -558,6 +662,14 @@ fn tool_group_column(width: f32) -> Column {
     // collapsed, only its header shows (measured in the tablet interface)
     c.strip = false;
     c
+}
+
+/// The right dock's booth for the palettes that open on a page of their own (the material palettes and
+/// Quick Access), all hidden at first (measured: none shows as shipped).
+fn paged_booth() -> Booth {
+    let mut paged: Vec<Palette> = (0..MATERIAL_PALETTES.len() as u8).map(Palette::Material).collect();
+    paged.push(Palette::QuickAccess);
+    Booth::holding(&[], &paged, None)
 }
 
 /// The tool palette's column (measured: its double chevron folds it to its header alone, a 21 px bar
@@ -627,6 +739,7 @@ impl Workspace {
                         strip: true,
                         pinned_strip: false,
                         booths: Vec::new(),
+                        page: None,
                     },
                     Column::new(
                         DESKTOP_DOCK,
@@ -639,6 +752,7 @@ impl Workspace {
                                 Some(228.0),
                             ),
                             Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
+                            paged_booth(),
                         ],
                     ),
                 ],
@@ -651,6 +765,10 @@ impl Workspace {
                 always_tabs: false,
                 hidden: None,
                 timeline: false,
+                floats: Vec::new(),
+                locked: false,
+                fixed_width: false,
+                fixed_height: false,
             },
             LayoutKind::Tablet => {
                 let mut group = tool_group_column(209.0);
@@ -668,7 +786,11 @@ impl Workspace {
                         collapsed: true,
                         strip: true,
                         pinned_strip: true,
-                        booths: vec![Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None)],
+                        booths: vec![
+                            Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
+                            paged_booth(),
+                        ],
+                        page: None,
                     }],
                     large: false,
                     command_bar: true,
@@ -679,6 +801,10 @@ impl Workspace {
                     always_tabs: false,
                     hidden: None,
                     timeline: false,
+                    floats: Vec::new(),
+                    locked: false,
+                    fixed_width: false,
+                    fixed_height: false,
                 }
             }
             // its bars are its own (`super::mobile`), its palettes pop up one at a time
@@ -696,6 +822,10 @@ impl Workspace {
                 always_tabs: false,
                 hidden: None,
                 timeline: false,
+                floats: Vec::new(),
+                locked: false,
+                fixed_width: false,
+                fixed_height: false,
             },
         }
     }
@@ -791,6 +921,12 @@ impl Workspace {
     /// nothing gives its room to the others and a column left with nothing goes (measured: the Tool
     /// palette's). False when it wasn't shown.
     pub fn hide(&mut self, palette: Palette) -> bool {
+        if let Some((f, t)) = self.find_float(palette) {
+            let Some(booth) = self.floats.get_mut(f).map(|f| &mut f.booth) else { return false };
+            booth.tabs.remove(t);
+            booth.front = booth.front.min(booth.tabs.len().saturating_sub(1));
+            return true;
+        }
         let Some((side, c, b, t)) = self.find(palette) else { return false };
         let Some(booth) = self.column_mut(side, c).and_then(|col| col.booths.get_mut(b as usize)) else {
             return false;
@@ -805,16 +941,24 @@ impl Workspace {
             f if f > t => f - 1,
             f => f,
         };
+        // the page's last palette hidden: the column's own booths come back
+        if booth.tabs.is_empty()
+            && let Some(col) = self.column_mut(side, c)
+            && col.page == Some(b)
+        {
+            col.page = None;
+        }
         true
     }
 
     /// Puts a hidden `palette`'s tab back in its booth, in its place among the others shown (false when
     /// it shows already or no booth holds it).
     pub fn restore(&mut self, palette: Palette) -> bool {
-        if self.find(palette).is_some() {
+        if self.find(palette).is_some() || self.find_float(palette).is_some() {
             return false;
         }
-        for booth in self.left.iter_mut().chain(self.right.iter_mut()).flat_map(|c| c.booths.iter_mut()) {
+        let docked = self.left.iter_mut().chain(self.right.iter_mut()).flat_map(|c| c.booths.iter_mut());
+        for booth in docked.chain(self.floats.iter_mut().map(|f| &mut f.booth)) {
             if !booth.all.contains(&palette) {
                 continue;
             }
@@ -828,13 +972,27 @@ impl Workspace {
         false
     }
 
-    /// Whether `palette` shows now (its column open and it in front of its booth).
+    /// Whether `palette` shows now (its column open, its booth on the page shown and it in front; or
+    /// floating in front of its window).
     pub fn shows(&self, palette: Palette) -> bool {
+        if let Some((f, t)) = self.find_float(palette) {
+            return self.floats.get(f).is_some_and(|f| f.booth.front == t);
+        }
         self.find(palette).is_some_and(|(side, c, b, t)| {
             self.column(side, c).is_some_and(|col| {
-                !col.collapsed && col.booths.get(b as usize).is_some_and(|booth| booth.front == t as usize)
+                !col.collapsed
+                    && col.booth_shown(b as usize)
+                    && col.booths.get(b as usize).is_some_and(|booth| booth.front == t as usize)
             })
         })
+    }
+
+    /// Where `palette` floats: its window and its tab.
+    pub fn find_float(&self, palette: Palette) -> Option<(usize, usize)> {
+        self.floats
+            .iter()
+            .enumerate()
+            .find_map(|(i, f)| f.booth.tabs.iter().position(|p| *p == palette).map(|t| (i, t)))
     }
 }
 
@@ -1126,8 +1284,7 @@ pub fn booths(col: &Column, r: R, m: &Metrics) -> Vec<(R, R)> {
         return Vec::new();
     }
     // a booth with every palette hidden takes no room and no splitter (the others share it)
-    let shown: Vec<usize> =
-        (0..col.booths.len()).filter(|i| col.booths.get(*i).is_some_and(|b| !b.tabs.is_empty())).collect();
+    let shown: Vec<usize> = (0..col.booths.len()).filter(|i| col.booth_shown(*i)).collect();
     let laid = shown_booths(col, &shown, body, m);
     let mut out = Vec::new();
     let mut at = body.y;

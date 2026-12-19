@@ -186,6 +186,68 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     };
     match scene {
         "fresh" => return,
+        // a palette pulled out to float, a drag's marks over the dock, the material palettes in their
+        // three views, Quick Access as shipped and in large tiles
+        "float" | "float-mark" | "dock-mark" | "tab-mark" | "materials" | "materials-small" | "materials-details"
+        | "quick-access" | "quick-tiles" => {
+            use craftstudiopaint_core::ui::materials::{MatAction, View};
+            use craftstudiopaint_core::ui::{Action as A, Hit, Side};
+            let (w, h) = screen;
+            let centre = |h: Hit| {
+                session.with_ui(|ui, e, t| {
+                    ui.frame(e, t);
+                    ui.hit_centre(h)
+                })
+            };
+            let ev = |phase: Phase, x: f32, y: f32| {
+                session.pointer(PointerEvent::new(7, phase, PointerKind::Mouse, x, y, 1.0, 0.0, 0.0));
+            };
+            let slider = Hit::Tab { side: Side::Left, col: 1, booth: 1, tab: 1 };
+            match scene {
+                "float" | "float-mark" | "dock-mark" | "tab-mark" => {
+                    let Some((x, y)) = centre(slider) else { return };
+                    ev(Phase::Down, x, y);
+                    // over the canvas (open room), then over the set's booth: the splitter over it (26 px over
+                    // its tab's middle at 150 %), its tab row
+                    let set = centre(Hit::Tab { side: Side::Left, col: 1, booth: 2, tab: 0 }).unwrap_or((x, y));
+                    let (tx, ty) = match scene {
+                        "dock-mark" => (set.0, set.1 - 26.0),
+                        "tab-mark" => set,
+                        _ => (w * 0.55, h * 0.45),
+                    };
+                    for k in 1..=10 {
+                        let t = k as f32 / 10.0;
+                        ev(Phase::Move, x + (tx - x) * t, y + (ty - y) * t);
+                    }
+                    if scene == "float" {
+                        ev(Phase::Up, tx, ty);
+                    }
+                }
+                "materials" | "materials-small" | "materials-details" => {
+                    act(A::ShowMaterial(0));
+                    let all = craftstudiopaint_core::ui::Hit::MatFolder(0, 0);
+                    if let Some((x, y)) = centre(all) {
+                        ev(Phase::Down, x, y);
+                        ev(Phase::Up, x, y);
+                    }
+                    let view = match scene {
+                        "materials-small" => View::Small,
+                        "materials-details" => View::Details,
+                        _ => View::Large,
+                    };
+                    act(A::Material(0, MatAction::View(view)));
+                }
+                _ => {
+                    show(Palette::QuickAccess);
+                    if scene == "quick-tiles" {
+                        act(A::Quick(craftstudiopaint_core::ui::quick_access::QuickAction::View(
+                            craftstudiopaint_core::ui::quick_access::QaView::TileLarge,
+                        )));
+                    }
+                }
+            }
+            return;
+        }
         // the phone layout's (app-mobile-): its layer palette and Tool Settings popped up, its main
         // menu and its File menu, the bars hidden
         "palette-layer" | "palette-settings" | "palette-wheel" | "palette-menu" | "menu-main" | "menu-file"
@@ -424,7 +486,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             });
             if let Some((x, y)) = at {
                 session.hover(x, y);
-                std::thread::sleep(std::time::Duration::from_millis(650));
+                std::thread::sleep(std::time::Duration::from_millis(1100));
             }
             return;
         }

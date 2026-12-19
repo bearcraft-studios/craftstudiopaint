@@ -12,6 +12,7 @@ pub mod batch;
 mod build;
 pub mod canvas_menu;
 pub mod dialog;
+pub(crate) mod docking;
 pub mod draw;
 pub mod edge;
 pub(crate) mod export_colour;
@@ -27,6 +28,7 @@ pub mod layout;
 pub(crate) mod layouts;
 mod licences_dialog;
 pub mod linetone;
+pub mod materials;
 pub mod menus;
 pub mod mobile;
 pub(crate) mod modifier_keys;
@@ -35,6 +37,7 @@ pub mod output_curve;
 mod palettes;
 mod popup_hold;
 mod prefs;
+pub mod quick_access;
 pub mod simple;
 pub mod size_dialogs;
 pub mod story;
@@ -426,6 +429,9 @@ pub(crate) const INFO_MENU: u8 = 114;
 pub(crate) const SETTINGS_MENU: u8 = 115;
 /// The canvas's own menu, opened where a press set to Show Menu was made.
 pub(crate) const CANVAS_MENU: u8 = 116;
+/// The Quick Access palette's menu, and the material palettes' (this plus the palette's number).
+pub(crate) const QUICK_MENU: u8 = 119;
+pub(crate) const MATERIAL_MENU: u8 = 120;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -731,6 +737,12 @@ pub struct Ui {
     /// File › Export animation's settings last OK'd, and the image sequence's frames still to write.
     pub(crate) anim_export: Option<crate::animexport::AnimExport>,
     pub(crate) anim_queue: std::collections::VecDeque<u32>,
+    /// A palette, a booth or a floating window being dragged (`docking`).
+    pub(crate) dock_drag: Option<docking::DockDrag>,
+    /// The materials and the material palettes' own state (`materials`), Quick Access's sets and view
+    /// (`quick_access`).
+    pub(crate) materials: materials::Materials,
+    pub(crate) quick: quick_access::QuickAccess,
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -792,6 +804,9 @@ impl Ui {
             animated: false,
             anim_export: None,
             anim_queue: std::collections::VecDeque::new(),
+            dock_drag: None,
+            materials: materials::Materials::default(),
+            quick: quick_access::QuickAccess::default(),
             last_thumb: None,
             mode_sub: 0,
             start_tool: None,
@@ -992,7 +1007,8 @@ impl Ui {
     /// The tooltip shown or put away as the clock says (the interface redrawn when that changes).
     fn refresh_tip(&mut self) {
         let shown = self.tip.is_some_and(|t| t.shows_at(self.clock));
-        if shown != self.tip_shown {
+        // (fading in: drawn again as it strengthens)
+        if shown != self.tip_shown || self.tip.is_some_and(|t| t.fading_at(self.clock)) {
             self.tip_shown = shown;
             self.bump();
         }
@@ -1555,16 +1571,7 @@ impl Ui {
     }
 
     pub fn show_palette(&mut self, e: &mut Editor, palette: Palette) {
-        // a hidden palette's tab comes back first, in its place in its booth
-        self.work.restore(palette);
-        if let Some((side, c, b, tab)) = self.work.find(palette)
-            && let Some(col) = self.work.column_mut(side, c)
-        {
-            col.collapsed = false;
-            if let Some(booth) = col.booths.get_mut(b as usize) {
-                booth.front = tab as usize;
-            }
-        }
+        self.work.bring(palette);
         self.sync_viewport(e);
         self.bump();
     }
@@ -2071,6 +2078,7 @@ impl Ui {
                             | Hit::Choice(_)
                             | Hit::PopupItem(_)
                             | Hit::Tab { .. }
+                            | Hit::BoothGrip { .. }
                             | Hit::Collapse { .. }
                             | Hit::Fold { .. }
                             | Hit::StripIcon { .. }
@@ -2157,6 +2165,12 @@ impl Ui {
                 self.popup_press_moved(x, y);
                 if p.hit.drags() {
                     self.drag(e, t, x, y);
+                } else if self.dock_follow(p.hit, p.start, x, y, SCROLL_SLOP) {
+                    // a palette, a booth or a floating window dragged (`docking`)
+                } else if self.material_follow(p.hit, p.start, x, y)
+                    || self.quick_follow(p.hit, p.start, x, y, t.keys.ctrl)
+                {
+                    // a material dragged towards the canvas, a Quick Access item along its set
                 } else if let Hit::SubTool(i) = p.hit
                     && ev.kind != PointerKind::Touch
                     && palettes::slot_mode(self.slot) == ToolMode::Draw
@@ -2234,7 +2248,13 @@ impl Ui {
                 let stepped = self.popup_press_done();
                 let told = p.finger && self.finger_tip_up(Some(p.hit));
                 let held = self.spin_hold.take().is_some() || stepped || told;
-                if let Some((from, _)) = self.reorder.take() {
+                if let Some(d) = self.dock_drag.take() {
+                    self.dock_drop(e, d);
+                } else if let Some((_, id, _)) = self.materials.drag.take() {
+                    self.material_drop(e, t, id, x, y);
+                } else if let Some(d) = self.quick.drag.take() {
+                    self.quick_drop(d, x, y);
+                } else if let Some((from, _)) = self.reorder.take() {
                     let to = self.drop_slot(y);
                     e.tools_mut().move_sub_tool(from, to);
                 } else if let Some((id, _)) = self.layer_drag.take() {
@@ -2286,6 +2306,9 @@ impl Ui {
                     self.press = None;
                     self.spin_hold = None;
                     self.reorder = None;
+                    self.dock_drag = None;
+                    self.materials.drag = None;
+                    self.quick.drag = None;
                     self.layer_drag = None;
                     self.tile_drag = None;
                     self.story.page_drag = None;
@@ -2544,6 +2567,15 @@ impl Ui {
                 self.font_search.clone_from(&text);
                 self.scroll.insert(ScrollId::Fonts, 0.0);
             }
+            // the material lists and Quick Access follow the typing too
+            if let FieldId::MaterialSearch(k) = *id {
+                self.materials.set_search(k, &text);
+                self.scroll.insert(ScrollId::MaterialList(k), 0.0);
+            }
+            if *id == FieldId::QuickSearch {
+                self.quick.search = text.chars().filter(|c| !c.is_control()).take(256).collect();
+                self.scroll.insert(ScrollId::QuickAccess, 0.0);
+            }
             *t = text;
             self.field_selected = None;
             self.bump();
@@ -2600,6 +2632,8 @@ impl Ui {
             }
             FieldId::CanvasText => {}
             FieldId::FontSearch => self.font_search = text,
+            FieldId::MaterialSearch(k) => self.materials.set_search(k, &text),
+            FieldId::QuickSearch => self.quick.search = text,
             FieldId::DialogName
             | FieldId::DialogWidth
             | FieldId::DialogHeight
@@ -2677,7 +2711,14 @@ impl Ui {
             h: r.h,
             text: text.clone(),
             size: layout::TEXT,
-            numeric: !matches!(id, FieldId::DialogName | FieldId::LayerText | FieldId::FontSearch),
+            numeric: !matches!(
+                id,
+                FieldId::DialogName
+                    | FieldId::LayerText
+                    | FieldId::FontSearch
+                    | FieldId::MaterialSearch(_)
+                    | FieldId::QuickSearch
+            ),
             colour: theme::opaque(th.text),
             background: theme::opaque(th.list),
             caret: theme::opaque(th.text),
@@ -2703,6 +2744,8 @@ impl Ui {
             }),
             FieldId::LayerProp(i) => format!("{:.*}", usize::from(i == 0), layer_prop(e, i)),
             FieldId::FontSearch => self.font_search.clone(),
+            FieldId::MaterialSearch(k) => self.materials.view(k).map_or_else(String::new, |v| v.search.clone()),
+            FieldId::QuickSearch => self.quick.search.clone(),
             _ => self.dialog.as_ref().map_or(String::new(), |d| d.field(id)),
         }
     }
@@ -2811,10 +2854,25 @@ impl Ui {
                 }
             }
             Hit::Tab { side, col, booth, tab } => {
-                if let Some(b) = self.work.column_mut(side, col).and_then(|c| c.booths.get_mut(booth as usize)) {
-                    b.front = tab as usize;
+                if let Some(c) = self.work.column_mut(side, col) {
+                    // a tab of a booth not on the page shown (the strip's): the column's own booths back
+                    if c.page.is_some_and(|p| p != booth) {
+                        c.page = None;
+                    }
+                    if let Some(b) = c.booths.get_mut(booth as usize) {
+                        b.front = tab as usize;
+                    }
                 }
+                self.sync_viewport(e);
             }
+            h @ (Hit::MatFolder(..) | Hit::MatOpen(..) | Hit::MatItem(..) | Hit::MatCheck(..)) => {
+                self.material_press(e, t, h);
+            }
+            Hit::QuickItem(i) => self.quick_press(e, t, i),
+            Hit::FloatFold(i) => self.float_fold(i),
+            Hit::FloatClose(i) => self.float_close(i),
+            Hit::FloatTab(i, t) => self.float_tab(i, t),
+            Hit::BoothGrip { .. } => {}
             Hit::Collapse { side, col } => {
                 if let Some(c) = self.work.column_mut(side, col) {
                     if c.booths.is_empty() {
@@ -2848,8 +2906,13 @@ impl Ui {
             }
             Hit::StripIcon { side, col, booth, tab } => {
                 if let Some(c) = self.work.column_mut(side, col) {
-                    let showing = !c.collapsed && c.booths.get(booth as usize).is_some_and(|b| b.front == tab as usize);
+                    let showing = !c.collapsed
+                        && c.booth_shown(booth as usize)
+                        && c.booths.get(booth as usize).is_some_and(|b| b.front == tab as usize);
                     c.collapsed = showing;
+                    if c.page.is_some_and(|p| p != booth) {
+                        c.page = None;
+                    }
                     if let Some(b) = c.booths.get_mut(booth as usize) {
                         b.front = tab as usize;
                     }
@@ -3324,6 +3387,18 @@ impl Ui {
             Action::ShowPalette(p) => self.show_palette(e, p),
             Action::TogglePalette(p) => self.toggle_palette(e, p),
             Action::HidePalette(p) => self.hide_palette(e, p),
+            Action::ShowMaterial(k) => self.toggle_palette(e, Palette::Material(k)),
+            Action::Material(k, a) => self.material_action(e, t, k, a),
+            Action::Quick(a) => self.quick_action(e, t, a),
+            Action::PaletteDock(k) => {
+                let w = &mut self.work;
+                let flag = match k {
+                    0 => &mut w.fixed_width,
+                    1 => &mut w.fixed_height,
+                    _ => &mut w.locked,
+                };
+                *flag = !*flag;
+            }
             Action::BlendGrid(g) => {
                 e.edit_colours(|c, _| {
                     let was = c.blend.grid;
@@ -4193,7 +4268,8 @@ impl Ui {
             Action::RegisterToolMaterial => {
                 if e.tools().op().is_none() {
                     let name = e.tools().sub_tool().name.clone();
-                    self.dialog = Some(Dialog::RegisterMaterial(tool_materials::RegisterMaterial { name }));
+                    self.dialog =
+                        Some(Dialog::RegisterMaterial(tool_materials::RegisterMaterial { name, picture: None }));
                     self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
                     self.field_selected.clone_from(&self.field);
                 }
@@ -4461,6 +4537,8 @@ impl Ui {
                 self.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings { bar, ..Default::default() }));
                 self.scroll.insert(ScrollId::BarSettings, 0.0);
             }
+            // Quick Access Settings' own: the palette's set
+            Action::BarAdd | Action::BarDelete | Action::BarSeparator if self.quick_settings(e, a) => {}
             Action::BarDelete | Action::BarSeparator => {
                 let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() else { return };
                 let Some((g, i)) = b.button.take() else { return };
@@ -4534,7 +4612,9 @@ impl Ui {
         {
             b.restore_ask = false;
             let bar = b.bar;
-            if bar.kept(e.prefs()).is_some() {
+            if bar == bar_settings::Bar::QuickAccess {
+                self.quick.restore();
+            } else if bar.kept(e.prefs()).is_some() {
                 e.set_prefs(bar.keep(e.prefs(), None));
                 e.mark_settings_changed();
             }
@@ -4890,9 +4970,11 @@ impl Ui {
                 e.tools_mut().delete_group();
                 self.sub_ticks.1.clear();
             }
-            Dialog::RegisterMaterial(m) => {
-                self.material_jobs.push(tool_materials::MaterialJob::Register { name: m.name });
-            }
+            Dialog::RegisterMaterial(m) => match m.picture {
+                // Register Image as Material: the chosen layer's picture in that folder
+                Some(path) => self.registered_material(e, &m.name, &path),
+                None => self.material_jobs.push(tool_materials::MaterialJob::Register { name: m.name }),
+            },
             Dialog::AddTool(a) => match a.chosen.filter(|i| *i < a.names.len()) {
                 Some(index) => self.material_jobs.push(tool_materials::MaterialJob::Add { index }),
                 // nothing chosen: the dialog stays
@@ -5887,6 +5969,13 @@ impl Ui {
                     e.turn_editing_text(from, to);
                 }
             }
+            Hit::FloatTitle(i) => self.float_moved(i, dx, dy, x, y),
+            Hit::MatSplit(k) => self.material_split(k, dx),
+            Hit::FloatEdge(i, edge) => self.float_resized(i, edge, dx, dy),
+            // Window › Palette dock › Fix the width of palette dock: the columns keep their widths
+            Hit::ColumnSplit { .. } if self.work.fixed_width => {}
+            // Lock palette height: the booths keep theirs
+            Hit::BoothSplit { .. } if self.work.fixed_height => {}
             Hit::ColumnSplit { side, col } => {
                 let d = if side == Side::Left { dx } else { -dx };
                 if let Some(c) = self.work.column_mut(side, col)
@@ -6590,6 +6679,7 @@ impl Ui {
     /// A dropdown's items and which is chosen.
     fn choices(&self, e: &Editor, id: ChoiceId) -> (Vec<String>, Option<usize>) {
         match id {
+            ChoiceId::MaterialTag(k) => materials::tag_choices(self, k),
             ChoiceId::Prop(item) if item == craftstudiopaint_engine::optools::item::FONT => {
                 let faces = craftstudiopaint_engine::fonts::faces();
                 let now = craftstudiopaint_engine::fonts::chosen(&panels::text_font(e)).info.postscript.clone();
@@ -6666,6 +6756,7 @@ impl Ui {
 
     fn choose(&mut self, e: &mut Editor, id: ChoiceId, i: usize) {
         match id {
+            ChoiceId::MaterialTag(k) => self.material_tag(k, i),
             ChoiceId::SliderPage => {
                 if let Some(page) = self.slider_order.iter().skip(2).nth(i).copied() {
                     self.choose_slider_page(page);

@@ -639,10 +639,10 @@ fn a_finger_held_on_a_button_shows_its_tip_and_lifting_then_doesnt_press_it() {
     let at = r.find(slot).expect("the tool");
     let hand = r.ui.slot;
     finger(&mut r, 1, Phase::Down, at, 1.0);
-    assert!(r.ui.wake_after(&r.e, 1.0).is_some_and(|s| (s - 0.5).abs() < 0.02));
+    assert!(r.ui.wake_after(&r.e, 1.0).is_some_and(|s| (s - super::super::tips::DELAY).abs() < 0.02));
     clock(&mut r, 1.4);
     assert!(!r.ui.tip_shown);
-    clock(&mut r, 1.55);
+    clock(&mut r, 1.7);
     let says = r.frame().shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.starts_with("Fill(")));
     assert!(r.ui.tip_shown && says);
     finger(&mut r, 1, Phase::Up, at, 1.8);

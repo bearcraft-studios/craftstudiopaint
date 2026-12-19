@@ -121,6 +121,13 @@ pub const LAUNCHER_NOTE: [&str; 3] = [
     "pick it on the Selection Launcher and press [Delete].",
 ];
 
+/// The note for Quick Access (ours, as the command bar's).
+pub const QUICK_NOTE: [&str; 3] = [
+    "Pick a command in the list and press [Add] to put it in the",
+    "Quick Access palette's set. To take one off, pick it in the",
+    "palette and press [Delete].",
+];
+
 /// The bar the dialog changes: the command bar, or the selection launcher (the tablet app names
 /// one dialog's titles for both, with Quick Access).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -128,6 +135,9 @@ pub enum Bar {
     #[default]
     Command,
     Launcher,
+    /// The Quick Access palette's set shown (read: the same dialog, titled Quick Access Settings; its
+    /// sets are the palette's own, `super::quick_access`).
+    QuickAccess,
 }
 
 impl Bar {
@@ -136,6 +146,7 @@ impl Bar {
         match self {
             Bar::Command => "Command Bar Settings",
             Bar::Launcher => "Selection Launcher Settings",
+            Bar::QuickAccess => "Quick Access Settings",
         }
     }
 
@@ -144,6 +155,7 @@ impl Bar {
         match self {
             Bar::Command => p.command_bar.as_deref(),
             Bar::Launcher => p.selection_launcher.as_deref(),
+            Bar::QuickAccess => None,
         }
     }
 
@@ -152,6 +164,7 @@ impl Bar {
         match self {
             Bar::Command => crate::prefs::Prefs { command_bar: layout, ..p.clone() },
             Bar::Launcher => crate::prefs::Prefs { selection_launcher: layout, ..p.clone() },
+            Bar::QuickAccess => p.clone(),
         }
     }
 
@@ -160,6 +173,8 @@ impl Bar {
         match self {
             Bar::Command => super::build::command_groups(desktop, self.kept(p)),
             Bar::Launcher => super::build::launcher_groups(self.kept(p)),
+            // (a set may hold a command twice: nothing to leave out)
+            Bar::QuickAccess => Vec::new(),
         }
     }
 
@@ -174,6 +189,7 @@ impl Bar {
         match self {
             Bar::Command => "Command Bar",
             Bar::Launcher => "Selection Launcher",
+            Bar::QuickAccess => "Quick Access",
         }
     }
 }
@@ -525,7 +541,11 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     );
     // the note: an "i" cut out of a rounded square, three lines after it
     info_mark(out, at(43.0, 1178.0, 70.0, 70.0), ASK_BODY);
-    let note = if d.bar == Bar::Launcher { &LAUNCHER_NOTE } else { &NOTE };
+    let note = match d.bar {
+        Bar::Launcher => &LAUNCHER_NOTE,
+        Bar::QuickAccess => &QUICK_NOTE,
+        Bar::Command => &NOTE,
+    };
     for (k, line) in note.iter().enumerate() {
         out.text(at(137.0, NOTE_TOP + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);
     }

@@ -237,9 +237,9 @@ fn num(v: Option<&Value>) -> Option<f64> {
 /// and height.
 pub(crate) fn workspace_json(w: &Workspace) -> Value {
     // with every palette hidden (Window › Hide All Palettes) each column keeps how it was
-    let kept: Vec<bool> = match &w.hidden {
-        Some(k) => k.iter().map(|(collapsed, _)| *collapsed).collect(),
-        None => w.left.iter().chain(&w.right).map(|c| c.collapsed).collect(),
+    let kept: Vec<(bool, bool)> = match &w.hidden {
+        Some(k) => k.clone(),
+        None => w.left.iter().chain(&w.right).map(|c| (c.collapsed, c.strip)).collect(),
     };
     let side = |cols: &[crate::ui::layout::Column], from: usize| -> Value {
         cols.iter()
@@ -247,7 +247,10 @@ pub(crate) fn workspace_json(w: &Workspace) -> Value {
             .map(|(i, c)| {
                 json!({
                     "width": c.width,
-                    "collapsed": kept.get(from + i).copied().unwrap_or(c.collapsed),
+                    "strip": kept.get(from + i).map_or(c.strip, |k| k.1),
+                    "pinned": c.pinned_strip,
+                    "page": c.page,
+                    "collapsed": kept.get(from + i).map_or(c.collapsed, |k| k.0),
                     "booths": c.booths.iter().map(|b| json!({
                         "tabs": b.tabs.iter().map(|p| p.name()).collect::<Vec<_>>(),
                         "all": b.all.iter().map(|p| p.name()).collect::<Vec<_>>(),
@@ -266,6 +269,12 @@ pub(crate) fn workspace_json(w: &Workspace) -> Value {
         "always_tabs": w.always_tabs,
         "timeline": w.timeline,
         "bars_hidden": w.bars_hidden,
+        // the whole tree is kept since palettes can be moved: read back as it is (`docking`)
+        "tree": crate::ui::docking::TREE,
+        "floats": crate::ui::docking::floats_json(w),
+        "locked": w.locked,
+        "fixedWidth": w.fixed_width,
+        "fixedHeight": w.fixed_height,
     })
 }
 
@@ -287,6 +296,10 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
     if let Some(n) = v.get("bars_hidden").and_then(Value::as_u64) {
         w.bars_hidden = n.min(2) as u8;
     }
+    // kept as a whole tree (palettes moved, floating): read back as it is
+    if crate::ui::docking::apply_tree(w, v) {
+        return;
+    }
     let apply_side = |cols: &mut [crate::ui::layout::Column], list: Option<&Vec<Value>>| {
         let Some(list) = list else { return };
         if list.len() != cols.len() {
@@ -294,6 +307,14 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
         }
         for (c, cv) in cols.iter_mut().zip(list) {
             let booths = cv.get("booths").and_then(Value::as_array);
+            // kept before the dock had its page booth (the material palettes', Quick Access's): that one
+            // left as it is
+            let paged = |b: &crate::ui::layout::Booth| !b.all.is_empty() && b.all.iter().all(|p| p.paged());
+            let mine = match booths {
+                Some(b) if b.len() + 1 == c.booths.len() && c.booths.last().is_some_and(paged) => b.len(),
+                _ => c.booths.len(),
+            };
+            let Some(c_booths) = c.booths.get_mut(..mine) else { continue };
             let names = |bv: &Value, key: &str| -> Option<Vec<String>> {
                 bv.get(key)
                     .and_then(Value::as_array)
@@ -303,8 +324,8 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
             // the ones it shows at first; a palette hidden at first that came after the kept list
             // doesn't count)
             let same = booths.is_some_and(|b| {
-                b.len() == c.booths.len()
-                    && b.iter().zip(&c.booths).all(|(bv, booth)| match names(bv, "all") {
+                b.len() == c_booths.len()
+                    && b.iter().zip(c_booths.iter()).all(|(bv, booth)| match names(bv, "all") {
                         Some(all) => {
                             all == booth
                                 .all
@@ -322,13 +343,7 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
             if !same {
                 continue;
             }
-            if let Some(wd) = num(cv.get("width")) {
-                c.width = (wd as f32).clamp(crate::ui::layout::MIN_COLUMN, 800.0);
-            }
-            if let Some(col) = cv.get("collapsed").and_then(Value::as_bool) {
-                c.collapsed = col;
-            }
-            for (booth, bv) in c.booths.iter_mut().zip(booths.into_iter().flatten()) {
+            for (booth, bv) in c_booths.iter_mut().zip(booths.into_iter().flatten()) {
                 // the palettes it shows (the others hidden from the Window menu)
                 if bv.get("all").is_some()
                     && let Some(tabs) = names(bv, "tabs")
@@ -343,6 +358,12 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
                 {
                     booth.height = Some((h as f32).clamp(20.0, 2000.0));
                 }
+            }
+            if let Some(wd) = num(cv.get("width")) {
+                c.width = (wd as f32).clamp(crate::ui::layout::MIN_COLUMN, 800.0);
+            }
+            if let Some(col) = cv.get("collapsed").and_then(Value::as_bool) {
+                c.collapsed = col;
             }
         }
     };
@@ -886,6 +907,8 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("simpleSwitchAsks".into(), json!(ui.simple_switch_asks));
     m.insert("simpleRgb".into(), json!(ui.simple_rgb));
     crate::ui::layouts::keep(ui, &mut m);
+    crate::ui::materials::keep(ui, &mut m);
+    crate::ui::quick_access::keep(ui, &mut m);
     m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
     m.insert("scaling".into(), json!(ui.scaling.key()));
     m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
@@ -1094,6 +1117,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
         ui.scaling = s;
     }
     crate::ui::layouts::put_back(ui, v);
+    crate::ui::quick_access::put_back(ui, v);
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
         ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();
     }

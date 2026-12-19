@@ -128,27 +128,25 @@ fn a_palettes_menu_has_no_pictures_or_quick_access_marks_and_the_main_menus_comm
     let i = first_command(&r);
     let row = px_of(&mut r, Hit::Act(Action::MainMenuRow(i)));
     assert_eq!(glyphs_in(&mut r, row), 0, "words alone");
-    // the main menu's command: its picture, then the quick access mark at the right (Quick Access
-    // isn't built: it says so)
+    // the main menu's command: its picture, then the quick access mark at the right: it puts the
+    // command in Quick Access's set shown (as the reference)
     tap(&mut r, Hit::Act(Action::MainMenu));
     tap(&mut r, Hit::Act(Action::MainMenu));
     assert_eq!(r.ui.mobile.menu, Some(Sheet::main()));
     let row = px_of(&mut r, Hit::Act(Action::MainMenuRow(1)));
     assert_eq!(glyphs_in(&mut r, row), 2);
-    let [x, y, w, h] = px_of(&mut r, Hit::Act(Action::NotYet));
+    let add = Hit::Act(Action::Quick(crate::ui::quick_access::QuickAction::AddKey("simpleMode")));
+    let [x, y, w, h] = px_of(&mut r, add);
     let (mx, my) = (x + w / 2.0, y + h / 2.0);
     assert!(near(mx, 1053.0 - 36.0, 2.0) && near(my, row[1] + row[3] / 2.0, 1.0), "{mx} {my}");
     // a submenu's row has its chevron, no mark
     let file = px_of(&mut r, Hit::Act(Action::MainMenuRow(4)));
-    assert!(!r.ui.hits.iter().any(|(b, h)| *h == Hit::Act(Action::NotYet)
+    assert!(!r.ui.hits.iter().any(|(b, h)| matches!(h, Hit::Act(Action::Quick(_)) | Hit::Act(Action::NotYet))
         && (b.y + b.h / 2.0) * r.ui.density > file[1]
         && (b.y + b.h / 2.0) * r.ui.density < file[1] + file[3]));
-    // (the last drawn: the command bar's back arrow, also not built, lies under the sheet)
-    let mark = r.ui.hits.iter().rev().find(|(_, h)| *h == Hit::Act(Action::NotYet)).map(|(b, _)| *b);
-    let mark = mark.expect("a mark");
-    let d = r.ui.density;
-    press(&mut r, ((mark.x + mark.w / 2.0) * d, (mark.y + mark.h / 2.0) * d), PointerKind::Touch, 0);
-    assert_eq!(r.ui.dialog, Some(Dialog::Message(NOT_YET.to_owned())));
+    press(&mut r, (mx, my), PointerKind::Touch, 0);
+    let set = &r.ui.quick.sets[r.ui.quick.current];
+    assert!(set.groups.iter().flatten().any(|k| k == "simpleMode"), "{set:?}");
 }
 
 #[test]

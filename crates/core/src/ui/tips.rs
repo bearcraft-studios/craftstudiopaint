@@ -9,9 +9,12 @@ use crate::commands::Command;
 use crate::editor::Editor;
 use crate::layers::LayerAction;
 
-/// How long the pointer rests before the tip shows, how soon the next one shows while one does,
-/// and how long one stays (the system's defaults for its tooltips; not measured).
-pub const DELAY: f64 = 0.5;
+/// How long the pointer rests before the tip shows, how long it fades in, how soon the next one shows
+/// while one does, and how long one stays (measured on the material palette's buttons: its first
+/// frames 0.67 and 0.74 s after the pointer stopped, whole by 0.97 s, gone at once 5.68 s after; the
+/// next one's soonness the system's default, not measured).
+pub const DELAY: f64 = 0.65;
+pub const FADE: f64 = 0.3;
 pub const RESHOW: f64 = 0.1;
 pub const STAYS: f64 = 5.0;
 /// How far over a finger its button's tip stands, or under it, units (ours).
@@ -52,16 +55,29 @@ impl Tip {
         !self.pressed && now >= self.since + DELAY && now < self.since + DELAY + STAYS
     }
 
-    /// Seconds from `now` until it shows or goes (none: neither will happen).
+    /// Seconds from `now` until it shows, fades in further or goes (none: neither will happen).
     pub fn changes_in(&self, now: f64) -> Option<f64> {
         let (show, gone) = (self.since + DELAY, self.since + DELAY + STAYS);
         if self.pressed || now >= gone {
             None
         } else if now < show {
             Some(show - now)
+        } else if self.fading_at(now) {
+            Some(1.0 / 30.0)
         } else {
             Some(gone - now)
         }
+    }
+
+    /// Whether it is fading in at `now`.
+    pub fn fading_at(&self, now: f64) -> bool {
+        let show = self.since + DELAY;
+        !self.pressed && now >= show && now < show + FADE
+    }
+
+    /// How strongly it shows at `now` (0 to 1: fading in, measured).
+    pub fn alpha_at(&self, now: f64) -> f32 {
+        ((now - self.since - DELAY) / FADE).clamp(0.0, 1.0) as f32
     }
 }
 
@@ -83,6 +99,30 @@ pub fn text(ui: &Ui, e: &Editor, hit: Hit) -> Option<String> {
             let palette = cols.get(usize::from(col))?.booths.get(usize::from(booth))?.tabs.get(usize::from(tab))?;
             Some(palette.name().to_owned())
         }
+        // a tab its palette's name (ours: as a collapsed column's icon)
+        Hit::Tab { side, col, booth, tab } => {
+            let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
+            let palette = cols.get(usize::from(col))?.booths.get(usize::from(booth))?.tabs.get(usize::from(tab))?;
+            Some(super::materials::palette_title(ui, *palette))
+        }
+        // a right strip's material button its palette's name (measured: "Material: Pose")
+        Hit::Act(Action::ShowMaterial(k)) => Some(super::layout::Palette::Material(k).name().to_owned()),
+        Hit::Act(Action::TogglePalette(p)) if p.paged() => Some(p.name().to_owned()),
+        // a material palette's buttons their menu lines' names
+        Hit::Act(Action::Material(_, a)) => Some(
+            match a {
+                super::materials::MatAction::Paste => "Paste Material to Canvas",
+                super::materials::MatAction::Swap => "Swap material",
+                super::materials::MatAction::Favourite => "Add to Favorites",
+                super::materials::MatAction::Properties => "Material properties",
+                super::materials::MatAction::Delete => "Delete Material",
+                super::materials::MatAction::Store => "Search materials",
+                super::materials::MatAction::NewFolder => "New folder",
+                super::materials::MatAction::DeleteFolder => "Delete folder",
+                _ => return None,
+            }
+            .to_owned(),
+        ),
         Hit::Act(a) => named(a).map(str::to_owned).or_else(|| from_menus(ui, e, a)),
         // a colour set's tile its colour's name, when it has one (ours)
         Hit::Swatch(i) => e.colours().set()?.tile_name(usize::from(i)).map(str::to_owned),
@@ -167,14 +207,24 @@ pub fn width(text: &str) -> f32 {
     super::build::text_width_unkerned(text, TEXT) + 2.0 * (PAD + BORDER)
 }
 
-/// Draws the tip `text` for a pointer at (x, y).
-pub fn draw(out: &mut Out, area: R, x: f32, y: f32, text: &str) {
+/// Draws the tip `text` for a pointer at (x, y), `alpha` strong (fading in).
+pub fn draw(out: &mut Out, area: R, x: f32, y: f32, text: &str, alpha: f32) {
     let r = place(area, x, y, width(text));
+    let a = |argb: u32| {
+        let k = ((argb >> 24) as f32 * alpha.clamp(0.0, 1.0)).round() as u32;
+        (k.min(255) << 24) | (argb & 0x00FF_FFFF)
+    };
     for (d, argb) in SHADOW {
-        out.rect_a(R::new(r.x + d, r.y + d, r.w, r.h), argb, RADIUS);
+        out.rect_a(R::new(r.x + d, r.y + d, r.w, r.h), a(argb), RADIUS);
     }
-    out.round(r, LINE, RADIUS);
-    out.round(r.inset(BORDER), FILL, RADIUS - BORDER);
+    out.rect_a(r, a(0xFF00_0000 | LINE), RADIUS);
+    out.rect_a(r.inset(BORDER), a(0xFF00_0000 | FILL), RADIUS - BORDER);
     let words = R::new(r.x + BORDER + PAD, r.y, r.w - 2.0 * (BORDER + PAD), r.h);
+    let from = out.shapes.len();
     out.system_words(words, text, TEXT, INK, Align::Left);
+    for s in out.shapes.iter_mut().skip(from) {
+        if let super::draw::Shape::Text { colour, .. } = s {
+            *colour = a(*colour);
+        }
+    }
 }

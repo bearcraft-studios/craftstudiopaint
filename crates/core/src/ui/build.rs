@@ -309,6 +309,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 }
             }
         }
+        // the floating palettes over the docks (`docking`)
+        super::docking::draw_floats(&mut out, ui, e, t, th);
         // the Sub View's image list hangs over the palettes under it
         if ui.sub_view.list_open
             && let Some(anchor) = ui.sub_list_at
@@ -319,6 +321,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         super::advanced::draw(&mut out, ui, e, th);
         super::advanced::draw_dynamics(&mut out, ui, e, th);
         super::advanced::draw_targets(&mut out, ui, e, th);
+        // a palette dragged: its ghost and where it would land; a material dragged towards the canvas
+        super::docking::draw_drag(&mut out, ui, e, t, th);
+        super::materials::draw_drag(&mut out, ui);
     }
     // the tablet app's sign while a stroke is refused, on the pointer
     if ui.work.app
@@ -575,7 +580,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         && let Some(t) = ui.tip
         && let Some(text) = super::tips::text(ui, e, t.hit)
     {
-        super::tips::draw(&mut out, ui.area, t.x, t.y, &text);
+        super::tips::draw(&mut out, ui.area, t.x, t.y, &text, t.alpha_at(ui.clock));
     }
     if let Some(sp) = ui.screen_pick.as_mut() {
         let (x, y) = sp.at;
@@ -708,6 +713,10 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         BLEND_MENU => blend_menu(e),
         APPROX_MENU => approx_menu(e),
         INFO_MENU => info_menu(ui),
+        super::QUICK_MENU => super::quick_access::menu(ui),
+        m if (super::MATERIAL_MENU..super::MATERIAL_MENU + layout::MATERIAL_PALETTES.len() as u8).contains(&m) => {
+            super::materials::menu(ui, m - super::MATERIAL_MENU)
+        }
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -1210,28 +1219,7 @@ fn sub_view_menu(ui: &Ui) -> Vec<Item> {
 
 /// What the File menu shows of the documents and the files used lately.
 pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
-    let shown = [
-        layout::Palette::Tool,
-        layout::Palette::ToolGroup,
-        layout::Palette::ToolSettings,
-        layout::Palette::ToolSlider,
-        layout::Palette::BrushSize,
-        layout::Palette::ColourWheel,
-        layout::Palette::ColourSlider,
-        layout::Palette::ColourSet,
-        layout::Palette::ColourHistory,
-        layout::Palette::IntermediateColour,
-        layout::Palette::ApproximateColour,
-        layout::Palette::Information,
-        layout::Palette::Layer,
-        layout::Palette::LayerProperty,
-        layout::Palette::Navigator,
-        layout::Palette::SubView,
-        layout::Palette::History,
-    ]
-    .into_iter()
-    .filter(|p| ui.work.shows(*p))
-    .collect();
+    let shown = layout::Palette::all().into_iter().filter(|p| ui.work.shows(*p)).collect();
     menus::FileInfo {
         docs: ui.doc_count(),
         recent: ui.recent.clone(),
@@ -1248,6 +1236,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         ruler_bar: ui.ruler_bar,
         revert: ui.location.is_some(),
         story: ui.story_menu(),
+        dock: [ui.work.fixed_width, ui.work.fixed_height, ui.work.locked],
     }
 }
 
@@ -2635,6 +2624,21 @@ const ADDABLE: &[CommandButton] = &[
     button("showHistory", Icon::TabHistory, Action::TogglePalette(Palette::History)),
     button("showInformation", Icon::TabInformation, Action::TogglePalette(Palette::Information)),
     button("showBrushSize", Icon::ShowBrushSize, Action::TogglePalette(Palette::BrushSize)),
+    button("showQuickAccess", Icon::QuickAccess, Action::TogglePalette(Palette::QuickAccess)),
+    button("showMaterial0", Icon::MaterialPattern, Action::TogglePalette(Palette::Material(0))),
+    button("showMaterial1", Icon::GroupBackground, Action::TogglePalette(Palette::Material(1))),
+    button("showMaterial2", Icon::Tone, Action::TogglePalette(Palette::Material(2))),
+    button("showMaterial3", Icon::FramePanels, Action::TogglePalette(Palette::Material(3))),
+    button("showMaterial4", Icon::ImageMaterial, Action::TogglePalette(Palette::Material(4))),
+    button("showMaterial5", Icon::MaterialIllustration, Action::TogglePalette(Palette::Material(5))),
+    button("showMaterial6", Icon::MaterialCube, Action::TogglePalette(Palette::Material(6))),
+    button("showMaterial7", Icon::MaterialBody, Action::TogglePalette(Palette::Material(7))),
+    button("showMaterial8", Icon::MaterialHead, Action::TogglePalette(Palette::Material(8))),
+    button("showMaterial9", Icon::MaterialPose, Action::TogglePalette(Palette::Material(9))),
+    // Window › Palette dock's three locks
+    button("fixDockWidth", Icon::DockWidth, Action::PaletteDock(0)),
+    button("lockPaletteHeight", Icon::LockHeight, Action::PaletteDock(1)),
+    button("lockPalettePosition", Icon::LockMark, Action::PaletteDock(2)),
     // View's last lines
     button("zoom200", Icon::Zoom200, Action::Zoom200),
     button("resetDisplay", Icon::ResetDisplay, Action::Cmd(Command::ResetDisplay)),
@@ -2764,6 +2768,16 @@ pub(crate) fn every_key() -> Vec<&'static str> {
 #[cfg(test)]
 pub(crate) fn addable() -> Vec<(&'static str, Icon)> {
     ADDABLE.iter().map(|b| (b.key, b.icon)).collect()
+}
+
+/// A button's picture and what it does, by its key (Quick Access's items).
+pub(crate) fn button_named(key: &str) -> Option<(Icon, Action)> {
+    every_button().find(|b| b.key == key && b.list.is_none()).map(|b| (b.icon, b.action))
+}
+
+/// Every button's key (Quick Access's search).
+pub(crate) fn button_keys() -> Vec<&'static str> {
+    every_button().filter(|b| b.list.is_none()).map(|b| b.key).collect()
 }
 
 /// The key of the button that runs `action` (a menu line's), for Command Bar Settings' Add.
@@ -3099,6 +3113,8 @@ pub(crate) fn bar_drop_at(
             }
             (bar, command_layout(ui, e.prefs().command_bar.as_deref(), bar).buttons)
         }
+        // (Quick Access takes its commands by Add)
+        super::bar_settings::Bar::QuickAccess => return None,
         super::bar_settings::Bar::Launcher => {
             let bar = launcher_rect(ui, e, ui.canvas_rect())?;
             let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
@@ -3127,6 +3143,17 @@ const BAR_DROP_LINE: u32 = 0xDC5A5F;
 /// it will land (ours).
 fn bar_picks(out: &mut Out, ui: &Ui, e: &Editor, d: &super::bar_settings::BarSettings, dialog: R, th: &Theme) {
     let chosen = d.button;
+    // Quick Access chooses its items in the palette: they stay pressable beside the dialog (read: its
+    // note says to choose them there)
+    if d.bar == super::bar_settings::Bar::QuickAccess {
+        let items: Vec<(R, Hit)> = out.hits.iter().filter(|(_, h)| matches!(h, Hit::QuickItem(_))).copied().collect();
+        for (r, h) in items {
+            if dialog.intersect(&r).w <= 0.0 {
+                out.hit(r, h);
+            }
+        }
+        return;
+    }
     if d.bar == super::bar_settings::Bar::Launcher {
         launcher_picks(out, ui, e, d, dialog, th);
         return;
@@ -4723,7 +4750,8 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     // landscape, the folded strips running to the foot)
     let (foot, r) = r.split_bottom(if ui.work.app { layout::DEVICE_LINE } else { 0.0 });
     for (i, (booth_r, split)) in layout::booths(col, r, &m).into_iter().enumerate() {
-        let Some(booth) = col.booths.get(i) else { continue };
+        // (a booth that doesn't show, all its palettes hidden or the column on another's page, has no room)
+        let Some(booth) = col.booths.get(i).filter(|_| col.booth_shown(i)) else { continue };
         let content = tab_row(out, ui, side, c, i as u8, booth, booth_r, th);
         if let Some(p) = booth.palette() {
             palettes::draw(out, ui, e, t, p, content, th);
@@ -4800,6 +4828,8 @@ pub(super) fn palette_menu(p: layout::Palette) -> Option<u8> {
         P::IntermediateColour => Some(BLEND_MENU),
         P::ApproximateColour => Some(APPROX_MENU),
         P::Information => Some(INFO_MENU),
+        P::Material(k) => Some(super::MATERIAL_MENU + k),
+        P::QuickAccess => Some(super::QUICK_MENU),
         _ => None,
     }
 }
@@ -4900,6 +4930,8 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             out.soft_rect(bar, th.tab_mark, 1.0 / ui.density.max(0.1));
         }
     }
+    // its empty part drags the booth whole (`docking`)
+    out.hit(row, Hit::BoothGrip { side, col: c, booth: b });
     if let Some(m) = booth.tabs.get(booth.front).copied().and_then(palette_menu) {
         out.hit(menu, Hit::MenuTitle(m));
     }
@@ -4926,14 +4958,19 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     // icons and Information whole; Approximate Color third of four in front, cut 44 px and a line
     // short of the row's end)
     // (the desktop's measured without pair kerning, as the measured faces are)
+    let title = |p: &layout::Palette| super::materials::palette_title(ui, *p);
     let measure = |p: &layout::Palette| {
         if tablet {
-            craftstudiopaint_engine::text::interface_advance(p.name(), size)
+            craftstudiopaint_engine::text::interface_advance(&title(p), size)
         } else {
-            text_width_unkerned(p.name(), size)
+            text_width_unkerned(&title(p), size)
         }
     };
-    let full = |p: &layout::Palette| words_x + measure(p) + words_end;
+    // a material palette's tab (measured on the desktop): its picture 17 px across where the others' is
+    // 21, 6 px further left and 5 px higher, its words 13 px further left and 6 px higher
+    let small = |p: &layout::Palette| !tablet && matches!(p, layout::Palette::Material(_));
+    let words_x = |p: &layout::Palette| if small(p) { words_x - 13.0 * px } else { words_x };
+    let full = |p: &layout::Palette| words_x(p) + measure(p) + words_end;
     // 2 units a tab for its lines (named, Information in front would end at 2503 px, past the row's
     // 2494)
     let all: f32 = booth.tabs.iter().map(|p| full(p) + 2.0).sum();
@@ -4986,23 +5023,28 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             if named {
                 // bold: the words twice, a device pixel apart
                 for dx in [0.0, TABLET_TAB_BOLD] {
-                    let r = R::new(tab.x + words_x + dx, tab.y, label_w + 4.0, TABLET_TAB_WORDS_H);
-                    out.system_words(r, p.name(), size, words, Align::Left);
+                    let r = R::new(tab.x + words_x(p) + dx, tab.y, label_w + 4.0, TABLET_TAB_WORDS_H);
+                    out.system_words(r, title(p), size, words, Align::Left);
                 }
             }
         } else {
             let mid = if named { DESKTOP_TAB_ICON } else { w / 2.0 };
             let [icon_down, words_down] = DESKTOP_TAB_DOWN;
+            let (mid, icon_down, words_down, ink) = match (small(p), named) {
+                (true, true) => (mid - 6.0 * px, icon_down - 5.0 * px, words_down - 6.0 * px, 14.0 * 17.0 / 21.0),
+                (true, false) => (mid, icon_down - 5.0 * px, words_down, 14.0 * 17.0 / 21.0),
+                _ => (mid, icon_down, words_down, 14.0),
+            };
             let room = tab.h - layout::TAB_BAND + 2.0;
             let at = R::new(tab.x + mid - 8.0, tab.y + icon_down, 16.0, room);
             // (a tab behind cuts its icon at its face's foot, as the tablet's does: measured)
             out.clip(fill);
-            out.icon(at, palettes::tab_icon(*p), 14.0, icon_colour);
+            out.icon(at, palettes::tab_icon(*p), ink, icon_colour);
             out.unclip();
             if named {
                 out.system_words(
-                    R::new(tab.x + words_x, tab.y + words_down, label_w + 4.0, room),
-                    p.name(),
+                    R::new(tab.x + words_x(p), tab.y + words_down, label_w + 4.0, room),
+                    title(p),
                     size,
                     colour,
                     Align::Left,
@@ -5038,6 +5080,10 @@ fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &The
         return;
     }
     for (b, booth) in col.booths.iter().enumerate() {
+        // (the page booth's palettes have buttons of their own)
+        if paged(booth) {
+            continue;
+        }
         for (i, p) in booth.tabs.iter().enumerate() {
             let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
             let hit = Hit::StripIcon { side, col: c, booth: b as u8, tab: i as u8 };
@@ -5062,17 +5108,39 @@ fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &The
     // the tablet's strip ends with the four material palettes too (measured: Layer, Layer
     // Properties, History, then the materials)
     if side == Side::Right && ui.work.kind == layout::LayoutKind::Tablet {
-        materials(out, r, y, step, th);
+        materials(out, ui, r, y, step, th);
     }
 }
 
-/// The four material palettes' buttons from `y` down a strip (not built: greyed).
-fn materials(out: &mut Out, r: R, mut y: f32, step: f32, th: &Theme) {
-    for icon in [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose] {
+/// Whether `booth` is the right dock's page booth (it holds only the palettes that open on a page of
+/// their own: the material palettes and Quick Access).
+fn paged(booth: &layout::Booth) -> bool {
+    !booth.all.is_empty() && booth.all.iter().all(|p| p.paged())
+}
+
+/// The material palettes the strips' buttons open, with their pictures.
+const STRIP_MATERIAL_ICONS: [Icon; 4] =
+    [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose];
+
+/// The four material palettes' buttons from `y` down a strip, lit while their palette shows.
+fn materials(out: &mut Out, ui: &Ui, r: R, mut y: f32, step: f32, th: &Theme) {
+    for (k, icon) in layout::STRIP_MATERIALS.into_iter().zip(STRIP_MATERIAL_ICONS) {
         let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
-        out.rect(button, th.bar);
+        let shows = ui.work.shows(layout::Palette::Material(k));
+        let hit = Hit::Act(Action::ShowMaterial(k));
+        out.rect(
+            button,
+            if shows {
+                th.chosen
+            } else if ui.hover == Some(hit) {
+                th.hover
+            } else {
+                th.bar
+            },
+        );
         out.outline(button, th.splitter, 1.0, 0.0);
-        out.icon(button, icon, layout::ICON, th.icon_disabled);
+        out.icon(button, icon, layout::ICON, th.icon);
+        out.hit(button, hit);
         y += step;
     }
 }
@@ -5098,9 +5166,6 @@ pub(crate) const TABLET_STRIP_CHEVRON: f32 = 18.0;
 pub(crate) const TABLET_STRIP_TABS_IN: f32 = 12.0;
 pub(crate) const TABLET_STRIP_FRONT: f32 = 76.0;
 pub(crate) const TABLET_STRIP_TAB_RIGHT: f32 = 93.0;
-/// The buttons after the first group (not built).
-pub(crate) const TABLET_STRIP_MORE: [Icon; 5] =
-    [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose, Icon::Timeline];
 
 /// The tablet app's right strip (see [`TABLET_STRIP_X`]): its header's chevrons (the dock's single
 /// one pointing in while the dock is hidden, out while it shows, opening or closing it; the strip's
@@ -5127,6 +5192,9 @@ fn tablet_strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, t
     let (x, w) = (r.x + px(TABLET_STRIP_X.0), px(TABLET_STRIP_X.1));
     let mut y = r.y + px(TABLET_STRIP_TOP);
     for (b, booth) in col.booths.iter().enumerate() {
+        if paged(booth) {
+            continue;
+        }
         let n = booth.tabs.len();
         let frame = R::new(x, y, w, 2.0 * line + n as f32 * px(TABLET_STRIP_SLOT));
         let hit = |i: usize| Hit::StripIcon { side, col: c, booth: b as u8, tab: i as u8 };
@@ -5136,7 +5204,8 @@ fn tablet_strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, t
             out.rect(R::new(frame.x + line, frame.y + line, frame.w - 2.0 * line, line), th.bar);
             out.rect(R::new(frame.right() - 2.0 * line, frame.y + line, line, frame.h - 2.0 * line), th.bar);
             out.rect(R::new(frame.x + line, frame.bottom() - 2.0 * line, frame.w - 2.0 * line, line), th.bar);
-            let front = booth.front;
+            // (none in front while the column shows its page)
+            let front = if col.booth_shown(b) { booth.front } else { usize::MAX };
             // two tabs behind the front one side by side have no line between them
             let joined = |i: usize| i > 0 && i != front && i - 1 != front;
             let lines = 2 + (1..n).filter(|&i| !joined(i)).count();
@@ -5188,11 +5257,31 @@ fn tablet_strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, t
         }
         y = frame.bottom() + px(TABLET_STRIP_GAP);
     }
-    for icon in TABLET_STRIP_MORE {
+    let timeline = Action::Anim(super::animation::AnimAction::TimelinePalette);
+    let more = page_buttons(col).into_iter().map(|(icon, p, action)| (icon, action, Some(ui.work.shows(p))));
+    for (icon, action, page) in more.chain([(Icon::Timeline, timeline, None)]) {
         let b = R::new(x, y, w, px(TABLET_STRIP_BUTTON));
-        out.rect(b, th.bar);
+        let hit = Hit::Act(action);
+        let fill = match page {
+            Some(true) => th.strip_well,
+            None if ui.work.timeline => th.chosen,
+            _ if ui.hover == Some(hit) => th.hover,
+            _ => th.bar,
+        };
+        out.rect(b, fill);
         out.outline(b, th.splitter, line, 0.0);
+        if page == Some(true) {
+            // (ours, as the groups' front tab: a tab joined to the rail in a well)
+            let inner = R::new(b.x + line, b.y + line, b.w - 2.0 * line, b.h - 2.0 * line);
+            out.outline(inner, th.bar, line, 0.0);
+            let rule_w = px(TABLET_STRIP_TAB_RIGHT - TABLET_STRIP_X.0 + 1.0);
+            let tab = R::new(b.x, b.y + px(TABLET_STRIP_TABS_IN), rule_w, b.h - 2.0 * px(TABLET_STRIP_TABS_IN));
+            out.rect(tab, th.splitter);
+            let h = tab.h - 2.0 * line;
+            out.rect(R::new(r.x + line, tab.y + line, px(TABLET_STRIP_TAB_RIGHT - 1.0), h), th.bar);
+        }
         out.icon(b, icon, layout::ICON, th.icon);
+        out.hit(b, hit);
         y = b.bottom() + px(TABLET_STRIP_GAP);
     }
 }
@@ -5235,6 +5324,9 @@ fn desktop_strip(out: &mut Out, ui: &Ui, side: Side, k: u8, dock: &Column, r: R,
     let mut tabs = Vec::new();
     let mut y = top + px(40.0);
     for (b, booth) in dock.booths.iter().enumerate() {
+        if paged(booth) {
+            continue;
+        }
         if b > 0 {
             y += px(1.0 + 8.0);
         }
@@ -5243,7 +5335,7 @@ fn desktop_strip(out: &mut Out, ui: &Ui, side: Side, k: u8, dock: &Column, r: R,
         // two tabs behind the front one side by side have no line between them
         let behind = |i: usize| i < n && i != booth.front;
         for (i, (p, h)) in booth.tabs.iter().zip(heights).enumerate() {
-            let front = !dock.collapsed && booth.front == i;
+            let front = !dock.collapsed && dock.booth_shown(b) && booth.front == i;
             let joined_above = i > 0 && behind(i) && behind(i - 1);
             let joined_below = behind(i) && behind(i + 1);
             tabs.push((b, i, *p, front, joined_above, joined_below, y, h));
@@ -5283,16 +5375,48 @@ fn desktop_strip(out: &mut Out, ui: &Ui, side: Side, k: u8, dock: &Column, r: R,
         out.icon(face, palettes::tab_icon(p), layout::ICON, if lit { th.icon } else { th.icon_dim });
         out.hit(R::new(r.x + px(1.0), ty - px(1.0), px(55.0), px(h + 2.0)), hit);
     }
-    // the material palettes (not built)
+    // the page's palettes without a button of their own (measured: Quick Access gets one while it is
+    // open), then the material palettes' four
     let mut y = well_bottom + px(2.0 + 4.0 + 1.0);
-    for icon in [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose] {
+    for (icon, p, action) in page_buttons(dock) {
         line(out, 3.0, 62.0, y - px(1.0));
-        out.rect(R::new(r.x + px(4.0), y, px(58.0), px(55.0)), th.bar);
+        let face = R::new(r.x + px(4.0), y, px(58.0), px(55.0));
+        let shows = ui.work.shows(p);
+        let hit = Hit::Act(action);
+        if shows {
+            // measured: a tab joined to the rail, 41 px in a well between two lines, as a group's front one
+            out.rect(face, th.bar);
+            out.rect(R::new(face.x, y + px(1.0), px(57.0), px(53.0)), th.strip_well);
+            line(out, 3.0, 55.0, y + px(6.0));
+            out.rect(R::new(r.x + px(1.0), y + px(7.0), px(54.0), px(41.0)), th.bar);
+            out.rect(R::new(r.x + px(55.0), y + px(7.0), px(1.0), px(41.0)), th.splitter);
+            line(out, 3.0, 55.0, y + px(48.0));
+        } else {
+            out.rect(face, th.bar);
+        }
         out.rect(R::new(r.x + px(62.0), y, px(1.0), px(55.0)), th.splitter);
         line(out, 3.0, 62.0, y + px(55.0));
-        out.icon(R::new(r.x + px(4.0), y, px(58.0), px(55.0)), icon, layout::ICON, th.icon_dim);
+        let lit = shows || ui.hover == Some(hit);
+        out.icon(face, icon, layout::ICON, if lit { th.icon } else { th.icon_dim });
+        out.hit(face, hit);
         y += px(55.0 + 6.0);
     }
+}
+
+/// The buttons a right strip has under its groups: one for each palette open on the dock's page that has
+/// none of its own there, then the four material palettes'.
+fn page_buttons(dock: &Column) -> Vec<(Icon, layout::Palette, Action)> {
+    let own = |p: &layout::Palette| matches!(p, layout::Palette::Material(k) if layout::STRIP_MATERIALS.contains(k));
+    let open = dock.booths.iter().filter(|b| paged(b)).flat_map(|b| b.tabs.iter().copied());
+    open.filter(|p| !own(p))
+        .map(|p| (palettes::tab_icon(p), p, Action::TogglePalette(p)))
+        .chain(
+            layout::STRIP_MATERIALS
+                .into_iter()
+                .zip(STRIP_MATERIAL_ICONS)
+                .map(|(k, icon)| (icon, layout::Palette::Material(k), Action::ShowMaterial(k))),
+        )
+        .collect()
 }
 
 #[cfg(test)]

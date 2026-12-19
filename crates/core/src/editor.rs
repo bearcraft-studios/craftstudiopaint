@@ -35,6 +35,7 @@ pub mod liquifying;
 pub mod object;
 mod ops;
 mod perspective;
+mod placing;
 pub mod rulers;
 pub mod snapping;
 pub mod transforming;

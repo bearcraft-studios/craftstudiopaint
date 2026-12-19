@@ -27,6 +27,9 @@ pub enum MaterialJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisterMaterial {
     pub name: String,
+    /// Register Image as Material (the material palettes'): the chosen layer's picture goes to this
+    /// folder (its path); none: the sub tool in hand (Register tool as material).
+    pub picture: Option<String>,
 }
 
 /// Add tool's dialog: the tool materials' names as it opened, the one chosen in its list.

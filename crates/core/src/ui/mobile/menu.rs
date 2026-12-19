@@ -312,14 +312,19 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
             let (x, side) = CHEVRON;
             out.icon(R::new(r.right() - x - side / 2.0, r.y, side, r.h), Icon::ChevronRight, side, ink);
         } else if main {
-            quick_mark(out, r, ink, row_fill(ui, th, it.enabled));
+            // the mark puts the command in Quick Access's set shown (as the reference); a command without
+            // a button of ours says it isn't available yet
+            let add = it.action.and_then(build::button_key);
+            let action =
+                add.map_or(Action::NotYet, |k| Action::Quick(super::super::quick_access::QuickAction::AddKey(k)));
+            quick_mark(out, r, ink, row_fill(ui, th, it.enabled), action);
         }
     }
     out.unclip();
 }
 
-/// A command row's quick access mark at the right of `r` (Quick Access isn't built: it says so).
-fn quick_mark(out: &mut Out, r: R, ink: u32, fill: u32) {
+/// A command row's quick access mark at the right of `r`, doing `action`.
+fn quick_mark(out: &mut Out, r: R, ink: u32, fill: u32, action: Action) {
     let (right, side) = QUICK;
     let (cx, cy) = (r.right() - right, r.y + r.h / 2.0);
     let b = QUICK_BADGE;
@@ -329,7 +334,7 @@ fn quick_mark(out: &mut Out, r: R, ink: u32, fill: u32) {
     let (long, thick) = (b * 0.62, b * 0.16);
     out.rect(badge.centred(long, thick), fill);
     out.rect(badge.centred(thick, long), fill);
-    out.hit(R::new(cx - side, r.y, 2.0 * side, r.h), Hit::Act(Action::NotYet));
+    out.hit(R::new(cx - side, r.y, 2.0 * side, r.h), Hit::Act(action));
 }
 
 impl Ui {

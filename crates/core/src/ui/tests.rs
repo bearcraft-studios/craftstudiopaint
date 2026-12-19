@@ -26,6 +26,7 @@ mod mobile1;
 mod mobile2;
 mod mobile3;
 mod new1;
+mod palettes1;
 mod presets1;
 mod props1;
 mod select2;
@@ -3466,14 +3467,14 @@ fn a_tooltip_shows_after_a_rest_under_the_pointer() {
     let (x, y) = r.find(Hit::Tool(1)).expect("the pen's slot");
     r.ui.set_clock(10.0);
     r.ui.hover(&mut r.e, x, y);
-    // not at once: the system's half a second first (the apps wake for it)
+    // not at once: 0.65 s first (measured; the apps wake for it)
     assert!(tip_shown(&r.frame()).is_none());
     let wake = r.ui.wake_after(&r.e, 10.0).expect("a wake for the tip");
     assert!((wake - tips::DELAY).abs() < 1e-6, "{wake}");
-    r.ui.set_clock(10.4);
+    r.ui.set_clock(10.6);
     assert!(tip_shown(&r.frame()).is_none());
     let before = r.ui.revision();
-    r.ui.set_clock(10.6);
+    r.ui.set_clock(11.0);
     assert_ne!(r.ui.revision(), before, "the interface redraws when the tip shows");
     // a tool: its name and key in brackets (measured "Pen(P)"), the box's left border on the
     // pointer's column and its top border 26 px under the pointer at 150 % (measured)
@@ -3485,9 +3486,9 @@ fn a_tooltip_shows_after_a_rest_under_the_pointer() {
     // it stays put while the pointer moves on the same button, then goes after five seconds
     r.ui.hover(&mut r.e, x + 3.0, y + 2.0);
     assert_eq!(tip_shown(&r.frame()).map(|t| t.1), Some(tx));
-    r.ui.set_clock(15.6);
+    r.ui.set_clock(15.7);
     assert!(tip_shown(&r.frame()).is_none());
-    assert!(r.ui.wake_after(&r.e, 15.6).is_none());
+    assert!(r.ui.wake_after(&r.e, 15.7).is_none());
 }
 
 #[test]
@@ -3497,7 +3498,7 @@ fn a_press_puts_the_tooltip_away_and_the_next_shows_sooner() {
     let sketch = r.find(Hit::Tool(2)).expect("sketch");
     r.ui.set_clock(1.0);
     r.ui.hover(&mut r.e, pen.0, pen.1);
-    r.ui.set_clock(1.6);
+    r.ui.set_clock(1.68);
     assert!(tip_shown(&r.frame()).is_some());
     // moving to the next button while one shows: its tip 0.1 s after
     r.ui.set_clock(1.7);
@@ -7278,7 +7279,7 @@ fn the_tablet_apps_right_strip_has_one_frame_then_five_buttons_as_measured() {
     icons.sort_by(|a, b| a.0.total_cmp(&b.0));
     let order: Vec<Icon> = icons.iter().map(|i| i.1).collect();
     let mut want = vec![Icon::TabLayer, Icon::TabLayerProperty, Icon::TabHistory];
-    want.extend(build::TABLET_STRIP_MORE);
+    want.extend([Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose, Icon::Timeline]);
     assert_eq!(order, want);
     assert_eq!(order.last(), Some(&Icon::Timeline));
     assert!(icons.iter().all(|i| i.2 == theme::opaque(0xB2B2B2)), "{icons:?}");
@@ -11942,8 +11943,8 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
     // (six more: File > Export animation's five lines and Window > Timeline; one more: View >
-    // Crop marks/Inner border)
-    assert_eq!(addable.len(), 216);
+    // Crop marks/Inner border; fourteen more: Window > Quick Access, Material's ten and Palette dock's three)
+    assert_eq!(addable.len(), 230);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

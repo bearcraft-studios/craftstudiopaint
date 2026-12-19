@@ -197,6 +197,8 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::IntermediateColour => Icon::TabIntermediate,
         Palette::ApproximateColour => Icon::TabApproximate,
         Palette::Information => Icon::TabInformation,
+        Palette::Material(k) => super::materials::icon(k),
+        Palette::QuickAccess => Icon::QuickAccess,
     }
 }
 
@@ -242,6 +244,8 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::IntermediateColour => intermediate_colour(out, ui, e, r, th),
         Palette::ApproximateColour => approximate_colour(out, ui, e, r, th),
         Palette::Information => information(out, ui, e, r, th),
+        Palette::Material(k) => super::materials::draw(out, ui, e, k, r, th),
+        Palette::QuickAccess => super::quick_access::draw(out, ui, e, r, th),
     }
     let _ = t;
     out.unclip();

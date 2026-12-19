@@ -308,6 +308,9 @@ pub struct FileInfo {
     pub animated: bool,
     /// What the Story menu's lines need: a work shown, a page chosen or open.
     pub story: crate::ui::story::MenuState,
+    /// Window › Palette dock's ticks: Fix the width of palette dock, Lock palette height, Lock palette
+    /// position.
+    pub dock: [bool; 3],
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -1131,7 +1134,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 }),
                 sep(),
                 checked("Command Bar", "", Action::CommandBar, true, files.command_bar),
-                off("Quick Access", ""),
+                show("Quick Access", Palette::QuickAccess),
                 sep(),
                 show("Tool", Palette::Tool),
                 show("Tool Group(S)", Palette::ToolGroup),
@@ -1166,12 +1169,32 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 off("Item bank", ""),
                 off("Align/Distribute(1)", ""),
                 sep(),
-                off_sub("Material"),
+                // measured: one line a material palette
+                sub(
+                    "Material",
+                    (0..crate::ui::layout::MATERIAL_PALETTES.len() as u8)
+                        .map(|k| show(Palette::Material(k).name(), Palette::Material(k)))
+                        .collect(),
+                ),
                 sep(),
                 item("Hide All Palettes", "Tab", Action::HidePalettes, true),
                 item("Hide Title Bar(J)", "Shift+Tab", Action::HideTitleBar, true),
                 checked("Always Show Tab in Canvas(K)", "", Action::AlwaysTabs, true, files.always_tabs),
-                off_sub("Palette dock"),
+                // measured: three ticks, then a line a booth to show it as a pop-up (not built)
+                sub(
+                    "Palette dock",
+                    vec![
+                        checked("Fix the width of palette dock", "", Action::PaletteDock(0), true, files.dock[0]),
+                        checked("Lock palette height", "", Action::PaletteDock(1), true, files.dock[1]),
+                        checked("Lock palette position(D)", "", Action::PaletteDock(2), true, files.dock[2]),
+                        sep(),
+                        off("Display Tool as pop-up", ""),
+                        off("Display Color Set / Color History as pop-up", ""),
+                        off("Display Tool Group / Tool Settings / ... as pop-up", ""),
+                        off("Display Tool Sliders as pop-up", ""),
+                        off("Display Navigator / Sub View / ... as pop-up", ""),
+                    ],
+                ),
             ]
         }
         9 => vec![
