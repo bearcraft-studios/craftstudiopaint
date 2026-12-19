@@ -128,27 +128,47 @@ pub(super) fn read(b: &[u8]) -> (Border, Option<Tone>) {
     (border, tone)
 }
 
-/// A layer's effect blob as `old` (one the file read held) with its border and tone sections set
-/// to `border` and `tone`, its other sections (effects this app doesn't keep) as they were; none
-/// when `old` isn't laid out as the app lays one out.
+/// A layer's effect blob as `old` (one the file read held) with its border and tone set to
+/// `border` and `tone`: only the numbers that differ from what `old` says change, its other
+/// sections and the words of these two this app doesn't read stay as they were; none when `old`
+/// isn't laid out as the app lays one out.
 pub(super) fn patched(old: &[u8], border: &Border, tone: Option<&Tone>) -> Option<Vec<u8>> {
-    let fresh = blob(border, tone);
-    // ours: the header, then the border's and the tone's sections up to the next section's name
-    let edge_and_tone = |b: &[u8]| -> Option<(usize, usize)> {
-        let secs = sections(b);
-        let start = 8usize;
-        let (_, after) = secs.iter().find(|(n, _)| n == "EffectTone")?;
-        let end = after.as_ptr() as usize - b.as_ptr() as usize + after.len();
-        let names: Vec<&str> = secs.iter().map(|(n, _)| n.as_str()).collect();
-        (names.first() == Some(&"EffectEdge") && names.get(1) == Some(&"EffectTone")).then_some((start, end))
+    let secs = sections(old);
+    let at = |name: &str, least: usize| -> Option<usize> {
+        let (_, body) = secs.iter().find(|(n, b)| n == name && b.len() >= least)?;
+        (body.as_ptr() as usize).checked_sub(old.as_ptr() as usize)
     };
-    let (fs, fe) = edge_and_tone(&fresh)?;
-    let (os, oe) = edge_and_tone(old)?;
-    let mut body = old.get(4..os)?.to_vec();
-    body.extend_from_slice(fresh.get(fs..fe)?);
-    body.extend_from_slice(old.get(oe..)?);
-    let mut out = ((body.len() + 4) as u32).to_be_bytes().to_vec();
-    out.extend(body);
+    let edge = at("EffectEdge", 24)?;
+    let screen = at("EffectTone", TONE_ANGLE_AT + 4)?;
+    let (was, was_tone) = read(old);
+    let mut out = old.to_vec();
+    let mut put = |at: usize, b: &[u8]| {
+        if let Some(s) = out.get_mut(at..at + b.len()) {
+            s.copy_from_slice(b);
+        }
+    };
+    if border.on != was.on {
+        put(edge, &u32::from(border.on).to_be_bytes());
+    }
+    if border.thickness != was.thickness {
+        put(edge + 4, &f64::from(border.thickness).to_be_bytes());
+    }
+    if border.colour != was.colour {
+        for (k, v) in [border.colour.r, border.colour.g, border.colour.b].into_iter().enumerate() {
+            put(edge + 12 + 4 * k, &colour_word(v).to_be_bytes());
+        }
+    }
+    if tone.is_some() != was_tone.is_some() {
+        put(screen, &u32::from(tone.is_some()).to_be_bytes());
+    }
+    if let Some(t) = tone {
+        if was_tone.is_none_or(|w| w.frequency != t.frequency) {
+            put(screen + TONE_FREQUENCY_AT, &f64::from(t.frequency).to_be_bytes());
+        }
+        if was_tone.is_none_or(|w| w.angle != t.angle) {
+            put(screen + TONE_ANGLE_AT, &(t.angle.round().clamp(0.0, 360.0) as u32).to_be_bytes());
+        }
+    }
     Some(out)
 }
 

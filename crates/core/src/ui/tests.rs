@@ -29,6 +29,7 @@ mod new1;
 mod palettes1;
 mod presets1;
 mod props1;
+mod save1;
 mod select2;
 mod select3;
 mod select4;
@@ -7889,6 +7890,7 @@ fn the_tablet_apps_other_questions_are_laid_out_as_its_message_boxes() {
         (Dialog::Confirm { delete: false, name: "Pencil".into(), several: Vec::new() }, ["Cancel", "OK"], true),
         (Dialog::TurnAsk(1), ["Cancel", "OK"], true),
         (Dialog::RevertAsk, ["No", "Yes"], false),
+        (Dialog::SaveElsewhere { why: "Why? Save it?".into(), kind: FileKind::Clip }, ["Cancel", "OK"], false),
         (Dialog::PrintSizeAsk, ["Cancel", "OK"], false),
     ];
     for (d, labels, greyed) in questions {

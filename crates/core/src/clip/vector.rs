@@ -385,6 +385,25 @@ pub(crate) fn all_plain(objects: &[KeptObject], styles: &HashMap<u32, Style>) ->
     })
 }
 
+/// Whether a line drawn with `s` comes back from the file drawn the same: a round brush with none of
+/// what its brush style isn't written with here (a tip's picture, a flattened tip, spray, a texture,
+/// a second brush, a watercolour edge, colours mixed or changing, another blending than normal).
+pub(crate) fn kept_whole(s: &BrushSettings) -> bool {
+    use craftstudiopaint_engine::subtool::{BlendMode, ColourMixing};
+    s.tip.pictures.is_empty()
+        && s.tip.thickness >= 100.0
+        && s.tip.thickness_effector.on & INPUTS == 0
+        && !s.spray.on
+        && s.texture.paper.is_none()
+        && !s.dual.on
+        && !s.water_edge.on
+        && !s.jitter.per_dab
+        && !s.jitter.per_stroke
+        && !s.stroke.ribbon
+        && s.ink.mixing == ColourMixing::None
+        && s.ink.blend == BlendMode::Normal
+}
+
 fn put32(out: &mut Vec<u8>, w: u32) {
     out.extend_from_slice(&w.to_be_bytes());
 }

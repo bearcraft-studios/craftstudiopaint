@@ -538,6 +538,14 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             return;
         }
+        // Save over a .clip that can't keep a ruler drawn since it was opened: the question
+        "save-ask" => {
+            let bytes = session.file_bytes(craftstudiopaint_core::ui::FileKind::Clip).unwrap_or_default();
+            session.open_file_at("Page.clip".to_owned(), "C:/art/Page.clip".to_owned(), bytes);
+            session.with_editor(|e| e.create_perspective(1, false));
+            session.with_ui(|ui, e, t| ui.act(e, t, Action::Save));
+            return;
+        }
         "show-layer-property" => {
             show(Palette::LayerProperty);
             return;

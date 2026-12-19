@@ -736,6 +736,12 @@ pub enum Dialog {
     TurnAsk(u8),
     /// Asked before File › Revert reads the document shown again from its file.
     RevertAsk,
+    /// File › Save over a `.clip` that would lose something: `why`, in one line, and whether to save
+    /// it as a new file, offered as one of `kind`.
+    SaveElsewhere {
+        why: String,
+        kind: FileKind,
+    },
     /// The tablet app's question before the layer palette's Delete deletes (measured: every time
     /// until "Do not show again" is ticked: `never`, kept when Delete is pressed).
     DeleteLayerAsk {
@@ -2728,6 +2734,7 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::RevertAsk
+            | Dialog::SaveElsewhere { .. }
             | Dialog::DeleteLayerAsk { .. }
             | Dialog::PrintSizeAsk => crate::APP_NAME,
         }
@@ -2754,6 +2761,7 @@ impl Dialog {
             Dialog::TurnAsk(_) => (TURN_TEXT.to_owned(), Some(Never::Greyed), vec![cancel, ok("OK")]),
             Dialog::DeleteGroupAsk(name) => (delete_group_text(name), None, vec![cancel, ok("OK")]),
             Dialog::RevertAsk => (REVERT_TEXT.to_owned(), None, vec![("No", Action::DialogCancel, false), ok("Yes")]),
+            Dialog::SaveElsewhere { why, .. } => (why.clone(), None, vec![cancel, ok("OK")]),
             Dialog::PrintSizeAsk => (PRINT_SIZE_LINES.join(" "), None, vec![cancel, ok("OK")]),
             _ => return None,
         })
@@ -2839,6 +2847,11 @@ impl Dialog {
             // measured: never under the save prompt's narrower box
             Dialog::RevertAsk => {
                 let text = super::build::text_width(REVERT_TEXT, TEXT);
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
+            }
+            // (ours: the same box)
+            Dialog::SaveElsewhere { why, .. } => {
+                let text = super::build::text_width(why, TEXT);
                 ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
             }
             // measured: 726 × 150 px at 150 %
@@ -3003,6 +3016,10 @@ impl Dialog {
         }
         if let Dialog::RevertAsk = self {
             ask(out, r, th, REVERT_TEXT, false, true);
+            return;
+        }
+        if let Dialog::SaveElsewhere { why, .. } = self {
+            ask(out, r, th, why, false, false);
             return;
         }
         if let Dialog::DeleteLayerAsk { never } = self {
@@ -3701,6 +3718,7 @@ impl Dialog {
             | Dialog::TurnAsk(_)
             | Dialog::DeleteGroupAsk(_)
             | Dialog::RevertAsk
+            | Dialog::SaveElsewhere { .. }
             | Dialog::DeleteLayerAsk { .. }
             | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)

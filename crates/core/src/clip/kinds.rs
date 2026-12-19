@@ -164,7 +164,11 @@ impl Writer {
                         self.put_extra(id, "GradationFillColorMixingInfo", "INTEGER", Value::Int(1));
                         super::fills::gradient_blob(g)
                     }
-                    _ => super::fills::blob(l.fill),
+                    // (a fill of the file read keeps its settings, its colour set)
+                    _ => self
+                        .source_value(l, "GradationFillInfo")
+                        .and_then(|v| v.as_bytes().and_then(|old| super::fills::patched(old, l.fill)))
+                        .unwrap_or_else(|| super::fills::blob(l.fill)),
                 };
                 self.put_extra(id, "GradationFillInfo", "BLOB", Value::Blob(blob));
             }
@@ -189,18 +193,27 @@ impl Writer {
             }
             _ => {}
         }
-        if l.border.on || l.tone.is_some() {
-            for c in ["EffectLayerRenderType", "EffectRenderType", "EffectReferAreaType", "EffectSetUpdateRectType"] {
-                self.put_extra(id, c, "INTEGER", Value::Int(10));
-            }
-            self.put_extra(id, "LayerEffectAttached", "INTEGER", Value::Int(1));
-            // a layer of the file read keeps the effects this app doesn't (its blob's other sections)
-            let info = self
-                .source_value(l, "LayerEffectInfo")
-                .and_then(|v| v.as_bytes().and_then(|old| effects::patched(old, &l.border, l.tone.as_ref())))
-                .unwrap_or_else(|| effects::blob(&l.border, l.tone.as_ref()));
+        // a layer of the file read keeps the effects this app doesn't (its blob's other words), with
+        // its border and tone switched off too
+        let info = self
+            .source_value(l, "LayerEffectInfo")
+            .and_then(|v| v.as_bytes().and_then(|old| effects::patched(old, &l.border, l.tone.as_ref())));
+        if l.border.on || l.tone.is_some() || info.is_some() {
+            let info = info.unwrap_or_else(|| effects::blob(&l.border, l.tone.as_ref()));
             self.put_extra(id, "LayerEffectInfo", "BLOB", Value::Blob(info));
-            self.put_extra(id, "LayerEffectEdgeNewRender", "INTEGER", Value::Int(1));
+            for (c, v) in [
+                ("EffectLayerRenderType", 10),
+                ("EffectRenderType", 10),
+                ("EffectReferAreaType", 10),
+                ("EffectSetUpdateRectType", 10),
+                ("LayerEffectAttached", 1),
+                ("LayerEffectEdgeNewRender", 1),
+            ] {
+                let v = if l.border.on || l.tone.is_some() { Some(Value::Int(v)) } else { self.source_value(l, c) };
+                if let Some(v) = v {
+                    self.put_extra(id, c, "INTEGER", v);
+                }
+            }
         }
         if l.colour.on && !l.selection && l.kind != LayerKind::Folder {
             let (m, s) = (l.colour.main, l.colour.sub);

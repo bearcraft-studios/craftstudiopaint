@@ -395,7 +395,24 @@ pub struct Document {
 /// A file's own data kept with a document read from it (see [`Document::kept`]): shared, never
 /// changed; two are the same only when they are one.
 #[derive(Clone)]
-pub struct Kept(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
+pub struct Kept {
+    pub file: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    /// The canvas was cut, resized, resampled, turned or mirrored since the file was read: what the
+    /// file holds that this app doesn't read no longer fits it.
+    pub reshaped: bool,
+}
+
+impl Kept {
+    /// The data of a file just read.
+    pub fn new(file: std::sync::Arc<dyn std::any::Any + Send + Sync>) -> Kept {
+        Kept { file, reshaped: false }
+    }
+
+    /// The same for a document whose canvas changed its shape.
+    pub fn reshaped(&self) -> Kept {
+        Kept { reshaped: true, ..self.clone() }
+    }
+}
 
 impl std::fmt::Debug for Kept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -405,7 +422,7 @@ impl std::fmt::Debug for Kept {
 
 impl PartialEq for Kept {
     fn eq(&self, other: &Kept) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
+        std::sync::Arc::ptr_eq(&self.file, &other.file) && self.reshaped == other.reshaped
     }
 }
 
@@ -495,6 +512,7 @@ impl Document {
         crate::canvas::map_shapes(&mut layers, &|p| crate::geom::Vec2::new(p.x - dx, p.y - dy), 1.0);
         let mut out = Document::from_parts(w, h, self.dpi, self.paper, layers);
         out.basic = self.basic;
+        out.kept = self.kept.as_ref().map(Kept::reshaped);
         // an animation's timelines stay, its output frame moved with the cut
         out.animation = self.animation.clone().map(|mut a| {
             a.frame = a.frame.map(|f| IRect {

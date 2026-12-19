@@ -38,6 +38,7 @@ mod palettes;
 mod popup_hold;
 mod prefs;
 pub mod quick_access;
+mod save_over;
 pub mod simple;
 pub mod size_dialogs;
 pub mod story;
@@ -252,6 +253,8 @@ pub(crate) struct DocTab {
     on_disk: bool,
     location: Option<String>,
     format: FileKind,
+    /// What its `.clip` file was already saved without.
+    lost: Vec<crate::clip::losses::Loss>,
     editor: Option<Box<Editor>>,
     /// The session's clock when it opened.
     work_from: f64,
@@ -587,6 +590,10 @@ pub struct Ui {
     /// and the format Save writes there (our project file or `.clip`).
     pub(crate) location: Option<String>,
     pub(crate) format: FileKind,
+    /// What the shown document's `.clip` file was already saved without (not asked about again), and
+    /// whether the save asked for last goes over it (`save_over`).
+    lost: Vec<crate::clip::losses::Loss>,
+    saving_over: bool,
     /// File › Revert under way: the file at this location, once read, takes the shown document's place.
     reverting: Option<String>,
     /// The dialog a notice was shown over ([`Ui::tell_over`]): it comes back when the notice closes.
@@ -837,6 +844,8 @@ impl Ui {
             on_disk: false,
             location: None,
             format: FileKind::Project,
+            lost: Vec::new(),
+            saving_over: false,
             reverting: None,
             told_over: None,
             duplicating: None,
@@ -1719,6 +1728,7 @@ impl Ui {
             on_disk: self.on_disk,
             location: self.location.clone(),
             format: self.format,
+            lost: self.lost.clone(),
             editor: None,
             work_from: self.work_from,
             kind: self.story.shown.clone(),
@@ -1746,6 +1756,7 @@ impl Ui {
             self.on_disk = t.on_disk;
             self.location = t.location.clone();
             self.format = t.format;
+            self.lost = t.lost.clone();
             self.work_from = t.work_from;
             self.story.shown = t.kind.clone();
         }
@@ -1792,6 +1803,7 @@ impl Ui {
             on_disk,
             location: location.clone(),
             format,
+            lost: Vec::new(),
             editor: None,
             work_from: self.clock,
             kind: story::TabKind::Document,
@@ -1804,6 +1816,7 @@ impl Ui {
         self.on_disk = on_disk;
         self.location = location;
         self.format = format;
+        self.lost = Vec::new();
         self.after_doc_change(e, true);
         if replace {
             self.replace_doc(e, old);
@@ -3332,15 +3345,18 @@ impl Ui {
             }
             Action::Save => {
                 if !self.save_page(e) {
-                    self.request_save();
+                    self.request_save(e);
                 }
             }
-            Action::SaveAs => self.requests.push(UiRequest::Save {
-                name: self.file_name(self.format),
-                kind: self.format,
-                ask: true,
-                location: None,
-            }),
+            Action::SaveAs => {
+                self.saving_over = false;
+                self.requests.push(UiRequest::Save {
+                    name: self.file_name(self.format),
+                    kind: self.format,
+                    ask: true,
+                    location: None,
+                });
+            }
             // an export: where it goes first, then its settings (measured)
             Action::ExportPng => {
                 self.requests.push(UiRequest::ChooseExport { name: self.file_name(FileKind::Png), kind: FileKind::Png })
@@ -3531,6 +3547,7 @@ impl Ui {
             Action::Export(kind) => {
                 // File › Save Duplicate: a copy elsewhere, the document's own file unchanged
                 self.duplicating = Some(kind);
+                self.saving_over = false;
                 self.requests.push(UiRequest::Save { name: self.file_name(kind), kind, ask: true, location: None })
             }
             Action::Cut => {
@@ -4738,7 +4755,7 @@ impl Ui {
                 // saved first (the app asks where when it has no file yet), then on with it
                 self.pending = Some(then);
                 if !self.save_page(e) {
-                    self.request_save();
+                    self.request_save(e);
                 }
             }
             Dialog::FrameFolder(f) => {
@@ -4860,6 +4877,7 @@ impl Ui {
                 });
                 e.mark_changed();
             }
+            Dialog::SaveElsewhere { kind, .. } => self.save_elsewhere(kind),
             Dialog::RevertAsk => {
                 if let Some(location) = self.location.clone() {
                     self.reverting = Some(location.clone());
@@ -5168,6 +5186,8 @@ impl Ui {
             return;
         }
         match self.dialog.take() {
+            // the save called off: what waited on it stays undone
+            Some(Dialog::SaveElsewhere { .. }) => self.save_cancelled(),
             Some(Dialog::Adjust(a)) if a.tool.is_some() => {}
             Some(Dialog::Adjust(a)) => {
                 e.adjust_cancel();
@@ -5244,22 +5264,6 @@ impl Ui {
         format!("{}.{}", self.name, kind.extension())
     }
 
-    /// Save: back to the document's file in its format, or asked where when it has none (or it
-    /// has the old project extension: saved anew as `.craft`, the old file left as it was).
-    fn request_save(&mut self) {
-        let old = format!(".{}", crate::files::OLD_EXTENSION);
-        let known = self
-            .location
-            .clone()
-            .filter(|l| self.on_disk && !(self.format == FileKind::Project && l.to_ascii_lowercase().ends_with(&old)));
-        self.requests.push(UiRequest::Save {
-            name: self.file_name(self.format),
-            kind: self.format,
-            ask: known.is_none(),
-            location: known,
-        });
-    }
-
     /// A file was saved as `name` (the app wrote it): the document is clean, and what waited on
     /// the save goes on.
     pub fn saved(&mut self, e: &mut Editor, name: &str, kind: FileKind, location: Option<String>) {
@@ -5272,6 +5276,7 @@ impl Ui {
             self.saved = Some(e.edits());
             self.on_disk = true;
             self.format = kind;
+            self.written_without(e, kind);
             self.set_name(name);
             if let Some(l) = location {
                 self.remember_file(name, &l);
@@ -5421,6 +5426,7 @@ impl Ui {
     /// The save the prompt asked for was called off (its file dialog cancelled): what waited
     /// stays undone.
     pub fn save_cancelled(&mut self) {
+        self.saving_over = false;
         self.pending = None;
         self.duplicating = None;
         self.bump();

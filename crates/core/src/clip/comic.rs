@@ -53,6 +53,11 @@ pub(super) struct Shape {
     pub points: Vec<(Vec2, Option<Vec2>)>,
     /// Its box's middle, as the file keeps it (a text in this balloon keeps its box about it).
     pub middle: Vec2,
+    /// Its line's brush style's number (0: none), its opacity (0..1) and whether every point is
+    /// as this app writes one: no flags beyond a corner's, the pen's and the line's shares whole.
+    pub style: u32,
+    pub opacity: f64,
+    pub plain_points: bool,
 }
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
@@ -88,9 +93,13 @@ pub(super) fn shapes(data: &[u8], offset: Vec2) -> Vec<Shape> {
         let b = |k: usize| be32(data, at + 24 + 4 * k).unwrap_or(0) as i32;
         let middle = Vec2::new(((b(0) + b(2)) / 2) as f32, ((b(1) + b(3)) / 2) as f32);
         let mut points = Vec::with_capacity(count);
+        let mut plain_points = true;
         for k in 0..count {
             let p = at + h + k * size;
             let (Some(x), Some(y)) = (be_f64(data, p), be_f64(data, p + 8)) else { break };
+            let share = |o: usize| be32(data, p + o).map_or(0.0, f32::from_bits);
+            plain_points &= be32(data, p + 32).is_some_and(|f| f & !(CORNER | SPIKE) == 0)
+                && [36, 40, 52, 56, 60].iter().all(|o| share(*o) == 1.0);
             let handle = (size >= QUAD_POINT)
                 .then(|| be_f64(data, p + 88).zip(be_f64(data, p + 96)))
                 .flatten()
@@ -106,6 +115,9 @@ pub(super) fn shapes(data: &[u8], offset: Vec2) -> Vec<Shape> {
                 radius: if radius.is_finite() { radius.max(0.0) } else { 0.0 },
                 points,
                 middle: middle + offset,
+                style: w(kind_at + 4),
+                opacity: be_f64(data, at + 64).unwrap_or(1.0),
+                plain_points,
             });
         }
         at += h + count * size;
@@ -158,6 +170,32 @@ fn tail_of(pts: &[Vec2], thought: bool) -> Option<Tail> {
     let width = pts.first()?.distance(*pts.last()?);
     let bend = if spine.len() > 2 { TailBend::Polyline } else { TailBend::Straight };
     Some(Tail { points: spine, bend, width, thought })
+}
+
+/// Whether a list's shapes hold something this app's balloons (its frames, for a frame folder's:
+/// `frame`) don't: another kind of shape, a tail bent or a thought balloon's, a line of another
+/// brush than a plain one (`plain` of its style's number), of varying width, or see-through, frames
+/// not all of one line or not all of straight sides.
+pub(super) fn unread(shapes: &[Shape], frame: bool, plain: &dyn Fn(u32) -> bool) -> bool {
+    let first = shapes.iter().find(|s| s.kind == if frame { FRAME } else { BALLOON });
+    let Some(first) = first else { return !shapes.is_empty() };
+    let mut before = false;
+    shapes.iter().any(|s| {
+        let tail = s.kind == TAIL;
+        let known = match (frame, s.kind) {
+            (true, FRAME) => {
+                s.flags & !(KEPT_CORNERS | CLOSED | BALLOON_LIST) == STRAIGHT
+                    && s.radius == first.radius
+                    && s.main == first.main
+            }
+            // a tail: its wedge's two sides and tip alone, after its balloon
+            (false, TAIL) => before && s.points.len() == 3 && s.flags & STRAIGHT != 0,
+            (false, BALLOON) => s.flags & !(CLOSED | STRAIGHT | QUADRATIC | SPLINE | BALLOON_LIST | KEPT_CORNERS) == 0,
+            _ => false,
+        };
+        before |= s.kind == BALLOON;
+        !(known && s.plain_points && s.opacity == 1.0 && (tail || s.style == 0 || plain(s.style)))
+    })
 }
 
 /// The middles of the balloons among `shapes` (tails left out), in the list's order: a text in

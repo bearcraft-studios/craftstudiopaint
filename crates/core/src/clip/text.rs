@@ -691,6 +691,53 @@ pub(super) fn blocks(string: &[u8], attributes: &[u8], strings: &[u8], attribute
     out
 }
 
+/// Whether block `b`, read as `t`, holds something `t` doesn't: a record other than those a plain
+/// text has, or one of them set otherwise than `t` written again sets it. What this app works out
+/// anew from the text (the caret, the boxes, the corners, the app's own picture) and the faces'
+/// names (a face this device hasn't is listed by a guess) aren't looked at; looks of characters
+/// and paragraphs are, by what they say rather than byte for byte.
+pub(super) fn unread(b: &Block, t: &TextBox, dpi: u32) -> bool {
+    let (fresh, _) = block_of(t, dpi, None);
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-3 * b.abs().max(1.0);
+    let le = |v: &[u8]| v.first_chunk::<8>().map(|v| f64::from_le_bytes(*v));
+    let be = |v: &[u8]| v.first_chunk::<8>().map(|v| f64::from_be_bytes(*v));
+    b.records.iter().any(|(id, body)| {
+        let Some(ours) = fresh.get(*id) else { return !body.is_empty() };
+        if body == ours {
+            return false;
+        }
+        match id {
+            // worked out anew, the underline and strike runs (read whole), the faces' names, and a
+            // number that goes by the app's version (read: 1000 in older files, 1003 in newer: GUESS
+            // that it is one)
+            39 | 42 | 50 | 63 | 64 | 72 | 16 | 20 | 31 | 47 | 57 | 45 | 49 => false,
+            // the style runs: their bits and what they set
+            11 => runs(body, true).iter().any(|(_, _, r)| {
+                let name = le16(r, 16).map_or(0, usize::from);
+                r.len() != 18 + 2 * name
+                    || r.first().is_none_or(|bits| bits & !3 != 0)
+                    || r.get(1).is_none_or(|mask| mask & !(RUN_COLOUR | RUN_SIZE | RUN_FACE) != 0)
+            }),
+            // a run for each paragraph or stretch: every one as ours (the line spacing its percent)
+            12 | 13 | 18 | 26 | 29 | 30 | 65 => {
+                let one = runs(ours, false).first().map(|r| r.2.to_vec()).unwrap_or_default();
+                runs(body, false).iter().any(|(_, _, r)| {
+                    let same_spacing = *id == 13
+                        && r.len() == one.len()
+                        && r.get(..10) == one.get(..10)
+                        && r.get(10..).and_then(le).zip(one.get(10..).and_then(le)).is_some_and(|(a, b)| near(a, b));
+                    *r != one.as_slice() && !same_spacing
+                })
+            }
+            // the circle's stretch, degrees
+            70 | 71 => be(body).zip(be(ours)).is_none_or(|(a, b)| !near(a, b)),
+            // a text not round a circle keeps the circle's settings the tool had
+            67..=69 => t.circle.is_some(),
+            _ => true,
+        }
+    })
+}
+
 /// The records' ids a block names (for checks).
 #[cfg(test)]
 pub(super) fn ids(b: &Block) -> Vec<u32> {

@@ -1016,6 +1016,91 @@ pub(super) fn read(
     doc.animation = Some(a);
 }
 
+/// What of a file's timelines this app doesn't read, so that writing them anew would lose it: whether
+/// there is anything (labels, a cut's scenario, tracks of other kinds than cels, keyframes and the
+/// paper's, clips moved or blended, keys between two frames, curves other than the cels' and the
+/// opacity's), and the id strings of the layers whose keyframes do more than fade them.
+pub(super) fn unread(
+    db: &sqlite::Database,
+    chunks: &HashMap<Vec<u8>, &[u8]>,
+) -> (bool, std::collections::HashSet<String>) {
+    let rows = |n: &str| super::Rows::of(db, n);
+    let (lines, track_rows) = (rows("TimeLine"), rows("Track"));
+    let mut moved = std::collections::HashSet::new();
+    let mut any =
+        ["TimeLineLabel", "Scenario", "SituationSet", "SituationCast"].iter().any(|t| !rows(t).rows.is_empty())
+            || lines.rows.iter().any(|r| {
+                let fps = lines.real(r, "FrameRate");
+                (fps - fps.round()).abs() > 1e-6
+                    || lines.int(r, "NextScenario") != 0
+                    || lines.int(r, "LabelFirstIndex") != 0
+            });
+    for tr in &track_rows.rows {
+        let kind = track_rows.int(tr, "TrackKind");
+        let fps = lines.main(track_rows.int(tr, "ItemId")).map_or(0.0, |r| lines.real(r, "FrameRate"));
+        let odd = match kind {
+            CELS | KEYS | PAPER => {
+                // (a track without a document has nothing to lose; one that doesn't read has)
+                let named = ["TrackActionMixer2", "TrackActionMixer"]
+                    .iter()
+                    .filter_map(|c| track_rows.get(tr, c).and_then(Value::as_bytes))
+                    .find_map(|n| chunks.get(n));
+                track_rows.int(tr, "TrackLabelFirstIndex") != 0
+                    || named
+                        .is_some_and(|c| unchunk(c).and_then(|d| decode(&d)).is_none_or(|n| odd_track(&n, kind, fps)))
+            }
+            _ => true,
+        };
+        if odd && kind == KEYS {
+            moved.extend(track_rows.get(tr, "LayerUuidWithTrack").and_then(Value::as_bytes).map(uuid_hex));
+        }
+        any |= odd;
+    }
+    (any, moved)
+}
+
+/// Whether the document of a track of `kind` on a timeline of `fps` holds more than this app reads
+/// of it (see [`unread`]).
+fn odd_track(node: &Node, kind: i64, fps: f64) -> bool {
+    let Some(general) = node.child("General") else { return true };
+    let Some(clip) = general.child("ActionNodeClip").filter(|_| general.children.len() == 1) else { return true };
+    let starts = |n: &str| {
+        clip.child(n).and_then(|c| c.child("Start")).is_none_or(|s| matches!(s.value, Val::Double(v) if v == 0.0))
+    };
+    let blended = clip
+        .child("MotionBlend")
+        .and_then(|b| b.child("BlendEnable"))
+        .is_some_and(|b| !matches!(b.value, Val::Byte(0) | Val::Int(0)));
+    if !starts("TimeClip") || !starts("MotionClip") || blended {
+        return true;
+    }
+    let Some(info) = clip.child("AnimInfo") else { return false };
+    let param =
+        |n: &str| info.children.iter().find(|c| c.name == "Param" && c.attr_of("Name") == Some(n)).map(|c| &c.value);
+    // a layer moved, turned or scaled with no key of it either
+    let still = param("ImageAspectScale").is_none_or(|v| matches!(v, Val::Pair([x, y]) if *x == 100.0 && *y == 100.0))
+        && param("ImageRotation").is_none_or(|v| matches!(v, Val::Double(r) if *r == 0.0))
+        && param("ImageCenter") == param("ImagePosition");
+    let curve = if kind == CELS { CEL_CURVE } else { "Opacity" };
+    !still
+        || info.children.iter().any(|c| match c.name.as_str() {
+            "Param" => false,
+            "FCurve" if c.attr_of("Type") == Some(curve) && kind != PAPER => {
+                c.children.iter().any(|part| match (part.name.as_str(), &part.value) {
+                    ("Frame", Val::Reals(v)) => v.iter().any(|t| {
+                        let frame = t * fps / TICKS_PER_SECOND;
+                        frame < 0.0 || (frame - frame.round()).abs() > 1e-3
+                    }),
+                    ("LeftSlope" | "RightSlope", Val::Reals(v)) => v.iter().any(|s| *s != 0.0),
+                    ("Interp", Val::Strs(v)) => kind == CELS && v.iter().any(|i| i != "Constant"),
+                    ("Value" | "ReviseConstant" | "Tag", _) => false,
+                    _ => true,
+                })
+            }
+            _ => true,
+        })
+}
+
 /// A layer's id string kept by its row, as its tracks name it (its hex digits).
 pub(super) fn uuid_key(uuid: &str) -> String {
     uuid.chars().filter(char::is_ascii_hexdigit).map(|c| c.to_ascii_lowercase()).collect()

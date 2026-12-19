@@ -1,10 +1,10 @@
 //! A `.clip` fill or gradient layer: its settings blob (big-endian: u32 length, u32 2, then
 //! sections each a name's length, the UTF-16 name and its words), its picture never stored (a
 //! fill's unstored blocks its colour). Read from files the app saved:
-//! - the stops' section: its length (24 + 28 a stop), 24, 28, the stop count, 16, 1, then each stop
-//!   (a word 3 on the first, else 0; red, green, blue and opacity, each its byte four times; where
-//!   its colour comes from: 0 its own, 1 the main drawing colour, 2 the sub; where it stands in
-//!   32768ths), then a 0 word;
+//! - the stops' section: its length (24 + 28 a stop), its header's size (24; 16 in older files),
+//!   28, the stop count, 16, then (not in older files) 1 and 3, then each stop (red, green, blue and
+//!   opacity, each its byte four times; where its colour comes from: 0 its own, 1 the main drawing
+//!   colour, 2 the sub; where it stands in 32768ths; a 0 word);
 //! - the line's section: three words (0, 0, 1), then doubles 100, 100, 0, the line's start and end
 //!   (layer pixels);
 //! - the last section: u32 20, u32 1 for a fill (0 a gradient), the fill's colour's three words,
@@ -102,18 +102,13 @@ pub(super) fn gradient(b: &[u8], offset: Vec2) -> Option<Gradient> {
     if be32(b, last + 4)? != 0 {
         return None;
     }
-    let data = section(b, "GradationData")?;
-    let (size, count) = (be32(b, data + 8)? as usize, be32(b, data + 12)? as usize);
-    if size < 28 || count == 0 || count > 256 {
-        return None;
-    }
+    let (first, size, count) = stops_at(b)?;
     let channel = |w: u32| f32::from((w >> 24) as u8) / 255.0;
     let mut stops = Vec::with_capacity(count);
     for k in 0..count {
-        let at = data + 24 + k * size;
-        let w = |i: usize| be32(b, at + 4 * i);
-        let colour = Rgba::new(channel(w(1)?), channel(w(2)?), channel(w(3)?), channel(w(4)?));
-        let place = (w(6)? as f32 / 32768.0).clamp(0.0, 1.0);
+        let w = |i: usize| be32(b, first + k * size + 4 * i);
+        let colour = Rgba::new(channel(w(0)?), channel(w(1)?), channel(w(2)?), channel(w(3)?));
+        let place = (w(5)? as f32 / 32768.0).clamp(0.0, 1.0);
         stops.push(GradientStop::new(place, colour));
     }
     let line = section(b, "GradationSetting")?;
@@ -126,22 +121,75 @@ pub(super) fn gradient(b: &[u8], offset: Vec2) -> Option<Gradient> {
     Some(g)
 }
 
+/// Where a blob's stops stand: the first one's place, a stop's size and how many. Their section:
+/// its length, its header's size (24; 16 in older files: read), a stop's size, the count, then the
+/// rest of the header.
+fn stops_at(b: &[u8]) -> Option<(usize, usize, usize)> {
+    let data = section(b, "GradationData")?;
+    let (header, size, count) =
+        (be32(b, data + 4)? as usize, be32(b, data + 8)? as usize, be32(b, data + 12)? as usize);
+    ((16..=64).contains(&header) && (28..=256).contains(&size) && (1..=256).contains(&count)).then_some((
+        data + 4 + header,
+        size,
+        count,
+    ))
+}
+
+/// A fill layer's blob as `old` (one the file read held) with its colour set to `colour`: the last
+/// section's colour words, and those of a stop that held the old colour; the rest as it was. None
+/// when `old` isn't laid out as the app lays one out.
+pub(super) fn patched(old: &[u8], colour: Rgba) -> Option<Vec<u8>> {
+    let last = section(old, "GradationSettingAdd0001")? + 8;
+    let was = old.get(last..last + 12)?;
+    let new: Vec<u8> = [colour.r, colour.g, colour.b].iter().flat_map(|v| word(*v).to_be_bytes()).collect();
+    let mut places = vec![last];
+    if let Some((first, size, count)) = stops_at(old) {
+        places.extend((0..count).map(|k| first + k * size).filter(|at| old.get(*at..at + 12) == Some(was)));
+    }
+    let mut out = old.to_vec();
+    for at in places {
+        out.get_mut(at..at + 12)?.copy_from_slice(&new);
+    }
+    Some(out)
+}
+
+/// Whether blob `b` holds something this app's gradients don't: anything but its stops' colours
+/// and places and its line set otherwise than the app sets a straight gradient's at first (its
+/// shape, its edge, how it mixes, a stop taking the drawing colour).
+pub(super) fn unread(b: &[u8]) -> bool {
+    let plain = || -> Option<bool> {
+        let data = section(b, "GradationData")?;
+        let (first, size, count) = stops_at(b)?;
+        let header = (be32(b, data + 16)? == 16)
+            && (first < data + 28 || (be32(b, data + 20)? == 1 && be32(b, data + 24)? == 3));
+        let mut stops = size == 28;
+        for k in 0..count {
+            // where its colour comes from (0: its own) and the stop's last word (0)
+            stops &= be32(b, first + k * size + 16)? == 0 && be32(b, first + k * size + 24)? == 0;
+        }
+        let line = section(b, "GradationSetting")?;
+        let words = be32(b, line)? == 0 && be32(b, line + 4)? == 0 && be32(b, line + 8)? == 1;
+        let numbers = be_f64(b, line + 12)? == 100.0 && be_f64(b, line + 20)? == 100.0 && be_f64(b, line + 28)? == 0.0;
+        Some(header && stops && words && numbers)
+    };
+    plain() != Some(true)
+}
+
 /// The blob of a gradient layer of `g` (its line on the layer, not moved).
 pub(super) fn gradient_blob(g: &Gradient) -> Vec<u8> {
     let mut body = 2u32.to_be_bytes().to_vec();
     utf16(&mut body, "GradationData");
     let n = g.stops.len() as u32;
-    for w in [24 + 28 * n, 24, 28, n, 0x10, 1] {
+    for w in [24 + 28 * n, 24, 28, n, 0x10, 1, 3] {
         body.extend_from_slice(&w.to_be_bytes());
     }
-    for (k, s) in g.stops.iter().enumerate() {
+    for s in &g.stops {
         let place = (s.at.clamp(0.0, 1.0) * 32768.0).round() as u32;
         let c = s.colour;
-        for w in [u32::from(k == 0) * 3, word(c.r), word(c.g), word(c.b), word(c.a), 0, place] {
+        for w in [word(c.r), word(c.g), word(c.b), word(c.a), 0, place, 0] {
             body.extend_from_slice(&w.to_be_bytes());
         }
     }
-    body.extend_from_slice(&0u32.to_be_bytes());
     utf16(&mut body, "GradationSetting");
     for w in [0u32, 0, 1] {
         body.extend_from_slice(&w.to_be_bytes());

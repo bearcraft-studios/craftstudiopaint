@@ -537,7 +537,7 @@ fn saving_back_over_a_file_read_keeps_what_this_app_doesnt_write() {
     doc.paper.present = true;
     let source = with_unknowns(&write(&doc, first));
     let (mut read_doc, chosen, whole) = read(&source).unwrap();
-    // a text in it: saving goes elsewhere (as before), what is saved keeping the rest all the same
+    // (a text in it isn't read whole as a raster layer is; saving keeps the rest all the same)
     assert!(!whole && read_doc.kept.is_some());
     // one layer painted on, one hidden, one added
     let ids: Vec<LayerId> = read_doc.layers.iter().map(|l| l.id).collect();
@@ -562,8 +562,8 @@ fn saving_back_over_a_file_read_keeps_what_this_app_doesnt_write() {
         chunks.get(b"extrnlidODDODDODDODDODDODDODDODDODDODD00".as_slice()).map(Vec::as_slice),
         Some(&b"odd payload"[..])
     );
-    // kept layers keep their own column and their number; the changed one its number; the new one
-    // none of the file's
+    // every layer keeps its own column and its number, the changed one too; the new one none of the
+    // file's
     let layers = table("Layer");
     let value =
         |row: &Vec<Value>, c: &str| layers.columns.iter().position(|(n, _)| n == c).and_then(|k| row.get(k)).cloned();
@@ -575,13 +575,13 @@ fn saving_back_over_a_file_read_keeps_what_this_app_doesnt_write() {
         let at = |c: &str| src_layers.columns.iter().position(|(n, _)| n == c).unwrap();
         src_layers.rows.iter().find(|r| r[at("LayerName")] == Value::Text(name.into())).map(|r| r[at(c)].clone())
     };
-    for name in ["Kept", "Hidden later", "Words"] {
+    for name in ["Kept", "Painted", "Hidden later", "Words"] {
         assert_eq!(value(by_name(name), "OddSetting"), src_value(name, "OddSetting"), "{name} kept its column");
         assert_eq!(value(by_name(name), "MainId"), src_value(name, "MainId"), "{name} kept its number");
     }
     assert_eq!(value(by_name("Hidden later"), "LayerVisibility").and_then(|v| v.as_int()).map(|v| v & 1), Some(0));
     assert_eq!(value(by_name("Painted"), "MainId"), src_value("Painted", "MainId"));
-    assert_eq!(value(by_name("Painted"), "OddSetting"), Some(Value::Null));
+    assert_eq!(value(by_name("New"), "OddSetting"), Some(Value::Null));
     assert_eq!(value(by_name("Painted"), "LayerUuid"), src_value("Painted", "LayerUuid"));
     let top = src_layers.rows.iter().filter_map(|r| r[1].as_int()).max().unwrap();
     assert!(value(by_name("New"), "MainId").and_then(|v| v.as_int()).unwrap() > top);

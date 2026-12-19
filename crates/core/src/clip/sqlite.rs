@@ -53,6 +53,8 @@ pub struct Database<'a> {
     page_size: usize,
     usable: usize,
     utf16: Option<bool>,
+    /// Something of what was asked so far couldn't be read (see [`Database::damaged`]).
+    damaged: std::cell::Cell<bool>,
 }
 
 /// The most rows read from a table, and the most bytes a payload may have.
@@ -84,7 +86,7 @@ pub fn open(bytes: &[u8]) -> Option<Database<'_>> {
         3 => Some(true),
         _ => None,
     };
-    Some(Database { bytes, page_size, usable, utf16 })
+    Some(Database { bytes, page_size, usable, utf16, damaged: std::cell::Cell::new(false) })
 }
 
 /// A b-tree's kind: a table's (cells keyed by row id) or an index's (cells that are records).
@@ -95,6 +97,16 @@ enum Tree {
 }
 
 impl Database<'_> {
+    /// Whether a page, a row or a value of the tables read so far couldn't be read: their rows
+    /// then aren't all the file holds (a file so read is never written over).
+    pub fn damaged(&self) -> bool {
+        self.damaged.get()
+    }
+
+    fn damage(&self) {
+        self.damaged.set(true);
+    }
+
     /// The schema's entry of `kind` ("table" or "index") named `name` (any case): its root page
     /// and SQL.
     fn entry(&self, kind: &str, name: &str) -> Option<(u32, String)> {
@@ -180,15 +192,25 @@ impl Database<'_> {
         let mut budget = self.bytes.len();
         while let Some(n) = pending.pop() {
             if out.len() >= MOST_ROWS {
+                self.damage();
                 break;
             }
             match seen.get_mut(n as usize) {
                 Some(s) if !*s => *s = true,
-                _ => continue,
+                _ => {
+                    self.damage();
+                    continue;
+                }
             }
-            let Some(page) = self.page(n) else { continue };
+            let Some(page) = self.page(n) else {
+                self.damage();
+                continue;
+            };
             let h = if n == 1 { 100 } else { 0 };
-            let (Some(&kind), Some(count)) = (page.get(h), be16(page, h + 3)) else { continue };
+            let (Some(&kind), Some(count)) = (page.get(h), be16(page, h + 3)) else {
+                self.damage();
+                continue;
+            };
             match kind {
                 // interior: the children left to right (pushed so the leftmost comes off first)
                 0x05 => {
@@ -198,23 +220,30 @@ impl Database<'_> {
                         })
                         .collect();
                     children.extend(be32(page, h + 8));
+                    if children.len() != usize::from(count) + 1 {
+                        self.damage();
+                    }
                     pending.extend(children.into_iter().rev());
                 }
                 0x0D => {
                     for i in 0..count {
                         if out.len() >= MOST_ROWS {
+                            self.damage();
                             break;
                         }
-                        let Some(at) = be16(page, h + 8 + 2 * usize::from(i)).map(usize::from) else { break };
-                        let Some((len, a)) = varint(page, at) else { continue };
-                        let Some((id, b)) = varint(page, at + a) else { continue };
-                        let payload = self.payload(page, at + a + b, len, Tree::Table, &mut budget);
-                        if let Some(row) = payload.and_then(|p| self.record(&p)) {
-                            out.push((id, row));
+                        let row = be16(page, h + 8 + 2 * usize::from(i)).map(usize::from).and_then(|at| {
+                            let (len, a) = varint(page, at)?;
+                            let (id, b) = varint(page, at + a)?;
+                            let payload = self.payload(page, at + a + b, len, Tree::Table, &mut budget)?;
+                            Some((id, self.record(&payload)?))
+                        });
+                        match row {
+                            Some(row) => out.push(row),
+                            None => self.damage(),
                         }
                     }
                 }
-                _ => {}
+                _ => self.damage(),
             }
         }
         out
@@ -345,7 +374,14 @@ impl Database<'_> {
 
     fn text(&self, bytes: &[u8]) -> String {
         match self.utf16 {
-            None => String::from_utf8_lossy(bytes).into_owned(),
+            None => {
+                let text = String::from_utf8_lossy(bytes);
+                // (a name that isn't UTF-8 wouldn't go back as it was)
+                if matches!(text, std::borrow::Cow::Owned(_)) {
+                    self.damage();
+                }
+                text.into_owned()
+            }
             Some(big) => {
                 let units: Vec<u16> = bytes
                     .as_chunks::<2>()

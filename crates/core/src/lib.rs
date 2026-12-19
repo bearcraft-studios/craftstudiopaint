@@ -856,7 +856,16 @@ impl Session {
             let doc = st.editor.document();
             match kind {
                 FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),
-                FileKind::Clip => Ok(clip::write_with(doc, st.editor.layer(), st.editor.quick_mask_layer())),
+                FileKind::Clip => {
+                    let bytes = clip::write_with(doc, st.editor.layer(), st.editor.quick_mask_layer());
+                    // over the file opened only what comes out whole: else it stays as it was
+                    if st.ui.saving_over() && !clip::sound(doc, &bytes) {
+                        log::error!("a .clip written over its file wouldn't come out whole: not written");
+                        let reason = "The file wouldn't come out whole, so it was left as it was. Use Save as.";
+                        return Err(SessionError::File { reason: reason.to_owned() });
+                    }
+                    Ok(bytes)
+                }
                 // the exports, with the settings last asked and the PNG compression level preferred
                 _ => {
                     let o =
@@ -967,12 +976,13 @@ impl Session {
             return true;
         }
         let location = Some(location).filter(|l| !l.is_empty());
-        // what the file is, and whether saving goes back to it in its own format (a .clip holding
-        // layers this app doesn't read is saved elsewhere, so they aren't lost)
+        // what the file is, and whether saving goes back to it in its own format (a .clip's parts
+        // this app doesn't read are kept with the document and go back with it)
         let read = match imports::format_of(&bytes) {
-            _ if clip::is_clip(&bytes) => {
-                clip::read(&bytes).map(|(d, chosen, whole)| ((d, chosen), whole, FileKind::Clip))
-            }
+            _ if clip::is_clip(&bytes) => clip::read(&bytes).map(|(d, chosen, _)| {
+                let kept = d.kept.is_some();
+                ((d, chosen), kept, FileKind::Clip)
+            }),
             Some(imports::Format::Png) => imports::read_png(&name, &bytes).map(|d| (d, false, FileKind::Project)),
             Some(imports::Format::Psd) => imports::read_psd(&name, &bytes).map(|d| (d, false, FileKind::Project)),
             Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes).map(|d| (d, false, FileKind::Project)),
@@ -1757,6 +1767,44 @@ mod tests {
         let (back, _, _) = clip::read(&bytes).expect("read");
         let l = back.layers.iter().find(|l| l.name == "Quick Mask").expect("the Quick Mask's layer");
         assert!(l.selection && l.colour.main.rgb_hex() == 0x008000, "{:?}", l.colour);
+    }
+
+    #[test]
+    fn a_clip_opened_and_saved_over_its_file_keeps_the_layers_of_every_kind_in_it() {
+        use craftstudiopaint_engine::document::Document;
+        use craftstudiopaint_engine::text::TextBox;
+        let dir = std::env::temp_dir().join(format!("craftstudiopaint-over-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("Page.clip");
+        let mut d = Document::new(120, 80, 72);
+        let colour = craftstudiopaint_engine::colour::Rgba::BLACK;
+        d.add_text(None, TextBox::new("Words", 20.0, 20.0, 20.0, colour));
+        std::fs::write(&path, clip::write(&d, d.layers[0].id)).expect("written");
+        let place = path.to_string_lossy().into_owned();
+        let s = Session::new();
+        assert!(s.open_file_at("Page.clip".into(), place.clone(), std::fs::read(&path).expect("read")));
+        s.with_editor(|e| {
+            e.add_layer();
+            assert!(e.rename_layer("New"));
+        });
+        assert!(s.key("S".into(), true, false, false));
+        let asked: Vec<UiRequest> = s.take_requests();
+        let request = UiRequest::Save {
+            name: "Page.clip".into(),
+            kind: FileKind::Clip,
+            ask: false,
+            location: Some(place.clone()),
+        };
+        assert_eq!(asked, [request], "over the file, with no question");
+        let bytes = s.file_bytes(FileKind::Clip).expect("whole");
+        saving::write_whole(&path, &bytes).expect("written");
+        s.saved_at("Page.clip".into(), place, FileKind::Clip);
+        assert!(!s.unsaved());
+        let (back, _, _) = clip::read(&std::fs::read(&path).expect("there")).expect("read");
+        let names: Vec<&str> = back.layers.iter().map(|l| l.name.as_str()).collect();
+        assert!(names.contains(&"New") && names.len() == 3, "{names:?}");
+        assert_eq!(back.layers.iter().filter_map(|l| l.text.as_ref()).map(|t| t.text.as_str()).next(), Some("Words"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
