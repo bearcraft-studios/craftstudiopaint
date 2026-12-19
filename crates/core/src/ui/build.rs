@@ -325,6 +325,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         super::docking::draw_drag(&mut out, ui, e, t, th);
         super::materials::draw_drag(&mut out, ui);
     }
+    // the brush's size while it is dragged
+    super::size_ring::draw(&mut out, ui, e, t);
     // the tablet app's sign while a stroke is refused, on the pointer
     if ui.work.app
         && let Some(at) = t.refused_at()

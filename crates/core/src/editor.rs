@@ -1672,6 +1672,29 @@ impl Editor {
         self.changed();
     }
 
+    /// Two fingers' part of [`Editor::gesture`]: the zoom kept between the scale list's smallest and
+    /// largest steps while the preferences say so (a canvas already outside them only comes back).
+    pub fn two_fingers(&mut self, pivot: Vec2, pan: Vec2, scale: f32, rotation: f32) {
+        let now = self.zoom();
+        let ends = self.prefs.zoom_steps.first().copied().zip(self.prefs.zoom_steps.last().copied());
+        let scale = match ends {
+            Some((lo, hi)) if self.prefs.more.zoom_limit && now > 0.0 && scale.is_finite() => {
+                (now * scale).clamp(lo.min(now), hi.max(now)) / now
+            }
+            _ => scale,
+        };
+        self.gesture(pivot, pan, scale, rotation);
+    }
+
+    /// The app takes `share` percent of the system's memory: past what the preferences allow it, the
+    /// oldest quarter of the undo steps goes (never the last one), and more the next time it is told.
+    pub fn mind_memory(&mut self, share: u8) {
+        if u32::from(share) > self.prefs.more.memory_share && self.history.done() > 1 {
+            self.history.drop_oldest((self.history.done() / 4).max(1));
+            self.changed();
+        }
+    }
+
     /// The zoom: screen pixels per canvas pixel.
     pub fn zoom(&self) -> f32 {
         self.view.zoom()
@@ -1694,6 +1717,7 @@ impl Editor {
     pub fn set_prefs(&mut self, p: crate::prefs::Prefs) {
         // fewer undo levels drop the oldest steps
         self.history.set_limit(p.undo_levels as usize);
+        self.history.set_gap(std::time::Duration::from_millis(u64::from(p.more.undo_gap_ms)));
         let shown = (p.mask_colour, p.mask_opacity) != (self.prefs.mask_colour, self.prefs.mask_opacity);
         // the checker's colours show on the canvas and in the thumbnails: drawn again
         let checker = p.checker != self.prefs.checker;

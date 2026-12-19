@@ -227,8 +227,11 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
 /// follow the dialog's own choices and are listed by it; the canvas page's scale list, with its buttons,
 /// is drawn by hand.
 pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
+    use crate::prefs_more::{MEMORY_SHARE, SIZE_FROM_NOW, SIZE_RING, UNDO_GAP, ZOOM_LIMIT};
     use dialog::*;
     let p = &edit.prefs;
+    let more = &p.more;
+    let number = |id: u8| more.number(id).unwrap_or_default();
     let toggle = |id: u8| Some(ToggleId::Pref(id));
     let field = |x: f32, y: f32, w: f32, h: f32, text: String, id: u8| L::Field(x, y, w, h, text, FieldId::Pref(id));
     let list =
@@ -248,6 +251,14 @@ pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
             L::Label(617.0, 266.5, "Minimum drag length:"),
             field(633.0, 248.0, 98.0, 37.0, p.min_drag.to_string(), PREF_MIN_DRAG),
             L::Popup(738.5, 248.0, 37.5, 37.0, Hit::Toggle(ToggleId::WidthPopup)),
+            L::Check(
+                243.0,
+                495.0,
+                more.size_from_now,
+                "Keep the current size as the start when dragging to resize the brush",
+                toggle(SIZE_FROM_NOW),
+            ),
+            L::Check(243.0, 534.0, more.size_ring, "Show the brush size change on the canvas", toggle(SIZE_RING)),
             L::Check(
                 243.0,
                 883.0,
@@ -272,7 +283,16 @@ pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
         )],
         PERFORMANCE_PAGE => {
             let (x, y) = if app { PERFORMANCE_APP_UNDO } else { (783.0, 420.0) };
-            let mut v = vec![field(x, y, 60.0, 38.0, p.undo_levels.to_string(), PREF_UNDO_LEVELS)];
+            let mut v = vec![
+                field(x, y, 60.0, 38.0, p.undo_levels.to_string(), PREF_UNDO_LEVELS),
+                // (the row under it, as measured)
+                L::Label(767.0, y + 64.0, "Time between undo steps:"),
+                field(x, y + 45.0, 60.0, 38.0, number(UNDO_GAP), UNDO_GAP),
+            ];
+            if !app {
+                v.push(L::Label(543.0, 229.0, "Memory for this app:"));
+                v.push(field(573.0, 210.0, 98.0, 38.0, number(MEMORY_SHARE), MEMORY_SHARE));
+            }
             if app {
                 let (x, cy) = PERFORMANCE_APP_CLIPBOARD;
                 let words = "Also put copied images on the system clipboard";
@@ -340,6 +360,13 @@ pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
                 L::Well(797.0, 188.0, 80.0, 38.0, colour(1), Action::PrefChecker(1)),
                 field(422.0, 300.0, 98.0, 38.0, edit.scale_text.clone(), PREF_SCALE),
                 field(767.0, 300.0, 60.0, 38.0, format!("{}", p.rotation_step), PREF_ROTATION_STEP),
+                L::Check(
+                    250.0,
+                    619.5,
+                    more.zoom_limit,
+                    "Keep tool and gesture zoom within this list",
+                    toggle(ZOOM_LIMIT),
+                ),
             ]
         }
         // the PNG group's list
@@ -420,8 +447,7 @@ pub(super) const TOOLS: &[P] = &[
     P::Drop(633.0, 338.0, 120.0, 37.0, "Medium"),
     P::Check(243.0, 395.0, false, "Faster display while moving the canvas"),
     P::Group(228.0, 456.0, 948.0, 639.0, "Brush/line"),
-    P::Check(243.0, 495.0, true, "Keep the current size as the start when dragging to resize the brush"),
-    P::Check(243.0, 534.0, true, "Show the brush size change on the canvas"),
+    // its checks for the size dragged are drawn live by the dialog
     P::Check(243.0, 573.0, false, "Taper the pressure at both ends of strokes drawn with a finger or mouse"),
     P::Check(243.0, 612.0, true, "Hold a modifier key (Shift) to preview lines"),
     P::Group(228.0, 665.0, 948.0, 774.0, "Stroke preview"),
@@ -523,8 +549,7 @@ pub(super) const PERFORMANCE: &[P] = &[
     P::Drop(573.0, 105.0, 360.0, 38.0, "C:\\[Boot disk]"),
     P::Label(542.0, 169.5, "Free space:"),
     P::Text(578.0, 169.5, "586.5 GB"),
-    P::Label(543.0, 229.0, "Memory for this app:"),
-    P::Field(573.0, 210.0, 98.0, 38.0, "70"),
+    // this app's share of the memory drawn live by the dialog
     P::Text(692.0, 229.0, ">"),
     P::Text(723.0, 229.0, "%"),
     P::Label(482.0, 274.5, "Memory to use:"),
@@ -537,8 +562,7 @@ pub(super) const PERFORMANCE: &[P] = &[
     P::Label(767.0, 439.0, "Undo levels:"),
     // the undo levels drawn live by the dialog
     P::Text(865.0, 439.0, ">"),
-    P::Label(767.0, 484.0, "Time between undo steps:"),
-    P::Field(783.0, 465.0, 60.0, 38.0, "0"),
+    // the time between steps drawn live by the dialog
     P::Text(865.0, 484.0, ">"),
     P::Text(888.0, 484.0, "ms"),
     P::Group(228.0, 556.0, 948.0, 703.0, "AI engine"),
@@ -573,8 +597,7 @@ pub(super) const PERFORMANCE_APP: &[P] = &[
     P::Label(767.0, 319.0, "Undo levels:"),
     // the undo levels drawn live by the dialog
     P::Text(865.0, 319.0, ">"),
-    P::Label(767.0, 364.0, "Time between undo steps:"),
-    P::Field(783.0, 345.0, 60.0, 38.0, "0"),
+    // the time between steps drawn live by the dialog
     P::Text(865.0, 364.0, ">"),
     P::Text(888.0, 364.0, "ms"),
     P::Note(284.0, 393.0),
@@ -799,7 +822,7 @@ pub(super) const CANVAS: &[P] = &[
     // the scale list, its field and buttons and the angle's step are drawn live by the dialog
     P::Text(542.0, 318.0, ">"),
     P::Text(573.0, 318.5, "%"),
-    P::Check(250.0, 619.5, true, "Limit tool and gesture zoom to these steps"),
+    // its check for the gestures' limit is drawn live by the dialog
     P::Group(662.0, 281.0, 946.0, 352.0, "Angle"),
     P::Label(765.0, 318.0, "Step:"),
     P::Text(850.0, 318.0, ">"),

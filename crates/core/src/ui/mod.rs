@@ -41,6 +41,7 @@ pub mod quick_access;
 mod save_over;
 pub mod simple;
 pub mod size_dialogs;
+mod size_ring;
 pub mod story;
 pub mod theme;
 pub mod timeline;

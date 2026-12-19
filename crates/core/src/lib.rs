@@ -31,6 +31,7 @@ pub mod modkeys;
 pub mod panels;
 pub mod pdf;
 pub mod prefs;
+pub mod prefs_more;
 pub mod saving;
 pub mod settings;
 pub mod spaces;
@@ -737,7 +738,10 @@ impl Session {
     /// The memory in use as the system reports it, percent of the system's: the whole system's and
     /// this app's. The Information palette shows them (blank until an app tells them).
     pub fn set_memory_use(&self, system: u8, application: u8) {
-        self.with(|st| st.ui.set_memory(Some((system, application))));
+        self.with(|st| {
+            st.editor.mind_memory(application);
+            st.ui.set_memory(Some((system, application)));
+        });
     }
 
     /// The Information palette's work time counts from this many seconds ago (the headless

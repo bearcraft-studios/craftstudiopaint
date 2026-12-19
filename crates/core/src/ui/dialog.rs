@@ -1821,6 +1821,7 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_HORIZONTAL_GUTTER)) => {
                 format!("{:.2}", live.prefs.horizontal_gutter)
             }
+            (Dialog::Preferences { live, .. }, FieldId::Pref(id)) => live.prefs.more.number(id).unwrap_or_default(),
             // (Add to presets open: its name)
             (Dialog::NewCanvas(n), FieldId::DialogName) => {
                 n.user.add.as_ref().map_or(n.name.clone(), |a| a.name.clone())
@@ -2161,7 +2162,9 @@ impl Dialog {
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    live.prefs.more.type_in(i, text);
+                }
             }
             return;
         }
@@ -2277,6 +2280,9 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_COPY_PICTURE)) => {
                 live.prefs.copy_picture = !live.prefs.copy_picture;
+            }
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(id)) => {
+                live.prefs.more.toggle(id);
             }
             (Dialog::Preferences { kind, live, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };

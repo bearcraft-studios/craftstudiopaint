@@ -279,7 +279,7 @@ enum ViewDrag {
     /// A zoom click, waiting for the pointer to lift.
     Zoom { id: u64 },
     /// Changing the brush size: from the pointer's first place across and the size then.
-    Size { id: u64, from: f32, size: f32 },
+    Size { id: u64, from: Vec2, size: f32 },
 }
 
 /// The pointers down on the canvas.
@@ -337,6 +337,14 @@ impl Touches {
     /// lifted. Taken once.
     pub fn take_menu(&mut self) -> Option<Vec2> {
         self.menu_at.take()
+    }
+
+    /// Where the brush size is being dragged from (screen points), while it is.
+    pub fn size_drag(&self) -> Option<Vec2> {
+        match self.view_drag {
+            Some(ViewDrag::Size { from, .. }) => Some(from),
+            _ => None,
+        }
     }
 
     /// Where the pointer whose stroke was refused is (screen points), while it is down.
@@ -876,7 +884,7 @@ impl Touches {
                     (Process::Tool(t), _) => t,
                     (Process::BrushSize, _) => {
                         let size = e.settings().size_px();
-                        self.view_drag = Some(ViewDrag::Size { id: ev.id, from: at.x, size });
+                        self.view_drag = Some(ViewDrag::Size { id: ev.id, from: at, size });
                         return;
                     }
                     (Process::Aux(1), ToolMode::Zoom) => TempTool::ZoomOut,
@@ -898,8 +906,12 @@ impl Touches {
                 });
             }
             (Phase::Move | Phase::Up, Some(ViewDrag::Size { id, from, size })) if id == ev.id => {
-                // GUESS: the size follows the pointer across, a canvas pixel a screen pixel
-                e.set_brush_size(size + (at.x - from) / e.zoom().max(1e-3));
+                // GUESS: the size follows the pointer across, a canvas pixel a screen pixel; not
+                // starting from the size in hand, the pointer's way from the press is its radius
+                let zoom = e.zoom().max(1e-3);
+                let from_now = e.prefs().more.size_from_now;
+                let to = if from_now { size + (at.x - from.x) / zoom } else { 2.0 * at.distance(from) / zoom };
+                e.set_brush_size(to);
                 if ev.phase == Phase::Up {
                     self.view_drag = None;
                 }
@@ -1283,7 +1295,7 @@ impl Touches {
         // until the canvas moves, it scales and turns about the fingers' middle as it is
         let (pivot, way) = if g.moving { (g.centre, centre - g.centre) } else { (centre, Vec2::ZERO) };
         if way != Vec2::ZERO || scale != 1.0 || turn != 0.0 {
-            e.gesture(pivot, way, scale, turn);
+            e.two_fingers(pivot, way, scale, turn);
         }
         if g.moving {
             g.centre = centre;

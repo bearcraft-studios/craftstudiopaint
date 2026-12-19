@@ -295,6 +295,8 @@ pub struct Prefs {
     /// Ruler/Unit's colours (see [`RULER_COLOURS`]) and the opacity they are drawn at, percent.
     pub ruler_colours: [u32; 6],
     pub ruler_opacity: u32,
+    /// The others, worked by their rows' numbers.
+    pub more: crate::prefs_more::More,
 }
 
 impl Default for Prefs {
@@ -330,6 +332,7 @@ impl Default for Prefs {
             checker: CHECKER,
             ruler_colours: RULER_COLOURS,
             ruler_opacity: RULER_OPACITY,
+            more: crate::prefs_more::More::default(),
         }
     }
 }
@@ -444,6 +447,9 @@ impl Prefs {
             "rulerColours": self.ruler_colours,
             "rulerOpacity": self.ruler_opacity,
         });
+        if let Some(m) = v.as_object_mut() {
+            self.more.keep(m);
+        }
         // the modifier keys only once changed
         if let (Some(m), Some(keys)) = (v.as_object_mut(), self.modifier_keys.to_json()) {
             m.insert("modifierKeys".into(), keys);
@@ -456,6 +462,7 @@ impl Prefs {
     pub fn from_json(v: &Value) -> Prefs {
         let mut p = Prefs::default();
         let Some(m): Option<&Map<String, Value>> = v.as_object() else { return p };
+        p.more = crate::prefs_more::More::kept(m);
         if let Some(s) = m.get("rotationStep").and_then(Value::as_f64).and_then(|d| rotation_step(d as f32)) {
             p.rotation_step = s;
         }
@@ -695,6 +702,7 @@ mod tests {
             checker: [0x102030, 0xA0B0C0],
             ruler_colours: [1, 2, 3, 4, 5, 0xFF_FFFF],
             ruler_opacity: 0,
+            more: crate::prefs_more::More { size_ring: false, undo_gap_ms: 300, ..Default::default() },
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };

@@ -27,6 +27,7 @@ mod mobile2;
 mod mobile3;
 mod new1;
 mod palettes1;
+mod prefs1;
 mod presets1;
 mod props1;
 mod save1;
