@@ -46,16 +46,25 @@ fn a_tablet_dialog_fits_the_phones_screen_and_the_canvas_keeps_its_place() {
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
     r.frame();
     let d = r.ui.dialog.clone().expect("Preferences");
-    // the tablet's size at the phone's unit runs past the screen; fitted, it lies within it
+    // the tablet's size at the phone's unit runs past the screen; fitted, it lies within it, in its
+    // narrow form with the page list at the top (larger than the wide one would be fitted)
     let (w, _) = d.size_on(true);
     assert!(w * base > PHONE.0, "{}", w * base);
-    assert!(r.ui.dialog_k < 1.0);
+    let wide = PHONE.0 / (w * base);
+    assert!(r.ui.dialog_k < 1.0 && r.ui.dialog_k > wide + 0.1, "{} against {wide}", r.ui.dialog_k);
+    assert!(r.ui.hits.iter().any(|(_, h)| *h == Hit::Choice(ChoiceId::PrefsPage)), "the page list");
     let rect = d.rect_on(r.ui.area, r.ui.dialog_lift(), true);
     let k = r.ui.density;
     assert!(rect.x * k >= -0.5 && rect.right() * k <= PHONE.0 + 0.5, "{rect:?} at {k}");
     assert!(rect.y * k >= -0.5 && rect.bottom() * k <= PHONE.1 + 0.5, "{rect:?} at {k}");
     assert!(near(rect.right() * k - rect.x * k, PHONE.0, 1.0) || near(rect.h * k, PHONE.1, 1.0), "fills a side");
     assert_eq!(r.e.viewport(), vp, "the canvas stays");
+    // a press in it that leaves it open (its page list) keeps the canvas where it was too
+    tap(&mut r, Hit::Choice(ChoiceId::PrefsPage));
+    assert!(r.ui.dialog.is_some() && r.ui.dialog_k < 1.0);
+    assert_eq!(r.e.viewport(), vp, "the canvas stays under a press in the dialog");
+    r.ui.popup = None;
+    r.frame();
     // its OK takes the press and the unit comes back
     tap(&mut r, Hit::Act(Action::DialogOk));
     r.frame();

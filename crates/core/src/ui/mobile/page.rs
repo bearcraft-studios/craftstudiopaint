@@ -28,11 +28,11 @@ const WORDS: f32 = px(21.9);
 const NUMBER: (f32, f32) = (px(10.0), px(19.0));
 const CHEVRON: (f32, f32) = (px(72.0), px(43.0));
 /// The type's two picture buttons (measured: 103 px squares side by side, ending 47 px in from the
-/// right, 26 px under the box above; the chosen one `#BDCFE3`, their pictures' ink about 22 px).
+/// right, 26 px under the box above; the chosen one `#BDCFE3`, their pictures' ink about 36 px).
 pub const PICTURE_BUTTON: f32 = px(103.0);
 const PICTURES_RIGHT: f32 = px(47.0);
 pub const ROW_GAP: f32 = px(26.0);
-const PICTURE: f32 = px(30.0);
+const PICTURE: f32 = px(44.0);
 /// Cancel and OK (measured: 72 px tall with their rims, 39 px in from the sides and the foot, 26 px
 /// apart; Cancel white, OK blue with white words; rims `#8A8A8A`).
 pub const FOOT: (f32, f32, f32) = (px(72.0), px(39.0), px(26.0));

@@ -1263,7 +1263,12 @@ impl Ui {
         if mobile::page::built(d) {
             return 1.0;
         }
-        let (w, h) = d.size_on(true);
+        let (w, h) = match d {
+            // its narrow form, one page under a page list (measured on the phone: a page list at the
+            // top), takes the phone's width better than the tablet's wide one
+            Dialog::Preferences { .. } => dialog::PREFS_NARROW,
+            _ => d.size_on(true),
+        };
         let base = self.app_density * self.zoom();
         let a = self.whole_area_at(base);
         let cell = if self.edge.open { edge::CELL / mobile::UNIT_DP } else { 0.0 };
