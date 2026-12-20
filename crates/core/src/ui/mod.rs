@@ -34,6 +34,7 @@ pub mod mobile;
 pub(crate) mod modifier_keys;
 pub mod new_presets;
 pub mod output_curve;
+mod outside;
 mod palettes;
 mod popup_hold;
 mod prefs;
@@ -43,6 +44,7 @@ pub mod simple;
 pub mod size_dialogs;
 mod size_ring;
 pub mod story;
+mod story_save;
 pub mod theme;
 pub mod timeline;
 mod tips;
@@ -62,6 +64,7 @@ pub use icons::{Icon, icon_mask};
 pub use images::UiImage;
 pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Scaling, Side, Workspace};
 pub use layouts::{DeviceClass, DeviceFacts, LayoutChoice};
+pub use outside::{FileCheck, Seen};
 pub use theme::ThemeKind;
 
 use crate::commands::{self, Command};
@@ -195,7 +198,8 @@ pub enum UiRequest {
     /// Write each of the group in hand's sub tools (`Session::group_sub_tool_count`, its names and
     /// files) into a folder the user picks.
     ExportSubTools,
-    /// Pick a folder (Batch export's) and hand it to `Session::folder_chosen`.
+    /// Pick a folder (Batch export's, a work's) and hand it to `Session::folder_chosen`; none picked:
+    /// `Session::save_cancelled`.
     ChooseFolder,
     /// Write `Session::file_bytes(kind)` into `folder` (as `Session::folder_chosen` named it) as
     /// a file named `name`, then tell `Session::saved_in_folder`.
@@ -206,7 +210,8 @@ pub enum UiRequest {
     },
     /// Write `Session::folder_bytes(name)` into `folder` as the file `name` (which may lead with
     /// a folder of its own inside it, made when missing: "Comic/page0001.clip"), then tell
-    /// `Session::written_in_folder(name, ok)`.
+    /// `Session::written_in_folder(name, ok)`. A file of that name there already is told of first
+    /// (`Session::changed_outside`).
     WriteInFolder {
         folder: String,
         name: String,
@@ -256,6 +261,9 @@ pub(crate) struct DocTab {
     format: FileKind,
     /// What its `.clip` file was already saved without.
     lost: Vec<crate::clip::losses::Loss>,
+    /// Its own number, and its file as it was last read or written here (`outside`).
+    doc_id: u64,
+    seen: Option<outside::Seen>,
     editor: Option<Box<Editor>>,
     /// The session's clock when it opened.
     work_from: f64,
@@ -600,6 +608,15 @@ pub struct Ui {
     /// whether the save asked for last goes over it (`save_over`).
     lost: Vec<crate::clip::losses::Loss>,
     saving_over: bool,
+    /// The shown document's number (each opened has its own), and its file as it was last read or
+    /// written here; the file being written now, the time of the one handed over next, and whether the
+    /// next save goes over a file changed by another program (`outside`).
+    doc_id: u64,
+    last_doc_id: u64,
+    seen: Option<outside::Seen>,
+    writing: Option<outside::Writing>,
+    file_time: Option<i64>,
+    overwrite: bool,
     /// File › Revert under way: the file at this location, once read, takes the shown document's place.
     reverting: Option<String>,
     /// The dialog a notice was shown over ([`Ui::tell_over`]): it comes back when the notice closes.
@@ -852,6 +869,12 @@ impl Ui {
             format: FileKind::Project,
             lost: Vec::new(),
             saving_over: false,
+            doc_id: 0,
+            last_doc_id: 0,
+            seen: None,
+            writing: None,
+            file_time: None,
+            overwrite: false,
             reverting: None,
             told_over: None,
             duplicating: None,
@@ -1709,7 +1732,8 @@ impl Ui {
         if i == self.active_tab || self.tabs.len() < 2 {
             return self.unsaved(e);
         }
-        self.tabs.get(i).and_then(|t| t.editor.as_ref().map(|ed| t.saved.unwrap_or(0) != ed.edits())).unwrap_or(false)
+        let Some(t) = self.tabs.get(i) else { return false };
+        t.editor.as_ref().is_some_and(|ed| t.saved.unwrap_or(0) != ed.edits()) || self.work_unsaved(&t.kind)
     }
 
     /// A new document's name: today's, numbered past the names open (measured: "Illustration
@@ -1737,6 +1761,8 @@ impl Ui {
             location: self.location.clone(),
             format: self.format,
             lost: self.lost.clone(),
+            doc_id: self.doc_id,
+            seen: self.seen.clone(),
             editor: None,
             work_from: self.work_from,
             kind: self.story.shown.clone(),
@@ -1765,6 +1791,8 @@ impl Ui {
             self.location = t.location.clone();
             self.format = t.format;
             self.lost = t.lost.clone();
+            self.doc_id = t.doc_id;
+            self.seen = t.seen.clone();
             self.work_from = t.work_from;
             self.story.shown = t.kind.clone();
         }
@@ -1805,6 +1833,7 @@ impl Ui {
         if let Some(slot) = self.tabs.get_mut(self.active_tab) {
             *slot = parked;
         }
+        self.last_doc_id += 1;
         self.tabs.push(DocTab {
             name: name.to_owned(),
             saved: None,
@@ -1812,6 +1841,8 @@ impl Ui {
             location: location.clone(),
             format,
             lost: Vec::new(),
+            doc_id: self.last_doc_id,
+            seen: None,
             editor: None,
             work_from: self.clock,
             kind: story::TabKind::Document,
@@ -1825,6 +1856,8 @@ impl Ui {
         self.location = location;
         self.format = format;
         self.lost = Vec::new();
+        self.doc_id = self.last_doc_id;
+        self.seen = None;
         self.after_doc_change(e, true);
         if replace {
             self.replace_doc(e, old);
@@ -3369,6 +3402,7 @@ impl Ui {
                     self.request_save(e);
                 }
             }
+            Action::SaveAs if self.save_page_as(e) => {}
             Action::SaveAs => {
                 self.saving_over = false;
                 self.requests.push(UiRequest::Save {
@@ -3420,7 +3454,7 @@ impl Ui {
                 }
                 self.dialog = Some(Dialog::BatchExport(Box::new(b)));
             }
-            Action::BatchFolder => self.requests.push(UiRequest::ChooseFolder),
+            Action::BatchFolder => self.ask_folder(),
             Action::ShowPalette(p) => self.show_palette(e, p),
             Action::TogglePalette(p) => self.toggle_palette(e, p),
             Action::HidePalette(p) => self.hide_palette(e, p),
@@ -4159,8 +4193,10 @@ impl Ui {
                     }
                     return;
                 }
-                if let Some(Dialog::SavePrompt { then, .. }) = self.dialog.take() {
-                    self.proceed(e, then);
+                match self.dialog.take() {
+                    Some(Dialog::SavePrompt { then, .. }) => self.proceed(e, then),
+                    Some(Dialog::ChangedOutside { work, .. }) => self.overwrite_changed(e, work),
+                    _ => {}
                 }
             }
             Action::DialogSwap => {
@@ -4860,7 +4896,7 @@ impl Ui {
                 None => {
                     b.waiting = true;
                     self.dialog = Some(Dialog::BatchExport(b));
-                    self.requests.push(UiRequest::ChooseFolder);
+                    self.ask_folder();
                 }
                 Some(folder) => self.batch_settings(e, &b, folder),
             },
@@ -4899,6 +4935,8 @@ impl Ui {
                 e.mark_changed();
             }
             Dialog::SaveElsewhere { kind, .. } => self.save_elsewhere(kind),
+            Dialog::WorkAsk { then, .. } => self.work_asked(e, then),
+            Dialog::ChangedOutside { work, .. } => self.save_changed_elsewhere(work),
             Dialog::RevertAsk => {
                 if let Some(location) = self.location.clone() {
                     self.reverting = Some(location.clone());
@@ -5208,7 +5246,8 @@ impl Ui {
         }
         match self.dialog.take() {
             // the save called off: what waited on it stays undone
-            Some(Dialog::SaveElsewhere { .. }) => self.save_cancelled(),
+            Some(Dialog::SaveElsewhere { .. } | Dialog::WorkAsk { .. }) => self.save_cancelled(),
+            Some(Dialog::ChangedOutside { .. }) => self.leave_changed(),
             Some(Dialog::Adjust(a)) if a.tool.is_some() => {}
             Some(Dialog::Adjust(a)) => {
                 e.adjust_cancel();
@@ -5290,21 +5329,39 @@ impl Ui {
     pub fn saved(&mut self, e: &mut Editor, name: &str, kind: FileKind, location: Option<String>) {
         if kind.is_document() && self.duplicating.take().is_some() {
             // a duplicate: listed in File › Recent, the document's own file unchanged
+            self.writing = None;
             if let Some(l) = location {
                 self.remember_file(name, &l);
             }
         } else if kind.is_document() {
-            self.saved = Some(e.edits());
+            let wrote = match self.wrote(name, kind, location.as_ref()) {
+                outside::Wrote::Shown(w) => w,
+                // the document it is was put aside while its file was written: what waited is another's
+                outside::Wrote::Other => {
+                    self.pending = None;
+                    if let Some(l) = location {
+                        self.remember_file(name, &l);
+                    }
+                    self.bump();
+                    return;
+                }
+            };
+            self.saved = Some(wrote.as_ref().map_or(e.edits(), |w| w.edits));
             self.on_disk = true;
             self.format = kind;
-            self.written_without(e, kind);
+            self.saving_over = false;
+            match wrote {
+                Some(w) => (self.lost, self.seen) = (w.lost, Some(w.seen)),
+                None => self.written_without(e, kind),
+            }
             self.set_name(name);
             if let Some(l) = location {
                 self.remember_file(name, &l);
                 self.location = Some(l);
             }
+            // (asked again when something was drawn since the file was made)
             if let Some(then) = self.pending.take() {
-                self.proceed(e, then);
+                self.close_then(e, then);
             }
         }
         self.bump();
@@ -5444,12 +5501,25 @@ impl Ui {
         self.bump();
     }
 
-    /// The save the prompt asked for was called off (its file dialog cancelled): what waited
+    /// The save the prompt asked for was called off (its file or folder dialog cancelled): what waited
     /// stays undone.
     pub fn save_cancelled(&mut self) {
         self.saving_over = false;
+        self.overwrite = false;
         self.pending = None;
         self.duplicating = None;
+        self.story.placing = None;
+        self.story.open_in = None;
+        // (a dialog that asked for a folder goes on only once its OK is pressed again)
+        match self.dialog.as_mut() {
+            Some(Dialog::BatchExport(b)) => b.waiting = false,
+            Some(Dialog::Story(d)) => {
+                if let story::StoryDialog::New(n) = d.as_mut() {
+                    n.waiting = false;
+                }
+            }
+            _ => {}
+        }
         self.bump();
     }
 
@@ -5485,10 +5555,10 @@ impl Ui {
             Pending::Recent(i) => self.open_recent(i),
             Pending::Quit => self.requests.push(UiRequest::Quit),
             Pending::Close => {
-                self.close_doc(e);
+                self.close_shown(e);
             }
             Pending::QuitNext => {
-                if self.close_doc(e) {
+                if self.close_shown(e) {
                     self.quit(e);
                 } else {
                     self.requests.push(UiRequest::Quit);
@@ -5591,7 +5661,7 @@ impl Ui {
 
     /// Whether the document changed since it was saved.
     pub fn unsaved(&self, e: &Editor) -> bool {
-        self.saved.unwrap_or(0) != e.edits()
+        self.saved.unwrap_or(0) != e.edits() || self.work_unsaved(&self.story.shown)
     }
 
     // ---- tools and colours ----

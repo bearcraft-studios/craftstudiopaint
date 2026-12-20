@@ -753,6 +753,18 @@ pub enum Dialog {
         why: String,
         kind: FileKind,
     },
+    /// A work's question before something of a page's file, or of its management file, would be lost
+    /// (`story_save`): `why`, in one line, and what OK goes on with.
+    WorkAsk {
+        why: String,
+        then: super::story_save::Then,
+    },
+    /// Asked before a file another program changed is written over (`outside`): a document's own, or one
+    /// of a work's.
+    ChangedOutside {
+        why: String,
+        work: bool,
+    },
     /// The tablet app's question before the layer palette's Delete deletes (measured: every time
     /// until "Do not show again" is ticked: `never`, kept when Delete is pressed).
     DeleteLayerAsk {
@@ -2733,6 +2745,8 @@ impl Dialog {
             | Dialog::TurnAsk(_)
             | Dialog::RevertAsk
             | Dialog::SaveElsewhere { .. }
+            | Dialog::WorkAsk { .. }
+            | Dialog::ChangedOutside { .. }
             | Dialog::DeleteLayerAsk { .. }
             | Dialog::PrintSizeAsk => crate::APP_NAME,
         }
@@ -2759,7 +2773,13 @@ impl Dialog {
             Dialog::TurnAsk(_) => (TURN_TEXT.to_owned(), Some(Never::Greyed), vec![cancel, ok("OK")]),
             Dialog::DeleteGroupAsk(name) => (delete_group_text(name), None, vec![cancel, ok("OK")]),
             Dialog::RevertAsk => (REVERT_TEXT.to_owned(), None, vec![("No", Action::DialogCancel, false), ok("Yes")]),
-            Dialog::SaveElsewhere { why, .. } => (why.clone(), None, vec![cancel, ok("OK")]),
+            Dialog::SaveElsewhere { why, .. } | Dialog::WorkAsk { why, .. } => {
+                (why.clone(), None, vec![cancel, ok("OK")])
+            }
+            Dialog::ChangedOutside { why, work } => {
+                let [elsewhere, over, cancel] = changed_buttons(*work);
+                (why.clone(), None, vec![over, cancel, elsewhere])
+            }
             Dialog::PrintSizeAsk => (PRINT_SIZE_LINES.join(" "), None, vec![cancel, ok("OK")]),
             _ => return None,
         })
@@ -2848,7 +2868,7 @@ impl Dialog {
                 ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
             }
             // (ours: the same box)
-            Dialog::SaveElsewhere { why, .. } => {
+            Dialog::SaveElsewhere { why, .. } | Dialog::WorkAsk { why, .. } | Dialog::ChangedOutside { why, .. } => {
                 let text = super::build::text_width(why, TEXT);
                 ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
             }
@@ -3016,8 +3036,12 @@ impl Dialog {
             ask(out, r, th, REVERT_TEXT, false, true);
             return;
         }
-        if let Dialog::SaveElsewhere { why, .. } = self {
+        if let Dialog::SaveElsewhere { why, .. } | Dialog::WorkAsk { why, .. } = self {
             ask(out, r, th, why, false, false);
+            return;
+        }
+        if let Dialog::ChangedOutside { why, work } = self {
+            prompt_buttons(out, r, why, &changed_buttons(*work), th);
             return;
         }
         if let Dialog::DeleteLayerAsk { never } = self {
@@ -3717,6 +3741,8 @@ impl Dialog {
             | Dialog::DeleteGroupAsk(_)
             | Dialog::RevertAsk
             | Dialog::SaveElsewhere { .. }
+            | Dialog::WorkAsk { .. }
+            | Dialog::ChangedOutside { .. }
             | Dialog::DeleteLayerAsk { .. }
             | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)
@@ -3847,6 +3873,16 @@ fn question_rect(area: R, lift: f32, line: &str, tablet: bool, n: usize) -> R {
     let w = (PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5).max(buttons);
     let r = area.centred(w.min(area.w), (164.0 / 1.5_f32).min(area.h));
     R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
+}
+
+/// The buttons of the question about a file another program changed, the default (never the one that
+/// writes over it) first: saved elsewhere, written over, nothing done.
+fn changed_buttons(work: bool) -> [(&'static str, Action, bool); 3] {
+    [
+        (if work { "New work" } else { "Save as" }, Action::DialogOk, true),
+        ("Overwrite", Action::DialogDiscard, false),
+        ("Cancel", Action::DialogCancel, false),
+    ]
 }
 
 /// The desktop's question box (the save prompt's, measured): its one line beside the question

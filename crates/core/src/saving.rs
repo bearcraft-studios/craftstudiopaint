@@ -207,6 +207,12 @@ pub fn kept_saves(folder: String) -> Vec<KeptSave> {
     kept
 }
 
+/// Where kept save `id`'s contents are: the file to copy from, whole, in pieces as small as wanted.
+#[uniffi::export]
+pub fn kept_save_path(folder: String, id: u64) -> String {
+    copy_path(Path::new(&folder), id).to_string_lossy().into_owned()
+}
+
 /// Kept save `id`'s contents (none when they can't be read).
 #[uniffi::export]
 pub fn kept_save_bytes(folder: String, id: u64) -> Option<Vec<u8>> {

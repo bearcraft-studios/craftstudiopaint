@@ -2,16 +2,21 @@
 //! own), the page manager (a tab of the work's pages by spread, or a strip beside an open page),
 //! the Story menu's page commands, the pages opened in tabs and saved into the work's folder, and
 //! File › Export multiple pages over the pages (Batch export's page range, one PDF of them all).
+//! Writing them: `story_save`.
 //! Facts and GUESSES: `measurements/story.md`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ScrollId};
 use super::icons::Icon;
 use super::layout::TEXT;
+use super::outside::Seen;
+use super::story_save::{Placing, Then};
 use super::theme::Theme;
 use super::{Dialog, FileKind, Ui, UiRequest};
+use crate::clip::losses::{self, Loss};
 use crate::editor::Editor;
 use crate::story::{self, Binding, PageSetup, Range, Side, Work};
 use craftstudiopaint_engine::document::LayerId;
@@ -101,6 +106,10 @@ pub enum StoryAction {
 pub struct OpenWork {
     pub id: u64,
     pub work: Work,
+    /// Each of its files as last read or written here, by name.
+    pub(super) seen: HashMap<String, Seen>,
+    /// Files of pages taken out, to be removed once all else is written.
+    pub(super) gone: Vec<String>,
     /// The page manager's pages' height, units.
     pub zoom: f32,
     /// Fit to Navigator on: the cells fitted to the manager's width.
@@ -112,8 +121,6 @@ pub struct OpenWork {
 pub enum Job {
     /// These bytes.
     Bytes(Arc<Vec<u8>>),
-    /// The work's management file as it stands when asked.
-    Cmc(u64),
     /// A page's export (`range`: the export settings' Export range).
     Export { work: u64, item: story::ExportItem, kind: FileKind, options: Box<crate::files::ExportOptions>, range: u8 },
     /// One PDF of the work's pages.
@@ -124,11 +131,12 @@ pub enum Job {
 #[derive(Clone, Debug, PartialEq)]
 pub enum After {
     Nothing,
-    /// A page saved: its tab clean at this count of edits.
+    /// A page saved: its tab clean at this count of edits, and what it was saved without.
     PageSaved {
         work: u64,
         file: String,
         edits: u64,
+        lost: Vec<Loss>,
     },
     /// The last of a batch: says so.
     BatchDone,
@@ -141,6 +149,20 @@ pub struct FolderJob {
     pub name: String,
     pub job: Job,
     pub after: After,
+    /// The work whose file it is (none for an export).
+    pub work: Option<u64>,
+    /// The app has its bytes and is writing them.
+    pub(super) taken: bool,
+    /// It waits for an answer about the file that is there (`outside`).
+    pub(super) held: bool,
+    /// It goes over whatever is there (answered so).
+    pub(super) sure: bool,
+}
+
+impl FolderJob {
+    pub(super) fn new(folder: String, name: String, job: Job, after: After) -> FolderJob {
+        FolderJob { folder, name, job, after, work: None, taken: false, held: false, sure: false }
+    }
 }
 
 /// A work being read: its folder, its name, its listing and the pages' files as they arrive.
@@ -150,6 +172,8 @@ pub struct Reading {
     pub folder: String,
     pub listing: Option<story::Listing>,
     pub files: Vec<Option<Vec<u8>>>,
+    /// Each file read, as it was.
+    pub(super) seen: HashMap<String, Seen>,
 }
 
 /// Batch export over a work's pages: which, and whether spreads are cut.
@@ -186,6 +210,8 @@ pub struct StoryState {
     pub range: u8,
     /// A folder is being asked for to open a work in (its management file's name).
     pub open_in: Option<String>,
+    /// A work being put into a folder it isn't in yet.
+    pub(super) placing: Option<Placing>,
     /// View › Crop marks/Inner border: a page's marks shown over its canvas (measured: shown on a
     /// new work's pages; ticked at first and kept for the session: GUESS).
     pub marks: bool,
@@ -208,6 +234,7 @@ impl Default for StoryState {
             split: true,
             range: 0,
             open_in: None,
+            placing: None,
             marks: true,
         }
     }
@@ -230,10 +257,11 @@ impl StoryState {
         }
     }
 
-    fn add(&mut self, work: Work) -> u64 {
+    /// A work opened, its files as `seen`: its number.
+    pub(super) fn add(&mut self, work: Work, seen: HashMap<String, Seen>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.works.push(OpenWork { id, work, zoom: PM_PAGE_H, fit: false });
+        self.works.push(OpenWork { id, work, seen, gone: Vec::new(), zoom: PM_PAGE_H, fit: false });
         id
     }
 }
@@ -595,6 +623,15 @@ impl NewComic {
 pub struct AddPages {
     pub count: u32,
     pub spread: bool,
+}
+
+/// What of the files `docs` were read from their pages laid out anew would lose, in one sentence (none:
+/// nothing).
+fn lost_remade(docs: &[&craftstudiopaint_engine::document::Document]) -> Option<String> {
+    docs.iter().find_map(|d| {
+        let lost = losses::remade(d);
+        (!lost.is_empty()).then(|| losses::remade_reason(d, &lost))
+    })
 }
 
 /// The Story menu's dialogs.
@@ -1355,10 +1392,7 @@ impl Ui {
         let chosen = self.story_page();
         match a {
             StoryAction::Kind(k) => self.comic_kind(k),
-            StoryAction::SaveTo => {
-                self.story.open_in = None;
-                self.requests.push(UiRequest::ChooseFolder);
-            }
+            StoryAction::SaveTo => self.ask_folder(),
             StoryAction::Spreads => {
                 if let Some(Dialog::Story(d)) = self.dialog.as_mut() {
                     match d.as_mut() {
@@ -1501,7 +1535,7 @@ impl Ui {
             }
             StoryAction::Split => {
                 if let (Some(id), Some(i)) = (id, chosen) {
-                    self.split_page(e, id, i);
+                    self.split_page(e, id, i, false);
                 }
             }
             StoryAction::ProjectSettings => {
@@ -1580,16 +1614,9 @@ impl Ui {
                 None => {
                     n.waiting = true;
                     self.dialog = Some(Dialog::Story(Box::new(StoryDialog::New(n))));
-                    self.requests.push(UiRequest::ChooseFolder);
+                    self.ask_folder();
                 }
-                Some((folder, _)) => {
-                    let mut work = Work::new(&n.name, n.setup(), n.binding, n.start, n.pages, n.spreads);
-                    work.folder = Some(folder);
-                    work.sub = Some(n.name.clone());
-                    let id = self.story.add(work);
-                    self.write_work(id, &[]);
-                    self.show_manager(e, id);
-                }
+                Some((folder, _)) => self.place_new(n, folder),
             },
             StoryDialog::AddPages(a) => {
                 if let (Some(id), Some(i)) = (id, self.story_page()) {
@@ -1625,7 +1652,7 @@ impl Ui {
             }
             StoryDialog::Combine { drop_empty, .. } => {
                 if let (Some(id), Some(i)) = (id, self.story_page()) {
-                    self.combine_pages(e, id, i, drop_empty);
+                    self.combine_pages(e, id, i, drop_empty, false);
                 }
             }
             StoryDialog::Delete => {
@@ -1642,6 +1669,9 @@ impl Ui {
     pub(crate) fn story_folder_chosen(&mut self, e: &mut Editor, location: &str, shown: &str) -> bool {
         if let Some(cmc) = self.story.open_in.take() {
             self.read_work(cmc, location.to_owned());
+            return true;
+        }
+        if self.place_folder(location) {
             return true;
         }
         let Some(Dialog::Story(d)) = self.dialog.as_mut() else { return false };
@@ -1789,9 +1819,13 @@ impl Ui {
     /// A document brought in by Import Page(s): a new page after the chosen one (each import after
     /// the last; the manual: the file copied into the work's folder as a page, the original left).
     pub(crate) fn import_page(&mut self, doc: &craftstudiopaint_engine::document::Document, chosen: LayerId) {
+        self.import_page_file(crate::clip::write(doc, chosen));
+    }
+
+    /// [`Ui::import_page`] of a `.clip` file's own bytes.
+    pub(crate) fn import_page_file(&mut self, bytes: Vec<u8>) {
         let Some(id) = self.story.shown_work() else { return };
         let after = self.story_page();
-        let bytes = crate::clip::write(doc, chosen);
         let Some(w) = self.story.work_mut(id) else { return };
         let i = w.work.insert_page(after, bytes);
         w.work.selected = [i].into_iter().collect();
@@ -1842,13 +1876,19 @@ impl Ui {
 
     /// The two pages of the chosen page's cell made one spread (their documents: open ones as they
     /// stand, saved first: measured), the open ones closed.
-    fn combine_pages(&mut self, e: &mut Editor, id: u64, i: usize, drop_empty: bool) {
+    /// What of their files this app doesn't read is lost in the spread: asked first, unless `sure`.
+    pub(super) fn combine_pages(&mut self, e: &mut Editor, id: u64, i: usize, drop_empty: bool, sure: bool) {
         let Some((a, b)) = self.story.work(id).and_then(|w| w.work.pair_of(i)) else { return };
         let docs = [a, b].map(|k| self.page_document(e, id, k));
         let [Some(first), Some(second)] = docs else {
             self.tell("The pages couldn't be read.".to_owned());
             return;
         };
+        if !sure && let Some(what) = lost_remade(&[&first, &second]) {
+            let why = format!("{what} Combine the pages all the same?");
+            self.dialog = Some(Dialog::WorkAsk { why, then: Then::Combine { drop_empty } });
+            return;
+        }
         let files: Vec<String> = [a, b]
             .iter()
             .filter_map(|k| self.story.work(id).and_then(|w| w.work.pages.get(*k)).map(|p| p.file.clone()))
@@ -1864,9 +1904,15 @@ impl Ui {
         }
     }
 
-    /// The chosen spread cut into its two pages (its open tab closed first).
-    fn split_page(&mut self, e: &mut Editor, id: u64, i: usize) {
+    /// The chosen spread cut into its two pages (its open tab closed first); asked first as
+    /// [`Ui::combine_pages`].
+    pub(super) fn split_page(&mut self, e: &mut Editor, id: u64, i: usize, sure: bool) {
         let Some(doc) = self.page_document(e, id, i) else { return };
+        if !sure && let Some(what) = lost_remade(&[&doc]) {
+            let why = format!("{what} Split the pages all the same?");
+            self.dialog = Some(Dialog::WorkAsk { why, then: Then::Split });
+            return;
+        }
         let file = self.story.work(id).and_then(|w| w.work.pages.get(i)).map(|p| p.file.clone()).unwrap_or_default();
         self.close_page_tab(e, id, &file);
         if let Some(w) = self.story.work_mut(id)
@@ -1897,132 +1943,6 @@ impl Ui {
         w.work.document(i).ok().map(|(d, _)| d)
     }
 
-    /// The work's files that changed written into its folder (its pages not yet written, then its
-    /// management file), and `gone`'s files removed from it.
-    pub(crate) fn write_work(&mut self, id: u64, gone: &[String]) {
-        let Some(w) = self.story.work_mut(id) else { return };
-        let Some(folder) = w.work.folder.clone() else { return };
-        let sub = w.work.sub.clone();
-        let path = |name: &str| match &sub {
-            Some(s) => format!("{s}/{name}"),
-            None => name.to_owned(),
-        };
-        let mut jobs = Vec::new();
-        for p in w.work.pages.iter_mut().filter(|p| p.unwritten) {
-            p.unwritten = false;
-            jobs.push(FolderJob {
-                folder: folder.clone(),
-                name: path(&p.file),
-                job: Job::Bytes(p.bytes.clone()),
-                after: After::Nothing,
-            });
-        }
-        w.work.unwritten = false;
-        let cmc = format!("{}.{}", w.work.name, story::MANAGEMENT_EXTENSION);
-        jobs.push(FolderJob { folder: folder.clone(), name: path(&cmc), job: Job::Cmc(id), after: After::Nothing });
-        for f in gone {
-            self.requests.push(UiRequest::RemoveInFolder { folder: folder.clone(), name: path(f) });
-        }
-        for j in jobs {
-            self.push_job(j);
-        }
-    }
-
-    fn push_job(&mut self, j: FolderJob) {
-        // a file asked for again replaces what was waiting under its name
-        self.story.jobs.retain(|o| !(o.folder == j.folder && o.name == j.name));
-        self.requests.push(UiRequest::WriteInFolder { folder: j.folder.clone(), name: j.name.clone() });
-        self.story.jobs.push(j);
-    }
-
-    /// Saving a page: its file made from the editor and written into the work's folder (with the
-    /// management file); the tab clean once written. True when the shown tab is a page.
-    pub(crate) fn save_page(&mut self, e: &mut Editor) -> bool {
-        let TabKind::Page { work, file } = self.story.shown.clone() else { return false };
-        e.flush();
-        let bytes = crate::clip::write_with(e.document(), e.layer(), e.quick_mask_layer());
-        let edits = e.edits();
-        let Some(w) = self.story.work_mut(work) else { return false };
-        let Some(i) = w.work.pages.iter().position(|p| p.file == file) else { return false };
-        w.work.set_page(i, bytes);
-        w.work.unwritten = true;
-        let Some(folder) = w.work.folder.clone() else { return false };
-        let name = match &w.work.sub {
-            Some(s) => format!("{s}/{file}"),
-            None => file.clone(),
-        };
-        let job = w.work.pages.get_mut(i).map(|p| {
-            p.unwritten = false;
-            Job::Bytes(p.bytes.clone())
-        });
-        if let Some(job) = job {
-            self.push_job(FolderJob { folder, name, job, after: After::PageSaved { work, file, edits } });
-        }
-        self.write_work(work, &[]);
-        true
-    }
-
-    /// The bytes of a file asked for by `UiRequest::WriteInFolder`.
-    pub fn folder_bytes(&self, e: &Editor, name: &str) -> Result<Vec<u8>, String> {
-        let job = self.story.jobs.iter().find(|j| j.name == name).ok_or("Nothing is waiting to be written there.")?;
-        match &job.job {
-            Job::Bytes(b) => Ok(b.to_vec()),
-            Job::Cmc(id) => {
-                self.story.work(*id).map(|w| w.work.cmc_bytes()).ok_or_else(|| "The work isn't open.".to_owned())
-            }
-            Job::Export { work, item, kind, options, range } => {
-                let doc = self.page_document(e, *work, item.file).ok_or("The page couldn't be read.")?;
-                let doc = story::export_document(&doc, item.half);
-                let doc = match self.story.work(*work) {
-                    Some(w) => story::cropped(&doc, &w.work.setup, *range),
-                    None => doc,
-                };
-                crate::files::export_bytes(&doc, *kind, options)
-            }
-            Job::Pdf { work, items, options, range } => {
-                let left = self.story.work(*work).is_none_or(|w| w.work.binding == Binding::Left);
-                let mut pages = Vec::new();
-                for item in items {
-                    let doc = self.page_document(e, *work, item.file).ok_or("The page couldn't be read.")?;
-                    let doc = story::export_document(&doc, item.half);
-                    let doc = match self.story.work(*work) {
-                        Some(w) => story::cropped(&doc, &w.work.setup, *range),
-                        None => doc,
-                    };
-                    let picture = crate::files::export_picture(&doc, options);
-                    pages.push(crate::pdf::page(&picture, options.out_dpi(doc.dpi), &options.pdf)?);
-                }
-                let profile = if options.icc { crate::icc::srgb_profile() } else { Vec::new() };
-                Ok(crate::pdf::pdf_pages(&pages, &options.pdf, &profile, crate::APP_NAME, left))
-            }
-        }
-    }
-
-    /// A file asked for by `UiRequest::WriteInFolder` was written (`ok`) or not.
-    pub fn written_in_folder(&mut self, e: &mut Editor, name: &str, ok: bool) {
-        let Some(k) = self.story.jobs.iter().position(|j| j.name == name) else { return };
-        let job = self.story.jobs.remove(k);
-        match job.after {
-            After::PageSaved { work, file, edits } if ok => {
-                let kind = TabKind::Page { work, file };
-                if self.story.shown == kind {
-                    self.saved = Some(edits);
-                    self.on_disk = true;
-                } else if let Some(t) = self.tabs.iter_mut().find(|t| t.kind == kind) {
-                    t.saved = Some(edits);
-                }
-                if let Some(then) = self.pending.take() {
-                    self.proceed(e, then);
-                }
-            }
-            After::BatchDone if ok => {
-                self.dialog = Some(Dialog::Message("The batch export is complete.".to_owned()));
-            }
-            _ => {}
-        }
-        self.bump();
-    }
-
     /// A work's management file opened (`location` where it was read: a path, or the system's
     /// address): its pages read from the same folder; where the folder can't be told from the
     /// address, it is asked for.
@@ -2040,7 +1960,10 @@ impl Ui {
             .flatten();
         match folder {
             Some(folder) => {
+                let time = self.file_time.take();
+                let cmc = (file.clone(), Seen::of(bytes, time));
                 self.story.reading = Some(Reading {
+                    seen: HashMap::from([cmc]),
                     name: stem(&file),
                     folder: folder.clone(),
                     files: vec![None; listing.pages.len()],
@@ -2051,9 +1974,9 @@ impl Ui {
                 }
             }
             None => {
-                self.story.open_in = Some(file);
                 self.tell(PICK_FOLDER_TEXT.to_owned());
-                self.requests.push(UiRequest::ChooseFolder);
+                self.ask_folder();
+                self.story.open_in = Some(file);
             }
         }
         self.bump();
@@ -2062,18 +1985,28 @@ impl Ui {
     /// A work's folder picked (to open it): its management file read first, then its pages.
     fn read_work(&mut self, cmc: String, folder: String) {
         self.dialog = None;
-        self.story.reading =
-            Some(Reading { name: stem(&cmc), folder: folder.clone(), listing: None, files: Vec::new() });
+        self.story.reading = Some(Reading {
+            name: stem(&cmc),
+            folder: folder.clone(),
+            listing: None,
+            files: Vec::new(),
+            seen: HashMap::new(),
+        });
         self.requests.push(UiRequest::ReadInFolder { folder, name: cmc });
     }
 
     /// A file asked for by `UiRequest::ReadInFolder` (none: it couldn't be read).
     pub fn read_in_folder(&mut self, e: &mut Editor, name: &str, bytes: Option<Vec<u8>>) {
+        let time = self.file_time.take();
+        if self.place_answer(e, name, bytes.is_some()) {
+            return;
+        }
         let Some(mut r) = self.story.reading.take() else { return };
         let Some(bytes) = bytes else {
             self.tell(format!("{name} couldn't be read."));
             return;
         };
+        r.seen.insert(name.to_owned(), Seen::of(&bytes, time));
         if r.listing.is_none() {
             match story::read_cmc(&bytes) {
                 Ok(l) => {
@@ -2100,27 +2033,12 @@ impl Ui {
             work.folder = Some(r.folder);
             // (measured: a work opened with its first page chosen)
             work.press(0, false, false);
-            let id = self.story.add(work);
+            let id = self.story.add(work, r.seen);
             self.show_manager(e, id);
         } else {
             self.story.reading = Some(r);
         }
         self.bump();
-    }
-
-    /// Closing the shown tab: a work's manager closes the work, refused while its pages are open
-    /// (ours). True when the close was taken here.
-    pub(crate) fn close_story_tab(&mut self, e: &mut Editor) -> bool {
-        let TabKind::Manager { work } = self.story.shown.clone() else { return false };
-        let pages_open = self.tabs.iter().any(|t| matches!(&t.kind, TabKind::Page { work: w, .. } if *w == work));
-        if pages_open {
-            self.tell(PAGES_OPEN_TEXT.to_owned());
-            return true;
-        }
-        if self.close_doc(e) {
-            self.story.works.retain(|w| w.id != work);
-        }
-        true
     }
 
     /// Batch export's OK for a work: the export settings next, then the pages written.
@@ -2148,24 +2066,16 @@ impl Ui {
         self.story.range = range;
         if x.kind == FileKind::Pdf {
             let name = format!("{}.pdf", x.name);
-            self.push_job(FolderJob {
-                folder,
-                name,
-                job: Job::Pdf { work: bp.work, items, options, range },
-                after: After::BatchDone,
-            });
+            let job = Job::Pdf { work: bp.work, items, options, range };
+            self.push_job(FolderJob::new(folder, name, job, After::BatchDone));
             return;
         }
         let last = items.len() - 1;
         for (k, item) in items.into_iter().enumerate() {
             let name = story::export_name(&x.name, item.numbers, x.kind.extension());
             let after = if k == last { After::BatchDone } else { After::Nothing };
-            self.push_job(FolderJob {
-                folder: folder.clone(),
-                name,
-                job: Job::Export { work: bp.work, item, kind: x.kind, options: options.clone(), range },
-                after,
-            });
+            let job = Job::Export { work: bp.work, item, kind: x.kind, options: options.clone(), range };
+            self.push_job(FolderJob::new(folder.clone(), name, job, after));
         }
     }
 }

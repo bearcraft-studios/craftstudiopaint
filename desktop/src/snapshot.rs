@@ -553,6 +553,13 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.with_ui(|ui, e, t| ui.act(e, t, Action::Save));
             return;
         }
+        // a file another program changed since it was opened: the question before it is written over
+        "changed-ask" => {
+            let bytes = session.file_bytes(craftstudiopaint_core::ui::FileKind::Clip).unwrap_or_default();
+            session.open_file_at("Page.clip".to_owned(), "C:/art/Page.clip".to_owned(), bytes);
+            session.changed_outside(String::new(), Some(1), None);
+            return;
+        }
         "show-layer-property" => {
             show(Palette::LayerProperty);
             return;
@@ -1439,6 +1446,16 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         if scene != "story-new" {
             act(Action::DialogOk);
             session.with_ui(|ui, e, _| ui.folder_chosen(e, "C:/Users/me/Documents", "C:/Users/me/Documents"));
+            // (no work of that name is there)
+            for r in session.take_requests() {
+                if let craftstudiopaint_core::UiRequest::ReadInFolder { name, .. } = r {
+                    session.read_in_folder(name, None);
+                }
+            }
+        }
+        if scene == "story-save-as" {
+            act(Action::Story(StoryAction::First));
+            act(Action::SaveAs);
         }
         if scene == "story-page" {
             act(Action::Story(StoryAction::First));

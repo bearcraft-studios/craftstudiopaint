@@ -7,14 +7,14 @@ use crate::story::{self, Binding, Side};
 use crate::ui::mobile::menu::Sheet;
 use crate::ui::story::{ManagerLayout, StoryAction, StoryDialog, TabKind};
 
-fn act(r: &mut Rig, a: StoryAction) {
+pub(super) fn act(r: &mut Rig, a: StoryAction) {
     r.ui.act(&mut r.e, &mut r.t, Action::Story(a));
 }
 
 /// New's comic page with a small trim (10 x 12 mm, colour at 350 dpi) and `pages` pages, its
 /// folder "/w" chosen when OK asks: the work made and its manager shown; the files it asked to
 /// write.
-fn new_work(r: &mut Rig, pages: &str, spreads: bool) -> Vec<UiRequest> {
+pub(super) fn new_work(r: &mut Rig, pages: &str, spreads: bool) -> Vec<UiRequest> {
     r.ui.act(&mut r.e, &mut r.t, Action::New);
     r.click(Hit::Act(Action::Story(StoryAction::Kind(2))));
     let Some(Dialog::Story(d)) = r.ui.dialog.as_mut() else { panic!("no comic page: {:?}", r.ui.dialog) };
@@ -30,17 +30,27 @@ fn new_work(r: &mut Rig, pages: &str, spreads: bool) -> Vec<UiRequest> {
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert!(r.ui.take_requests().contains(&UiRequest::ChooseFolder));
     r.ui.folder_chosen(&mut r.e, "/w", "/w");
+    nothing_there(r);
     r.ui.take_requests()
 }
 
+/// What is looked for in a folder before a work goes there isn't there.
+pub(super) fn nothing_there(r: &mut Rig) {
+    for q in r.ui.take_requests() {
+        if let UiRequest::ReadInFolder { name, .. } = q {
+            r.ui.read_in_folder(&mut r.e, &name, None);
+        }
+    }
+}
+
 /// A press on page `i` in the manager, long after the last (not a double press).
-fn press(r: &mut Rig, i: u16) {
+pub(super) fn press(r: &mut Rig, i: u16) {
     r.clock += 1.0;
     r.click(Hit::Page(i));
 }
 
 /// A double press on page `i`: it opens.
-fn open(r: &mut Rig, i: u16) {
+pub(super) fn open(r: &mut Rig, i: u16) {
     press(r, i);
     r.click(Hit::Page(i));
 }
@@ -54,11 +64,11 @@ fn finish(r: &mut Rig) {
     }
 }
 
-fn work_name(r: &Rig) -> String {
+pub(super) fn work_name(r: &Rig) -> String {
     r.ui.story.works.last().map(|w| w.work.name.clone()).unwrap_or_default()
 }
 
-fn written(reqs: &[UiRequest]) -> Vec<String> {
+pub(super) fn written(reqs: &[UiRequest]) -> Vec<String> {
     reqs.iter()
         .filter_map(|q| match q {
             UiRequest::WriteInFolder { name, .. } => Some(name.clone()),
@@ -68,7 +78,7 @@ fn written(reqs: &[UiRequest]) -> Vec<String> {
 }
 
 /// Every file asked for written, as the apps do: its bytes taken, then told it was written.
-fn write_all(r: &mut Rig, reqs: &[UiRequest]) -> Vec<(String, Vec<u8>)> {
+pub(super) fn write_all(r: &mut Rig, reqs: &[UiRequest]) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for name in written(reqs) {
         let bytes = r.ui.folder_bytes(&r.e, &name).unwrap();
@@ -167,7 +177,7 @@ fn the_page_manager_shows_the_pages_and_a_press_chooses_one_and_a_double_press_o
 }
 
 #[test]
-fn saving_an_open_page_writes_its_file_and_the_management_file_and_cleans_its_tab() {
+fn saving_an_open_page_writes_its_file_and_cleans_its_tab() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let reqs = new_work(&mut r, "2", false);
     write_all(&mut r, &reqs);
@@ -178,7 +188,8 @@ fn saving_an_open_page_writes_its_file_and_the_management_file_and_cleans_its_ta
     r.ui.act(&mut r.e, &mut r.t, Action::Save);
     let reqs = r.ui.take_requests();
     let files = written(&reqs);
-    assert_eq!(files, [format!("{name}/page0001.clip"), format!("{name}/{name}.cmc")]);
+    // (the management file as it is: nothing in it changed)
+    assert_eq!(files, [format!("{name}/page0001.clip")]);
     let out = write_all(&mut r, &reqs);
     let (doc, _, _) = crate::clip::read(&out[0].1).unwrap();
     assert_eq!(doc.layers.len(), 2);
@@ -219,8 +230,9 @@ fn the_story_menus_page_commands_add_delete_duplicate_combine_and_split_pages() 
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert_eq!(count(&r), 4);
     let reqs = r.ui.take_requests();
-    assert!(reqs.contains(&UiRequest::RemoveInFolder { folder: "/w".into(), name: format!("{name}/page0005.clip") }));
     write_all(&mut r, &reqs);
+    let gone = UiRequest::RemoveInFolder { folder: "/w".into(), name: format!("{name}/page0005.clip") };
+    assert!(!reqs.contains(&gone) && r.ui.take_requests().contains(&gone), "once the list is written");
     // Duplicate Page: a copy after it
     press(&mut r, 3);
     act(&mut r, StoryAction::Duplicate);
@@ -238,8 +250,9 @@ fn the_story_menus_page_commands_add_delete_duplicate_combine_and_split_pages() 
     assert!(w.pages[1].spread && w.pages[1].file == "page0003.clip");
     assert_eq!(w.document(1).unwrap().0.width, 1047);
     let reqs = r.ui.take_requests();
-    assert!(reqs.contains(&UiRequest::RemoveInFolder { folder: "/w".into(), name: format!("{name}/page0002.clip") }));
     write_all(&mut r, &reqs);
+    let gone = UiRequest::RemoveInFolder { folder: "/w".into(), name: format!("{name}/page0002.clip") };
+    assert!(!reqs.contains(&gone) && r.ui.take_requests().contains(&gone), "once the spread is written");
     // the spread chosen: Split Pages live and splitting gives two pages back
     press(&mut r, 1);
     assert!(r.ui.story_menu().split);
@@ -646,6 +659,7 @@ fn works_reach_the_phone_layout_its_main_menu_and_its_command_bar() {
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert!(r.ui.take_requests().contains(&UiRequest::ChooseFolder));
     r.ui.folder_chosen(&mut r.e, "/w", "/w");
+    nothing_there(&mut r);
     let reqs = r.ui.take_requests();
     write_all(&mut r, &reqs);
     assert!(matches!(r.ui.story.shown, TabKind::Manager { .. }));

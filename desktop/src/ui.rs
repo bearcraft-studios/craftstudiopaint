@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use craftstudiopaint_core::{
-    FileKind, HeldKeys, Icon, Phase, PointerButtons, PointerEvent, PointerKind, Session, Shape, UiFrame, UiRequest,
-    ui::Align,
+    FileCheck, FileKind, HeldKeys, Icon, Phase, PointerButtons, PointerEvent, PointerKind, Session, Shape, UiFrame,
+    UiRequest, ui::Align,
 };
 use egui::epaint::FontColorTransferFunction;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
@@ -722,9 +722,43 @@ fn file_name(path: &Path) -> String {
     path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()
 }
 
+/// When the file was last changed, in milliseconds, as the core compares it.
+fn changed_at(m: &std::fs::Metadata) -> Option<i64> {
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(t.as_millis()).ok()
+}
+
+/// Reads the file at `path`, the core told when it was last changed (asked before it is read: a change
+/// made meanwhile is noticed later).
+fn read_file(session: &Session, path: &Path) -> std::io::Result<Vec<u8>> {
+    let time = std::fs::metadata(path).ok().as_ref().and_then(changed_at);
+    let bytes = std::fs::read(path)?;
+    session.file_time(time);
+    Ok(bytes)
+}
+
+/// Writes one of the user's documents whole, the core told when that was.
+fn write_document(session: &Session, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_whole(path, bytes)?;
+    session.file_time(std::fs::metadata(path).ok().as_ref().and_then(changed_at));
+    Ok(())
+}
+
+/// Whether another program changed the file at `path` (the document's own, or a work's `name`) since it
+/// was read or written here: the core asks what to do then, and it isn't written over.
+fn changed_outside(session: &Session, path: &Path, name: &str) -> bool {
+    // (one that is gone is written anew)
+    let Ok(m) = std::fs::metadata(path) else { return false };
+    match session.changed_outside(name.to_owned(), Some(m.len()), changed_at(&m)) {
+        FileCheck::Same => false,
+        FileCheck::Changed => true,
+        FileCheck::Read => std::fs::read(path).is_ok_and(|bytes| session.looked_at(name.to_owned(), bytes)),
+    }
+}
+
 /// Reads the file at `path` and opens it (beside the documents open).
 pub fn open_path(session: &Session, path: &Path) {
-    match std::fs::read(path) {
+    match read_file(session, path) {
         Ok(bytes) => {
             session.open_file_at(file_name(path), path.to_string_lossy().into_owned(), bytes);
         }
@@ -735,7 +769,7 @@ pub fn open_path(session: &Session, path: &Path) {
 /// Reads a file dropped on the window and hands it to the core (a sub tool file is brought in,
 /// anything else opens beside the documents).
 pub fn drop_path(session: &Session, path: &Path) {
-    match std::fs::read(path) {
+    match read_file(session, path) {
         Ok(bytes) => {
             session.drop_file(file_name(path), path.to_string_lossy().into_owned(), bytes);
         }
@@ -866,7 +900,11 @@ fn requests(session: &Session, state: &mut UiState) {
                 }
             }
             UiRequest::ChooseFolder => {
-                let Some(folder) = rfd::FileDialog::new().pick_folder() else { continue };
+                let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                    // what waited on it stays undone
+                    session.save_cancelled();
+                    continue;
+                };
                 let shown = folder.to_string_lossy().into_owned();
                 session.folder_chosen(shown.clone(), shown);
             }
@@ -890,10 +928,13 @@ fn requests(session: &Session, state: &mut UiState) {
             UiRequest::WriteInFolder { folder, name } => {
                 // (a name may lead with a folder of its own inside the one given: made when missing)
                 let path = Path::new(&folder).join(&name);
+                if changed_outside(session, &path, &name) {
+                    continue;
+                }
                 let ok = match session.folder_bytes(name.clone()) {
                     Ok(bytes) => {
                         let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-                        match made.and_then(|()| write_whole(&path, &bytes)) {
+                        match made.and_then(|()| write_document(session, &path, &bytes)) {
                             Ok(()) => true,
                             Err(e) => {
                                 session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
@@ -930,7 +971,7 @@ fn requests(session: &Session, state: &mut UiState) {
                 }
             }
             UiRequest::ReadInFolder { folder, name } => {
-                let bytes = std::fs::read(Path::new(&folder).join(&name)).ok();
+                let bytes = read_file(session, &Path::new(&folder).join(&name)).ok();
                 session.read_in_folder(name, bytes);
             }
             UiRequest::ExportSubTools => {
@@ -1001,6 +1042,11 @@ fn requests(session: &Session, state: &mut UiState) {
             }
             UiRequest::Save { name, kind, ask, location } => {
                 let known = if ask { None } else { location.map(PathBuf::from) };
+                if let Some(p) = known.as_deref().filter(|_| kind.is_document())
+                    && changed_outside(session, p, "")
+                {
+                    continue;
+                }
                 let path = match known {
                     Some(p) => p,
                     None => {
@@ -1047,7 +1093,7 @@ fn requests(session: &Session, state: &mut UiState) {
                         continue;
                     }
                 };
-                match write_whole(&path, &bytes) {
+                match write_document(session, &path, &bytes) {
                     Ok(()) => {
                         session.saved_at(file_name(&path), path.to_string_lossy().into_owned(), kind);
                     }

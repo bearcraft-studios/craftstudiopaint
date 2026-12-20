@@ -66,8 +66,8 @@ pub use modkeys::PointerButtons;
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
 pub use ui::{
-    DeviceFacts, FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest,
-    WindowEdge, WindowOp,
+    DeviceFacts, FileCheck, FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage,
+    UiRequest, WindowEdge, WindowOp,
 };
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
@@ -802,8 +802,8 @@ impl Session {
         u32::try_from(n).unwrap_or(u32::MAX)
     }
 
-    /// The save the prompt asked for was called off (its file dialog cancelled): what it was
-    /// for (a new canvas, opening, quitting) stays undone.
+    /// The save the prompt asked for was called off (its file dialog cancelled), or the folder asked for
+    /// wasn't picked: what it was for (a new canvas, opening, quitting) stays undone.
     pub fn save_cancelled(&self) {
         self.with(|st| st.ui.save_cancelled());
     }
@@ -849,6 +849,32 @@ impl Session {
         self.with(|st| st.ui.field_done(&mut st.editor, commit));
     }
 
+    /// `file_bytes` kept whole in `folder` (the app's own) before it is written to the document at
+    /// `location` (`name`: its file's name), as `keep_save` keeps bytes: the copy's number, to be copied
+    /// over from `kept_save_path` and dropped by `save_done`. The file never passes through the app: a
+    /// very large one needn't fit its memory.
+    pub fn keep_file(
+        &self,
+        folder: String,
+        location: String,
+        name: String,
+        kind: FileKind,
+    ) -> Result<u64, SessionError> {
+        saving::keep_save(folder, location, name, kind.is_document(), self.file_bytes(kind)?)
+    }
+
+    /// `folder_bytes(file)` kept in `folder` the same way before it is written to the document at
+    /// `location` (named `name`).
+    pub fn keep_folder_file(
+        &self,
+        folder: String,
+        location: String,
+        name: String,
+        file: String,
+    ) -> Result<u64, SessionError> {
+        saving::keep_save(folder, location, name, false, self.folder_bytes(file)?)
+    }
+
     /// The document as a file of `kind`.
     pub fn file_bytes(&self, kind: FileKind) -> Result<Vec<u8>, SessionError> {
         self.with(|st| {
@@ -859,7 +885,11 @@ impl Session {
             }
             let doc = st.editor.document();
             match kind {
-                FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),
+                FileKind::Project => {
+                    let bytes = files::project_bytes(doc, st.editor.layer());
+                    st.ui.writing(&st.editor, kind, &bytes);
+                    Ok(bytes)
+                }
                 FileKind::Clip => {
                     let bytes = clip::write_with(doc, st.editor.layer(), st.editor.quick_mask_layer());
                     // over the file opened only what comes out whole: else it stays as it was
@@ -868,6 +898,7 @@ impl Session {
                         let reason = "The file wouldn't come out whole, so it was left as it was. Use Save as.";
                         return Err(SessionError::File { reason: reason.to_owned() });
                     }
+                    st.ui.writing(&st.editor, kind, &bytes);
                     Ok(bytes)
                 }
                 // the exports, with the settings last asked and the PNG compression level preferred
@@ -896,15 +927,24 @@ impl Session {
     /// PSD document, a new page of the work shown after its chosen page; false (the user told why)
     /// when it can't be read.
     pub fn import_page(&self, name: String, bytes: Vec<u8>) -> bool {
-        let read = if clip::is_clip(&bytes) {
-            clip::read(&bytes).map(|(d, chosen, _)| (d, chosen))
-        } else {
-            match imports::format_of(&bytes) {
-                Some(imports::Format::Png) => imports::read_png(&name, &bytes),
-                Some(imports::Format::Psd) => imports::read_psd(&name, &bytes),
-                Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes),
-                _ => Err(format!("{name} isn't a picture or a document that can be a page.")),
-            }
+        if clip::is_clip(&bytes) {
+            // its own bytes become the page's file, all they hold with them
+            return self.with(|st| match clip::read(&bytes) {
+                Ok(_) => {
+                    st.ui.import_page_file(bytes);
+                    true
+                }
+                Err(e) => {
+                    st.ui.tell(e);
+                    false
+                }
+            });
+        }
+        let read = match imports::format_of(&bytes) {
+            Some(imports::Format::Png) => imports::read_png(&name, &bytes),
+            Some(imports::Format::Psd) => imports::read_psd(&name, &bytes),
+            Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes),
+            _ => Err(format!("{name} isn't a picture or a document that can be a page.")),
         };
         self.with(|st| match read {
             Ok((doc, chosen)) => {
@@ -925,6 +965,27 @@ impl Session {
             st.editor.flush();
             st.ui.folder_bytes(&st.editor, &name).map_err(|reason| SessionError::File { reason })
         })
+    }
+
+    /// When the file handed over next was last changed, as the system tells it (in the system's own
+    /// unit; none where it doesn't): told before `open_file_at`, `drop_file`, `saved_at`, `read_in_folder`
+    /// and `written_in_folder`, so that a change another program makes later is noticed.
+    pub fn file_time(&self, time: Option<i64>) {
+        self.with(|st| st.ui.file_time(time));
+    }
+
+    /// Asked before a file that is there is written over: the document's own in place
+    /// (`UiRequest::Save` with no question and a document's kind; `name` empty), or a work's
+    /// (`UiRequest::WriteInFolder`'s `name`). `size` and `time` are what the system says of it now. Not
+    /// `Same`: nothing is written (`Read`: the file is read and handed to `looked_at` first).
+    pub fn changed_outside(&self, name: String, size: Option<u64>, time: Option<i64>) -> ui::FileCheck {
+        self.with(|st| st.ui.changed_outside(&name, size, time))
+    }
+
+    /// The file `changed_outside` asked to read: true when another program changed it (nothing is to be
+    /// written: the user is asked).
+    pub fn looked_at(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.with(|st| st.ui.looked_at(&name, &bytes))
     }
 
     /// The file `UiRequest::WriteInFolder` asked for was written (`ok`), or not.
@@ -980,10 +1041,12 @@ impl Session {
             return true;
         }
         let location = Some(location).filter(|l| !l.is_empty());
+        let seen = ui::Seen::of(&bytes, None);
+        let bytes = std::sync::Arc::new(bytes);
         // what the file is, and whether saving goes back to it in its own format (a .clip's parts
         // this app doesn't read are kept with the document and go back with it)
         let read = match imports::format_of(&bytes) {
-            _ if clip::is_clip(&bytes) => clip::read(&bytes).map(|(d, chosen, _)| {
+            _ if clip::is_clip(&bytes) => clip::read_from(&bytes).map(|(d, chosen, _)| {
                 let kept = d.kept.is_some();
                 ((d, chosen), kept, FileKind::Clip)
             }),
@@ -995,6 +1058,9 @@ impl Session {
         self.with(|st| match read {
             Ok(((doc, chosen), ours, format)) => {
                 st.ui.open_document(&mut st.editor, doc, chosen, &name, ours, format, location);
+                if ours {
+                    st.ui.saw(seen);
+                }
                 true
             }
             Err(e) => {

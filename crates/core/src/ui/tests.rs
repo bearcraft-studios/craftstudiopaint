@@ -40,6 +40,7 @@ mod select6;
 mod select7;
 mod select8;
 mod story1;
+mod story2;
 mod text1;
 mod tools10;
 mod tools2;

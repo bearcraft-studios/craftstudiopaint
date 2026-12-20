@@ -76,6 +76,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
+import io.github.artcraftandroid.craftstudiopaint.core.FileCheck
 import io.github.artcraftandroid.craftstudiopaint.core.FileKind
 import io.github.artcraftandroid.craftstudiopaint.core.Icon
 import io.github.artcraftandroid.craftstudiopaint.core.SessionException
@@ -87,11 +88,14 @@ import io.github.artcraftandroid.craftstudiopaint.core.iconMaskPlaced
 import io.github.artcraftandroid.craftstudiopaint.core.statusBarColour
 import io.github.artcraftandroid.craftstudiopaint.core.keepSave
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaveBytes
+import io.github.artcraftandroid.craftstudiopaint.core.keptSavePath
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaves
 import io.github.artcraftandroid.craftstudiopaint.core.saveDone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** An `0xAARRGGBB` colour from the core. */
@@ -126,11 +130,11 @@ fun EditorScreen(vm: CanvasViewModel) {
     // screen doesn't stop them half way)
     LaunchedEffect(Unit) {
         val app = context.applicationContext
-        vm.viewModelScope.launch { finishKeptSaves(app, vm) }
+        inTurn(vm) { finishKeptSaves(app, vm) }
     }
 
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.viewModelScope.launch { openFile(context, vm, uri) }
+        if (uri != null) inTurn(vm) { openFile(context, vm, uri) }
     }
     val openPicture = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { addPicture(context, vm, uri) }
@@ -139,7 +143,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (uri != null) vm.viewModelScope.launch { importSubTool(context, vm, uri) }
     }
     val importPages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) vm.viewModelScope.launch { importPages(context, vm, uris) }
+        if (uris.isNotEmpty()) inTurn(vm) { importPages(context, vm, uris) }
     }
     val importColourSet = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { importColourSet(context, vm, uri) }
@@ -173,12 +177,15 @@ fun EditorScreen(vm: CanvasViewModel) {
                 )
             }
             vm.session.folderChosen(uri.toString(), uri.lastPathSegment ?: uri.toString())
-            vm.changed()
+        } else {
+            // what waited on it stays undone
+            vm.session.saveCancelled()
         }
+        vm.changed()
     }
     val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
-            vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
+            inTurn(vm) { saveFile(context, vm, uri, FileKind.PROJECT) }
         } else {
             // what waited on this save (the prompt's) stays undone
             vm.session.saveCancelled()
@@ -186,26 +193,26 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
     }
     val savePng = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
-        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PNG) }
+        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.PNG) }
     }
     val savePsd = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop")) { uri ->
-        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PSD) }
+        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.PSD) }
     }
     val saveJpeg = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
-        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.JPEG) }
+        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.JPEG) }
     }
     val saveBmp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/bmp")) { uri ->
-        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.BMP) }
+        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.BMP) }
     }
     val saveTiff = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/tiff")) { uri ->
-        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.TIFF) }
+        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.TIFF) }
     }
     val saveTga = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/x-tga")) { uri ->
-        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.TGA) }
+        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.TGA) }
     }
     val saveClip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
-            vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.CLIP) }
+            inTurn(vm) { saveFile(context, vm, uri, FileKind.CLIP) }
         } else {
             // what waited on this save (the prompt's) stays undone
             vm.session.saveCancelled()
@@ -227,7 +234,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                         "image/vnd.adobe.photoshop", "application/octet-stream",
                     ),
                 )
-                is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
+                is UiRequest.OpenLocation -> inTurn(vm) { openFile(context, vm, r.location.toUri()) }
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
                 is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))
                 is UiRequest.ImportPages -> importPages.launch(arrayOf("*/*"))
@@ -236,24 +243,24 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
                 is UiRequest.ExportSubTools -> exportSubTools.launch(null)
                 is UiRequest.ChooseFolder -> chooseFolder.launch(null)
-                is UiRequest.SaveInFolder -> saveInFolder(context, vm, r.folder.toUri(), r.name, r.kind)
-                is UiRequest.WriteInFolder -> writeInFolder(context, vm, r.folder.toUri(), r.name)
-                is UiRequest.RemoveInFolder -> removeInFolder(context, r.folder.toUri(), r.name)
-                is UiRequest.ReadInFolder -> readInFolder(context, vm, r.folder.toUri(), r.name)
+                is UiRequest.SaveInFolder -> inTurn(vm) { saveInFolder(context, vm, r.folder.toUri(), r.name, r.kind) }
+                is UiRequest.WriteInFolder -> inTurn(vm) { writeInFolder(context, vm, r.folder.toUri(), r.name) }
+                is UiRequest.RemoveInFolder -> inTurn(vm) { removeInFolder(context, r.folder.toUri(), r.name) }
+                is UiRequest.ReadInFolder -> inTurn(vm) { readInFolder(context, vm, r.folder.toUri(), r.name) }
                 is UiRequest.ChooseExport -> {
                     exportKind = r.kind
                     chooseExport.launch(r.name)
                 }
-                is UiRequest.PasteClipboard -> pasteClipboard(context, vm, r.newDocument, r.shown)
+                is UiRequest.PasteClipboard -> inTurn(vm) { pasteClipboard(context, vm, r.newDocument, r.shown) }
                 is UiRequest.ClaimClipboard -> {
                     // our own copy is what pastes now: the system's clipboard lets go of a picture
                     runCatching { context.getSystemService(ClipboardManager::class.java)?.clearPrimaryClip() }
                 }
-                is UiRequest.CopyPicture -> copyPicture(context, vm)
+                is UiRequest.CopyPicture -> inTurn(vm) { copyPicture(context, vm) }
                 is UiRequest.Save -> {
                     val known = r.location
                     if (!r.ask && known != null) {
-                        saveFile(context, vm, known.toUri(), r.kind)
+                        inTurn(vm) { saveFile(context, vm, known.toUri(), r.kind, true) }
                     } else {
                         when (r.kind) {
                             FileKind.PROJECT -> saveProject.launch(r.name)
@@ -533,6 +540,7 @@ private fun displayName(context: Context, uri: Uri): String {
 private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
     val name = displayName(context, uri)
     val bytes = withContext(Dispatchers.IO) {
+        tellTime(context, vm, uri)
         runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
     }
     if (bytes == null) {
@@ -603,6 +611,61 @@ private suspend fun copyPicture(context: Context, vm: CanvasViewModel) {
     }
 }
 
+/** The files read and written: one at a time, in the order asked. */
+private val filing = Mutex()
+
+/**
+ * Does [work] with the user's files after what was asked before it, in the model's scope: a screen
+ * drawn anew meanwhile neither stops a write half way nor drops those that follow.
+ */
+private fun inTurn(vm: CanvasViewModel, work: suspend () -> Unit) {
+    vm.viewModelScope.launch { filing.withLock { work() } }
+}
+
+/** What the system says of a document now: its size and when it last changed, where it tells them. */
+private class FileNow(val size: Long?, val time: Long?)
+
+/** [FileNow] of the document at [uri]; null when there is none. */
+private fun fileNow(context: Context, uri: Uri): FileNow? = runCatching {
+    if (uri.scheme == "file") {
+        uri.path?.let { java.io.File(it) }?.takeIf { it.exists() }?.let { FileNow(it.length(), it.lastModified()) }
+    } else {
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            fun number(column: String): Long? {
+                val k = c.getColumnIndex(column)
+                return if (k < 0 || c.isNull(k)) null else c.getLong(k)
+            }
+            if (c.moveToFirst()) {
+                FileNow(
+                    number(OpenableColumns.SIZE),
+                    number(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.takeIf { it > 0 },
+                )
+            } else {
+                null
+            }
+        }
+    }
+}.getOrNull()
+
+/** Tells the core when the document it is handed next was last changed. */
+private fun tellTime(context: Context, vm: CanvasViewModel, uri: Uri) = vm.session.fileTime(fileNow(context, uri)?.time)
+
+/**
+ * Whether another program changed the document at [uri] (the one shown's own, or a work's [name])
+ * since it was read or written here: the core asks what to do then, and it isn't written over.
+ */
+private fun changedOutside(context: Context, vm: CanvasViewModel, uri: Uri, name: String): Boolean {
+    val now = fileNow(context, uri) ?: return false
+    return when (vm.session.changedOutside(name, now.size?.toULong(), now.time)) {
+        FileCheck.SAME -> false
+        FileCheck.CHANGED -> true
+        FileCheck.READ -> {
+            val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            bytes != null && vm.session.lookedAt(name, bytes)
+        }
+    }
+}
+
 /** Reads a file another app hands over (picked or dropped), off the main thread. */
 private suspend fun readBytes(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
     runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
@@ -618,9 +681,15 @@ private fun keptFolder(context: Context): String = java.io.File(context.filesDir
  * is done: one cut short (the app stopped, the storage full) is finished at the next start
  * ([finishKeptSaves]). Throws with the document untouched when the copy can't be kept.
  */
-private fun writeWhole(context: Context, uri: Uri, name: String, document: Boolean, bytes: ByteArray): String? {
+private fun writeWhole(context: Context, uri: Uri, name: String, document: Boolean, bytes: ByteArray): String? =
+    writeKept(context, uri, keepSave(keptFolder(context), uri.toString(), name, document, bytes))
+
+/**
+ * [writeWhole] of the copy already kept ([kept]: its number): copied over in pieces, so that a very
+ * large file needn't fit the app's memory.
+ */
+private fun writeKept(context: Context, uri: Uri, kept: ULong): String? {
     val folder = keptFolder(context)
-    val kept = keepSave(folder, uri.toString(), name, document, bytes)
     val out = try {
         context.contentResolver.openOutputStream(uri, "wt")
     } catch (e: Exception) {
@@ -632,7 +701,7 @@ private fun writeWhole(context: Context, uri: Uri, name: String, document: Boole
         saveDone(folder, kept)
         return "no file"
     }
-    out.use { it.write(bytes) }
+    out.use { to -> java.io.File(keptSavePath(folder, kept)).inputStream().use { it.copyTo(to, 1 shl 16) } }
     saveDone(folder, kept)
     return null
 }
@@ -647,16 +716,18 @@ private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
     val kept = withContext(Dispatchers.IO) { keptSaves(folder) }
     for (k in kept) {
         val name = k.name.ifEmpty { "A file" }
-        val bytes = withContext(Dispatchers.IO) { keptSaveBytes(folder, k.id) }
-        if (bytes != null) {
+        val copy = java.io.File(keptSavePath(folder, k.id))
+        if (withContext(Dispatchers.IO) { copy.canRead() }) {
             val written = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openOutputStream(k.location.toUri(), "wt")?.use { it.write(bytes) } != null
+                    context.contentResolver.openOutputStream(k.location.toUri(), "wt")
+                        ?.use { to -> copy.inputStream().use { it.copyTo(to, 1 shl 16) } } != null
                 }.getOrDefault(false)
             }
+            val bytes = if (written || !k.document) null else withContext(Dispatchers.IO) { keptSaveBytes(folder, k.id) }
             when {
                 written -> vm.session.tell("$name wasn't saved whole last time. Its save is finished now.")
-                k.document && vm.session.openFile(k.name, bytes) ->
+                bytes != null && vm.session.openFile(k.name, bytes) ->
                     vm.session.tell("$name wasn't saved whole last time. It is open from the copy kept: save it again.")
                 else -> vm.session.tell("$name wasn't saved whole last time.")
             }
@@ -739,9 +810,10 @@ private fun dropped(context: Context, vm: CanvasViewModel, e: android.view.DragE
             val clip = e.clipData ?: return false
             (context as? android.app.Activity)?.requestDragAndDropPermissions(e)
             val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
-            vm.viewModelScope.launch {
+            inTurn(vm) {
                 for (uri in uris) {
                     val name = displayName(context, uri)
+                    withContext(Dispatchers.IO) { tellTime(context, vm, uri) }
                     val bytes = readBytes(context, uri)
                     if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.dropFile(name, uri.toString(), bytes)
                 }
@@ -763,8 +835,14 @@ private suspend fun addPicture(context: Context, vm: CanvasViewModel, uri: Uri) 
     vm.changed()
 }
 
-private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind) {
+private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, known: Boolean = false) {
     val name = displayName(context, uri)
+    // the document's own file, changed by another program since: the core asks, nothing is written
+    val own = known && (asked == FileKind.PROJECT || asked == FileKind.CLIP)
+    if (own && withContext(Dispatchers.IO) { changedOutside(context, vm, uri, "") }) {
+        vm.changed()
+        return
+    }
     // the document saved as either of its formats: the name chosen says which
     val clip = io.github.artcraftandroid.craftstudiopaint.core.clipExtension()
     val kind = when {
@@ -774,7 +852,7 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
     }
     val error = withContext(Dispatchers.IO) {
         try {
-            val bytes = vm.session.fileBytes(kind)
+            val kept = vm.session.keepFile(keptFolder(context), uri.toString(), name, kind)
             // kept readable and writable from before the write: a save cut short is finished at
             // the next start, File > Recent and saving back need it after
             runCatching {
@@ -783,7 +861,7 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
             }
-            writeWhole(context, uri, name, kind == FileKind.PROJECT || kind == FileKind.CLIP, bytes)
+            writeKept(context, uri, kept)
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {
@@ -793,6 +871,7 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
         }
     }
     if (error == null) {
+        withContext(Dispatchers.IO) { tellTime(context, vm, uri) }
         vm.session.savedAt(name, uri.toString(), kind)
     } else {
         vm.session.tell("$name couldn't be saved ($error).")
@@ -891,13 +970,19 @@ private fun documentIn(context: Context, tree: Uri, name: String, make: Boolean)
     return null
 }
 
+/** What a write that waits for the user's answer gives back. */
+private const val ASKED = "asked"
+
 /** A work's file the core asked for written into the folder the user picked. */
 private suspend fun writeInFolder(context: Context, vm: CanvasViewModel, tree: Uri, name: String) {
     val error = withContext(Dispatchers.IO) {
         try {
-            val bytes = vm.session.folderBytes(name)
-            val file = documentIn(context, tree, name, true) ?: return@withContext "no file"
-            writeWhole(context, file, name.substringAfterLast('/'), false, bytes)
+            // a work's file changed by another program since: the core asks, nothing is written
+            val there = documentIn(context, tree, name, false)
+            if (there != null && changedOutside(context, vm, there, name)) return@withContext ASKED
+            val file = there ?: documentIn(context, tree, name, true) ?: return@withContext "no file"
+            val kept = vm.session.keepFolderFile(keptFolder(context), file.toString(), name.substringAfterLast('/'), name)
+            writeKept(context, file, kept).also { if (it == null) tellTime(context, vm, file) }
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {
@@ -908,8 +993,10 @@ private suspend fun writeInFolder(context: Context, vm: CanvasViewModel, tree: U
             e.message
         }
     }
-    if (error != null) vm.session.tell("${name.substringAfterLast('/')} couldn't be saved: $error")
-    vm.session.writtenInFolder(name, error == null)
+    if (error != ASKED) {
+        if (error != null) vm.session.tell("${name.substringAfterLast('/')} couldn't be saved: $error")
+        vm.session.writtenInFolder(name, error == null)
+    }
     vm.changed()
 }
 
@@ -929,6 +1016,7 @@ private suspend fun readInFolder(context: Context, vm: CanvasViewModel, tree: Ur
     val bytes = withContext(Dispatchers.IO) {
         runCatching {
             documentIn(context, tree, name, false)?.let { uri ->
+                tellTime(context, vm, uri)
                 context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             }
         }.getOrNull()
