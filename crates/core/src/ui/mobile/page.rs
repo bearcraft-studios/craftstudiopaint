@@ -1,6 +1,7 @@
 //! The phone layout's full-page dialogs (measured on the phone): which dialogs have one, and which page
 //! each shows. New with its forms and Canvas Properties ([`super::new_page`]), Preferences
-//! ([`super::prefs_page`]), the export settings ([`super::export_page`]), Blur border, Expand and Shrink selected area, and messages; every other
+//! ([`super::prefs_page`]), the export settings ([`super::export_page`]), the colour settings
+//! ([`super::colour_page`]), Blur border, Expand and Shrink selected area, and messages; every other
 //! dialog is the tablet's, fitted to the screen.
 
 use super::super::Ui;
@@ -38,6 +39,7 @@ pub fn built(d: &Dialog) -> bool {
         | Dialog::NewCanvas(_)
         | Dialog::Preferences { .. }
         | Dialog::ExportSettings(_)
+        | Dialog::ColourPick(_)
         | Dialog::Message(_) => true,
         Dialog::Story(s) => matches!(&**s, StoryDialog::New(_)),
         _ => false,

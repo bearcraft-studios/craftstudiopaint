@@ -409,7 +409,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             super::Dialog::ColourPick(c) => {
                 use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
                 let dr = d.rect_in(ui.area, ui.dialog_lift());
-                let w = super::dialog::pick_places(dr.x, dr.y, 1.0 / 1.5);
+                let w = if page {
+                    super::mobile::colour_page::sizes(ui.area)
+                } else {
+                    super::dialog::pick_places(dr.x, dr.y, 1.0 / 1.5)
+                };
                 let (square, bar) = (w.square, w.bar);
                 let (hue, s, v) = c.hsv;
                 let sq = if c.way == 1 { w.inner } else { square };
@@ -450,7 +454,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                     set_name: set.map_or("", |s| s.name.as_str()),
                     history: &colours.history,
                 };
-                super::dialog::colour_pick(&mut out, ui.area, ui.dialog_lift(), c, th, field, &shown);
+                if page {
+                    super::mobile::colour_page::draw(&mut out, ui, &d, c, &shown, th);
+                } else {
+                    super::dialog::colour_pick(&mut out, ui.area, ui.dialog_lift(), c, th, field, &shown);
+                }
             }
             // the Preferences' page scrolls
             super::Dialog::Preferences { theme, kind, size, scaling, page, live } => {

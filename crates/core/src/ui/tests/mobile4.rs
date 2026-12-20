@@ -1,4 +1,5 @@
-//! The phone layout's full pages: New with its forms, Preferences and the export settings, their parts where measured on the phone, every press of the tablet's dialogs among them;
+//! The phone layout's full pages: New with its forms, Preferences, the export settings and the colour
+//! settings, their parts where measured on the phone, every press of the tablet's dialogs among them;
 //! their lists, their pop-up slider, their scrolling, the box typed in over the keyboard.
 
 use super::super::mobile::{PX, form, new_page, page, slider};
@@ -473,6 +474,24 @@ fn every_live_setting_of_the_tablets_preferences_is_on_the_phones_pages() {
     }
 }
 
+#[test]
+fn a_preference_set_on_the_page_is_kept_and_its_colour_comes_back_to_where_it_was() {
+    let mut r = phone(Action::Preferences);
+    r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(dialog::CANVAS_PAGE));
+    type_in(&mut r, FieldId::Pref(dialog::PREF_ROTATION_STEP), "15");
+    r.ui.scroll_to(BODY, 30.0);
+    r.frame();
+    tap(&mut r, Hit::Act(Action::PrefChecker(1)));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(_))), "{:?}", r.ui.dialog);
+    type_in(&mut r, FieldId::Adjust(dialog::PICK_HEX as u8), "123456");
+    tap(&mut r, Hit::Act(Action::DialogOk));
+    r.frame();
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Preferences { live, .. }) if live.prefs.checker[1] == 0x123456));
+    assert_eq!(r.ui.scroll.get(&BODY).copied(), Some(30.0), "back where it was");
+    tap(&mut r, Hit::Act(Action::DialogOk));
+    assert_eq!((r.e.prefs().rotation_step, r.e.prefs().checker[1]), (15.0, 0x123456));
+}
+
 // ---- the export settings ----
 
 #[test]
@@ -538,6 +557,55 @@ fn webps_export_rows_stand_where_measured_and_the_size_not_chosen_is_greyed() {
     tap(&mut r, Hit::Toggle(ToggleId::PageStep(0)));
     let shown = r.ui.dialog.as_ref().map(|d| d.field(FieldId::DialogAmount));
     assert_eq!(shown.as_deref(), Some("60.00"));
+}
+
+// ---- the colour settings ----
+
+#[test]
+fn the_colour_settings_page_takes_a_colour_from_its_square_its_numbers_and_the_canvas() {
+    let mut r = phone_of(PHONE.0, PHONE.1, PHONE.2);
+    let start = dialog::ColourPick::new(0x3366CC, ColourTarget::Palette, None);
+    r.ui.dialog = Some(Dialog::ColourPick(Box::new(start)));
+    r.frame();
+    assert_eq!(r.ui.dialog_k, 1.0);
+    let colour = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::ColourPick(c)) => c.colour,
+        d => panic!("{d:?}"),
+    };
+    // the square as large as there is room for: more than the tablet's 242 units
+    let [x, y, w, h] = px_of(&mut r, Hit::PickSquare);
+    assert!(w > 242.0 * r.ui.density && (w - h).abs() < 1.0, "{w} {h}");
+    finger(&mut r, x + 5.0, y + 5.0, &[(x - 50.0, y - 50.0)]);
+    assert_eq!(colour(&r), 0xFFFFFF, "its top left is white");
+    // a number typed, then stepped on its pop-up slider
+    type_in(&mut r, FieldId::Adjust(3), "10");
+    assert_eq!(colour(&r) >> 16, 10);
+    tap(&mut r, Hit::Toggle(ToggleId::PageSlider(FieldId::Adjust(3))));
+    tap(&mut r, Hit::Toggle(ToggleId::PageStep(1)));
+    assert_eq!(colour(&r) >> 16, 11);
+    r.ui.mobile.slider = None;
+    // each way shows its picture or its tiles
+    for (k, hit) in [(1, Hit::PickRing), (2, Hit::PickDisc), (3, Hit::PickTile(0)), (0, Hit::PickHue)] {
+        tap(&mut r, Hit::Act(Action::PickWay(k)));
+        assert!(shows(&mut r, hit), "way {k}");
+    }
+    // the eyedropper: the page makes way for the canvas, a press there takes its colour, the page back
+    tap(&mut r, Hit::Act(Action::PickDropper));
+    assert!(!shows(&mut r, Hit::Act(Action::DialogOk)), "the canvas shows");
+    let (c, d) = (r.ui.canvas_rect(), r.ui.density);
+    let (x, y) = ((c.x + c.w / 2.0) * d, (c.y + c.h / 2.0) * d);
+    let undo = r.e.can_undo();
+    for phase in [Phase::Down, Phase::Up] {
+        r.clock += 0.05;
+        let ev = PointerEvent::new(4, phase, PointerKind::Touch, x, y, 1.0, 0.0, r.clock);
+        // (its lift is nobody's: the canvas gets it, with no press of its own)
+        if !r.ui.pointer(&mut r.e, &mut r.t, &ev) {
+            assert_eq!(phase, Phase::Up);
+            r.t.handle(&mut r.e, ev);
+        }
+    }
+    assert_eq!((colour(&r), r.e.can_undo()), (0xFFFFFF, undo), "the paper's, nothing drawn");
+    assert!(shows(&mut r, Hit::Act(Action::DialogOk)), "the page again");
 }
 
 // ---- scrolling, typing, narrow screens ----
