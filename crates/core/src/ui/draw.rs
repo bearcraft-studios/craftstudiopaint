@@ -242,9 +242,17 @@ pub struct Out {
     pub system_face: Vec<u32>,
     /// The clips set, innermost last.
     clips: Vec<R>,
+    /// How large the canvas's handles are drawn (none: the middle size; see
+    /// `Editor::handle_scale`).
+    pub handles: Option<f32>,
 }
 
 impl Out {
+    /// How large a handle on the canvas is drawn, beside the middle size.
+    pub fn handle(&self) -> f32 {
+        self.handles.unwrap_or(1.0)
+    }
+
     pub fn rect(&mut self, r: R, rgb: u32) {
         self.rect_a(r, opaque(rgb), 0.0);
     }

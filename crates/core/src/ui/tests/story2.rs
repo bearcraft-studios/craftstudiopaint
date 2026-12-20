@@ -443,3 +443,47 @@ fn a_save_belongs_to_the_document_and_the_edits_it_was_made_from() {
         assert_eq!(ui.doc_count(), 3);
     });
 }
+
+#[test]
+fn pages_open_in_tabs_or_in_place_and_the_one_left_is_saved_as_preferred() {
+    let set = |r: &mut Rig, change: &dyn Fn(&mut crate::prefs_more::More)| {
+        let mut p = r.e.prefs().clone();
+        change(&mut p.more);
+        r.e.set_prefs(p);
+    };
+    let shown = |r: &Rig| match &r.ui.story.shown {
+        TabKind::Page { file, .. } => file.clone(),
+        _ => String::new(),
+    };
+    // as at first: a tab for each page pressed twice; a page left changed isn't saved
+    let (mut r, ..) = opened(3);
+    open(&mut r, 1);
+    open(&mut r, 2);
+    let tabs = r.ui.doc_count();
+    assert_eq!((shown(&r).as_str(), tabs), ("page0003.clip", 4));
+    // in place of the page shown, when asked
+    set(&mut r, &|m| m.page_tabs = false);
+    open(&mut r, 0);
+    assert_eq!((shown(&r).as_str(), r.ui.doc_count()), ("page0001.clip", tabs));
+    // changed, it stays open beside the next one
+    r.e.add_layer();
+    act(&mut r, StoryAction::Next);
+    assert!(written(&r.ui.take_requests()).is_empty());
+    assert_eq!(shown(&r), "page0002.clip");
+    let tabs = r.ui.doc_count();
+    // saved as it is left, when asked, and then its tab shows the next
+    set(&mut r, &|m| m.save_page_left = true);
+    r.e.add_layer();
+    open(&mut r, 2);
+    let reqs = r.ui.take_requests();
+    assert_eq!(written(&reqs), ["page0002.clip"]);
+    let out = write_all(&mut r, &reqs);
+    assert_eq!(crate::clip::read(&out[0].1).unwrap().0.layers.len(), 2);
+    assert_eq!((shown(&r).as_str(), r.ui.doc_count()), ("page0003.clip", tabs));
+    assert!(!work(&r).unsaved());
+    // one with something to lose asks, and stays
+    open(&mut r, 0);
+    spoil(&mut r);
+    open(&mut r, 1);
+    assert!(asked(&r).is_some() && shown(&r) == "page0001.clip");
+}

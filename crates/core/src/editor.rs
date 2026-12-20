@@ -30,8 +30,10 @@ mod extras;
 pub mod figures;
 pub mod frames;
 pub mod grid;
+mod hold_shape;
 mod layering;
 pub mod liquifying;
+mod made_up;
 pub mod object;
 mod ops;
 mod perspective;
@@ -348,6 +350,10 @@ pub struct Editor {
     held: (bool, bool),
     /// Whether the press under way is a finger's (a transform's handles grip it wider).
     finger: bool,
+    /// Whether the press under way has no pressure of its own (a finger's, a mouse's), and the stroke
+    /// watched for being held still.
+    unpressed: bool,
+    held_stroke: Option<hold_shape::Held>,
     /// The keys held switch a fill's "refer multiple" for this press (a modifier key's extra).
     refer_switch: bool,
     /// Where the pointer hovers over the canvas (canvas pixels), for a polyline's next side.
@@ -461,6 +467,8 @@ impl Editor {
             ruler_mirror: true,
             held: (false, false),
             finger: false,
+            unpressed: false,
+            held_stroke: None,
             refer_switch: false,
             hover: None,
             revision: 1,
@@ -1883,6 +1891,9 @@ impl Editor {
             settings.ink.blend = BlendMode::Erase;
             settings.ink.mixing = ColourMixing::None;
         }
+        if self.unpressed && self.prefs.more.taper_ends {
+            made_up::taper(&mut settings);
+        }
         let (pixels, colour) = match (&target.mask, on_mask) {
             (Some(m), true) => {
                 // the mask keeps what it hides: drawing shows, erasing hides
@@ -1931,6 +1942,7 @@ impl Editor {
             name: None,
             figure: None,
         });
+        self.watch_hold();
         self.stroke_to(at, pen);
         true
     }
@@ -1946,6 +1958,7 @@ impl Editor {
             self.transform_drag(at, pen.time);
             return;
         }
+        self.follow_hold(at, pen);
         if self.stroke.is_none() && self.job.is_some() {
             self.op_to(at);
             return;
@@ -1994,9 +2007,11 @@ impl Editor {
         self.paint_dabs(&dabs);
     }
 
-    /// Time passes: with the pen held continuous spraying lays more; playback moves on.
+    /// Time passes: with the pen held continuous spraying lays more, a stroke held still becomes a
+    /// figure; playback moves on.
     pub fn tick(&mut self, time: f64) {
         self.play_tick(time);
+        self.tick_hold(time);
         let Some(stroke) = self.stroke.as_mut() else { return };
         let dabs = stroke.engine.tick(time);
         self.paint_dabs(&dabs);
@@ -2004,7 +2019,9 @@ impl Editor {
 
     /// Whether a stroke under way wants [`Editor::tick`] called while the pen is held.
     pub fn wants_ticks(&self) -> bool {
-        self.playback.is_some() || self.stroke.as_ref().is_some_and(|s| s.engine.settings().stroke.continuous)
+        self.playback.is_some()
+            || self.awaits_hold()
+            || self.stroke.as_ref().is_some_and(|s| s.engine.settings().stroke.continuous)
     }
 
     fn paint_dabs(&mut self, dabs: &[Dab]) {

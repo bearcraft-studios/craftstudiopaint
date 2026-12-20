@@ -10,7 +10,6 @@ use craftstudiopaint_engine::vector;
 
 use super::Editor;
 use super::figures::IN_HAND;
-use super::object::OBJECT_REACH;
 use super::rulers::LINEAR;
 use crate::modkeys::ToolRef;
 
@@ -199,7 +198,7 @@ impl Editor {
     /// there.
     fn menu_line_at(&self, at: Vec2) -> Option<(usize, Option<usize>)> {
         let p = self.screen_to_canvas(at)?;
-        let screen = OBJECT_REACH * self.viewport.density.max(0.1);
+        let screen = self.handle_reach();
         let l = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.locked)?;
         let line = vector::line_at(&l.strokes, p.x, p.y, screen / self.zoom().max(1e-3))?;
         let s = l.strokes.get(line)?;
@@ -261,7 +260,7 @@ impl Editor {
 
     /// The chosen layer's perspective ruler's vanishing point and guide under screen point `at`.
     fn menu_perspective_at(&self, at: Vec2) -> (Option<usize>, Option<usize>) {
-        let reach = OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = self.handle_reach();
         let m = self.to_screen();
         let Some(Ruler::Perspective { points, guides, .. }) = self
             .document
@@ -286,7 +285,7 @@ impl Editor {
     /// Whether a press at screen point `at` is on the chosen layer's perspective ruler: a
     /// vanishing point, a guide or one of the object tool's handles for it.
     pub fn menu_on_perspective(&self, at: Vec2) -> bool {
-        let reach = OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = self.handle_reach();
         let near = |q: &Vec2| q.distance(at) <= reach;
         let h = self.perspective_handles();
         let (point, guide) = self.menu_perspective_at(at);

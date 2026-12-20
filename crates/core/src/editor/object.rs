@@ -355,7 +355,7 @@ impl Editor {
         self.object_drag = None;
         self.comic_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
-        let reach_screen = OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach_screen = self.handle_reach();
         let reach = reach_screen / self.zoom().max(1e-3);
         // the chosen frame folder's corners and sides dragged, a side's wedge sending it out
         // past the canvas's edge (measured)
@@ -680,7 +680,7 @@ impl Editor {
     /// The chosen layer's perspective ruler's handle under screen point `at`: the ruler's place,
     /// the handle and the ruler as it is.
     fn perspective_handle_at(&self, at: Vec2) -> Option<(usize, PerspectiveGrab, Ruler)> {
-        let reach = OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = self.handle_reach();
         let m = self.to_screen();
         let layer = self.document.layer(self.layer)?;
         let (i, r) = layer.rulers.iter().enumerate().find(|(_, r)| matches!(r, Ruler::Perspective { .. }))?;

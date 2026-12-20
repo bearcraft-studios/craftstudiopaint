@@ -228,7 +228,7 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
 /// is drawn by hand. A number's ">" works on the phone layout's page once `mobile::slider::range` has its
 /// range.
 pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
-    use crate::prefs_more::{MEMORY_SHARE, SIZE_FROM_NOW, SIZE_RING, UNDO_GAP, ZOOM_LIMIT};
+    use crate::prefs_more::*;
     use dialog::*;
     let p = &edit.prefs;
     let more = &p.more;
@@ -237,6 +237,7 @@ pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
     let field = |x: f32, y: f32, w: f32, h: f32, text: String, id: u8| L::Field(x, y, w, h, text, FieldId::Pref(id));
     let list =
         |x: f32, y: f32, w: f32, h: f32, text: &str, id: u8| L::Drop(x, y, w, h, text.to_owned(), ChoiceId::Pref(id));
+    let handles = HANDLE_SIZES.get(usize::from(more.handle_size)).map_or("", |s| s.0);
     match n {
         TOOLS_PAGE => vec![
             L::Check(
@@ -260,6 +261,25 @@ pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
                 toggle(SIZE_FROM_NOW),
             ),
             L::Check(243.0, 534.0, more.size_ring, "Show the brush size change on the canvas", toggle(SIZE_RING)),
+            L::Label(617.0, 356.5, "Handle size:"),
+            list(633.0, 338.0, 120.0, 37.0, handles, HANDLE_SIZE),
+            L::Check(
+                243.0,
+                573.0,
+                more.taper_ends,
+                "Taper the pressure at both ends of strokes drawn with a finger or mouse",
+                toggle(TAPER_ENDS),
+            ),
+            L::Check(
+                243.0,
+                612.0,
+                more.line_preview,
+                "Hold a modifier key (Shift) to preview lines",
+                toggle(LINE_PREVIEW),
+            ),
+            L::Check(243.0, 1068.0, more.hold_shape, "Hold still to make shapes", toggle(HOLD_SHAPE)),
+            L::Label(692.0, 1113.5, "Long-press time:"),
+            field(723.0, 1095.0, 98.0, 37.0, number(SHAPE_TIME), SHAPE_TIME),
             L::Check(
                 243.0,
                 883.0,
@@ -370,8 +390,19 @@ pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
                 ),
             ]
         }
-        // the PNG group's list
+        // the recovery data's, the page management's and the PNG group's
         FILE_PAGE => vec![
+            L::Check(258.0, 122.5, more.recovery, "Keep recovery data every", toggle(RECOVERY)),
+            field(498.0, 105.0, 98.0, 38.0, number(RECOVERY_MINUTES), RECOVERY_MINUTES),
+            L::Check(288.0, 169.5, more.recovery_each, "Store recovery data after each action", toggle(RECOVERY_EACH)),
+            L::Check(258.0, 715.5, more.save_page_left, "Save when moving to another page", toggle(SAVE_PAGE_LEFT)),
+            L::Check(
+                258.0,
+                754.5,
+                more.page_tabs,
+                "Open pages in a new tab every time they are double-clicked or tapped",
+                toggle(PAGE_TABS),
+            ),
             L::Label(579.0, 877.0, "PNG compression level:"),
             list(588.0, 859.0, 300.0, 38.0, p.png_level.name(), PREF_PNG_LEVEL),
         ],
@@ -394,9 +425,11 @@ pub(super) fn draw_live(out: &mut Out, r: R, items: &[L], offset: f32, th: &Them
                 if *on {
                     out.icon(b, Icon::Check, 12.0, ink);
                 }
-                let w = super::build::text_width(text, TEXT) + 6.0;
-                let t = R::new(b.right() + px(GAP), b.y - 2.0, w, b.h + 4.0);
-                out.text(t, *text, TEXT, ink, Align::Left);
+                // (squeezed to end inside the group's rim where it is too long, as the table's are)
+                let wide = super::build::text_width(text, TEXT);
+                let room = px(RIGHT - x - CHECK - GAP).max(wide * 0.5);
+                let t = R::new(b.right() + px(GAP), b.y - 2.0, wide.min(room) + 6.0, b.h + 4.0);
+                out.text_fitted(t, *text, TEXT, ink, Align::Left, room);
                 if let Some(id) = id {
                     out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(*id));
                 }
@@ -444,13 +477,9 @@ pub(super) const TOOLS: &[P] = &[
     P::Text(752.0, 266.5, ">"),
     P::Label(617.0, 311.5, "Scroll at the canvas edge:"),
     P::Drop(633.0, 293.0, 285.0, 37.0, "Drag"),
-    P::Label(617.0, 356.5, "Handle size:"),
-    P::Drop(633.0, 338.0, 120.0, 37.0, "Medium"),
     P::Check(243.0, 395.0, false, "Faster display while moving the canvas"),
     P::Group(228.0, 456.0, 948.0, 639.0, "Brush/line"),
-    // its checks for the size dragged are drawn live by the dialog
-    P::Check(243.0, 573.0, false, "Taper the pressure at both ends of strokes drawn with a finger or mouse"),
-    P::Check(243.0, 612.0, true, "Hold a modifier key (Shift) to preview lines"),
+    // its checks are drawn live by the dialog
     P::Group(228.0, 665.0, 948.0, 774.0, "Stroke preview"),
     P::Check(243.0, 696.0, true, "Preview strokes to hide brush delay"),
     P::Label(617.0, 742.0, "Display settings:"),
@@ -462,9 +491,6 @@ pub(super) const TOOLS: &[P] = &[
     P::Group(228.0, 936.0, 948.0, 1003.0, "Color"),
     // its check for the clear colour on locked layers is drawn live by the dialog
     P::Group(228.0, 1029.0, 948.0, 1186.0, "Shape assist"),
-    P::Check(243.0, 1068.0, true, "Hold still to make shapes"),
-    P::Label(692.0, 1113.5, "Long-press time:"),
-    P::Field(723.0, 1095.0, 98.0, 37.0, "0.70"),
     P::Text(842.0, 1113.5, ">"),
     P::Text(873.0, 1113.5, "seconds"),
     P::Check(243.0, 1159.0, true, "Show the shape assist button"),
@@ -837,11 +863,8 @@ pub(super) const CANVAS_HEIGHT: f32 = 671.0;
 /// File (scrolls 527 px).
 pub(super) const FILE: &[P] = &[
     P::Group(228.0, 71.0, 947.0, 269.0, "Auto recovery"),
-    P::Check(258.0, 122.5, true, "Keep recovery data every"),
-    P::Field(498.0, 105.0, 98.0, 38.0, "15"),
     P::Text(618.0, 123.0, ">"),
     P::Text(649.0, 123.5, "minutes"),
-    P::Check(288.0, 169.5, false, "Store recovery data after each action"),
     P::Note(261.0, 200.0),
     P::Text(319.0, 211.0, "You can then pick whether to write the recovery data over the project or"),
     P::Text(319.0, 233.0, "drop it."),
@@ -858,8 +881,6 @@ pub(super) const FILE: &[P] = &[
     P::Check(603.0, 571.5, false, "Anti-alias vectors"),
     P::Check(603.0, 610.5, false, "Rasterize vectors"),
     P::Group(228.0, 670.0, 947.0, 787.0, "Page management"),
-    P::Check(258.0, 715.5, false, "Save when moving to another page"),
-    P::Check(258.0, 754.5, true, "Open pages in a new tab every time they are double-clicked or tapped"),
     P::Group(228.0, 825.0, 947.0, 993.0, "PNG"),
     // its compression level's list is drawn live by the dialog
     P::Note(246.0, 915.0),

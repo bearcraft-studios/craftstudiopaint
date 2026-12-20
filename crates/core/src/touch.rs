@@ -420,6 +420,7 @@ impl Touches {
         let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
         e.set_held(shift, alt);
         e.set_finger(false);
+        e.set_unpressed(ev.kind != PointerKind::Pen);
         // Ctrl lets a transform's snapping go for the moment (read)
         e.set_ctrl(self.keys.ctrl);
         e.set_refer_switch(modkeys::switches_refer(e, self.mode, self.keys));

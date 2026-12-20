@@ -494,7 +494,7 @@ impl Editor {
     /// The frame handle under screen point `at` (the object tool, a frame folder chosen).
     pub(super) fn frame_handle_at(&self, at: Vec2) -> Option<FrameGrab> {
         let h = self.frame_handles()?;
-        let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = self.handle_reach();
         if let Some((f, i, _)) = h.corners.iter().find(|(_, _, q)| q.distance(at) <= reach) {
             return Some(FrameGrab::Corner(*f, *i));
         }

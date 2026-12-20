@@ -13,7 +13,6 @@ use craftstudiopaint_engine::rulers::{self, Ruler};
 use craftstudiopaint_engine::selection::Selection;
 use craftstudiopaint_engine::vector::{self, VectorStroke};
 
-use super::object::OBJECT_REACH;
 use super::{Editor, Snapshot};
 
 /// The control point sub tool's processes, in the measured order.
@@ -1416,7 +1415,7 @@ impl Editor {
     }
 
     fn point_reach(&self) -> (f32, f32) {
-        let screen = OBJECT_REACH * self.viewport.density.max(0.1);
+        let screen = self.handle_reach();
         (screen, screen / self.zoom().max(1e-3))
     }
 

@@ -38,6 +38,7 @@ pub mod random;
 pub mod raster;
 pub mod rulers;
 pub mod selection;
+pub mod shapefind;
 pub mod stroke;
 pub mod subtool;
 pub mod text;

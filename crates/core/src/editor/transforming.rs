@@ -1038,13 +1038,14 @@ impl Editor {
             m.points.iter().map(|q| (s.apply(*q), *q)).collect()
         });
         let knob = self.transform_pin_knob();
+        let size = self.handle_scale();
         let [_, _, _, pin_tap, _] = self.mesh_modes;
         let Some(t) = self.transform.as_mut() else { return };
         t.pressed = Some(t.stage());
         t.guides.clear();
         t.angle_guide = None;
         t.snap_cache = None;
-        let reach = REACH * self.viewport.density.max(0.1) * 1.5;
+        let reach = REACH * size * self.viewport.density.max(0.1) * 1.5;
         let was = t.placement;
         let mode = t.mode;
         let about = t.pivot_point();
@@ -1173,13 +1174,13 @@ impl Editor {
             let scale = mode == TransformMode::Scale;
             let drawn =
                 corners.into_iter().chain([Some(pivot_screen), ring, (!scale).then_some(turn)].into_iter().flatten());
-            let far = DRAWN_REACH + export_watermark::SQUARE / 2.0;
+            let far = DRAWN_REACH + export_watermark::SQUARE * size / 2.0;
             let near =
                 drawn.map(|c| (c.x * unit, c.y * unit)).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, c| {
                     [b[0].min(c.0), b[1].min(c.1), b[2].max(c.0), b[3].max(c.1)]
                 });
             let near = q.0 >= near[0] - far && q.0 <= near[2] + far && q.1 >= near[1] - far && q.1 <= near[3] + far;
-            let kind = if near { export_watermark::hit_frame(&f, q, finger, !scale) } else { None };
+            let kind = if near { export_watermark::hit_frame(&f, q, finger, !scale, size) } else { None };
             match kind {
                 Some(k) if (export_watermark::CORNER..export_watermark::TURN).contains(&k) => {
                     let i = FRAME_HANDLES.get(usize::from(k - export_watermark::CORNER)).copied().unwrap_or(0);

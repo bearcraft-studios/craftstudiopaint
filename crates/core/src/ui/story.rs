@@ -1308,7 +1308,8 @@ impl Ui {
         self.story.last_press = Some((id, i, self.now));
         if again && !ctrl && !shift {
             self.story.last_press = None;
-            self.open_page(e, id, i, true);
+            // in a tab of its own each time, or (Preferences) in place of the page shown
+            self.open_page(e, id, i, e.prefs().more.page_tabs);
         }
         self.bump();
     }
@@ -1730,6 +1731,17 @@ impl Ui {
             return;
         };
         let kind = TabKind::Page { work: id, file: file.clone() };
+        // the page left for this one saved first, when Preferences asks; a save with something to ask
+        // stays with it
+        let leaving =
+            matches!(&self.story.shown, TabKind::Page { work, .. } if *work == id) && self.story.shown != kind;
+        let stored = leaving && e.prefs().more.save_page_left && self.unsaved(e);
+        if stored {
+            self.save_page(e);
+            if self.dialog.is_some() {
+                return;
+            }
+        }
         if let Some(t) = self.tab_of(&kind) {
             self.switch_doc(e, t);
             self.story.shown = kind;
@@ -1747,7 +1759,7 @@ impl Ui {
         };
         let replace = !new_tab
             && matches!(&self.story.shown, TabKind::Page { work, .. } if *work == id)
-            && !self.unsaved(e)
+            && (stored || !self.unsaved(e))
             && !self.tabs.is_empty();
         let old = self.active_tab;
         self.add_doc(e, doc, &name, true, None, FileKind::Clip);

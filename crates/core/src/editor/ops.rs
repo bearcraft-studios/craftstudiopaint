@@ -199,6 +199,22 @@ impl Editor {
         self.finger = on;
     }
 
+    /// Whether the presses from now on have no pressure of their own (a finger's, a mouse's).
+    pub fn set_unpressed(&mut self, on: bool) {
+        self.unpressed = on;
+    }
+
+    /// How large the handles of boxes, lines and rulers are drawn and taken (Preferences › Tools ›
+    /// Handle size), beside the middle size.
+    pub fn handle_scale(&self) -> f32 {
+        self.prefs.more.handle_scale()
+    }
+
+    /// How far (screen pixels) a press may land from a line, a point or a handle and still take it.
+    pub(super) fn handle_reach(&self) -> f32 {
+        super::object::OBJECT_REACH * self.handle_scale() * self.viewport.density.max(0.1)
+    }
+
     /// The selection, if anything is selected.
     pub fn selection(&self) -> Option<&Selected> {
         self.selection.as_ref()

@@ -587,7 +587,7 @@ impl Editor {
     /// The chosen layer's perspective ruler loses the vanishing point (`point`) or the guide
     /// under screen point `at` (a one-point ruler losing its point goes).
     pub(super) fn perspective_take_away(&mut self, at: Vec2, point: bool) -> bool {
-        let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = self.handle_reach();
         let m = self.to_screen();
         let Some(r) = self
             .document
@@ -622,7 +622,7 @@ impl Editor {
     /// place or freed again (`fix`), or sent to infinity (its way: see [`Ruler::infinite_way`]);
     /// one step "Perspective ruler".
     pub(super) fn perspective_point_switch(&mut self, at: Vec2, fix: bool) -> bool {
-        let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = self.handle_reach();
         let m = self.to_screen();
         let Some(r) = self
             .document
@@ -703,7 +703,9 @@ impl Editor {
             return Some(RulerSketch::Ellipse { centre: d.from, path: e.path() });
         }
         // the figure tool's line being dragged out
-        if let Some(d) = self.ruler_drag.filter(|d| d.kind == LINEAR && self.figure.is_some()) {
+        // (the straight line of a key held only while Preferences shows it)
+        let shown = self.prefs.more.line_preview || self.figure != Some(super::figures::IN_HAND);
+        if let Some(d) = self.ruler_drag.filter(|d| d.kind == LINEAR && self.figure.is_some() && shown) {
             return Some(RulerSketch::Curve { points: Vec::new(), path: vec![d.from, d.to] });
         }
         match &self.ruler_making {

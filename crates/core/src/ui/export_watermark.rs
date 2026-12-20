@@ -267,16 +267,17 @@ fn to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 /// frame, 25 more away from the frame and 4 the other ways, the knob's 12.5 every way (read).
 pub fn hit(w: &Watermark, pic: R, out: (u32, u32), p: (f32, f32), finger: bool) -> Option<u8> {
     w.picture.as_ref()?;
-    hit_frame(&frame(w, pic, out), p, finger, true)
+    hit_frame(&frame(w, pic, out), p, finger, true, 1.0)
 }
 
 /// The tests of [`hit`] on a frame `f` (units; corners top left, top right, bottom right, bottom
-/// left), the knob tried only when `knob`: what the canvas transform asks too.
-pub fn hit_frame(f: &[(f32, f32); 4], p: (f32, f32), finger: bool, knob: bool) -> Option<u8> {
-    if knob && grips(f, TURN, p, finger) {
+/// left), the knob tried only when `knob`, the handles `size` times as large as they are at first: what
+/// the canvas transform asks too.
+pub fn hit_frame(f: &[(f32, f32); 4], p: (f32, f32), finger: bool, knob: bool, size: f32) -> Option<u8> {
+    if knob && grips(f, TURN, p, finger, size) {
         return Some(TURN);
     }
-    if let Some(k) = (CORNER..SIDE).chain(SIDES).find(|&k| grips(f, k, p, finger)) {
+    if let Some(k) = (CORNER..SIDE).chain(SIDES).find(|&k| grips(f, k, p, finger, size)) {
         return Some(k);
     }
     let near = f.iter().zip(f.iter().cycle().skip(1)).map(|(a, b)| to_segment(p, *a, *b)).fold(f32::MAX, f32::min);
@@ -292,11 +293,12 @@ pub fn hit_frame(f: &[(f32, f32); 4], p: (f32, f32), finger: bool, knob: bool) -
 /// handle, half of 9 units and 4 more each way, as the frame lies or turned (read). A finger's:
 /// the handle's square turned with the frame (ours: 9 units, as drawn), stretched 25 units away
 /// from the frame where the handle sits on its edge (out past a corner both ways, a side's
-/// outwards) and 4 every other way; the knob's stretched 12.5 every way (read).
-pub fn grips(f: &[(f32, f32); 4], k: u8, p: (f32, f32), finger: bool) -> bool {
+/// outwards) and 4 every other way; the knob's stretched 12.5 every way (read). `size`: how large the
+/// handle is beside that.
+pub fn grips(f: &[(f32, f32); 4], k: u8, p: (f32, f32), finger: bool, size: f32) -> bool {
     let c = if k == TURN { knob(f) } else { handle_at(f, k) };
     let d = (p.0 - c.0, p.1 - c.1);
-    let half = SQUARE / 2.0;
+    let half = SQUARE * size / 2.0;
     if !finger {
         return d.0.abs() <= half + GRIP && d.1.abs() <= half + GRIP;
     }

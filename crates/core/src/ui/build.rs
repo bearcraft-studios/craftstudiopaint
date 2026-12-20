@@ -3574,6 +3574,13 @@ pub(crate) fn caret_drawn(t: &craftstudiopaint_engine::text::TextBox) -> bool {
     t.turn() != 0.0 || t.circle.is_some()
 }
 const TEXT_HANDLE_REACH: f32 = 6.0;
+
+/// A text's handle at (`x`, `y`), `size` times as large as it is at first: its disc's square, and where
+/// a press takes it.
+fn text_handle((x, y): (f32, f32), size: f32) -> (R, R) {
+    let square = |half: f32| R::new(x - half * size, y - half * size, 2.0 * half * size, 2.0 * half * size);
+    (square(TEXT_HANDLE / 2.0), square(TEXT_HANDLE_REACH))
+}
 /// The handles' fill (measured `#52A3D9`), and the turning handle's: how far out its ring's middle
 /// sits from the frame's top, the ring's radius and rim (measured 45 px out, 12 px across,
 /// `#87BFE4`, at 150 %).
@@ -3598,6 +3605,7 @@ const LAUNCHER_LEFT: f32 = 282.0 / 1.5;
 /// The control point tool's line under the pointer (measured): a thin red line along its path,
 /// its control points as white discs with a red rim, its ends as red-rimmed squares.
 fn point_line(out: &mut Out, d: f32, f: &crate::editor::correct::PointFrame, canvas: R) {
+    let k = out.handle();
     out.clip(canvas);
     for w in f.path.windows(2) {
         if let [a, b] = w {
@@ -3608,12 +3616,12 @@ fn point_line(out: &mut Out, d: f32, f: &crate::editor::correct::PointFrame, can
     for (i, q) in f.points.iter().enumerate() {
         let (x, y) = (q.x / d, q.y / d);
         if i == 0 || i == last || f.corners.get(i).copied().unwrap_or(false) {
-            let sq = R::new(x - 3.7, y - 3.7, 7.4, 7.4);
+            let sq = R::new(x - 3.7 * k, y - 3.7 * k, 7.4 * k, 7.4 * k);
             out.rect(sq, 0xFFFFFF);
             out.outline(sq, OBJECT_POINT_RIM, 1.0, 0.0);
         } else {
-            out.disc(x, y, 3.7, OBJECT_POINT_RIM);
-            out.disc(x, y, 3.0, 0xFFFFFF);
+            out.disc(x, y, 3.7 * k, OBJECT_POINT_RIM);
+            out.disc(x, y, 3.0 * k, 0xFFFFFF);
         }
     }
     out.unclip();
@@ -3623,6 +3631,7 @@ fn point_line(out: &mut Out, d: f32, f: &crate::editor::correct::PointFrame, can
 /// (white discs with a red rim, the one last pressed green), a thin box round the paths and the
 /// box with its handles and turning handle round them, as the transform's.
 fn object_box(out: &mut Out, d: f32, f: &crate::editor::object::ObjectFrame, canvas: R) {
+    let k = out.handle();
     out.clip(canvas);
     for path in &f.paths {
         for w in path.windows(2) {
@@ -3653,17 +3662,17 @@ fn object_box(out: &mut Out, d: f32, f: &crate::editor::object::ObjectFrame, can
         let (tx, ty) = (f.turn.x / d, f.turn.y / d);
         out.line(top.0, top.1, tx, ty, OBJECT_BOX, 1.0);
         for (x, y) in [tl, top, tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)] {
-            out.disc(x, y, 4.0, 0xFFFFFF);
-            out.disc(x, y, 3.4, 0x52A3D9);
+            out.disc(x, y, 4.0 * k, 0xFFFFFF);
+            out.disc(x, y, 3.4 * k, 0x52A3D9);
         }
-        out.disc(tx, ty, 4.0, 0x5CA8DB);
-        out.disc(tx, ty, 3.3, 0xFFFFFF);
+        out.disc(tx, ty, 4.0 * k, 0x5CA8DB);
+        out.disc(tx, ty, 3.3 * k, 0xFFFFFF);
     }
     let rim = if f.reference { OBJECT_REFERENCE } else { OBJECT_POINT_RIM };
     for (i, q) in f.points.iter().enumerate() {
         let (x, y) = (q.x / d, q.y / d);
-        out.disc(x, y, 3.7, rim);
-        out.disc(x, y, 3.0, if f.chosen == Some(i) { OBJECT_POINT_CHOSEN } else { 0xFFFFFF });
+        out.disc(x, y, 3.7 * k, rim);
+        out.disc(x, y, 3.0 * k, if f.chosen == Some(i) { OBJECT_POINT_CHOSEN } else { 0xFFFFFF });
     }
     // a focus and its handle, a speed lines' angle handles: red squares and the red line between
     for (a, b) in &f.links {
@@ -3671,8 +3680,8 @@ fn object_box(out: &mut Out, d: f32, f: &crate::editor::object::ObjectFrame, can
     }
     for q in &f.squares {
         let (x, y) = (q.x / d, q.y / d);
-        out.rect(R { x: x - 3.5, y: y - 3.5, w: 7.0, h: 7.0 }, OBJECT_POINT_RIM);
-        out.rect(R { x: x - 2.5, y: y - 2.5, w: 5.0, h: 5.0 }, 0xFFFFFF);
+        out.rect(R::new(x - 3.5 * k, y - 3.5 * k, 7.0 * k, 7.0 * k), OBJECT_POINT_RIM);
+        out.rect(R::new(x - 2.5 * k, y - 2.5 * k, 5.0 * k, 5.0 * k), 0xFFFFFF);
     }
     out.unclip();
 }
@@ -3698,6 +3707,7 @@ struct BoxMarks {
 
 fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], marks: BoxMarks, canvas: R, th: &Theme) {
     let BoxMarks { turn, ring, pivot } = marks;
+    let k = out.handle();
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
     out.clip(canvas);
     for i in 0..4 {
@@ -3718,17 +3728,17 @@ fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], marks: BoxMarks, ca
     if let Some(ring) = ring {
         let (bottom, (rx, ry)) = (mid(br, bl), (ring.x / d, ring.y / d));
         out.line(bottom.0, bottom.1, rx, ry, RING, 1.0);
-        out.disc(rx, ry, 5.0, RING);
-        out.disc(rx, ry, 4.0, 0xFFFFFF);
+        out.disc(rx, ry, 5.0 * k, RING);
+        out.disc(rx, ry, 4.0 * k, 0xFFFFFF);
     }
     let handles = [tl, top, tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)];
     for (x, y) in handles {
-        out.disc(x, y, 5.0, 0xFFFFFF);
-        out.disc(x, y, 4.0, 0x52A3D9);
+        out.disc(x, y, 5.0 * k, 0xFFFFFF);
+        out.disc(x, y, 4.0 * k, 0x52A3D9);
     }
     if let Some(turn) = turn {
-        out.disc(turn.x / d, turn.y / d, 5.0, 0x87BFE4);
-        out.disc(turn.x / d, turn.y / d, 4.0, 0xFFFFFF);
+        out.disc(turn.x / d, turn.y / d, 5.0 * k, 0x87BFE4);
+        out.disc(turn.x / d, turn.y / d, 4.0 * k, 0xFFFFFF);
     }
     // the reference point: a "+" (the box's middle until dragged)
     let c = pivot.map_or(mid(tl, br), |q| (q.x / d, q.y / d));
@@ -3774,7 +3784,8 @@ fn mesh_grid(out: &mut Out, d: f32, cols: usize, rows: usize, pts: &[Vec2], canv
         }
     }
     for p in pts {
-        let s = R::new(p.x / d - 4.0, p.y / d - 4.0, 8.0, 8.0);
+        let k = out.handle();
+        let s = R::new(p.x / d - 4.0 * k, p.y / d - 4.0 * k, 8.0 * k, 8.0 * k);
         out.rect(s, 0xFFFFFF);
         out.outline(s, 0x0097FF, 1.0, 0.0);
     }
@@ -3795,15 +3806,17 @@ fn puppet_marks(
     for (a, b) in sides {
         out.line(a.x / d, a.y / d, b.x / d, b.y / d, 0x0097FF, 0.6);
     }
+    let size = out.handle();
     if let Some((pin, k)) = knob {
         out.line(pin.x / d, pin.y / d, k.x / d, k.y / d, 0x0097FF, 1.0);
-        out.disc(k.x / d, k.y / d, 5.0, 0x87BFE4);
-        out.disc(k.x / d, k.y / d, 4.0, 0xFFFFFF);
+        out.disc(k.x / d, k.y / d, 5.0 * size, 0x87BFE4);
+        out.disc(k.x / d, k.y / d, 4.0 * size, 0xFFFFFF);
     }
     for (p, on) in pins {
-        let r = R::new(p.x / d - 5.0, p.y / d - 5.0, 10.0, 10.0);
+        let half = 5.0 * size;
+        let r = R::new(p.x / d - half, p.y / d - half, 2.0 * half, 2.0 * half);
         out.rect(r, if *on { 0x0097FF } else { 0xFFFFFF });
-        out.outline(r, 0x0097FF, 1.5, 5.0);
+        out.outline(r, 0x0097FF, 1.5, half);
     }
     out.unclip();
 }
@@ -3813,7 +3826,8 @@ fn puppet_marks(
 fn mesh_chosen(out: &mut Out, d: f32, pts: &[Vec2], chosen: &[bool], rect: Option<(Vec2, Vec2)>, canvas: R) {
     out.clip(canvas);
     for (p, _) in pts.iter().zip(chosen).filter(|(_, on)| **on) {
-        out.rect(R::new(p.x / d - 3.0, p.y / d - 3.0, 6.0, 6.0), 0x0097FF);
+        let k = out.handle();
+        out.rect(R::new(p.x / d - 3.0 * k, p.y / d - 3.0 * k, 6.0 * k, 6.0 * k), 0x0097FF);
     }
     if let Some((a, b)) = rect {
         let (x0, y0) = (a.x.min(b.x) / d, a.y.min(b.y) / d);
@@ -3964,6 +3978,8 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
         (s.x / d, s.y / d)
     };
     let job = e.job_overlay();
+    let size = e.handle_scale();
+    out.handles = Some(size);
     out.clip(canvas);
     // View › Grid under the rulers: the divisions, then the main lines over them
     let scale = (m.a * m.a + m.b * m.b).sqrt().max(1e-6);
@@ -4245,30 +4261,30 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
         out.clip(canvas);
         let h = e.perspective_handles();
         let dot = |out: &mut Out, q: Vec2| {
-            out.disc(q.x / d, q.y / d, 3.0, 0xFFFFFF);
-            out.disc(q.x / d, q.y / d, 2.2, PERSPECTIVE_HANDLE);
+            out.disc(q.x / d, q.y / d, 3.0 * size, 0xFFFFFF);
+            out.disc(q.x / d, q.y / d, 2.2 * size, PERSPECTIVE_HANDLE);
         };
         for q in &h.points {
-            out.disc(q.x / d, q.y / d, 5.0, 0xFFFFFF);
-            out.disc(q.x / d, q.y / d, 4.2, PERSPECTIVE_HANDLE);
-            out.disc(q.x / d, q.y / d, 2.0, 0xFFFFFF);
-            out.disc(q.x / d, q.y / d, 1.2, PERSPECTIVE_HANDLE);
+            out.disc(q.x / d, q.y / d, 5.0 * size, 0xFFFFFF);
+            out.disc(q.x / d, q.y / d, 4.2 * size, PERSPECTIVE_HANDLE);
+            out.disc(q.x / d, q.y / d, 2.0 * size, 0xFFFFFF);
+            out.disc(q.x / d, q.y / d, 1.2 * size, PERSPECTIVE_HANDLE);
         }
         if let Some((c, dots)) = h.level {
-            out.disc(c.x / d, c.y / d, 4.5, 0xFFFFFF);
-            out.ring(c.x / d, c.y / d, 4.5, PERSPECTIVE_HANDLE, 1.2);
-            out.rect(R::new(c.x / d - 4.0, c.y / d, 8.0, 3.5), PERSPECTIVE_HANDLE);
+            out.disc(c.x / d, c.y / d, 4.5 * size, 0xFFFFFF);
+            out.ring(c.x / d, c.y / d, 4.5 * size, PERSPECTIVE_HANDLE, 1.2);
+            out.rect(R::new(c.x / d - 4.0 * size, c.y / d, 8.0 * size, 3.5 * size), PERSPECTIVE_HANDLE);
             for q in dots {
                 dot(out, q);
             }
         }
         for (c, dots, diamond) in &h.guides {
-            out.disc(c.x / d, c.y / d, 4.5, 0xFFFFFF);
-            out.ring(c.x / d, c.y / d, 4.5, PERSPECTIVE_HANDLE, 1.0);
+            out.disc(c.x / d, c.y / d, 4.5 * size, 0xFFFFFF);
+            out.ring(c.x / d, c.y / d, 4.5 * size, PERSPECTIVE_HANDLE, 1.0);
             for q in dots {
                 dot(out, *q);
             }
-            let (x, y, s) = (diamond.x / d, diamond.y / d, 4.0);
+            let (x, y, s) = (diamond.x / d, diamond.y / d, 4.0 * size);
             for (a, b) in
                 [((x, y - s), (x + s, y)), ((x + s, y), (x, y + s)), ((x, y + s), (x - s, y)), ((x - s, y), (x, y - s))]
             {
@@ -4279,17 +4295,18 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
         // blue disc on each side's middle, a pale yellow wedge outside it pointing out
         if let Some(fh) = e.frame_handles() {
             for (_, _, q) in &fh.corners {
-                let r = R::new(q.x / d - 3.5, q.y / d - 3.5, 7.0, 7.0);
+                let r = R::new(q.x / d - 3.5 * size, q.y / d - 3.5 * size, 7.0 * size, 7.0 * size);
                 out.rect(r, 0xFFFFFF);
                 out.outline(r, 0xE03030, 1.0, 0.0);
             }
             for (_, _, q) in &fh.sides {
-                out.disc(q.x / d, q.y / d, 4.5, 0xFFFFFF);
-                out.disc(q.x / d, q.y / d, 3.6, PERSPECTIVE_HANDLE);
+                out.disc(q.x / d, q.y / d, 4.5 * size, 0xFFFFFF);
+                out.disc(q.x / d, q.y / d, 3.6 * size, PERSPECTIVE_HANDLE);
             }
             for (_, _, q, n) in &fh.wedges {
                 let (x, y) = (q.x / d, q.y / d);
                 let t = Vec2::new(-n.y, n.x);
+                let (n, t) = (*n * size, t * size);
                 let tip = (x + n.x * 4.0, y + n.y * 4.0);
                 let a = (x - n.x * 3.0 + t.x * 4.5, y - n.y * 3.0 + t.y * 4.5);
                 let b = (x - n.x * 3.0 - t.x * 4.5, y - n.y * 3.0 - t.y * 4.5);
@@ -4460,14 +4477,8 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
             }
             for (k, p) in [start, end].into_iter().enumerate() {
                 let (hx, hy) = at(p);
-                let dot = R::new(hx - TEXT_HANDLE / 2.0, hy - TEXT_HANDLE / 2.0, TEXT_HANDLE, TEXT_HANDLE);
-                out.round(dot, TEXT_HANDLE_FILL, TEXT_HANDLE / 2.0);
-                let grab = R::new(
-                    hx - TEXT_HANDLE_REACH,
-                    hy - TEXT_HANDLE_REACH,
-                    2.0 * TEXT_HANDLE_REACH,
-                    2.0 * TEXT_HANDLE_REACH,
-                );
+                let (dot, grab) = text_handle((hx, hy), size);
+                out.round(dot, TEXT_HANDLE_FILL, dot.w / 2.0);
                 out.hit(grab, Hit::TextArc(k as u8));
             }
         }
@@ -4478,14 +4489,8 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
         if e.editing_text_box().is_some_and(|t| t.frame_size().is_some()) {
             let places = [tl, mid(tl, tr), tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)];
             for (k, (cx, cy)) in places.into_iter().enumerate() {
-                let dot = R::new(cx - TEXT_HANDLE / 2.0, cy - TEXT_HANDLE / 2.0, TEXT_HANDLE, TEXT_HANDLE);
-                out.round(dot, TEXT_HANDLE_FILL, TEXT_HANDLE / 2.0);
-                let grab = R::new(
-                    cx - TEXT_HANDLE_REACH,
-                    cy - TEXT_HANDLE_REACH,
-                    2.0 * TEXT_HANDLE_REACH,
-                    2.0 * TEXT_HANDLE_REACH,
-                );
+                let (dot, grab) = text_handle((cx, cy), size);
+                out.round(dot, TEXT_HANDLE_FILL, dot.w / 2.0);
                 out.hit(grab, Hit::TextHandle(k as u8));
             }
         }
@@ -4502,7 +4507,7 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
                 (nx, ny) = (-nx, -ny);
             }
             let (cx, cy) = (top.0 + nx * TEXT_TURN_REACH, top.1 + ny * TEXT_TURN_REACH);
-            let r = TEXT_TURN_RING;
+            let r = TEXT_TURN_RING * size;
             out.line(top.0, top.1, cx - nx * r, cy - ny * r, TEXT_BOX, 1.0 / d);
             out.disc(cx, cy, r, TEXT_TURN_RIM);
             out.disc(cx, cy, r - 1.0 / d, 0xFFFFFF);

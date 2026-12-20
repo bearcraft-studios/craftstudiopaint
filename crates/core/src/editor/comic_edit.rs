@@ -13,7 +13,7 @@ use craftstudiopaint_engine::document::{Layer, LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::text::TextBox;
 
-use super::object::{OBJECT_MARGIN, OBJECT_REACH, OBJECT_TURN, ObjectFrame};
+use super::object::{OBJECT_MARGIN, OBJECT_TURN, ObjectFrame};
 use super::{Editor, Snapshot};
 
 /// How far the speed lines' angle handles stand either side of the reference's middle, interface
@@ -295,7 +295,7 @@ impl Editor {
     /// the picked one's points, handles or body, else a new one picked (and dragged when it is
     /// a balloon or an image). None when it isn't one of them.
     pub(super) fn comic_object_press(&mut self, at: Vec2, p: Vec2) -> Option<bool> {
-        let reach = OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = self.handle_reach();
         if let (Some(pick), Some(frame)) = (self.comic_pick, self.comic_frame()) {
             let near = |q: &Vec2| q.distance(at) <= reach;
             let grab = if let Some(k) = frame.points.iter().position(near) {

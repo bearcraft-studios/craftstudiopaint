@@ -4,9 +4,9 @@
 
 use super::*;
 use crate::prefs::Prefs;
-use crate::prefs_more::{MEMORY_SHARE, More, SIZE_FROM_NOW, SIZE_RING, UNDO_GAP, ZOOM_LIMIT};
+use crate::prefs_more::*;
 use crate::touch::HeldKeys;
-use crate::ui::dialog::{CANVAS_PAGE, PERFORMANCE_PAGE, TOOLS_PAGE};
+use crate::ui::dialog::{CANVAS_PAGE, FILE_PAGE, PERFORMANCE_PAGE, TOOLS_PAGE};
 
 fn open(r: &mut Rig, page: u8) {
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
@@ -130,4 +130,83 @@ fn undo_steps_join_within_the_time_set_and_go_past_the_memory_allowed() {
     assert_eq!(r.e.history_names().0.len(), 1);
     // and they come back as kept
     assert_eq!(Prefs::from_json(&r.e.prefs().to_json()), *r.e.prefs());
+}
+
+#[test]
+fn the_handles_are_as_large_as_chosen_drawn_and_taken() {
+    use crate::ui::export_watermark::{CORNER, TURN, hit_frame};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    assert!(r.e.fill_layer(craftstudiopaint_engine::colour::Rgba::BLACK) && r.e.transform_begin((false, false)));
+    let discs = |r: &mut Rig| -> Vec<f32> {
+        let shapes = r.frame().shapes;
+        let handle = |s: &Shape| match s {
+            Shape::Disc { r, colour, .. } if *colour & 0xFF_FFFF == 0x52A3D9 => Some(*r),
+            _ => None,
+        };
+        shapes.iter().filter_map(handle).collect()
+    };
+    let middle = discs(&mut r);
+    assert_eq!(middle.len(), 8);
+    r.e.transform_cancel();
+    open(&mut r, TOOLS_PAGE);
+    let list = ChoiceId::Pref(HANDLE_SIZE);
+    let shown = r.ui.dialog.as_ref().map(|d| d.choices(list));
+    assert_eq!(
+        shown.map(|(names, at)| (names, at)),
+        Some((vec!["Small".into(), "Medium".into(), "Large".into()], Some(1)))
+    );
+    r.click(Hit::Choice(list));
+    r.click(Hit::PopupItem(2));
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.e.transform_begin((false, false)));
+    let large = discs(&mut r);
+    assert!(large.iter().zip(&middle).all(|(a, b)| (a / b - 1.5).abs() < 1e-3), "{large:?} {middle:?}");
+    // a press off the middle size's corner is on the large one's
+    let f = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)];
+    assert_eq!(hit_frame(&f, (-9.5, -9.5), false, true, 1.0), Some(TURN));
+    assert_eq!(hit_frame(&f, (-9.5, -9.5), false, true, 1.5), Some(CORNER));
+    assert_eq!(r.e.handle_scale(), 1.5);
+}
+
+#[test]
+fn the_straight_line_of_a_key_held_shows_as_it_is_dragged_while_asked() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let drag = |r: &mut Rig| {
+        let c = r.ui.layout_frame().canvas;
+        let (x, y) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
+        r.t.set_keys(&mut r.e, HeldKeys { shift: true, ..HeldKeys::default() });
+        r.ev(Phase::Down, x, y);
+        r.ev(Phase::Move, x + 60.0, y + 20.0);
+        let shown = r.e.ruler_sketch().is_some();
+        let steps = r.e.history_names().0.len();
+        r.ev(Phase::Up, x + 60.0, y + 20.0);
+        r.t.set_keys(&mut r.e, HeldKeys::default());
+        (shown, r.e.history_names().0.len() - steps)
+    };
+    assert_eq!(drag(&mut r), (true, 1));
+    open(&mut r, TOOLS_PAGE);
+    r.click(Hit::Toggle(ToggleId::Pref(LINE_PREVIEW)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(drag(&mut r), (false, 1), "laid all the same");
+}
+
+#[test]
+fn the_tools_and_file_pages_rows_are_worked_on_their_pages() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    open(&mut r, TOOLS_PAGE);
+    r.click(Hit::Toggle(ToggleId::Pref(TAPER_ENDS)));
+    r.ui.scroll.insert(ScrollId::Preferences, 1000.0);
+    type_in(&mut r, FieldId::Pref(SHAPE_TIME), "1.5");
+    r.click(Hit::Toggle(ToggleId::Pref(HOLD_SHAPE)));
+    r.click(Hit::Act(Action::PreferencesPage(FILE_PAGE)));
+    type_in(&mut r, FieldId::Pref(RECOVERY_MINUTES), "5");
+    r.click(Hit::Toggle(ToggleId::Pref(RECOVERY_EACH)));
+    r.ui.scroll.insert(ScrollId::Preferences, 600.0);
+    r.click(Hit::Toggle(ToggleId::Pref(SAVE_PAGE_LEFT)));
+    r.click(Hit::Toggle(ToggleId::Pref(PAGE_TABS)));
+    r.click(Hit::Act(Action::DialogOk));
+    let m = &r.e.prefs().more;
+    assert_eq!((m.taper_ends, m.hold_shape, m.shape_ms), (true, false, 1500));
+    assert_eq!((m.recovery, m.recovery_minutes, m.recovery_each), (true, 5, true));
+    assert_eq!((m.save_page_left, m.page_tabs), (true, false));
 }
