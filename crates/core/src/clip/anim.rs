@@ -1227,8 +1227,8 @@ fn odd_track(node: &Node, kind: i64, fps: f64) -> bool {
     // a layer moved, turned or scaled with no key of it either (a keyed layer's values are read)
     let still = kind == KEYS
         || param("ImageAspectScale").is_none_or(|v| matches!(v, Val::Pair([x, y]) if *x == 100.0 && *y == 100.0))
-        && param("ImageRotation").is_none_or(|v| matches!(v, Val::Double(r) if *r == 0.0))
-        && param("ImageCenter") == param("ImagePosition");
+            && param("ImageRotation").is_none_or(|v| matches!(v, Val::Double(r) if *r == 0.0))
+            && param("ImageCenter") == param("ImagePosition");
     let curve = if kind == CELS { CEL_CURVE } else { "Opacity" };
     // a keyed layer's curves are all read: the scale, the centre, the place, the turn and the opacity,
     // each as one curve or one an axis

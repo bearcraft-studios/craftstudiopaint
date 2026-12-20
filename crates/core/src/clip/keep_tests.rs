@@ -572,7 +572,7 @@ fn a_layer_of_a_kind_this_app_doesnt_read_is_told_when_it_changes_not_when_it_go
     // its keyframes turned on: its row is written anew
     let mut keyed = doc.clone();
     let mut a = Animation::with(Timeline::new("T", 24, 24));
-    a.timelines[0].keyed.push(craftstudiopaint_engine::animation::LayerKeys { layer: id, opacity: Vec::new() });
+    a.timelines[0].keyed.push(craftstudiopaint_engine::animation::LayerKeys::new(id, Vec2::ZERO, 1.0));
     keyed.animation = Some(a);
     assert_eq!(losses(&keyed), [Loss::Unread(id, "its correction")]);
 }
@@ -726,7 +726,10 @@ fn moving_scaling_and_turning_keys_go_back_whole_and_a_changed_key_is_written_wi
     let after = read(&saved).unwrap().0;
     let id = id_of(&after, "Ball");
     for c in [Channel::PlaceX, Channel::Turn, Channel::ScaleX] {
-        assert_eq!(curves(&after, id, c), curves(&changed, changed.all().iter().find(|l| l.name == "Ball").unwrap().id, c));
+        assert_eq!(
+            curves(&after, id, c),
+            curves(&changed, changed.all().iter().find(|l| l.name == "Ball").unwrap().id, c)
+        );
     }
     assert_ne!(curves(&after, id, Channel::Turn), curves(&doc, id, Channel::Turn));
     assert!(sound(&changed, &saved));
