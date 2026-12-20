@@ -2192,9 +2192,14 @@ impl Ui {
                     self.drag(e, t, x, y);
                 } else if self.dock_follow(p.hit, p.start, x, y, SCROLL_SLOP) {
                     // a palette, a booth or a floating window dragged (`docking`)
-                } else if self.material_follow(p.hit, p.start, x, y)
-                    || self.quick_follow(p.hit, p.start, x, y, t.keys.ctrl)
+                } else if (ev.kind != PointerKind::Touch
+                    || self.materials.drag.is_some()
+                    || self.quick.drag.is_some()
+                    || (p.scrolling.is_none() && simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP)))
+                    && (self.material_follow(p.hit, p.start, x, y)
+                        || self.quick_follow(p.hit, p.start, x, y, t.keys.ctrl))
                 {
+                    // (a finger holds it first: moved at once it scrolls the list, ours)
                     // a material dragged towards the canvas, a Quick Access item along its set
                 } else if let Hit::SubTool(i) = p.hit
                     && ev.kind != PointerKind::Touch

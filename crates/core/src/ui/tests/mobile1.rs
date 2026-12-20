@@ -186,10 +186,60 @@ fn a_palette_pops_up_over_the_canvas_and_goes_with_its_button_or_another() {
     tap(&mut r, Hit::Act(Action::BarPalette(1)));
     tap(&mut r, Hit::Act(Action::BarPalette(3)));
     assert_eq!(r.ui.mobile.open, Some(3));
-    // the palettes not built yet say so and leave it
-    tap(&mut r, Hit::Act(Action::BarPalette(0)));
-    assert_eq!(r.ui.dialog, Some(Dialog::Message(NOT_YET.to_owned())));
-    assert_eq!(r.ui.mobile.open, Some(3));
+    // Quick Access and the first material palette too, each with its menu as a sheet
+    for (i, part) in [(0, Hit::Field(FieldId::QuickSearch)), (7, Hit::Field(FieldId::MaterialSearch(0)))] {
+        tap(&mut r, Hit::Act(Action::BarPalette(i)));
+        assert_eq!((r.ui.mobile.open, r.ui.dialog.is_none()), (Some(i), true));
+        let [x, y, w, h] = px_of(&mut r, part);
+        assert!(x >= 78.0 && x + w <= 1080.0 && y > 1200.0 && y + h < 2156.0 - 155.0, "{part:?} in the palette: {y}");
+        let menu = r.ui.hits.iter().find_map(|(_, h)| match h {
+            Hit::MenuTitle(m) => Some(*m),
+            _ => None,
+        });
+        tap(&mut r, Hit::MenuTitle(menu.expect("its menu mark")));
+        assert!(r.ui.mobile.menu.as_ref().is_some_and(|s| s.menu == menu), "its lines as a sheet");
+        tap(&mut r, Hit::Act(Action::MainMenu));
+        assert!(r.ui.mobile.menu.is_none());
+    }
+}
+
+#[test]
+fn a_finger_scrolls_the_material_list_and_held_on_a_material_drags_it_to_the_canvas() {
+    let mut r = phone();
+    let layers = r.e.document().layers.len();
+    tap(&mut r, Hit::Act(Action::BarPalette(7)));
+    r.frame();
+    let item = |r: &Rig| {
+        let d = r.ui.density;
+        let found = r.ui.hits.iter().find(|(_, h)| matches!(h, Hit::MatItem(..)));
+        found.map(|(b, _)| ((b.x + b.w / 2.0) * d, (b.y + b.h / 2.0) * d)).expect("a material")
+    };
+    let send = |r: &mut Rig, phase: Phase, (x, y): (f32, f32), after: f64| {
+        r.clock += after;
+        let ev = PointerEvent::new(4, phase, PointerKind::Touch, x, y, 1.0, 0.0, r.clock);
+        r.ui.pointer(&mut r.e, &mut r.t, &ev)
+    };
+    // moved at once: the list scrolls under the finger
+    let (x, y) = item(&r);
+    send(&mut r, Phase::Down, (x, y), 1.0);
+    for k in 1..=4 {
+        send(&mut r, Phase::Move, (x, y - 25.0 * k as f32), 0.05);
+    }
+    assert!(r.ui.materials.drag.is_none());
+    send(&mut r, Phase::Up, (x, y - 100.0), 0.05);
+    let top = r.ui.scroll.get(&ScrollId::MaterialList(0)).copied().unwrap_or(0.0);
+    assert!((top * r.ui.density - 100.0).abs() < 2.0, "{top}");
+    // held first: it follows the finger, and let go over the canvas it is put there
+    r.frame();
+    let at = item(&r);
+    send(&mut r, Phase::Down, at, 1.0);
+    send(&mut r, Phase::Move, (at.0, at.1 - 40.0), 0.6);
+    assert!(r.ui.materials.drag.is_some(), "the material follows");
+    send(&mut r, Phase::Move, (560.0, 500.0), 0.05);
+    r.frame();
+    send(&mut r, Phase::Up, (560.0, 500.0), 0.05);
+    assert!(r.ui.materials.drag.is_none());
+    assert_eq!(r.e.document().layers.len(), layers + 1, "a layer of it");
 }
 
 #[test]

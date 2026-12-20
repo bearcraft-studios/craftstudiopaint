@@ -19,8 +19,6 @@ use crate::touch::Touches;
 pub const SEARCH_ROW: f32 = 36.0 / 1.5;
 pub const SET_ROW: f32 = 42.0 / 1.5;
 pub const SET_TAB: (f32, f32) = (224.0 / 1.5, 38.0 / 1.5);
-/// A set's tab: the line round it (measured).
-const SET_RIM: u32 = 0x222222;
 /// A group's line: 1 px `#727272` with 2 px either side (measured: 5 px a group).
 pub const GROUP_LINE: f32 = 5.0 / 1.5;
 /// The list views' icon (24 px from 6 px in) and words (from 40 px in) (measured).
@@ -301,7 +299,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         rest = under;
         // (measured: the palette's width, 36 px, its glass's middle 18 px in)
         let field = row;
-        out.rimmed(field, 0x8A8A8A, 0x676767, 1.0 / 1.5, 0.0, 0.0);
+        out.rimmed(field, 0x8A8A8A, th.field, 1.0 / 1.5, 0.0, 0.0);
         out.icon(R::new(field.x, field.y, 36.0 / 1.5, field.h), Icon::Magnifier, 16.0, th.icon);
         let words = R::new(field.x + 37.0 / 1.5, field.y, (field.w - 74.0 / 1.5).max(0.0), field.h);
         let typing = ui.field.as_ref().filter(|f| f.0 == FieldId::QuickSearch).map(|f| f.1.clone());
@@ -324,7 +322,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 break;
             }
             let fill = if i == q.current { th.chosen_row } else { th.list };
-            out.rimmed(tab, SET_RIM, fill, 1.0 / 1.5, 0.0, 0.0);
+            out.rimmed(tab, th.divider, fill, 1.0 / 1.5, 0.0, 0.0);
             out.text(
                 R::new(tab.x + 4.0, tab.y, tab.w - 8.0, tab.h),
                 &set.name,

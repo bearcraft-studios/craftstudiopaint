@@ -65,12 +65,8 @@ const DETAILS_NAME: f32 = 19.0 / 1.5;
 const DETAILS_LINES: (f32, f32) = (33.0 / 1.5, 29.0 / 1.5);
 /// A chosen material's cell: from 3 px in, 4 px shorter than the cell (measured, `#606A80`).
 const CHOSEN_IN: f32 = 3.0 / 1.5;
-/// The check box's rim and fill (measured).
-const CHECK_RIM: u32 = 0x6F6F6F;
-const CHECK_FILL: u32 = 0x585858;
-/// The fields' rim and fill (measured: the tag field).
+/// The fields' rim (measured: the tag field's; the light theme's the same).
 const FIELD_RIM: u32 = 0x8A8A8A;
-const FIELD_FILL: u32 = 0x676767;
 /// The list's scroll track (measured: 12 px).
 const TRACK: f32 = 12.0 / 1.5;
 /// A material's thumbnail: this plus its view's number times 2^24 plus its place in the library.
@@ -425,7 +421,7 @@ fn search_row(out: &mut Out, ui: &Ui, k: u8, v: &MatView, r: R, th: &Theme) {
     for (n, icon) in [Icon::SortList, Icon::FolderPane].into_iter().enumerate() {
         let x = row.right() - LIST_BUTTON - n as f32 * (LIST_BUTTON + LIST_BUTTON_GAP);
         let at = R::new(x, row.y, LIST_BUTTON, row.h);
-        out.rimmed(at, FIELD_RIM, FIELD_FILL, 1.0 / 1.5, 2.0 / 1.5, 1.0 / 1.5);
+        out.rimmed(at, FIELD_RIM, th.field, 1.0 / 1.5, 2.0 / 1.5, 1.0 / 1.5);
         out.icon(round_middle(x + 15.5 / 1.5, middle, 16.0), icon, 14.0, th.icon);
         out.icon(round_middle(x + 43.5 / 1.5, middle, 12.0), Icon::FieldChevronDown, 8.7, th.icon);
         out.hit(at, Hit::MenuTitle(super::MATERIAL_MENU + k));
@@ -450,7 +446,7 @@ fn search_row(out: &mut Out, ui: &Ui, k: u8, v: &MatView, r: R, th: &Theme) {
 fn tag_row(out: &mut Out, k: u8, v: &MatView, r: R, th: &Theme) {
     let (field, _) = r.split_top(FIELD);
     let middle = field.y + field.h / 2.0;
-    out.rimmed(field, FIELD_RIM, FIELD_FILL, 1.0 / 1.5, 2.0 / 1.5, 1.0 / 1.5);
+    out.rimmed(field, FIELD_RIM, th.field, 1.0 / 1.5, 2.0 / 1.5, 1.0 / 1.5);
     out.icon(round_middle(field.x + 17.5 / 1.5, middle, 18.0), Icon::TagFilter, 16.5, th.icon);
     out.text(
         R::new(field.x + 36.0 / 1.5, field.y, (field.w - 58.0 / 1.5).max(0.0), field.h),
@@ -468,7 +464,7 @@ fn tag_row(out: &mut Out, k: u8, v: &MatView, r: R, th: &Theme) {
 fn command_row(out: &mut Out, ui: &Ui, k: u8, v: &MatView, r: R, th: &Theme) {
     let middle = r.y + r.h / 2.0;
     let pill = R::new(r.x, r.y, (r.w - PILL_CLEAR).clamp(FIELD, PILL), FIELD);
-    out.round(pill, FIELD_FILL, pill.h / 2.0);
+    out.round(pill, th.field, pill.h / 2.0);
     out.icon(round_middle(pill.x + 18.5 / 1.5, middle, 16.0), Icon::OpenOut, 13.5, th.text_disabled);
     out.text(
         R::new(pill.x + 38.0 / 1.5, pill.y, (pill.w - 46.0 / 1.5).max(0.0), pill.h),
@@ -657,7 +653,7 @@ fn list(out: &mut Out, ui: &mut Ui, e: &Editor, k: u8, v: &MatView, r: R, th: &T
         }
         if v.checks {
             let b = R::new(c.x + pick(CHECK_IN, view), c.y + CHECK_DOWN, CHECK, CHECK);
-            out.rimmed(b, CHECK_RIM, CHECK_FILL, 1.0 / 1.5, 0.0, 0.0);
+            out.rimmed(b, th.list_tick[0], th.list_tick[1], 1.0 / 1.5, 0.0, 0.0);
             if v.ticked.contains(id) || v.chosen == Some(*id) {
                 out.icon(b, Icon::Check, 12.0, th.text);
             }

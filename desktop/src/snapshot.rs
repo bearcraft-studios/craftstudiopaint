@@ -255,8 +255,8 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         }
         // the phone layout's (app-mobile-): its layer palette and Tool Settings popped up, its main
         // menu and its File menu, the bars hidden
-        "palette-layer" | "palette-settings" | "palette-wheel" | "palette-menu" | "menu-main" | "menu-file"
-        | "work-only" => {
+        "palette-layer" | "palette-settings" | "palette-wheel" | "palette-quick" | "palette-material"
+        | "palette-menu" | "menu-main" | "menu-file" | "work-only" => {
             match scene {
                 "palette-layer" => act(Action::BarPalette(1)),
                 // the layer palette's own menu over it (its menu number, as the core numbers it)
@@ -266,6 +266,8 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 }
                 "palette-settings" => act(Action::BarPalette(3)),
                 "palette-wheel" => act(Action::BarPalette(4)),
+                "palette-quick" => act(Action::BarPalette(0)),
+                "palette-material" => act(Action::BarPalette(7)),
                 "work-only" => act(Action::WorkOnly),
                 _ => act(Action::MainMenu),
             }

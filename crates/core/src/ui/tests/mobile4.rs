@@ -672,6 +672,28 @@ fn on_a_narrow_phone_every_word_keeps_inside_the_screen() {
     }
 }
 
+// ---- the palette bar's Quick Access and Material ----
+
+#[test]
+fn quick_access_and_the_materials_pop_up_from_the_palette_bar_in_the_light_interfaces_colours() {
+    use super::super::Palette;
+    for (k, palette, field) in [
+        (0, Palette::QuickAccess, Hit::Field(FieldId::QuickSearch)),
+        (7, Palette::Material(0), Hit::Field(FieldId::MaterialSearch(0))),
+    ] {
+        let mut r = phone_of(PHONE.0, PHONE.1, PHONE.2);
+        r.ui.theme = ThemeKind::Light;
+        r.ui.act(&mut r.e, &mut r.t, Action::BarPalette(k));
+        let f = r.frame();
+        assert!(shows(&mut r, field), "{palette:?}");
+        // nothing on it keeps the dark interface's grey boxes
+        let dark = [0x67_6767, 0x58_5858, 0x22_2222];
+        let left =
+            f.shapes.iter().find(|s| matches!(s, Shape::Rect { colour, .. } if dark.contains(&(colour & 0xFF_FFFF))));
+        assert!(left.is_none(), "{palette:?}: {left:?}");
+    }
+}
+
 // ---- the fade ----
 
 #[test]

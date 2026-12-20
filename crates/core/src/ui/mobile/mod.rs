@@ -123,21 +123,19 @@ pub enum BarButton {
     Palette(Palette),
     /// The Timeline palette.
     Timeline,
-    /// Palettes not built yet (Quick Access, the materials).
-    NotYet,
 }
 
 /// The palette bar as shipped, after the main colour (measured): Quick Access, Layer, Layer
 /// Properties, Tool Settings, Color Wheel, Color Set, Color History, Material [1].
 pub const PALETTE_BUTTONS: [(Icon, BarButton); 8] = [
-    (Icon::QuickAccess, BarButton::NotYet),
+    (Icon::QuickAccess, BarButton::Palette(Palette::QuickAccess)),
     (Icon::TabLayer, BarButton::Palette(Palette::Layer)),
     (Icon::TabLayerProperty, BarButton::Palette(Palette::LayerProperty)),
     (Icon::TabToolSettings, BarButton::Palette(Palette::ToolSettings)),
     (Icon::TabColourWheel, BarButton::Palette(Palette::ColourWheel)),
     (Icon::TabColourSet, BarButton::Palette(Palette::ColourSet)),
     (Icon::TabColourHistory, BarButton::Palette(Palette::ColourHistory)),
-    (Icon::MaterialPattern, BarButton::NotYet),
+    (Icon::MaterialPattern, BarButton::Palette(Palette::Material(0))),
 ];
 
 /// The command bar as shipped, after the sub and clear colours (measured): back to the start
@@ -310,9 +308,9 @@ pub fn bar_buttons(e: &Editor) -> Vec<(Icon, BarButton)> {
     v
 }
 
-/// The palette bar button `i`, if it pops a built palette up.
+/// What the palette bar button `i` pops up.
 pub fn bar_button(e: &Editor, i: u8) -> Option<BarButton> {
-    bar_buttons(e).get(usize::from(i)).map(|b| b.1).filter(|b| *b != BarButton::NotYet)
+    bar_buttons(e).get(usize::from(i)).map(|b| b.1)
 }
 
 /// The colours drawn with: the theme's, the light one's measured on the phone where they differ.
@@ -373,6 +371,8 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     super::advanced::draw(out, ui, e, th);
     super::advanced::draw_dynamics(out, ui, e, th);
     super::advanced::draw_targets(out, ui, e, th);
+    // a material dragged towards the canvas
+    super::materials::draw_drag(out, ui);
     if ui.mobile.menu.is_some() {
         let from = out.shapes.len();
         menu::draw(out, ui, e, th);
@@ -589,7 +589,6 @@ impl Ui {
     /// Palette bar button `i`: its palette popped up, or put away when it shows; another's goes.
     pub(crate) fn bar_palette(&mut self, e: &Editor, i: u8) {
         if bar_button(e, i).is_none() {
-            self.tell(super::NOT_YET.to_owned());
             return;
         }
         self.mobile.open = if self.mobile.open == Some(i) { None } else { Some(i) };

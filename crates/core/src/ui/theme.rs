@@ -26,6 +26,8 @@ pub struct Theme {
     pub selected_row: u32,
     /// The empty tick box of a layer row that isn't selected (measured dark; light by eye).
     pub tick_box: u32,
+    /// A material's check box's rim and fill (measured, the light one on the phone).
+    pub list_tick: [u32; 2],
     /// A chosen button, group, tab of a project or menu title; a hovered menu item.
     pub chosen: u32,
     /// The rim round the chosen tool and the colour in use.
@@ -141,6 +143,7 @@ pub const DARK: Theme = Theme {
     chosen_row: 0x606A80,
     selected_row: 0x4F545F,
     tick_box: 0x2A2A2A,
+    list_tick: [0x6F6F6F, 0x585858],
     chosen: 0x677187,
     focus: 0x7C91C0,
     splitter: 0x313131,
@@ -215,6 +218,7 @@ pub const LIGHT: Theme = Theme {
     selected_row: 0xCCD8E3,
     // measured: the Paper row's empty box rimmed `#9D9D9D`
     tick_box: 0x9D9D9D,
+    list_tick: [0x808080, 0xF5F5F5],
     chosen: 0xB8D0E5,
     focus: 0x7C91C0,
     splitter: 0xB8B8B8,
