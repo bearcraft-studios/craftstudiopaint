@@ -192,6 +192,19 @@ fn edit_layers_with_active_keyframes_is_ticked_in_the_menu_and_goes_with_another
 }
 
 #[test]
+fn the_timelines_cels_show_their_pictures_and_the_page_managers_ids_stay_clear_of_them() {
+    let (mut r, ball) = ball_rig();
+    r.frame();
+    let cel = r.e.document().layers.iter().find(|l| l.anim_folder).unwrap().children[0].id;
+    for id in [ball, cel] {
+        let image = images::CEL_THUMBNAIL + id;
+        assert!(image < story::PAGE_THUMB);
+        let picture = r.ui.images.get(image, &r.e).expect("the track's picture is made");
+        assert!(picture.rgba.as_chunks::<4>().0.contains(&[255; 4]), "white where nothing is drawn");
+    }
+}
+
+#[test]
 fn a_number_its_name_reaches_in_a_narrow_palette_stands_under_it_and_the_rows_over_the_keys_keep_their_width() {
     let (mut r, _) = ball_rig();
     let wide = r.rect(Hit::Toggle(ToggleId::Plus(op::TRANSPARENT))).w;

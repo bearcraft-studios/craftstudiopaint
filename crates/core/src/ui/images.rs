@@ -78,8 +78,9 @@ pub const WATERMARK_PREVIEW: u64 = 32;
 /// The Sub View's picture as looked at, and its image list's thumbnails (plus the picture's place).
 pub const SUB_VIEW: u64 = 14;
 pub const SUB_VIEW_THUMB: u64 = 1 << 32;
-/// A cel's thumbnail in the Timeline palette: this plus its layer's id.
-pub const CEL_THUMBNAIL: u64 = 1 << 44;
+/// A cel's thumbnail in the Timeline palette: this plus its layer's id (below the page manager's
+/// pictures, `story::PAGE_THUMB`).
+pub const CEL_THUMBNAIL: u64 = 1 << 43;
 /// A layer's thumbnail: this plus its id.
 pub const THUMBNAIL: u64 = 1 << 48;
 /// A layer's mask thumbnail (plus the layer's id): white where it shows, black where hidden.
@@ -395,7 +396,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
             let layer = e.document().all().into_iter().find(|l| l.id == id - MASK_THUMBNAIL)?;
             mask_thumbnail(layer.mask.as_ref()?, width, height)
         }
-        _ if (CEL_THUMBNAIL..THUMBNAIL).contains(&id) => {
+        _ if (CEL_THUMBNAIL..super::story::PAGE_THUMB).contains(&id) => {
             // the Timeline palette's: transparent parts white (GUESS: its display settings as shipped)
             let layer = e.document().all().into_iter().find(|l| l.id == id - CEL_THUMBNAIL)?;
             let checker = e.prefs().checker.map(|c| {
