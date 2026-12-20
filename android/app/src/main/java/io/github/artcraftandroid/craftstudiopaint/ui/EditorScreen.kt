@@ -38,12 +38,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -313,7 +315,18 @@ fun EditorScreen(vm: CanvasViewModel) {
 private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextMeasurer, pictures: Pictures, inter: FontFamily) {
     val d = density
     var clipped = false
-    for (s in frame.shapes) {
+    // a palette or a menu coming up: its shapes painted as one picture at the strength the core names
+    val fading = frame.fadeFrom < frame.fadeTo && frame.fade < 1f
+    for ((i, s) in frame.shapes.withIndex()) {
+        if (fading && (i.toUInt() == frame.fadeFrom || i.toUInt() == frame.fadeTo)) {
+            if (clipped) drawContext.canvas.restore()
+            clipped = false
+            if (i.toUInt() == frame.fadeFrom) {
+                drawContext.canvas.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = frame.fade })
+            } else {
+                drawContext.canvas.restore()
+            }
+        }
         when (s) {
             is Shape.Rect -> drawRoundRect(
                 argb(s.colour), Offset(s.x * d, s.y * d), Size(s.w * d, s.h * d), CornerRadius(s.radius * d),
@@ -422,6 +435,8 @@ private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextM
         }
     }
     if (clipped) drawContext.canvas.restore()
+    // (its shapes were the frame's last)
+    if (fading && frame.fadeTo.toInt() >= frame.shapes.size) drawContext.canvas.restore()
 }
 
 /** An icon's mask as a white picture with its alpha, to tint. */

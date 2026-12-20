@@ -8,6 +8,7 @@
 
 pub(super) mod colour_page;
 mod export_page;
+pub(super) mod fade;
 pub(super) mod form;
 pub mod menu;
 pub(super) mod new_page;
@@ -179,6 +180,8 @@ pub struct Mobile {
     pub page: Option<(u8, u8)>,
     pub slider: Option<slider::PageSlider>,
     pub typed_fill: Option<u32>,
+    /// A palette or a menu coming up.
+    pub fade: fade::Fade,
 }
 
 impl Default for Mobile {
@@ -193,6 +196,7 @@ impl Default for Mobile {
             page: None,
             slider: None,
             typed_fill: None,
+            fade: fade::Fade::default(),
         }
     }
 }
@@ -333,6 +337,7 @@ fn look(ui: &Ui, th: &Theme) -> Look {
 /// main menu.
 pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &Theme) {
     ui.mobile_tool_taken();
+    ui.follow_fade();
     let f = frame_of(ui);
     let l = line(ui);
     let lk = look(ui, th);
@@ -360,14 +365,18 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     if let Some(i) = ui.mobile.open
         && let Some(b) = bar_button(e, i)
     {
+        let from = out.shapes.len();
         popup(out, ui, e, t, b, f.popup, th);
+        ui.mobile.fade.covers(fade::Faded::Palette, from, out.shapes.len());
     }
     // the advanced tool settings float over the bars, under any dialog or menu
     super::advanced::draw(out, ui, e, th);
     super::advanced::draw_dynamics(out, ui, e, th);
     super::advanced::draw_targets(out, ui, e, th);
     if ui.mobile.menu.is_some() {
+        let from = out.shapes.len();
         menu::draw(out, ui, e, th);
+        ui.mobile.fade.covers(fade::Faded::Menu, from, out.shapes.len());
     }
 }
 

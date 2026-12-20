@@ -1,6 +1,7 @@
 //! The phone layout's full pages: New with its forms, Preferences, the export settings and the colour
 //! settings, their parts where measured on the phone, every press of the tablet's dialogs among them;
-//! their lists, their pop-up slider, their scrolling, the box typed in over the keyboard.
+//! their lists, their pop-up slider, their scrolling, the box typed in over the keyboard; a palette's and
+//! a menu's fade.
 
 use super::super::mobile::{PX, form, new_page, page, slider};
 use super::super::{export_popup, export_presets as ep};
@@ -668,5 +669,36 @@ fn on_a_narrow_phone_every_word_keeps_inside_the_screen() {
         let mut r = narrow();
         export(&mut r, kind);
         inside(&mut r, "the export settings");
+    }
+}
+
+// ---- the fade ----
+
+#[test]
+fn a_palette_and_a_menu_fade_in_over_a_seventh_of_a_second_and_go_at_once() {
+    let mut r = phone_of(PHONE.0, PHONE.1, PHONE.2);
+    r.ui.set_clock(5.0);
+    let still = r.frame();
+    assert_eq!((still.fade_from, still.fade_to, still.fade), (0, 0, 1.0));
+    for open in [Action::BarPalette(1), Action::MainMenu] {
+        r.ui.act(&mut r.e, &mut r.t, open);
+        r.ui.set_clock(6.0);
+        let f = r.frame();
+        assert!(f.fade_to > f.fade_from && f.fade == 0.0, "{open:?}: nothing of it at first, {}", f.fade);
+        assert!(f.fade_to as usize <= f.shapes.len());
+        let wake = r.ui.wake_after(&r.e, 6.0).expect("the next frame soon");
+        assert!(wake < 0.02, "{wake}");
+        r.ui.set_clock(6.1);
+        r.ui.set_clock(6.175);
+        let half = r.frame().fade;
+        assert!((half - 0.5).abs() < 0.05, "{half}");
+        r.ui.set_clock(6.3);
+        let f = r.frame();
+        assert_eq!((f.fade_from, f.fade_to, f.fade), (0, 0, 1.0), "there");
+        assert!(r.ui.wake_after(&r.e, 6.3).is_none_or(|w| w > 0.02));
+        // away in one frame
+        r.ui.act(&mut r.e, &mut r.t, open);
+        assert_eq!(r.frame().fade, 1.0);
+        r.ui.set_clock(5.0);
     }
 }

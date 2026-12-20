@@ -161,6 +161,9 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y) + o, vec2(w, h));
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     for (i, s) in frame.shapes.iter().enumerate() {
+        // (a palette or a menu of the phone layout coming up)
+        let fading = (frame.fade_from as usize..frame.fade_to as usize).contains(&i);
+        painter.set_opacity(if fading { frame.fade } else { 1.0 });
         match s {
             Shape::Rect { x, y, w, h, colour, radius } => {
                 fill(&painter, r(*x, *y, *w, *h), *radius, argb(*colour), ppp);
@@ -1340,6 +1343,9 @@ mod tests {
             resize_edge: None,
             system_text: vec![1, 3],
             system_face: vec![4],
+            fade_from: 0,
+            fade_to: 0,
+            fade: 1.0,
             navigation_bar: false,
         };
         let ctx = egui::Context::default();

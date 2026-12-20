@@ -319,6 +319,11 @@ pub struct UiFrame {
     /// [`engine::text::words_face`](craftstudiopaint_engine::text::words_face) (measured: Microsoft
     /// Sans Serif at 18 px in the palettes, the dialogs and their lists alike).
     pub system_face: Vec<u32>,
+    /// The shapes from `fade_from` up to `fade_to` are coming up as one picture, `fade` of the way there
+    /// (0 not yet, 1 all of it): an app paints them together at that strength.
+    pub fade_from: u32,
+    pub fade_to: u32,
+    pub fade: f32,
     /// The system's navigation bar shows under the app (the phone layout's, measured: the app laid
     /// out between the status bar and the navigation bar); else it is hidden, coming back with a
     /// swipe from the edge (the tablet app's, measured).
@@ -986,6 +991,7 @@ impl Ui {
             self.clock = now;
             self.spin_held(now);
             self.popup_held(now);
+            self.fade_clock(now);
             self.refresh_tip();
         }
     }
@@ -1134,7 +1140,8 @@ impl Ui {
         let work = self.work_time_shows().then(|| (60.0 - (now - self.work_from).rem_euclid(60.0)).clamp(0.01, 60.0));
         // playback's next frame
         let play = e.play_wake(now);
-        [ants, tip, hold, self.popup_wake(now), work, play].into_iter().flatten().reduce(f64::min)
+        let fade = self.fade_wake();
+        [ants, tip, hold, self.popup_wake(now), work, play, fade].into_iter().flatten().reduce(f64::min)
     }
 
     /// Whether the Information palette shows, with its work time.
@@ -1942,6 +1949,7 @@ impl Ui {
                 (f.x, f.y, f.w, f.h, f.size) = (f.x * z, f.y * z, f.w * z, f.h * z, f.size * z);
             }
         }
+        let (fade_from, fade_to, fade) = self.fading(self.clock);
         UiFrame {
             shapes,
             canvas_x: c.x * z,
@@ -1957,6 +1965,9 @@ impl Ui {
             },
             system_text,
             system_face,
+            fade_from,
+            fade_to,
+            fade,
             navigation_bar: self.work.kind == LayoutKind::Mobile,
         }
     }

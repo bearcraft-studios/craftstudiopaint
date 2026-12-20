@@ -72,6 +72,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         session.with_ui(|ui, e, t| ui.act(e, t, Action::Layout(LayoutKind::Mobile)));
     }
     stage(&session, scene, (pw as f32, ph as f32));
+    // (a palette or a menu coming up is there)
+    session.with_ui(|ui, e, t| {
+        ui.frame(e, t);
+        ui.settle_fade();
+    });
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
 
