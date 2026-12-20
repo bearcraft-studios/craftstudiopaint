@@ -599,6 +599,80 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::New);
             return;
         }
+        // the phone layout's full pages (app-mobile-): New's forms, its lists and its pop-up slider, each
+        // page of Preferences, the export settings and the pages over them, each with -end scrolled down
+        s if s.starts_with("new-") && s != "new-anim"
+            || s.starts_with("prefs-")
+            || s.starts_with("export-")
+            || s == "canvas-properties" =>
+        {
+            use craftstudiopaint_core::ui::{ChoiceId, FieldId, FileKind, Hit, ScrollId, ToggleId};
+            let (page, end) = s.strip_suffix("-end").map_or((s, false), |p| (p, true));
+            let list = |id: ChoiceId| session.with_ui(|ui, e, t| ui.open_choice(e, t, id));
+            // a tap on what takes presses as `hit`
+            let tap = |hit: Hit| {
+                let at = session.with_ui(|ui, e, t| {
+                    ui.frame(e, t);
+                    ui.hit_pixels(hit)
+                });
+                if let Some([x, y, w, h]) = at {
+                    let (x, y) = (x + w / 2.0, y + h / 2.0);
+                    mouse(x, y, x, y);
+                }
+            };
+            let export = |kind: FileKind| {
+                session.with_ui(|ui, e, t| {
+                    ui.act(e, t, Action::Export(kind));
+                    ui.take_requests();
+                    ui.export_chosen(e, "picture", "/picture", kind);
+                });
+            };
+            if page.starts_with("new") {
+                act(Action::New);
+            }
+            match page {
+                "new" => {}
+                "new-comic" => act(Action::Story(craftstudiopaint_core::ui::story::StoryAction::Kind(2))),
+                "new-anim" => act(Action::Anim(craftstudiopaint_core::ui::animation::AnimAction::NewKind(5))),
+                "new-list" => list(ChoiceId::NewPreset),
+                "new-kinds" => list(ChoiceId::NewKinds),
+                "new-width" => tap(Hit::Toggle(ToggleId::PageSlider(FieldId::DialogWidth))),
+                "new-presets" => tap(Hit::Toggle(ToggleId::NewPreset(0))),
+                "canvas-properties" => act(Action::CanvasProperties),
+                "prefs-list" => {
+                    act(Action::Preferences);
+                    list(ChoiceId::PrefsPage);
+                }
+                "export-webp" => export(FileKind::Webp),
+                "export-jpeg" => export(FileKind::Jpeg),
+                "export-watermark" | "export-colour" => {
+                    export(FileKind::Png);
+                    // (the watermark ticked, then its settings)
+                    let presses: &[u8] = if page == "export-colour" { &[70] } else { &[60, 61] };
+                    for k in presses {
+                        session.with_ui(|ui, e, t| {
+                            ui.frame(e, t);
+                            ui.scroll_to(ScrollId::Page(0), 1e6);
+                        });
+                        tap(Hit::Toggle(ToggleId::Export(*k)));
+                    }
+                }
+                _ => {
+                    act(Action::Preferences);
+                    let n = page.strip_prefix("prefs-").and_then(|n| n.parse().ok()).unwrap_or(0);
+                    act(Action::PreferencesPage(n));
+                }
+            }
+            if end {
+                session.with_ui(|ui, e, t| {
+                    ui.frame(e, t);
+                    for k in [0, 1] {
+                        ui.scroll_to(ScrollId::Page(k), 1e6);
+                    }
+                });
+            }
+            return;
+        }
         // an animation work: New with the animation kind (its dialog left open for `new-anim`), three
         // cels at frames 1, 3 and 6, the Timeline palette shown; its dialogs open for `anim-*`
         "new-anim" | "anim" | "anim-settings" | "anim-fps" | "anim-new-timeline" | "anim-menu" => {

@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 
-use super::dialog::{NEW_PRESETS, NEW_UNITS, NewCanvas, SIZES};
+use super::dialog::{NEW_UNITS, NewCanvas, SIZES};
 use super::draw::{Align, Out, R};
 use super::hits::{Action, FieldId, Hit, ToggleId};
 use super::layout::TEXT;
@@ -224,7 +224,7 @@ pub fn delete_text(name: &str) -> String {
 impl NewCanvas {
     /// The added preset the Preset box names, if it names one (its place in the ones added).
     pub fn shown_user(&self) -> Option<usize> {
-        self.preset().and_then(|i| i.checked_sub(NEW_PRESETS.len()))
+        self.preset().and_then(|i| i.checked_sub(self.stock_len()))
     }
 
     /// The added preset `j` chosen in the list.
@@ -302,7 +302,7 @@ impl NewCanvas {
         if name.is_empty() {
             return Some(Done::Tell(empty_name_text()));
         }
-        if self.preset_names().iter().take(NEW_PRESETS.len()).any(|s| *s == name) {
+        if self.preset_names().iter().take(self.stock_len()).any(|s| *s == name) {
             return Some(Done::Tell(stock_name_text()));
         }
         if let Some(j) = self.user.kept.list.iter().position(|p| p.name == name) {

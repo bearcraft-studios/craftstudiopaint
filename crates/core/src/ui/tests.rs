@@ -25,6 +25,7 @@ mod menutext1;
 mod mobile1;
 mod mobile2;
 mod mobile3;
+mod mobile4;
 mod new1;
 mod palettes1;
 mod prefs1;

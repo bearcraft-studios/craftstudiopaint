@@ -88,6 +88,17 @@ pub const NEW_PRESETS: [(&str, PresetSize, usize, u32); 15] = [
     ("Animated sticker (APNG) x 2 (640 x 540px)", PresetSize::Fixed(640.0, 540.0), NEW_UNIT_PX, 72),
 ];
 
+/// The phone's stock presets (measured in its New: the screen's size and its square, 4:3, 16:9, Postcard
+/// and the sticker): their places in [`NEW_PRESETS`] and their names.
+pub const PHONE_PRESETS: [(usize, &str); 6] = [
+    (0, "Screen size"),
+    (1, "Square"),
+    (7, "4:3 (1600 x 1200px)"),
+    (8, "16:9 (1920 x 1080px)"),
+    (11, "Postcard (100 x 148mm)"),
+    (12, "Sticker size (370 x 320px)"),
+];
+
 /// The New dialog's values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewCanvas {
@@ -119,6 +130,8 @@ pub struct NewCanvas {
     pub user: super::new_presets::UserPresets,
     /// The project kind Animation chosen: the animation work's settings (none: an illustration).
     pub animation: Option<crate::editor::animating::AnimationWork>,
+    /// Opened in the phone layout: the Preset list holds the phone's stock presets ([`PHONE_PRESETS`]).
+    pub phone: bool,
 }
 
 /// A length to hundredths, as the dialog shows it (read: its messages give the range in other
@@ -144,7 +157,18 @@ impl NewCanvas {
             properties: false,
             user: super::new_presets::UserPresets::default(),
             animation: None,
+            phone: false,
         }
+    }
+
+    /// How many of the Preset list's lines are the app's own (the added ones after them).
+    pub fn stock_len(&self) -> usize {
+        if self.phone { PHONE_PRESETS.len() } else { NEW_PRESETS.len() }
+    }
+
+    /// Line `i` of the app's own presets: its place in [`NEW_PRESETS`] and its name.
+    fn stock(&self, i: usize) -> Option<(usize, &'static str)> {
+        if self.phone { PHONE_PRESETS.get(i).copied() } else { NEW_PRESETS.get(i).map(|p| (i, p.0)) }
     }
 
     /// Preset `i`'s size in its unit (the screen's two from its pixels).
@@ -161,12 +185,11 @@ impl NewCanvas {
     /// The Preset list's names (the screen's two with their pixels, as the strings' "Screen size
     /// (%d x %dpx)" and "Square (%d x %dpx)"), then the presets added (GUESS: after the app's).
     pub fn preset_names(&self) -> Vec<String> {
-        NEW_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(i, (name, size, _, _))| match (size, self.preset_size(i)) {
-                (PresetSize::Screen | PresetSize::Square, Some((w, h))) => format!("{name} ({w} x {h}px)"),
-                _ => (*name).to_owned(),
+        (0..self.stock_len())
+            .filter_map(|i| self.stock(i))
+            .map(|(i, name)| match (NEW_PRESETS.get(i).map(|p| p.1), self.preset_size(i)) {
+                (Some(PresetSize::Screen | PresetSize::Square), Some((w, h))) => format!("{name} ({w} x {h}px)"),
+                _ => name.to_owned(),
             })
             .chain(self.user.kept.list.iter().map(|p| p.name.clone()))
             .collect()
@@ -191,12 +214,11 @@ impl NewCanvas {
     /// GUESS: the reference names UXGA (1600 x 1200px) at the default 1600 x 1200 px at 72 dpi
     /// (measured) and keeps no other record of a choice of the app's.
     pub fn preset(&self) -> Option<usize> {
-        let user = |j: usize| NEW_PRESETS.len() + j;
+        let user = |j: usize| self.stock_len() + j;
+        let now = Some((self.width, self.height, self.dpi));
         self.user_match()
             .map(user)
-            .or_else(|| {
-                (0..NEW_PRESETS.len()).find(|i| self.preset_pixels(*i) == Some((self.width, self.height, self.dpi)))
-            })
+            .or_else(|| (0..self.stock_len()).find(|i| self.stock(*i).and_then(|(i, _)| self.preset_pixels(i)) == now))
             .or_else(|| self.any_user_match().map(user))
     }
 
@@ -205,10 +227,11 @@ impl NewCanvas {
     /// Custom; GUESS: the unit follows the preset's, as each stock size set carries one), or an
     /// added one (see [`super::new_presets::CanvasPreset::apply`]).
     pub fn set_preset(&mut self, i: usize) {
-        if let Some(j) = i.checked_sub(NEW_PRESETS.len()) {
+        if let Some(j) = i.checked_sub(self.stock_len()) {
             self.set_user_preset(j);
             return;
         }
+        let Some((i, _)) = self.stock(i) else { return };
         self.user.chosen = None;
         let (Some((width, height, dpi)), Some((w, h)), Some(p)) =
             (self.preset_pixels(i), self.preset_size(i), NEW_PRESETS.get(i))
@@ -336,8 +359,6 @@ pub struct SelectionChange {
 pub struct SliderPopup {
     pub at: (f32, f32),
     pub hold: bool,
-    /// How much larger than the tablet's it is drawn (the phone layout's twice, measured).
-    pub scale: f32,
 }
 
 impl SliderPopup {
@@ -346,24 +367,14 @@ impl SliderPopup {
     /// before the point and its knob level with it (read).
     pub fn opened(at: (f32, f32), place: f32, hold: bool) -> SliderPopup {
         let (top, track) = WIDTH_POPUP_TRACK;
-        SliderPopup { at: (at.0 - 9.0, at.1 - (top + track) + place.clamp(0.0, 1.0) * track), hold, scale: 1.0 }
-    }
-
-    /// Opened with its left at `left` and its knob, at `place`, level with `y` (units from the
-    /// dialog's corner), `scale` times the tablet's size: the phone layout's, placed by its button
-    /// and not by the press (measured).
-    pub fn placed(left: f32, y: f32, place: f32, hold: bool, scale: f32) -> SliderPopup {
-        let (top, track) = WIDTH_POPUP_TRACK;
-        let at = (left, y - (top + track) * scale + place.clamp(0.0, 1.0) * track * scale);
-        SliderPopup { at, hold, scale }
+        SliderPopup { at: (at.0 - 9.0, at.1 - (top + track) + place.clamp(0.0, 1.0) * track), hold }
     }
 
     /// Where its track takes presses, units from the dialog's corner (the track and 6 units either
     /// side of it).
     pub fn track(&self) -> R {
         let (top, track) = WIDTH_POPUP_TRACK;
-        let s = self.scale;
-        R::new(self.at.0 + (WIDTH_POPUP_KNOB_X - 8.0) * s, self.at.1 + top * s, 16.0 * s, track * s)
+        R::new(self.at.0 + WIDTH_POPUP_KNOB_X - 8.0, self.at.1 + top, 16.0, track)
     }
 }
 
@@ -1327,8 +1338,8 @@ pub const EXPORT_WEBP_SIZE: u8 = 21;
 /// where it stood.
 pub const EXPORT_CONTROL_H: f32 = 25.0;
 /// Its two lists (the expression colour, the process when scaling).
-const EXPORT_COLOUR_LIST: u8 = 100;
-const EXPORT_PROCESS_LIST: u8 = 101;
+pub(super) const EXPORT_COLOUR_LIST: u8 = 100;
+pub(super) const EXPORT_PROCESS_LIST: u8 = 101;
 
 impl ExportSettings {
     /// The output's size in pixels as the settings make it.
@@ -1383,7 +1394,7 @@ impl ExportSettings {
         };
     }
 
-    fn title(&self) -> &'static str {
+    pub(super) fn title(&self) -> &'static str {
         match self.kind {
             FileKind::Jpeg => "JPEG export settings",
             FileKind::Bmp => "BMP export settings",
@@ -1398,7 +1409,7 @@ impl ExportSettings {
     }
 
     /// Whether the format keeps clear parts (measured: PNG, WebP and TIFF show the row).
-    fn has_transparency(&self) -> bool {
+    pub(super) fn has_transparency(&self) -> bool {
         matches!(self.kind, FileKind::Png | FileKind::Webp | FileKind::Tiff)
     }
 }
@@ -1713,25 +1724,6 @@ impl Dialog {
         if let Some(popup) = self.slider_popup_mut() {
             *popup = if popup.is_some() { None } else { Some(SliderPopup::opened(at, place, false)) };
         }
-    }
-
-    /// The phone layout's pop-up slider's ">" let go: the tap kind opens with its left at `left`,
-    /// its knob level with `y`, `scale` times the tablet's (see [`SliderPopup::placed`]), or closes.
-    pub fn flip_slider_popup_by(&mut self, left: f32, y: f32, scale: f32) {
-        let place = self.slider_popup().map_or(0.0, |p| p.1);
-        if let Some(popup) = self.slider_popup_mut() {
-            *popup = if popup.is_some() { None } else { Some(SliderPopup::placed(left, y, place, false, scale)) };
-        }
-    }
-
-    /// The phone layout's ">" held: the hold kind opens with its left at `left`, its knob level with
-    /// the press at `y`. Its track's press place.
-    pub fn hold_slider_popup_by(&mut self, left: f32, y: f32, scale: f32) -> Option<R> {
-        let place = self.slider_popup().map(|p| p.1)?;
-        let popup = self.slider_popup_mut()?;
-        let open = SliderPopup::placed(left, y, place, true, scale);
-        *popup = Some(open);
-        Some(open.track())
     }
 
     /// A pop-up slider's ">" held half a second at `at` (read): the hold kind opens there, its
@@ -4297,7 +4289,7 @@ fn colour_sets(out: &mut Out, r: R, d: &ColourSets, th: &Theme, field: Option<Fi
 }
 
 /// An export settings field's text.
-fn export_field(x: &ExportSettings, id: FieldId) -> String {
+pub(super) fn export_field(x: &ExportSettings, id: FieldId) -> String {
     if let Some(text) = super::export_size::field(x, id) {
         return text;
     }
@@ -5565,26 +5557,35 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     }
 }
 
-/// The colour settings dialog's other ways' places in dialog `r` (measured at 150 %): the hue ring
-/// (385 px, its middle at (231, 340)) and the square inside it (212 px), the disc (364 px, its middle
-/// at (205, 340)) and its value bar (the hue bar's place), the tiles' box (x 21-406 from y 157).
-pub(super) struct WayRects {
+/// Where the colour settings' pictures stand (measured at 150 % in the dialog, the pictures inside their
+/// rims): the square and the hue bar; the hue ring (385 px, its middle at (231, 340)) and the square
+/// inside it (212 px), the disc (364 px, its middle at (205, 340)) and its value bar (the hue bar's
+/// place), the tiles' box (x 21-406 from y 157) and the strip of them beside it; a measured pixel's size.
+pub(super) struct PickPlaces {
+    pub square: R,
+    pub bar: R,
     pub ring: R,
     pub inner: R,
     pub disc: R,
     pub value: R,
     pub tiles: R,
+    pub strip: R,
+    pub p: f32,
 }
 
-pub(super) fn way_rects(r: R) -> WayRects {
-    let p = 1.0 / 1.5;
-    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x * p, r.y + y * p, w * p, h * p);
-    WayRects {
+/// [`PickPlaces`] for a dialog whose corner is at (`x`, `y`), `p` units to a measured pixel.
+pub(super) fn pick_places(x: f32, y: f32, p: f32) -> PickPlaces {
+    let at = |dx: f32, dy: f32, w: f32, h: f32| R::new(x + dx * p, y + dy * p, w * p, h * p);
+    PickPlaces {
+        square: at(23.0, 159.0, 363.0, 363.0),
+        bar: at(411.0, 159.0, 29.0, 363.0),
         ring: at(38.5, 147.5, 385.0, 385.0),
         inner: at(126.0, 234.0, 212.0, 212.0),
         disc: at(23.0, 158.0, 364.0, 364.0),
         value: at(411.0, 159.0, 29.0, 363.0),
         tiles: at(21.0, 157.0, 385.0, 367.0),
+        strip: at(415.0, 155.0, 30.0, 377.0),
+        p,
     }
 }
 
@@ -5594,15 +5595,6 @@ pub(super) const PICK_RING_BAND: f32 = 32.0 / 192.5;
 /// The tiles' pitch and how many to a row in the tiles' box (measured at 150 %: 34.5 px, 11).
 const TILE_PITCH: f32 = 34.5;
 const TILES_ACROSS: usize = 11;
-
-/// The colour settings dialog's square and hue bar (the pictures inside their rims), in dialog `r`.
-pub(super) fn pick_rects(r: R) -> (R, R) {
-    let p = 1.0 / 1.5;
-    (
-        R::new(r.x + 23.0 * p, r.y + 159.0 * p, 363.0 * p, 363.0 * p),
-        R::new(r.x + 411.0 * p, r.y + 159.0 * p, 29.0 * p, 363.0 * p),
-    )
-}
 
 /// What the colour settings dialog's ways show besides the colour: the pictures' versions (the square,
 /// the hue bar, the ring, the disc, the value bar) and the colour set's and history's tiles.
@@ -5635,8 +5627,6 @@ pub(super) fn colour_pick(
     field: Option<FieldId>,
     shown: &PickShown,
 ) {
-    use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
-    let pictures = (shown.pictures[0], shown.pictures[1]);
     let p = 1.0 / 1.5;
     // with the eyedropper on, a press anywhere else takes the colour there
     out.hit(area, if c.dropper { Hit::PickScreen } else { Hit::Block });
@@ -5700,6 +5690,87 @@ pub(super) fn colour_pick(
     }
     super::adjust::button(out, at(714.0, 52.0, 103.0, 36.0), "OK", Some(Action::DialogOk), true, th);
     super::adjust::button(out, at(714.0, 97.0, 103.0, 36.0), "Cancel", Some(Action::DialogCancel), false, th);
+    pick_pictures(out, c, shown, &pick_places(r.x, r.y, p), th);
+    // the numbers
+    out.rect(at(473.0, 156.0, 345.0, 330.0), th.list);
+    let (n, hex) = c.numbers();
+    const TOPS: [f32; 7] = [163.0, 208.0, 253.0, 307.0, 352.0, 397.0, 442.0];
+    let top = |row: usize| TOPS.get(row).copied().unwrap_or(163.0);
+    let number_field =
+        |out: &mut Out, x: f32, row: usize, text: Option<String>, id: Option<u8>, chevron: Option<f32>| {
+            let f = at(x, top(row), 82.0, 38.0);
+            out.rect(f, th.segment_rim);
+            out.rect(f.inset(p), th.segment);
+            let shown = id.is_none_or(|i| field != Some(FieldId::Adjust(i)));
+            if let Some(t) = text.filter(|_| shown) {
+                out.text(R::new(f.x + 3.0, f.y, f.w - 6.0, f.h), t, TEXT, th.text, Align::Right);
+            }
+            if let Some(i) = id {
+                out.hit(f, Hit::Field(FieldId::Adjust(i)));
+            }
+            if let Some(cx) = chevron {
+                let b = at(cx - 9.0, top(row), 18.0, 38.0);
+                let live = id.is_some_and(|i| ColourPick::steps(usize::from(i)));
+                out.icon(b, Icon::ChevronRight, 12.0, if live { th.icon } else { th.icon_dim });
+                if let Some(i) = id.filter(|i| ColourPick::steps(usize::from(*i))) {
+                    out.hit(b, Hit::Act(Action::PickStepper(i)));
+                }
+            }
+        };
+    let radio = |out: &mut Out, cx: f32, row: usize, k: u8| {
+        let chosen = c.axis == k;
+        let (x, y) = (r.x + cx * p, r.y + (top(row) + 19.0) * p);
+        out.disc(x, y, 10.5 * p, if chosen { th.icon } else { th.icon_disabled });
+        out.disc(x, y, 9.5 * p, th.segment);
+        if chosen {
+            out.disc(x, y, 5.0 * p, th.text);
+        }
+        out.hit(R::new(x - 12.0 * p, y - 12.0 * p, 24.0 * p, 24.0 * p), Hit::Act(Action::PickAxis(k)));
+    };
+    let label = |out: &mut Out, x: f32, row: usize, text: &str, align: Align, live: bool| {
+        let (lx, w) = if align == Align::Right { (x - 60.0, 60.0) } else { (x, 60.0) };
+        out.text(at(lx, top(row), w, 38.0), text, TEXT, if live { th.text } else { th.text_disabled }, align);
+    };
+    // H, S, V (H, L, S under HLS) and R, G, B at the left (hue chosen: the square and bar show it)
+    let (second, third) = if c.hls { ("L:", "S:") } else { ("S:", "V:") };
+    for (row, (name, k)) in
+        [("H:", 0usize), (second, 1), (third, 2), ("R:", 3), ("G:", 4), ("B:", 5)].into_iter().enumerate()
+    {
+        radio(out, 499.5, row, k as u8);
+        label(out, 519.0, row, name, Align::Left, true);
+        number_field(out, 542.0, row, n.get(k).map(|v| v.to_string()), Some(k as u8), Some(637.5));
+    }
+    label(out, 495.0, 6, "HEX:", Align::Left, true);
+    number_field(out, 542.0, 6, Some(hex), Some(PICK_HEX as u8), None);
+    // L, a, b and C, M, Y, K at the right, each typed in or stepped
+    for (row, (name, k)) in [("L:", 6usize), ("a:", 7), ("b:", 8)].into_iter().enumerate() {
+        radio(out, 672.5, row, k as u8);
+        label(out, 693.0, row, name, Align::Left, true);
+        number_field(out, 715.0, row, n.get(k).map(|v| v.to_string()), Some((PICK_LAB + row) as u8), Some(810.5));
+    }
+    let inks = c.inks();
+    for (i, (row, name)) in [(3usize, "C:"), (4, "M:"), (5, "Y:"), (6, "K:")].into_iter().enumerate() {
+        label(out, 709.0, row, name, Align::Right, true);
+        let k = (PICK_INKS + i) as u8;
+        number_field(out, 715.0, row, inks.get(i).map(|v| v.to_string()), Some(k), Some(810.5));
+    }
+    // the open stepper beside its field's arrow (the left column's at 637.5 px, the right's at 810.5)
+    if let Some(k) = c.stepper.map(usize::from).filter(|k| ColourPick::steps(*k)) {
+        let (row, arrow) = match k {
+            k if k < PICK_HEX => (k, 637.5),
+            k if k >= PICK_LAB => (k - PICK_LAB, 810.5),
+            k => (k - PICK_INKS + 3, 810.5),
+        };
+        stepper(out, r, k as u8, arrow - 15.5, top(row), c.field_number(k));
+    }
+}
+
+/// The colour settings' way's picture at its places `w`: the square and the bar, the hue ring round its
+/// square or triangle, the disc and its value bar, or a colour set's tiles, each with its markers.
+pub(super) fn pick_pictures(out: &mut Out, c: &ColourPick, shown: &PickShown<'_>, w: &PickPlaces, th: &Theme) {
+    use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
+    let pictures = (shown.pictures[0], shown.pictures[1]);
+    let (p, way) = (w.p, c.way.min(4));
     let rimmed = |out: &mut Out, pic: R| {
         out.rect(R::new(pic.x - 2.0 * p, pic.y - 2.0 * p, pic.w + 4.0 * p, pic.h + 4.0 * p), PICK_RIM_OUTER);
         out.rect(R::new(pic.x - p, pic.y - p, pic.w + 2.0 * p, pic.h + 2.0 * p), PICK_RIM_INNER);
@@ -5725,12 +5796,11 @@ pub(super) fn colour_pick(
         out.line(tx, hy - tw * 0.62, tx, hy + tw * 0.62, 0x000000, p);
     };
     let (h, s, v) = c.hsv;
-    let w = way_rects(r);
     match way {
         0 => {
             // the square and the bar, each in a 2 px rim: for H saturation across and value down
             // with the hues up the bar, for the other round buttons theirs (measured)
-            let (square, bar) = pick_rects(r);
+            let (square, bar) = (w.square, w.bar);
             rimmed(out, square);
             rimmed(out, bar);
             let (sq_id, bar_id) = if c.axis == 0 && !c.hls {
@@ -5806,7 +5876,7 @@ pub(super) fn colour_pick(
                 out.hit(t, Hit::PickTile(i.min(u16::MAX as usize) as u16));
             }
             out.unclip();
-            let strip = at(415.0, 155.0, 30.0, 377.0);
+            let strip = w.strip;
             out.rect(strip, 0x000000);
             out.rect(strip.inset(p), 0xCECECE);
             out.rect(strip.inset(2.0 * p), 0xFFFFFF);
@@ -5819,78 +5889,6 @@ pub(super) fn colour_pick(
                 }
             }
         }
-    }
-    // the numbers
-    out.rect(at(473.0, 156.0, 345.0, 330.0), th.list);
-    let (n, hex) = c.numbers();
-    const TOPS: [f32; 7] = [163.0, 208.0, 253.0, 307.0, 352.0, 397.0, 442.0];
-    let top = |row: usize| TOPS.get(row).copied().unwrap_or(163.0);
-    let number_field =
-        |out: &mut Out, x: f32, row: usize, text: Option<String>, id: Option<u8>, chevron: Option<f32>| {
-            let f = at(x, top(row), 82.0, 38.0);
-            out.rect(f, th.segment_rim);
-            out.rect(f.inset(p), th.segment);
-            let shown = id.is_none_or(|i| field != Some(FieldId::Adjust(i)));
-            if let Some(t) = text.filter(|_| shown) {
-                out.text(R::new(f.x + 3.0, f.y, f.w - 6.0, f.h), t, TEXT, th.text, Align::Right);
-            }
-            if let Some(i) = id {
-                out.hit(f, Hit::Field(FieldId::Adjust(i)));
-            }
-            if let Some(cx) = chevron {
-                let b = at(cx - 9.0, top(row), 18.0, 38.0);
-                let live = id.is_some_and(|i| ColourPick::steps(usize::from(i)));
-                out.icon(b, Icon::ChevronRight, 12.0, if live { th.icon } else { th.icon_dim });
-                if let Some(i) = id.filter(|i| ColourPick::steps(usize::from(*i))) {
-                    out.hit(b, Hit::Act(Action::PickStepper(i)));
-                }
-            }
-        };
-    let radio = |out: &mut Out, cx: f32, row: usize, k: u8| {
-        let chosen = c.axis == k;
-        let (x, y) = (r.x + cx * p, r.y + (top(row) + 19.0) * p);
-        out.disc(x, y, 10.5 * p, if chosen { th.icon } else { th.icon_disabled });
-        out.disc(x, y, 9.5 * p, th.segment);
-        if chosen {
-            out.disc(x, y, 5.0 * p, th.text);
-        }
-        out.hit(R::new(x - 12.0 * p, y - 12.0 * p, 24.0 * p, 24.0 * p), Hit::Act(Action::PickAxis(k)));
-    };
-    let label = |out: &mut Out, x: f32, row: usize, text: &str, align: Align, live: bool| {
-        let (lx, w) = if align == Align::Right { (x - 60.0, 60.0) } else { (x, 60.0) };
-        out.text(at(lx, top(row), w, 38.0), text, TEXT, if live { th.text } else { th.text_disabled }, align);
-    };
-    // H, S, V (H, L, S under HLS) and R, G, B at the left (hue chosen: the square and bar show it)
-    let (second, third) = if c.hls { ("L:", "S:") } else { ("S:", "V:") };
-    for (row, (name, k)) in
-        [("H:", 0usize), (second, 1), (third, 2), ("R:", 3), ("G:", 4), ("B:", 5)].into_iter().enumerate()
-    {
-        radio(out, 499.5, row, k as u8);
-        label(out, 519.0, row, name, Align::Left, true);
-        number_field(out, 542.0, row, n.get(k).map(|v| v.to_string()), Some(k as u8), Some(637.5));
-    }
-    label(out, 495.0, 6, "HEX:", Align::Left, true);
-    number_field(out, 542.0, 6, Some(hex), Some(PICK_HEX as u8), None);
-    // L, a, b and C, M, Y, K at the right, each typed in or stepped
-    for (row, (name, k)) in [("L:", 6usize), ("a:", 7), ("b:", 8)].into_iter().enumerate() {
-        radio(out, 672.5, row, k as u8);
-        label(out, 693.0, row, name, Align::Left, true);
-        number_field(out, 715.0, row, n.get(k).map(|v| v.to_string()), Some((PICK_LAB + row) as u8), Some(810.5));
-    }
-    let inks = c.inks();
-    for (i, (row, name)) in [(3usize, "C:"), (4, "M:"), (5, "Y:"), (6, "K:")].into_iter().enumerate() {
-        label(out, 709.0, row, name, Align::Right, true);
-        let k = (PICK_INKS + i) as u8;
-        number_field(out, 715.0, row, inks.get(i).map(|v| v.to_string()), Some(k), Some(810.5));
-    }
-    // the open stepper beside its field's arrow (the left column's at 637.5 px, the right's at 810.5)
-    if let Some(k) = c.stepper.map(usize::from).filter(|k| ColourPick::steps(*k)) {
-        let (row, arrow) = match k {
-            k if k < PICK_HEX => (k, 637.5),
-            k if k >= PICK_LAB => (k - PICK_LAB, 810.5),
-            k => (k - PICK_INKS + 3, 810.5),
-        };
-        stepper(out, r, k as u8, arrow - 15.5, top(row), c.field_number(k));
     }
 }
 
@@ -5913,10 +5911,10 @@ fn width_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: Option<f3
 /// kind with its step buttons (`hits`: a press beside it, the track, the steps), the hold kind
 /// without.
 pub(super) fn slider_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: f32, hits: (Hit, Hit, [Hit; 4])) {
-    let Some(SliderPopup { at: (left, top), hold, scale }) = popup else { return };
+    let Some(SliderPopup { at: (left, top), hold }) = popup else { return };
     let (outside, track, steps) = hits;
     let steps = (!hold).then_some(steps);
-    popup_slider(out, r, (left * 1.5, top * 1.5), place, outside, track, steps, scale);
+    popup_slider(out, r, (left * 1.5, top * 1.5), place, outside, track, steps);
 }
 
 /// A field's stepper (measured at 150 %, px / 1.5, beside the H field): a [`popup_slider`] its
@@ -5927,7 +5925,7 @@ fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
     let t = ((now - lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
     let steps = [10i8, 1, -1, -10].map(|by| Hit::Act(Action::PickStepBy(k, by)));
     let outside = Hit::Act(Action::PickStepper(u8::MAX));
-    popup_slider(out, r, (left, field_top - 28.0), t, outside, Hit::PickStep(k), Some(steps), 1.0);
+    popup_slider(out, r, (left, field_top - 28.0), t, outside, Hit::PickStep(k), Some(steps));
 }
 
 /// A pop-up slider at `at` (its top left in the dialog `r`'s pixels at 150 %; measured beside the
@@ -5936,8 +5934,7 @@ fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
 /// the way up from its foot) and four buttons down its right side (two chevrons up, one up, one
 /// down, two down, 10 px wide, `#BFBFBF`), pressed as `steps` in that order; without `steps` (the
 /// hold kind, read: 18 units wide) only the slider, 27 px wide. A press elsewhere in the dialog is
-/// `outside` (it closes the popup). `scale` times as large (its place at `at` kept).
-#[allow(clippy::too_many_arguments)]
+/// `outside` (it closes the popup).
 pub(super) fn popup_slider(
     out: &mut Out,
     r: R,
@@ -5946,9 +5943,8 @@ pub(super) fn popup_slider(
     outside: Hit,
     track: Hit,
     steps: Option<[Hit; 4]>,
-    scale: f32,
 ) {
-    let p = scale / 1.5;
+    let p = 1.0 / 1.5;
     let (left, top) = (at.0 / 1.5, at.1 / 1.5);
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + left + x * p, r.y + top + y * p, w * p, h * p);
     out.hit(r, outside);
@@ -5991,9 +5987,9 @@ pub(super) fn popup_slider(
 }
 
 /// The stepper's rim and track, its fill, its knob and chevrons (measured).
-const STEPPER_RIM: u32 = 0x313131;
-const STEPPER_FILL: u32 = 0x4E4E4E;
-const STEPPER_INK: u32 = 0xBFBFBF;
+pub(super) const STEPPER_RIM: u32 = 0x313131;
+pub(super) const STEPPER_FILL: u32 = 0x4E4E4E;
+pub(super) const STEPPER_INK: u32 = 0xBFBFBF;
 
 /// The colour settings dialog's square's and bar's rims (measured: 1 px `#414141` round 1 px
 /// `#313131`).

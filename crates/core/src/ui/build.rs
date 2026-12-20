@@ -202,6 +202,7 @@ pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
 /// The frame.
 pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     ui.note_tool_in_hand(e);
+    ui.follow_page();
     // the tablet app's greyed icons in its own grey
     let th = &ui.theme.colours().for_app(ui.work.app);
     let mut out = Out::default();
@@ -336,18 +337,21 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(mut d) = ui.dialog.clone() {
         // the phone layout's dialogs fill the screen (measured): its ground under the tablet's dialog,
-        // fitted (the corrections and filters stay over the canvas)
-        if ui.mobile_shown() && !matches!(d, super::Dialog::Adjust(_)) {
+        // fitted (the corrections and filters stay over the canvas, and the colour settings' eyedropper
+        // shows it)
+        let page = super::mobile::page::shows(ui, &d);
+        let picking = matches!(&d, super::Dialog::ColourPick(c) if c.dropper);
+        if ui.mobile_shown() && !matches!(d, super::Dialog::Adjust(_)) && !picking {
             out.rect(ui.area, th.bar);
         }
         let field = ui.field.as_ref().map(|f| f.0);
         // the watermark page's preview shows the output with the watermark, made by the core
         let dr = d.rect_in(ui.area, ui.dialog_lift());
-        let page = match &mut d {
+        let marked = match &mut d {
             super::Dialog::ExportSettings(x) if x.watermark_before.is_some() => Some(x),
             _ => None,
         };
-        if let Some(x) = page {
+        if let Some(x) = marked {
             let b = super::export_watermark::page_rect(dr);
             let pic = super::export_watermark::picture_rect(super::export_watermark::preview_rect(b), x.out_size());
             let id = super::images::WATERMARK_PREVIEW;
@@ -365,8 +369,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             ui.images.set_watermark(None);
         }
         match &d {
-            // the phone layout's full pages
-            _ if super::mobile::page::shows(ui, &d) => super::mobile::page::draw(&mut out, ui, &d, th),
+            // the phone layout's full pages (the colour settings' with its pictures, under)
+            _ if page && !matches!(d, super::Dialog::ColourPick(_)) => {
+                super::mobile::page::draw(&mut out, ui, &d, th);
+            }
             // the corrections and filters open over the canvas (measured)
             super::Dialog::Adjust(a) => {
                 a.draw(&mut out, ui.area, ui.dialog_lift(), th, field);
@@ -404,8 +410,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             super::Dialog::ColourPick(c) => {
                 use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
                 let dr = d.rect_in(ui.area, ui.dialog_lift());
-                let (square, bar) = super::dialog::pick_rects(dr);
-                let w = super::dialog::way_rects(dr);
+                let w = super::dialog::pick_places(dr.x, dr.y, 1.0 / 1.5);
+                let (square, bar) = (w.square, w.bar);
                 let (hue, s, v) = c.hsv;
                 let sq = if c.way == 1 { w.inner } else { square };
                 let mut pictures = [0u64; 5];
@@ -485,8 +491,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
-        // the tablet's list box lit while its list shows, white-rimmed after (measured)
-        if ui.work.app {
+        // the tablet's list box lit while its list shows, white-rimmed after (measured; a phone page's
+        // lights its own)
+        if ui.work.app && !page {
             let open = ui.popup.as_ref().map(|p| p.choice);
             if let Some(id) = open.or(ui.list_focus) {
                 light_list_box(&mut out, Hit::Choice(id), open.is_some());
@@ -560,6 +567,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     if let Some(p) = ui.popup.clone() {
         if p.fonts {
             font_list(&mut out, ui, &p, th);
+        } else if ui.dialog.as_ref().is_some_and(|d| super::mobile::page::shows(ui, d)) {
+            super::mobile::form::list(&mut out, ui, &p, th);
         } else if p.choice == super::hits::ChoiceId::LayerPalette {
             palette_list(&mut out, ui, &p, th);
         } else if ui.work.app && ui.dialog.is_some() && TABLET_DIALOG_LISTS.contains(&p.choice) {
@@ -2253,28 +2262,30 @@ fn light_list_box(out: &mut Out, hit: Hit, open: bool) {
     }
 }
 
-/// New's Preset list's headings (read: the stock presets are listed under "Default", the ones added
-/// under "User preset"; GUESS: drawn as the working profiles' headings, as the phone's list shows
-/// its "Default"): each before the row at its place.
-fn preset_headings(rows: usize) -> Vec<(usize, &'static str)> {
-    let stock = super::dialog::NEW_PRESETS.len();
-    let mut h = vec![(0, "Default")];
-    if rows > stock {
-        h.push((stock, "User preset"));
+/// A dialog's list's headings, each before the row at its place: the working profiles' kinds; New's
+/// presets' (read: the stock presets are listed under "Default", the ones added under "User preset";
+/// GUESS: drawn as the working profiles' headings, as the phone's list shows its "Default"), `stock` of
+/// its `rows` the app's own.
+pub(super) fn list_headings(choice: super::hits::ChoiceId, rows: usize, stock: usize) -> Vec<(usize, &'static str)> {
+    match choice {
+        super::hits::ChoiceId::WorkingProfile => super::dialog::WORKING_PROFILE_HEADINGS.to_vec(),
+        super::hits::ChoiceId::NewPreset => {
+            let mut h = vec![(0, "Default")];
+            if rows > stock {
+                h.push((stock, "User preset"));
+            }
+            h
+        }
+        _ => Vec::new(),
     }
-    h
 }
 
 /// A tablet dialog's list (see [`TABLET_PROFILE_ROWS`]): its rows, the working profiles and New's
 /// presets under their headings.
 fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
-    use super::dialog::{TABLET_TEXT, WORKING_PROFILE_HEADINGS};
+    use super::dialog::TABLET_TEXT;
     let l = layout::DEVICE_LINE;
-    let headings: Vec<(usize, &str)> = match p.choice {
-        super::hits::ChoiceId::WorkingProfile => WORKING_PROFILE_HEADINGS.to_vec(),
-        super::hits::ChoiceId::NewPreset => preset_headings(p.items.len()),
-        _ => Vec::new(),
-    };
+    let headings = list_headings(p.choice, p.items.len(), super::dialog::NEW_PRESETS.len());
     let profiles = p.choice == super::hits::ChoiceId::WorkingProfile;
     let pictures = p.choice == super::hits::ChoiceId::NewExpression;
     let [pitch, top, lit_in, lit_down] = TABLET_PROFILE_ROWS.map(|v| v * l);

@@ -6,8 +6,11 @@
 //! bar; the main menu fills the screen under the edit bar's first button ([`menu`]). Upright only so
 //! far: a landscape window is laid out the same way.
 
+pub(super) mod form;
 pub mod menu;
+pub(super) mod new_page;
 pub mod page;
+pub(super) mod slider;
 
 use super::Ui;
 use super::draw::{Align, Out, R};
@@ -168,6 +171,11 @@ pub struct Mobile {
     pub before_eraser: Option<u8>,
     /// The menu shown as a sheet, with the rows opened in it (none: shut).
     pub menu: Option<menu::Sheet>,
+    /// The full page shown last (see `page`), its pop-up slider while open, and the fill of the box being
+    /// typed in on it (none: none is).
+    pub page: Option<(u8, u8)>,
+    pub slider: Option<slider::PageSlider>,
+    pub typed_fill: Option<u32>,
 }
 
 impl Default for Mobile {
@@ -179,6 +187,9 @@ impl Default for Mobile {
             first_tool: palettes::slot_of_tool("Pen"),
             before_eraser: None,
             menu: None,
+            page: None,
+            slider: None,
+            typed_fill: None,
         }
     }
 }

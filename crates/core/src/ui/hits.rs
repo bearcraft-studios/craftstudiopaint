@@ -524,6 +524,8 @@ pub enum SliderId {
     GamutMargin,
     /// The selection dialogs' width pop-up slider's track (Blur border, Expand, Shrink).
     WidthPopup,
+    /// The phone layout's pages' pop-up slider's track (`mobile::slider`).
+    PageSlider,
     /// Display resolution settings' track.
     DisplayDpi,
     /// The freeform gradient's Output Settings graph (`ui::output_curve`).
@@ -589,6 +591,10 @@ pub enum ScrollId {
     MaterialTree(u8),
     MaterialList(u8),
     QuickAccess,
+    /// A full page's body in the phone layout (`mobile::page`'s: its own, the page over it, the colour
+    /// settings'), and its open list.
+    Page(u8),
+    PageList,
 }
 
 /// A dropdown that opens a list.
@@ -634,6 +640,8 @@ pub enum ChoiceId {
     NewTimelapse,
     /// The New dialog's Preset list.
     NewPreset,
+    /// New's project kinds on a phone (`mobile::new_page`).
+    NewKinds,
     /// An animation dialog's list, or the Timeline palette's (see `ui::animation`).
     Anim(u8),
     /// A material palette's tag filter.
@@ -762,6 +770,10 @@ pub enum ToggleId {
     DivideMode(u8),
     /// The grid settings' start point (its place in `GridOrigin::ALL`).
     GridOrigin(u8),
+    /// The phone layout's pages' pop-up slider (`mobile::slider`): the ">" of a number's box (or a press
+    /// beside the open pop-up), and its step buttons (as [`ToggleId::WidthStep`]'s).
+    PageSlider(FieldId),
+    PageStep(u8),
     /// New's preset buttons and Add to presets' checks (`new_presets::ADD`, `DELETE`, `TICK`).
     NewPreset(u8),
     /// An animation dialog's check (see `ui::animation`).

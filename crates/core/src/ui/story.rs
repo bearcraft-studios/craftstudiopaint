@@ -577,7 +577,7 @@ impl NewComic {
         setup_for(self.trim, BLEEDS.get(self.bleed).copied().unwrap_or(5.0), self.dpi, self.expression)
     }
 
-    fn size_name(&self) -> &'static str {
+    pub fn size_name(&self) -> &'static str {
         TRIM_SIZES.iter().find(|s| (s.1, s.2) == self.trim).map_or("Custom", |s| s.0)
     }
 

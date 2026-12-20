@@ -1,6 +1,6 @@
-//! The phone layout's dialogs: each the tablet's, drawn smaller until it fits the screen over the
-//! phone's ground, the canvas staying where it was, presses and the typing field following it, the
-//! edge keyboard keeping its size.
+//! The phone layout's dialogs without a page of their own: each the tablet's, drawn smaller until it
+//! fits the screen over the phone's ground, the canvas staying where it was, presses and the typing
+//! field following it, the edge keyboard keeping its size; Blur border, Expand and Shrink as pages.
 
 use super::*;
 
@@ -43,28 +43,23 @@ fn near(got: f32, want: f32, by: f32) -> bool {
 fn a_tablet_dialog_fits_the_phones_screen_and_the_canvas_keeps_its_place() {
     let mut r = phone();
     let (vp, base) = (r.e.viewport(), r.ui.density);
-    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
     r.frame();
-    let d = r.ui.dialog.clone().expect("Preferences");
-    // the tablet's size at the phone's unit runs past the screen; fitted, it lies within it, in its
-    // narrow form with the page list at the top (larger than the wide one would be fitted)
+    let d = r.ui.dialog.clone().expect("the grid settings");
+    // the tablet's size at the phone's unit runs past the screen; fitted, it lies within it
     let (w, _) = d.size_on(true);
     assert!(w * base > PHONE.0, "{}", w * base);
-    let wide = PHONE.0 / (w * base);
-    assert!(r.ui.dialog_k < 1.0 && r.ui.dialog_k > wide + 0.1, "{} against {wide}", r.ui.dialog_k);
-    assert!(r.ui.hits.iter().any(|(_, h)| *h == Hit::Choice(ChoiceId::PrefsPage)), "the page list");
+    assert!(near(r.ui.dialog_k, PHONE.0 / (w * base), 1e-3), "{}", r.ui.dialog_k);
     let rect = d.rect_on(r.ui.area, r.ui.dialog_lift(), true);
     let k = r.ui.density;
     assert!(rect.x * k >= -0.5 && rect.right() * k <= PHONE.0 + 0.5, "{rect:?} at {k}");
     assert!(rect.y * k >= -0.5 && rect.bottom() * k <= PHONE.1 + 0.5, "{rect:?} at {k}");
     assert!(near(rect.right() * k - rect.x * k, PHONE.0, 1.0) || near(rect.h * k, PHONE.1, 1.0), "fills a side");
     assert_eq!(r.e.viewport(), vp, "the canvas stays");
-    // a press in it that leaves it open (its page list) keeps the canvas where it was too
-    tap(&mut r, Hit::Choice(ChoiceId::PrefsPage));
+    // a press in it that leaves it open keeps the canvas where it was too
+    tap(&mut r, Hit::Toggle(ToggleId::GridOrigin(1)));
     assert!(r.ui.dialog.is_some() && r.ui.dialog_k < 1.0);
     assert_eq!(r.e.viewport(), vp, "the canvas stays under a press in the dialog");
-    r.ui.popup = None;
-    r.frame();
     // its OK takes the press and the unit comes back
     tap(&mut r, Hit::Act(Action::DialogOk));
     r.frame();
@@ -73,24 +68,30 @@ fn a_tablet_dialog_fits_the_phones_screen_and_the_canvas_keeps_its_place() {
     assert_eq!(r.e.viewport(), vp);
     // the tablet layout's dialogs are as they were
     let mut t = Rig::tablet(640.0, 1024.0);
-    t.ui.act(&mut t.e, &mut t.t, Action::Preferences);
+    t.ui.act(&mut t.e, &mut t.t, Action::GridSettings);
     t.frame();
     assert_eq!(t.ui.dialog_k, 1.0);
 }
 
 #[test]
-fn a_fitted_dialogs_typing_field_stands_on_its_box() {
-    let mut r = phone();
-    r.ui.act(&mut r.e, &mut r.t, Action::New);
+fn a_dialogs_typing_field_stands_on_its_box_fitted_or_a_page() {
+    for action in [Action::GridSettings, Action::New] {
+        let mut r = phone();
+        r.ui.act(&mut r.e, &mut r.t, action);
+        field_on_its_box(&mut r);
+    }
+}
+
+fn field_on_its_box(r: &mut Rig) {
     r.frame();
     let id = r.ui.hits.iter().find_map(|(_, h)| match h {
         Hit::Field(f) => Some(*f),
         _ => None,
     });
     let id = id.expect("a field");
-    tap(&mut r, Hit::Field(id));
+    tap(r, Hit::Field(id));
     let f = r.frame().field.expect("typing");
-    let [x, y, w, h] = px_of(&mut r, Hit::Field(id));
+    let [x, y, w, h] = px_of(r, Hit::Field(id));
     // the app's units (dp) to the phone's pixels
     let dp = PHONE.2;
     assert!(near(f.x * dp, x, 1.0) && near(f.y * dp, y, 1.0), "{f:?} against {x} {y}");
@@ -100,7 +101,7 @@ fn a_fitted_dialogs_typing_field_stands_on_its_box() {
 #[test]
 fn the_edge_keyboard_keeps_its_size_under_a_fitted_dialog_and_the_phones_ground_fills_the_screen() {
     let mut r = phone();
-    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
     let f = r.frame();
     assert!(r.ui.dialog_k < 1.0);
     let k = r.ui.edge_scale();
@@ -125,8 +126,8 @@ fn blur_border_is_a_full_page_on_the_phone_with_its_parts_where_measured() {
     let by = 1.5;
     let [x, y, w, h] = px_of(&mut r, Hit::Field(FieldId::DialogAmount));
     assert!(near(x, 757.0, by) && near(y, 102.0, by) && near(w, 211.0, by) && near(h, 64.0, by), "{x} {y} {w} {h}");
-    let [x, y, w, h] = px_of(&mut r, Hit::Toggle(ToggleId::WidthPopup));
-    assert!(near(x + w / 2.0, 1008.0, by) && near(y + h / 2.0, 134.0, by), "{x} {y}");
+    let [x, y, w, h] = px_of(&mut r, Hit::Toggle(ToggleId::PageSlider(FieldId::DialogAmount)));
+    assert!(near(x + w / 2.0, 1007.0, by) && near(y + h / 2.0, 134.0, by), "{x} {y}");
     for (hit, left) in [(Hit::Act(Action::DialogCancel), 39.0), (Hit::Act(Action::DialogOk), 553.0)] {
         // (the close button takes Cancel too: the foot's is the lower)
         let b =
@@ -150,40 +151,6 @@ fn blur_border_is_a_full_page_on_the_phone_with_its_parts_where_measured() {
     t.frame();
     assert!(!super::super::mobile::page::shows(&t.ui, t.ui.dialog.as_ref().expect("a dialog")));
 }
-
-#[test]
-fn the_pop_up_slider_is_twice_the_tablets_and_stands_by_its_button_whatever_the_press() {
-    let mut r = phone();
-    r.ui.dialog = Some(Dialog::BlurBorder(1.0, crate::prefs::LengthUnit::Px, None));
-    tap(&mut r, Hit::Toggle(ToggleId::WidthPopup));
-    let (open, _) = r.ui.dialog.as_ref().and_then(|d| d.slider_popup()).expect("its pop-up");
-    let open = open.expect("open");
-    let d = r.ui.density;
-    let a = r.ui.area;
-    assert_eq!(open.scale, 2.0);
-    // the tap kind: 76 units across (195 px), its left 120 px before the ">"'s middle (measured 886 for
-    // a ">" at 1006)
-    let left = (a.x + open.at.0) * d;
-    assert!(near(left, 1008.0 - 120.0, 1.5), "{left}");
-    let panel = super::super::dialog::WIDTH_POPUP.0 * open.scale * d;
-    assert!(near(panel, 76.0 * PX_UNIT, 1.0), "{panel}");
-    // its track a press drags: the width follows
-    let [x, y, w, h] = px_of(&mut r, Hit::Slider(SliderId::WidthPopup));
-    assert!(x > left && x + w < left + panel, "{x} {w}");
-    let before = r.ui.dialog.as_ref().and_then(|d| d.width_place());
-    for (phase, yy) in [(Phase::Down, y + h * 0.9), (Phase::Move, y + h * 0.5), (Phase::Up, y + h * 0.5)] {
-        r.clock += 0.05;
-        let ev = PointerEvent::new(6, phase, PointerKind::Touch, x + w / 2.0, yy, 1.0, 0.0, r.clock);
-        r.ui.pointer(&mut r.e, &mut r.t, &ev);
-    }
-    assert_ne!(r.ui.dialog.as_ref().and_then(|d| d.width_place()), before);
-    // pressed again: closed
-    tap(&mut r, Hit::Toggle(ToggleId::WidthPopup));
-    assert_eq!(r.ui.dialog.as_ref().and_then(|d| d.slider_popup()).and_then(|p| p.0), None);
-}
-
-/// The measured phone's pixels a unit.
-const PX_UNIT: f32 = super::super::mobile::PX;
 
 #[test]
 fn expand_and_shrink_are_full_pages_with_their_type_buttons_where_measured() {

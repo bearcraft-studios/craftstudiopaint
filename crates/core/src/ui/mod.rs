@@ -1430,6 +1430,11 @@ impl Ui {
         let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
         if let Dialog::NewCanvas(n) = &mut d {
             n.screen = [self.window.0, self.window.1].map(|v| v.round().max(1.0) as u32);
+            // the phone's own stock presets, the first at first: a canvas of the screen's size (measured)
+            n.phone = self.mobile_shown();
+            if n.phone && self.last_new.is_none() {
+                n.set_preset(0);
+            }
             // the presets added as kept; the one last chosen while it is still there
             let chosen = n.user.chosen.filter(|j| *j < self.new_presets.list.len());
             n.user = new_presets::UserPresets { kept: self.new_presets.clone(), chosen, add: None, ask: None };
@@ -2718,13 +2723,16 @@ impl Ui {
         // the caret after the text, or all of it selected as the field opened
         let n = text.chars().count() as u32;
         let from = if self.field_selected.as_ref() == self.field.as_ref() { 0 } else { n };
+        // a phone page's box: its own fill and its numbers' size
+        let page =
+            self.mobile.typed_fill.filter(|_| self.dialog.as_ref().is_some_and(|d| mobile::page::shows(self, d)));
         Some(TextField {
             x: r.x,
             y: r.y,
             w: r.w,
             h: r.h,
             text: text.clone(),
-            size: layout::TEXT,
+            size: if page.is_some() { mobile::form::WORDS } else { layout::TEXT },
             numeric: !matches!(
                 id,
                 FieldId::DialogName
@@ -2734,7 +2742,7 @@ impl Ui {
                     | FieldId::QuickSearch
             ),
             colour: theme::opaque(th.text),
-            background: theme::opaque(th.list),
+            background: theme::opaque(page.unwrap_or(th.list)),
             caret: theme::opaque(th.text),
             multiline: false,
             select_from: from,
@@ -2990,6 +2998,7 @@ impl Ui {
                     self.scroll.insert(ScrollId::Fonts, top);
                     self.font_search.clear();
                 }
+                self.scroll.remove(&ScrollId::PageList);
                 self.popup = Some(Popup { choice: id, anchor, items, selected, fonts });
             }
             Hit::PopupItem(i) => {
@@ -6345,6 +6354,7 @@ impl Ui {
                     export_popup::slide(x, ty);
                 }
             }
+            SliderId::PageSlider => self.slide_page_slider(ty),
             // the sub tool in hand takes the curve as it changes (read: the popup has no buttons)
             SliderId::OutputCurve => {
                 if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
@@ -6591,18 +6601,14 @@ impl Ui {
             // release point (read) or closes
             ToggleId::WidthPopup | ToggleId::GamutPopup => {
                 let (lift, tablet, (x, y)) = (self.dialog_lift(), !self.desktop, self.release);
-                let (area, page) = (self.area, self.dialog.as_ref().is_some_and(|d| mobile::page::shows(self, d)));
                 if let Some(d) = self.dialog.as_mut() {
-                    if page {
-                        // the phone's: by its button, twice the tablet's (measured)
-                        let (left, _) = mobile::page::popup_lefts(area);
-                        d.flip_slider_popup_by(left - area.x, y - area.y, mobile::page::POPUP_SCALE);
-                    } else {
-                        let r = d.rect_on(self.area, lift, tablet);
-                        d.flip_slider_popup((x - r.x, y - r.y));
-                    }
+                    let r = d.rect_on(self.area, lift, tablet);
+                    d.flip_slider_popup((x - r.x, y - r.y));
                 }
             }
+            // a phone page's ">" (or a press beside its open pop-up), and the pop-up's step buttons
+            ToggleId::PageSlider(id) => self.flip_page_slider(id),
+            ToggleId::PageStep(k) => self.step_page_slider(k),
             ToggleId::Target(t) => {
                 let on = crate::detail::target_state(e.settings(), t).0;
                 crate::detail::set_target(e, t, Some(!on), None);
@@ -6732,6 +6738,7 @@ impl Ui {
             | ChoiceId::NewTimelapse
             | ChoiceId::NewPreset
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
+            ChoiceId::NewKinds => self.new_kinds(),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::PickWays => {
                 // measured: the five ways by name, the one shown lit
@@ -6764,6 +6771,7 @@ impl Ui {
     fn choose(&mut self, e: &mut Editor, id: ChoiceId, i: usize) {
         match id {
             ChoiceId::MaterialTag(k) => self.material_tag(k, i),
+            ChoiceId::NewKinds => self.choose_new_kind(e, i),
             ChoiceId::SliderPage => {
                 if let Some(page) = self.slider_order.iter().skip(2).nth(i).copied() {
                     self.choose_slider_page(page);
