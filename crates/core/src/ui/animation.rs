@@ -1704,6 +1704,27 @@ impl Ui {
     }
 }
 
+/// An animation work's output frame over its canvas (measured: a line a pixel wide, #9A9ACD, round the
+/// part exported, the blank space outside it; GUESS: always shown).
+const FRAME_LINE: u32 = 0x9A9ACD;
+
+pub(super) fn output_frame(out: &mut Out, d: f32, e: &Editor, canvas: R) {
+    let (w, h) = e.canvas_size();
+    let whole = craftstudiopaint_engine::geom::IRect::from_size(w, h);
+    let Some(f) = e.animation().filter(|a| !a.timelines.is_empty()).and_then(|a| a.frame).filter(|f| *f != whole)
+    else {
+        return;
+    };
+    let m = e.to_screen();
+    let at = |x: i32, y: i32| m.apply(craftstudiopaint_engine::geom::Vec2::new(x as f32, y as f32)) * (1.0 / d);
+    let corners = [at(f.x0, f.y0), at(f.x1, f.y0), at(f.x1, f.y1), at(f.x0, f.y1)];
+    out.clip(canvas);
+    for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        out.line(a.x, a.y, b.x, b.y, FRAME_LINE, 1.0 / d);
+    }
+    out.unclip();
+}
+
 /// The Animation menu's playback settings shown ticked: real time, all frames, loop, render 2D
 /// camera, render before playback, speed, quality.
 pub fn play_ticks(s: PlaySettings) -> [bool; 7] {

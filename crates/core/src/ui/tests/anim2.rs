@@ -226,3 +226,26 @@ fn a_number_its_name_reaches_in_a_narrow_palette_stands_under_it_and_the_rows_ov
     let (name, number) = (at("Rotation angle").expect("the name"), at("-123.4").expect("the number"));
     assert!(number.0 > name.1 || number.2 - name.2 > 10.0, "one over the other: {name:?} {number:?}");
 }
+
+#[test]
+fn the_output_frame_is_lined_on_the_canvas_where_measured() {
+    let (mut r, _) = ball_rig();
+    let m = r.e.to_screen();
+    let lines: Vec<[f32; 4]> = r
+        .frame()
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { x0, y0, x1, y1, colour: 0xFF9A_9ACD, .. } => Some([*x0, *y0, *x1, *y1]),
+            _ => None,
+        })
+        .collect();
+    let (a, b) = (
+        m.apply(craftstudiopaint_engine::geom::Vec2::new(72.0, 54.0)),
+        m.apply(craftstudiopaint_engine::geom::Vec2::new(792.0, 594.0)),
+    );
+    assert_eq!(lines, [[a.x, a.y, b.x, a.y], [b.x, a.y, b.x, b.y], [b.x, b.y, a.x, b.y], [a.x, b.y, a.x, a.y]]);
+    // an illustration has none
+    let mut plain = Rig::new(LayoutKind::Desktop);
+    assert!(!plain.frame().shapes.iter().any(|s| matches!(s, Shape::Line { colour: 0xFF9A_9ACD, .. })));
+}

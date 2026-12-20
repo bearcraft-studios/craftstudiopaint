@@ -3977,6 +3977,7 @@ fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R) {
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.
 pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
+    super::animation::output_frame(out, ui.density.max(1e-3), e, canvas);
     let d = ui.density.max(1e-3);
     let m = e.to_screen();
     let at = |p: Vec2| {
