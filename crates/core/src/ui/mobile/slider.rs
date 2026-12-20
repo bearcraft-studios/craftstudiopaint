@@ -75,7 +75,7 @@ impl PageSlider {
 /// Measured or read: the selection dialogs', New's pixels, the export's, Minimum drag distance's;
 /// GUESS: the steps of the others, 10 and 1.
 pub fn range(d: &Dialog, id: FieldId) -> Option<Slider> {
-    use crate::prefs as p;
+    use crate::{prefs as p, prefs_more as more};
     let whole = |lo: i64, hi: i64, big: i64, small: i64| Some(Slider { per_unit: 1, lo, hi, big, small });
     let tens = |(lo, hi): (u32, u32)| whole(i64::from(lo), i64::from(hi), 10, 1);
     match (d, id) {
@@ -135,6 +135,11 @@ pub fn range(d: &Dialog, id: FieldId) -> Option<Slider> {
             dialog::PREF_MIN_DRAG => {
                 let ((lo, hi), (big, small)) = (p::MIN_DRAG_RANGE, dialog::MIN_DRAG_STEPS);
                 whole(i64::from(lo), i64::from(hi), big, small)
+            }
+            more::MEMORY_SHARE => tens(more::MEMORY_RANGE),
+            more::UNDO_GAP => {
+                let (lo, hi) = more::UNDO_GAP_RANGE;
+                whole(i64::from(lo), i64::from(hi), 100, 10)
             }
             _ => None,
         },

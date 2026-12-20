@@ -427,6 +427,25 @@ fn every_number_with_a_live_greater_than_on_a_page_has_a_slider_that_sets_it() {
 // ---- Preferences ----
 
 #[test]
+fn every_number_of_every_page_of_preferences_has_its_slider() {
+    let mut numbers = Vec::new();
+    for (n, name) in dialog::PREFERENCE_PAGES.iter().enumerate() {
+        let mut r = phone(Action::Preferences);
+        r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(n as u8));
+        r.frame();
+        let have = offered(&mut r, BODY);
+        for h in &have {
+            let Hit::Field(id @ FieldId::Pref(k)) = h else { continue };
+            assert!(have.contains(&Hit::Toggle(ToggleId::PageSlider(*id))), "{name}: {k} has no slider");
+            numbers.push(*k);
+        }
+    }
+    for k in [crate::prefs_more::UNDO_GAP, dialog::PREF_UNDO_LEVELS, dialog::PREF_SCALE] {
+        assert!(numbers.contains(&k), "{k} is on no page: {numbers:?}");
+    }
+}
+
+#[test]
 fn preferences_rows_stand_where_measured() {
     use dialog::{PREF_LENGTH_UNIT, PREF_MIN_DRAG, PREF_TOOL_HOLD, PREF_TOOL_HOLD_MS};
     let mut r = phone(Action::Preferences);
