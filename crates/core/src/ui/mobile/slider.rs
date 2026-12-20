@@ -141,6 +141,15 @@ pub fn range(d: &Dialog, id: FieldId) -> Option<Slider> {
                 let (lo, hi) = more::UNDO_GAP_RANGE;
                 whole(i64::from(lo), i64::from(hi), 100, 10)
             }
+            // (seconds to hundredths, as its box shows it)
+            more::SHAPE_TIME => {
+                let (lo, hi) = more::SHAPE_TIME_RANGE;
+                Some(Slider { per_unit: 100, lo: i64::from(lo / 10), hi: i64::from(hi / 10), big: 100, small: 5 })
+            }
+            more::RECOVERY_MINUTES => {
+                let (lo, hi) = more::RECOVERY_RANGE;
+                whole(i64::from(lo), i64::from(hi), 10, 1)
+            }
             _ => None,
         },
         (Dialog::ExportSettings(x), _) if x.watermark_before.is_some() => match id {

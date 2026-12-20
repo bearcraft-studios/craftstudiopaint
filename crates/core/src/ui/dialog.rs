@@ -2461,7 +2461,9 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_TEXT_UNIT)) => {
                 (crate::prefs::TEXT_UNITS.iter().map(|s| (*s).to_owned()).collect(), Some(live.prefs.text_unit.index()))
             }
-            (Dialog::Preferences { live, .. }, ChoiceId::Pref(id)) => return live.prefs.more.choices(id).unwrap_or_default(),
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(id)) => {
+                return live.prefs.more.choices(id).unwrap_or_default();
+            }
             (Dialog::Adjust(a), id) => a.choices(id),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => {
                 (CONVERT_KINDS.iter().map(|s| (*s).to_owned()).collect(), Some(c.kind))
