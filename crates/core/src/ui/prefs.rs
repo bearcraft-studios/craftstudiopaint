@@ -225,7 +225,8 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
 
 /// Page `n`'s live controls as `edit` holds them (`app`: the tablet app's pages). The interface page's
 /// follow the dialog's own choices and are listed by it; the canvas page's scale list, with its buttons,
-/// is drawn by hand.
+/// is drawn by hand. A number's ">" works on the phone layout's page once `mobile::slider::range` has its
+/// range.
 pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
     use crate::prefs_more::{MEMORY_SHARE, SIZE_FROM_NOW, SIZE_RING, UNDO_GAP, ZOOM_LIMIT};
     use dialog::*;

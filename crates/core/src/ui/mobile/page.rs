@@ -1,5 +1,6 @@
 //! The phone layout's full-page dialogs (measured on the phone): which dialogs have one, and which page
-//! each shows. New with its forms and Canvas Properties ([`super::new_page`]), Blur border, Expand and Shrink selected area, and messages; every other
+//! each shows. New with its forms and Canvas Properties ([`super::new_page`]), Preferences
+//! ([`super::prefs_page`]), Blur border, Expand and Shrink selected area, and messages; every other
 //! dialog is the tablet's, fitted to the screen.
 
 use super::super::Ui;
@@ -10,7 +11,7 @@ use super::super::icons::Icon;
 use super::super::story::StoryDialog;
 use super::super::theme::Theme;
 use super::form::{self, Button, CANCEL_OK, Form};
-use super::{new_page, px};
+use super::{new_page, prefs_page, px};
 
 /// The pages' scrolling (`ScrollId::Page`): the dialog's own, the one open over it and the colour
 /// settings' (which come over Preferences and go back to it where it was).
@@ -32,7 +33,11 @@ pub fn shows(ui: &Ui, d: &Dialog) -> bool {
 /// The dialogs with a phone page of their own.
 pub fn built(d: &Dialog) -> bool {
     match d {
-        Dialog::BlurBorder(..) | Dialog::Selection(_) | Dialog::NewCanvas(_) | Dialog::Message(_) => true,
+        Dialog::BlurBorder(..)
+        | Dialog::Selection(_)
+        | Dialog::NewCanvas(_)
+        | Dialog::Preferences { .. }
+        | Dialog::Message(_) => true,
         Dialog::Story(s) => matches!(&**s, StoryDialog::New(_)),
         _ => false,
     }
@@ -124,6 +129,18 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, d: &Dialog, th: &Theme) {
                 let rows = |f: &mut Form<'_>| new_page::comic(f, n);
                 form::page(out, ui, d, s.title(), id, &CANCEL_OK, th, &rows);
             }
+        }
+        Dialog::Preferences { theme, kind, size, scaling, page, live } => {
+            let s = prefs_page::Shown {
+                theme: *theme,
+                kind: *kind,
+                size: *size,
+                scaling: *scaling,
+                page: *page,
+                app: ui.work.app,
+            };
+            let rows = |f: &mut Form<'_>| prefs_page::preferences(f, s, live);
+            form::page(out, ui, d, "Preferences", id, &CANCEL_OK, th, &rows);
         }
         _ => {}
     }

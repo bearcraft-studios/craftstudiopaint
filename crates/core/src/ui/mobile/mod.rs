@@ -10,6 +10,7 @@ pub(super) mod form;
 pub mod menu;
 pub(super) mod new_page;
 pub mod page;
+mod prefs_page;
 pub(super) mod slider;
 
 use super::Ui;

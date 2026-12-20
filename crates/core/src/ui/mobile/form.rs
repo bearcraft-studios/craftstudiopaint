@@ -42,9 +42,11 @@ pub const STACKED: f32 = px(8.0);
 pub const HEAD: f32 = px(40.0);
 const OVER_HEAD: f32 = px(39.0);
 /// A number's box (211 px wide, its right 72 px before the row's) and the pop-up slider's ">" after it
-/// (ink 14 x 24 px, its middle 33 px before the row's right).
+/// (ink 14 x 24 px, its middle 33 px before the row's right); a colour well (283 px, the colour 11 px
+/// in).
 pub const NUMBER: (f32, f32) = (px(211.0), px(72.0));
 const MORE: (f32, f32) = (px(33.0), px(44.4));
+const WELL: (f32, f32) = (px(283.0), px(11.0));
 /// A list box's mark (ink 29 x 16 px, its middle 24 px before the box's right); its words are centred
 /// before it. A list lower than a row (New's timelapse, 50 px) has a smaller one (21 px, 20 px before
 /// the right).
@@ -353,6 +355,16 @@ impl Form<'_> {
         }
     }
 
+    /// A label and its colour well.
+    pub fn well_row(&mut self, text: &str, colour: u32, action: Option<Action>) {
+        let (w, inside) = WELL;
+        let w = self.beside(text, w);
+        let r = self.place(ROW);
+        let b = R::new(r.right() - w, r.y, w, r.h);
+        self.label(r.y + r.h / 2.0, b.x - TIGHT, text, action.is_some());
+        self.well_at(b, inside, colour, action.map(Hit::Act));
+    }
+
     /// A colour well at `b`, its colour `inside` from the edges in a line of the page's colour.
     pub fn well_at(&mut self, b: R, inside: f32, colour: u32, hit: Option<Hit>) {
         self.boxed(b, true, false);
@@ -484,6 +496,21 @@ impl Form<'_> {
         }
         let ink = self.th.text;
         self.words(r, value, ink, Align::Right);
+    }
+
+    /// A button at `r`.
+    pub fn button_at(&mut self, r: R, text: &str, hit: Option<Hit>) {
+        self.boxed(r, hit.is_some(), false);
+        let ink = self.ink(hit.is_some());
+        self.words(r.inset(RIM), text, ink, Align::Centre);
+        self.out.hit(r, hit.unwrap_or(Hit::Block));
+    }
+
+    /// A button `w` wide at the rows' right (all of the row: `f32::MAX`).
+    pub fn button_row(&mut self, w: f32, text: &str, hit: Option<Hit>) {
+        let r = self.place(ROW);
+        let w = w.min(r.w);
+        self.button_at(R::new(r.right() - w, r.y, w, r.h), text, hit);
     }
 
     /// A button with a picture at `r`.

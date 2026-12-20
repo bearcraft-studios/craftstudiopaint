@@ -1,4 +1,4 @@
-//! The phone layout's full pages: New with its forms, their parts where measured on the phone, every press of the tablet's dialogs among them;
+//! The phone layout's full pages: New with its forms, and Preferences, their parts where measured on the phone, every press of the tablet's dialogs among them;
 //! their lists, their pop-up slider, their scrolling, the box typed in over the keyboard.
 
 use super::super::export_popup;
@@ -361,6 +361,93 @@ fn a_held_greater_than_drags_its_narrow_pop_up_until_let_go() {
     ev(&mut r, Phase::Up, y - 329.0 / 4.0);
     assert!(r.ui.mobile.slider.is_none(), "let go: closed, the value kept");
     assert_eq!(shown_width(&r).parse::<f32>().expect("a number"), v);
+}
+
+#[test]
+fn every_number_with_a_live_greater_than_on_a_page_has_a_slider_that_sets_it() {
+    let mut count = 0;
+    let pages = [Action::New, Action::Preferences, Action::BlurBorder, Action::ExpandSelection];
+    for action in pages {
+        let mut r = phone(action);
+        if r.ui.dialog.is_none() {
+            // (the selection's dialogs ask for a selection)
+            r.ui.dialog = Some(match action {
+                Action::BlurBorder => Dialog::BlurBorder(1.0, crate::prefs::LengthUnit::Px, None),
+                _ => Dialog::selection_change(false),
+            });
+        }
+        for h in offered(&mut r, BODY) {
+            let Hit::Toggle(ToggleId::PageSlider(id)) = h else { continue };
+            let d = r.ui.dialog.as_ref().expect("open");
+            let range = slider::range(d, id).unwrap_or_else(|| panic!("{action:?}: {id:?}"));
+            assert!(range.hi > range.lo && range.big >= range.small, "{action:?}: {range:?}");
+            let was = d.field(id);
+            r.ui.scroll_to(BODY, 0.0);
+            r.frame();
+            r.ui.flip_page_slider(id);
+            assert!(r.ui.mobile.slider.is_some(), "{action:?}: {id:?} opens nothing");
+            for k in [0, 3, 1] {
+                r.ui.step_page_slider(k);
+            }
+            let now = r.ui.dialog.as_ref().map(|d| d.field(id)).expect("open");
+            assert_ne!(now, was, "{action:?}: {id:?}");
+            r.ui.mobile.slider = None;
+            count += 1;
+        }
+    }
+    // New's width and height, the hold time and the drag length, the two selection dialogs' widths
+    assert_eq!(count, 6);
+}
+
+// ---- Preferences ----
+
+#[test]
+fn preferences_rows_stand_where_measured() {
+    use dialog::{PREF_LENGTH_UNIT, PREF_MIN_DRAG, PREF_TOOL_HOLD, PREF_TOOL_HOLD_MS};
+    let mut r = phone(Action::Preferences);
+    assert_eq!(r.ui.dialog_k, 1.0);
+    for (hit, want) in [
+        (Hit::Choice(ChoiceId::PrefsPage), [40.0, 102.0, 1000.0, 64.0]),
+        (Hit::Field(FieldId::Pref(PREF_TOOL_HOLD_MS)), [757.0, 312.0, 211.0, 64.0]),
+        (Hit::Field(FieldId::Pref(PREF_MIN_DRAG)), [757.0, 456.0, 211.0, 64.0]),
+    ] {
+        at(px_of(&mut r, hit), want, 3.0);
+    }
+    let [x, y, _, h] = px_of(&mut r, Hit::Toggle(ToggleId::Pref(PREF_TOOL_HOLD)));
+    at([x, y, h, 0.0], [40.0, 245.0, 41.0, 0.0], 2.0);
+    // Ruler/Unit: the wells 283 px wide, 90 apart, the units' lists 167 px
+    r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(dialog::RULER_PAGE));
+    for k in 0..6u8 {
+        let want = [757.0, 245.0 + 90.0 * f32::from(k), 283.0, 64.0];
+        at(px_of(&mut r, Hit::Act(Action::PrefRulerColour(k))), want, 3.0);
+    }
+    let [x, _, w, h] = px_of(&mut r, Hit::Choice(ChoiceId::Pref(PREF_LENGTH_UNIT)));
+    at([x, w, h, 0.0], [873.0, 167.0, 64.0, 0.0], 3.0);
+    // Canvas: every step of the scale list shown, 50 px a row, the page scrolling
+    r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(dialog::CANVAS_PAGE));
+    at(px_of(&mut r, Hit::Act(Action::PreferencesScale(0))), [40.0, 603.0, 1000.0, 50.0], 1.5);
+    at(px_of(&mut r, Hit::Act(Action::PreferencesScale(15))), [40.0, 603.0 + 750.0, 1000.0, 50.0], 1.5);
+    // the scale typed and its buttons under it, then the angle's step: as far down as measured
+    at(px_of(&mut r, Hit::Field(FieldId::Pref(dialog::PREF_SCALE))), [757.0, 1413.0, 211.0, 65.0], 1.5);
+    at(px_of(&mut r, Hit::Act(Action::PreferencesScaleButton(3))), [782.0, 1702.0, 257.0, 64.0], 1.5);
+    at(px_of(&mut r, Hit::Field(FieldId::Pref(dialog::PREF_ROTATION_STEP))), [757.0, 1912.0, 211.0, 65.0], 1.5);
+}
+
+#[test]
+fn every_live_setting_of_the_tablets_preferences_is_on_the_phones_pages() {
+    for (n, name) in dialog::PREFERENCE_PAGES.iter().enumerate() {
+        let (mut t, mut p) = (tablet(Action::Preferences), phone(Action::Preferences));
+        for r in [&mut t, &mut p] {
+            r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(n as u8));
+        }
+        same_presses(&mut t, ScrollId::Preferences, &mut p, name, &|_| false);
+        // another page opens at its top
+        p.ui.scroll_to(BODY, 1e6);
+        p.frame();
+        p.ui.choose(&mut p.e, ChoiceId::PrefsPage, (n + 1) % dialog::PREFERENCE_PAGES.len());
+        p.frame();
+        assert_eq!(p.ui.scroll.get(&BODY).copied(), Some(0.0), "{name}");
+    }
 }
 
 // ---- scrolling, typing, narrow screens ----
