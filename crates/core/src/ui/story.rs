@@ -2370,6 +2370,8 @@ mod tests {
         let w = OpenWork {
             id: 1,
             work: Work::new("Comic", small(), Binding::Left, Side::Right, 4, false),
+            seen: HashMap::new(),
+            gone: Vec::new(),
             zoom: PM_PAGE_H,
             fit: false,
         };
@@ -2408,6 +2410,8 @@ mod tests {
         let w = OpenWork {
             id: 1,
             work: Work::new("Comic", setup.clone(), Binding::Left, Side::Right, 4, false),
+            seen: HashMap::new(),
+            gone: Vec::new(),
             zoom: PM_PAGE_H,
             fit: false,
         };
