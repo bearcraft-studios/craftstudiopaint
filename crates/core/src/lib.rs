@@ -32,6 +32,7 @@ pub mod panels;
 pub mod pdf;
 pub mod prefs;
 pub mod prefs_more;
+pub mod recovery;
 pub mod saving;
 pub mod settings;
 pub mod spaces;
@@ -135,6 +136,10 @@ pub(crate) struct State {
     settings_dir: Option<std::path::PathBuf>,
     kept: Option<serde_json::Value>,
     kept_key: u64,
+    /// What isn't saved, kept for the next start, and since when (the session's clock) some of it isn't
+    /// kept yet.
+    recovery: recovery::Recovery,
+    recovery_since: Option<f64>,
     /// The sub tool files brought in, by their keys (kept in the settings folder too).
     pub(crate) sub_tool_files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
 }
@@ -158,6 +163,36 @@ impl State {
         if self.touches.hold(&mut self.editor, now) {
             self.ui.bump_revision();
         }
+    }
+
+    /// The recovery data at `now` (the session's clock): a document saved or closed since has its data
+    /// gone; one that isn't saved is kept once the minutes asked are over since it changed, after each
+    /// step when asked, or `at_once`.
+    fn mind_recovery(&mut self, now: f64, at_once: bool) {
+        if !self.recovery.on() || self.ui.pressing() || self.editor.stroking() {
+            return;
+        }
+        let more = &self.editor.prefs().more;
+        let (on, each) = (more.recovery, more.recovery_each);
+        let wait = f64::from(more.recovery_minutes) * 60.0;
+        let unsaved = self.ui.unsaved_docs(&self.editor);
+        self.recovery.let_go(|d| on && unsaved.iter().any(|u| u.0 == d));
+        let new: Vec<u64> = unsaved.iter().filter(|(d, n)| self.recovery.wants(*d, *n)).map(|u| u.0).collect();
+        if !on || new.is_empty() {
+            self.recovery_since = None;
+            return;
+        }
+        let since = *self.recovery_since.get_or_insert(now);
+        if at_once || each || now - since >= wait {
+            self.recovery_since = None;
+            self.recovery.keep(self.ui.unsaved_to_keep(&self.editor, &new));
+        }
+    }
+
+    /// Seconds until the recovery data is kept (none: nothing waits).
+    fn recovery_wake(&self, now: f64) -> Option<f64> {
+        let wait = f64::from(self.editor.prefs().more.recovery_minutes) * 60.0;
+        self.recovery_since.map(|s| (s + wait - now).max(0.01))
     }
 
     /// Keeps the settings when they changed (not while a press or stroke is under way: once it
@@ -304,6 +339,21 @@ impl std::fmt::Debug for Session {
     }
 }
 
+/// The recovery data as the checks look at it.
+#[cfg(test)]
+impl Session {
+    /// Waits for what is being kept.
+    pub(crate) fn finish_recovery(&self) {
+        self.shared.state.lock().recovery.wait();
+    }
+
+    /// The data looked at as `later` seconds from now.
+    pub(crate) fn look_at_recovery(&self, later: f64) {
+        let now = self.shared.now() + later;
+        self.shared.state.lock().mind_recovery(now, false);
+    }
+}
+
 impl Session {
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
@@ -318,6 +368,7 @@ impl Session {
             applog::actions::remember(&format!("tool: {name} \u{203a} {}", tools.sub_tool().name));
         }
         st.keep_if_changed(false);
+        st.mind_recovery(self.shared.now(), false);
         self.shared.wake.notify_all();
         out
     }
@@ -465,6 +516,8 @@ impl Session {
             settings_dir: None,
             kept: None,
             kept_key: 0,
+            recovery: recovery::Recovery::default(),
+            recovery_since: None,
             sub_tool_files: std::collections::HashMap::new(),
         };
         Arc::new(Session {
@@ -724,7 +777,11 @@ impl Session {
         let now = self.shared.now();
         self.with(|st| {
             let held = st.touches.hold_in(now);
-            [st.ui.wake_after(&st.editor, now), held].into_iter().flatten().reduce(f64::min).unwrap_or(-1.0)
+            [st.ui.wake_after(&st.editor, now), held, st.recovery_wake(now)]
+                .into_iter()
+                .flatten()
+                .reduce(f64::min)
+                .unwrap_or(-1.0)
         })
     }
 
@@ -782,15 +839,27 @@ impl Session {
                 settings::apply_watermark(&mut st.ui, v, &dir);
                 crate::ui::materials::put_back(&mut st.ui, v, &dir);
             }
+            // what an earlier run left unsaved when it stopped is open again
+            let found = st.recovery.start(&dir);
+            for f in &found {
+                let doc = st.ui.recovered(&mut st.editor, f);
+                st.recovery.take_over(f, doc, st.editor.edits());
+            }
+            st.ui.tell_recovered(&found.into_iter().map(|f| f.name).collect::<Vec<_>>());
             st.settings_dir = Some(dir);
             st.kept = kept;
             st.kept_key = st.settings_key().wrapping_add(1);
         });
     }
 
-    /// Keeps the settings now if they changed (the app going to the background, or closing).
+    /// Keeps the settings now if they changed, and what isn't saved for the next start (the app going to
+    /// the background, or closing).
     pub fn keep_settings(&self) {
-        self.with(|st| st.keep_if_changed(true));
+        let now = self.shared.now();
+        self.with(|st| {
+            st.keep_if_changed(true);
+            st.mind_recovery(now, true);
+        });
     }
 
     /// Lists the system's fonts (folders the platform keeps them in; the app names them): the
@@ -825,7 +894,14 @@ impl Session {
         if let Some((name, bytes)) = open {
             self.open_file(name, bytes);
         }
-        self.with(|st| st.ui.take_requests())
+        self.with(|st| {
+            let asked = st.ui.take_requests();
+            // closing as it should: what isn't saved was let go
+            if asked.contains(&UiRequest::Quit) {
+                st.recovery.close();
+            }
+            asked
+        })
     }
 
     /// Whether a text field is being typed in (its keys are the field's, not shortcuts).

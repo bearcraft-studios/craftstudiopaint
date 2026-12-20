@@ -39,6 +39,7 @@ mod palettes;
 mod popup_hold;
 mod prefs;
 pub mod quick_access;
+mod recovering;
 mod save_over;
 pub mod simple;
 pub mod size_dialogs;

@@ -53,6 +53,15 @@ impl Seen {
         Seen { size: bytes.len() as u64, time, hash: hash(bytes) }
     }
 
+    /// Its size, time and contents' number, and the same put together again.
+    pub(super) fn parts(&self) -> (u64, Option<i64>, Option<u64>) {
+        (self.size, self.time, self.hash)
+    }
+
+    pub(super) fn from_parts(size: u64, time: Option<i64>, hash: Option<u64>) -> Seen {
+        Seen { size, time, hash }
+    }
+
     /// What a file of `size`, last changed at `time`, is beside this one (none: the system didn't tell).
     pub fn check(&self, size: Option<u64>, time: Option<i64>) -> FileCheck {
         match (size.map(|s| s == self.size), time.zip(self.time).map(|(now, was)| now == was)) {
