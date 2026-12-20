@@ -81,7 +81,7 @@ const BESIDE: [&str; 6] = [
 
 /// A file read, kept with its document.
 pub(super) struct Source {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     /// Each layer read.
     pub(super) layers: HashMap<LayerId, Read>,
     /// The document's size and resolution as read, its paper and its basic expression colour.
@@ -392,7 +392,7 @@ fn more_than_ours(file: &Parsed) -> bool {
 /// `chosen` the layer chosen, `unread` what of a layer this app doesn't read, by its row's MainId; `timelines` whether the
 /// file's timelines hold something it doesn't.
 pub(super) fn kept(
-    bytes: &[u8],
+    bytes: &Arc<Vec<u8>>,
     doc: &Document,
     chosen: LayerId,
     unread: &dyn Fn(i64, &Layer) -> Option<&'static str>,
@@ -412,7 +412,7 @@ pub(super) fn kept(
     }
     let told = Told { damaged: file.damaged || !tree, more: more_than_ours(&file), timelines };
     Some(Kept::new(Arc::new(Source {
-        bytes: bytes.to_vec(),
+        bytes: bytes.clone(),
         layers: map,
         size: (doc.width, doc.height, doc.dpi),
         paper: doc.paper,
@@ -842,11 +842,16 @@ impl Writer {
         let mut found: Vec<(usize, &[u8])> =
             names.iter().filter_map(|n| carry.file.chunks.get(*n).map(|r| (r.start, *n))).collect();
         found.sort_unstable();
-        let chunks: Vec<(String, Vec<u8>)> = found
+        self.kept_chunks = found
             .into_iter()
-            .filter_map(|(_, n)| Some((String::from_utf8_lossy(n).into_owned(), carry.payload(n)?.to_vec())))
+            .filter(|(_, n)| carry.payload(n).is_some())
+            .map(|(_, n)| (String::from_utf8_lossy(n).into_owned(), n.to_vec()))
             .collect();
-        self.chunks.extend(chunks);
+    }
+
+    /// The payload of chunk `name` of the file read.
+    pub(super) fn kept_payload(&self, name: &[u8]) -> &[u8] {
+        self.keep.as_ref().and_then(|k| k.payload(name)).unwrap_or_default()
     }
 }
 

@@ -26,7 +26,7 @@ mod text;
 mod vector;
 
 #[cfg(test)]
-mod keep_tests;
+pub(crate) mod keep_tests;
 #[cfg(test)]
 mod kinds_tests;
 
@@ -178,10 +178,27 @@ impl Ids {
     }
 }
 
+/// A chunk's bytes before its payload: its kind, its length, its name's length and name, the payload's
+/// length.
+const CHUNK_HEAD: usize = 16 + 8 + 40 + 8;
+
+/// Data chunk `name` holding `data`, added to a file being written.
+fn put_chunk(out: &mut Vec<u8>, name: &[u8], data: &[u8]) {
+    out.extend_from_slice(b"CHNKExta");
+    out.extend_from_slice(&((CHUNK_HEAD - 16 + data.len()) as u64).to_be_bytes());
+    out.extend_from_slice(&40u64.to_be_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(&(data.len() as u64).to_be_bytes());
+    out.extend_from_slice(data);
+}
+
 /// What a file being written gathers: its chunks and its tables' rows.
 struct Writer {
     ids: Ids,
     chunks: Vec<(String, Vec<u8>)>,
+    /// The chunks of the file read that go back (by name, as text and as bytes): their payloads stay
+    /// in its bytes until they are written, a large file's not held twice.
+    kept_chunks: Vec<(String, Vec<u8>)>,
     layers: Vec<Vec<Value>>,
     mipmaps: Vec<Vec<Value>>,
     infos: Vec<Vec<Value>>,
@@ -407,19 +424,22 @@ fn record_of(index: u32, unpacked_len: usize, packed: Option<&[u8]>) -> (Vec<u8>
 fn block_stream(blocks: &[Option<Vec<u8>>], unpacked_len: usize) -> (Vec<u8>, Vec<u32>) {
     let packed = crate::par::map(blocks, |b| b.as_deref().map(pack));
     let records = packed.iter().enumerate().map(|(i, z)| record_of(i as u32, unpacked_len, z.as_deref()));
-    stream_of(records, blocks.len())
+    // (each block's record is some hundred bytes more than it)
+    let room = packed.iter().flatten().map(Vec::len).sum::<usize>() + 160 * blocks.len() + 256;
+    stream_of(records, blocks.len(), room)
 }
 
 /// [`block_stream`] as it was, one block after another: what it is checked against.
 #[cfg(test)]
 fn block_stream_long(blocks: &[Option<Vec<u8>>], unpacked_len: usize) -> (Vec<u8>, Vec<u32>) {
     let records = blocks.iter().enumerate().map(|(i, b)| block_record(i as u32, unpacked_len, b.as_deref()));
-    stream_of(records, blocks.len())
+    stream_of(records, blocks.len(), 0)
 }
 
-/// A data chunk's payload of `n` block records and their checksums, and each record's length.
-fn stream_of(records: impl Iterator<Item = (Vec<u8>, u32)>, n: usize) -> (Vec<u8>, Vec<u32>) {
-    let mut out = Vec::new();
+/// A data chunk's payload of `n` block records and their checksums, and each record's length; `room`:
+/// about how many bytes it will be.
+fn stream_of(records: impl Iterator<Item = (Vec<u8>, u32)>, n: usize, room: usize) -> (Vec<u8>, Vec<u32>) {
+    let mut out = Vec::with_capacity(room);
     let mut sizes = Vec::with_capacity(n);
     let mut sums = Vec::with_capacity(n);
     for (rec, sum) in records {
@@ -1302,6 +1322,7 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
     let mut w = Writer {
         ids: Ids { next: HashMap::new(), seed },
         chunks: Vec::new(),
+        kept_chunks: Vec::new(),
         layers: Vec::new(),
         mipmaps: Vec::new(),
         infos: Vec::new(),
@@ -1372,27 +1393,20 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
     // the file read's chunks its kept rows and tables name
     w.carry_chunks();
     let (pw, ph, png) = preview(doc);
-    // the container: the chunks after a header, then the database
+    // the container: the chunks after a header, then the database: where each chunk stands is known
+    // before any is written, so that they are written once, into the file itself
     let mut chunk_rows = Vec::new();
-    let mut body = Vec::new();
     let mut offset = 24 + 16 + 40;
-    for (name, payload) in &w.chunks {
+    let ours = w.chunks.iter().map(|(name, data)| (name, data.len()));
+    let carried = w.kept_chunks.iter().map(|(name, bytes)| (name, w.kept_payload(bytes).len()));
+    for (name, len) in ours.chain(carried) {
         chunk_rows.push(vec![Value::Text(name.clone()), Value::Int(offset as i64)]);
-        let mut c = Vec::with_capacity(payload.len() + 72);
-        c.extend_from_slice(b"CHNKExta");
-        c.extend_from_slice(&((56 + payload.len()) as u64).to_be_bytes());
-        c.extend_from_slice(&40u64.to_be_bytes());
-        c.extend_from_slice(name.as_bytes());
-        c.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-        c.extend_from_slice(payload);
-        offset += c.len();
-        body.extend(c);
+        offset += CHUNK_HEAD + len;
     }
     let db = database(doc, &w, root, current, chunk_rows, (pw, ph, png));
     // the parts of a file read whose kind this app doesn't know, where they stood
     let (before, after) = w.keep.as_ref().map_or_else(Default::default, |k| (k.parts(true), k.parts(false)));
-    body.extend(before);
-    let sqli_at = 24 + 16 + 40 + body.len();
+    let sqli_at = offset + before.len();
     let mut out = Vec::with_capacity(sqli_at + db.len() + after.len() + 32);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&0u64.to_be_bytes());
@@ -1404,7 +1418,14 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
     out.extend_from_slice(&16u64.to_be_bytes());
     out.extend_from_slice(&w.ids.random().to_be_bytes());
     out.extend_from_slice(&w.ids.random().to_be_bytes());
-    out.extend(body);
+    // (each of ours let go once it is written)
+    for (name, data) in std::mem::take(&mut w.chunks) {
+        put_chunk(&mut out, name.as_bytes(), &data);
+    }
+    for (_, name) in &w.kept_chunks {
+        put_chunk(&mut out, name, w.kept_payload(name));
+    }
+    out.extend(before);
     out.extend_from_slice(b"CHNKSQLi");
     out.extend_from_slice(&(db.len() as u64).to_be_bytes());
     out.extend(db);
@@ -2380,6 +2401,13 @@ fn vector_objects(lists: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, list: i64) -> 
 /// pictures, or empty, vector layers holding fills or balloons too, or lines of brushes more than
 /// a plain round one).
 pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
+    read_from(&std::sync::Arc::new(bytes.to_vec()))
+}
+
+/// [`read`] from a file already in hand: the document keeps it as it is, not a copy (a large one isn't
+/// held twice).
+pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, bool), String> {
+    let bytes = file.as_slice();
     if !is_clip(bytes) {
         return Err("This isn't a .clip file.".to_owned());
     }
@@ -2712,7 +2740,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         moved: &moved,
         broken: &broken,
     };
-    doc.kept = keep::kept(bytes, &doc, chosen, &|main, l| losses::unread(&opened, main, l), timelines);
+    doc.kept = keep::kept(file, &doc, chosen, &|main, l| losses::unread(&opened, main, l), timelines);
     Ok((doc, chosen, whole))
 }
 
