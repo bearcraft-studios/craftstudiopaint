@@ -13,6 +13,8 @@ use craftstudiopaint_engine::fills::Expression;
 use crate::clip::sqlite::{self, Value};
 use crate::clip::sqlitewrite::{self, NewTable};
 
+mod book;
+
 /// The management file's extension.
 pub const MANAGEMENT_EXTENSION: &str = "cmc";
 
@@ -179,17 +181,20 @@ pub struct Page {
     pub preview: Option<Arc<Preview>>,
     /// Changed since it was written to the work's folder.
     pub unwritten: bool,
+    /// Its rows in the management file read: its own first, then those of pages since put into it
+    /// (empty for a page new since).
+    pub nodes: Vec<i64>,
 }
 
 impl Page {
     fn new(file: String, spread: bool, bytes: Arc<Vec<u8>>) -> Page {
         let preview = Preview::of_file(&bytes).map(Arc::new);
-        Page { file, spread, bytes, preview, unwritten: true }
+        Page { file, spread, bytes, preview, unwritten: true, nodes: Vec::new() }
     }
 
     /// A new blank page of the work's (its file and picture shared with the other blank pages).
     fn blank(file: String, spread: bool, blank: &Blank) -> Page {
-        Page { file, spread, bytes: blank.0.clone(), preview: blank.1.clone(), unwritten: true }
+        Page { file, spread, bytes: blank.0.clone(), preview: blank.1.clone(), unwritten: true, nodes: Vec::new() }
     }
 }
 
@@ -208,6 +213,14 @@ pub enum Refused {
     SpreadSplit,
     /// Nothing chosen, or not what the command takes.
     Nothing,
+}
+
+/// The management file a work was read from, kept for what of it this app doesn't read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Book {
+    bytes: Arc<Vec<u8>>,
+    /// Everything in it can go back.
+    whole: bool,
 }
 
 /// A work of many pages.
@@ -235,6 +248,8 @@ pub struct Work {
     pub version: u64,
     /// A blank page's file and picture, made once (a single page's, a spread's).
     blanks: [Option<Blank>; 2],
+    /// Its management file as read or last written (none for a work made here).
+    book: Option<Book>,
 }
 
 impl Work {
@@ -269,6 +284,7 @@ impl Work {
             unwritten: true,
             version: 1,
             blanks: [None, None],
+            book: None,
         };
         let single = w.blank_page(false);
         let double = if spreads && count > 1 { Some(w.blank_page(true)) } else { None };
@@ -444,7 +460,7 @@ impl Work {
         for i in picked {
             let Some(p) = self.pages.get(i).cloned() else { continue };
             let f = self.next_file();
-            self.pages.insert(at, Page { file: page_file(f), unwritten: true, ..p });
+            self.pages.insert(at, Page { file: page_file(f), unwritten: true, nodes: Vec::new(), ..p });
             made.push(at);
             at += 1;
         }
@@ -515,8 +531,10 @@ impl Work {
         let chosen = doc.layers.last().map_or(0, |l| l.id);
         let bytes = Arc::new(crate::clip::write(&doc, chosen));
         let file = self.pages.get(b).map(|p| p.file.clone()).ok_or(Refused::Nothing)?;
+        // its row in the management file, then the other's (its notes go along)
+        let nodes = [b, a].iter().filter_map(|k| self.pages.get(*k)).flat_map(|p| p.nodes.clone()).collect();
         if let Some(p) = self.pages.get_mut(b) {
-            *p = Page::new(file, true, bytes);
+            *p = Page { nodes, ..Page::new(file, true, bytes) };
         }
         self.pages.remove(a);
         self.selected = [a.min(self.pages.len().saturating_sub(1))].into_iter().collect();
@@ -535,7 +553,8 @@ impl Work {
         let file = self.pages.get(i).map(|p| p.file.clone()).unwrap_or_default();
         let f = self.next_file();
         if let Some(p) = self.pages.get_mut(i) {
-            *p = Page::new(file, false, write(&first));
+            let nodes = std::mem::take(&mut p.nodes);
+            *p = Page { nodes, ..Page::new(file, false, write(&first)) };
         }
         self.pages.insert(i + 1, Page::new(page_file(f), false, write(&second)));
         self.selected = [i].into_iter().collect();
@@ -870,10 +889,41 @@ impl Work {
         }
     }
 
-    /// The management file: the settings row and the pages' list (a root row whose first child
+    /// The management file: the one read with what the work changed, all else of it as it was; or a
+    /// new work's.
+    pub fn cmc_bytes(&self) -> Vec<u8> {
+        self.cmc().0
+    }
+
+    /// [`Work::cmc_bytes`], and whether nothing of the file read is lost in it: else it may not go
+    /// over that file.
+    pub fn cmc(&self) -> (Vec<u8>, bool) {
+        let Some(b) = &self.book else { return (self.new_cmc(), true) };
+        match book::written(self, &b.bytes) {
+            Some(bytes) => (bytes, b.whole),
+            None => (self.new_cmc(), false),
+        }
+    }
+
+    /// The management file is now `bytes` (as just made by [`Work::cmc`]): what is written next starts
+    /// from it.
+    pub fn keep_cmc(&mut self, bytes: &[u8]) {
+        let Ok(l) = read_cmc(bytes) else { return };
+        for (p, n) in self.pages.iter_mut().zip(l.nodes) {
+            p.nodes = vec![n];
+        }
+        self.book = l.book;
+    }
+
+    /// Whether something of it isn't in its folder yet.
+    pub fn unsaved(&self) -> bool {
+        self.unwritten || self.pages.iter().any(|p| p.unwritten)
+    }
+
+    /// A new work's management file: the settings row and the pages' list (a root row whose first child
     /// is the first page, each page's next the one after; a spread's flag 1; each names its file
     /// as ".:" and the name). No registry rows (the format opens without them: tested).
-    pub fn cmc_bytes(&self) -> Vec<u8> {
+    fn new_cmc(&self) -> Vec<u8> {
         let project_cols = PROJECT_COLUMNS;
         let mut sql = String::from("CREATE TABLE Project(_PW_ID INTEGER PRIMARY KEY AUTOINCREMENT");
         for c in &project_cols {
@@ -951,6 +1001,10 @@ pub struct Listing {
     pub setup: PageSetup,
     pub max_file: u32,
     pub pages: Vec<(String, bool)>,
+    /// Each page's row in the file, and the file itself (what of it isn't read here goes back with
+    /// the next one written).
+    pub nodes: Vec<i64>,
+    pub book: Option<Book>,
 }
 
 /// Whether `bytes` are a management file (a database with the settings table and the pages').
@@ -1002,6 +1056,7 @@ pub fn read_cmc(bytes: &[u8]) -> Result<Listing, String> {
         .or_else(|| nodes.rows.iter().find(|r| field(r, "Type").as_int() == Some(0)))
         .ok_or("The management file has no list of pages.")?;
     let mut pages = Vec::new();
+    let mut page_nodes = Vec::new();
     let mut seen = BTreeSet::new();
     let mut at = field(root, "FirstChildIndex").as_int().unwrap_or(0);
     while at > 0 && seen.insert(at) {
@@ -1012,6 +1067,7 @@ pub fn read_cmc(bytes: &[u8]) -> Result<Listing, String> {
         // only a plain name inside the work's folder
         if !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".." {
             pages.push((name.to_owned(), field(r, "PageFlag").as_int().unwrap_or(0) & 1 == 1));
+            page_nodes.push(at);
         }
         at = field(r, "NextIndex").as_int().unwrap_or(0);
     }
@@ -1024,6 +1080,8 @@ pub fn read_cmc(bytes: &[u8]) -> Result<Listing, String> {
         setup,
         max_file: u32::try_from(int("MaxCanvasFileIndex")).unwrap_or(0),
         pages,
+        nodes: page_nodes,
+        book: Some(Book { bytes: Arc::new(bytes.to_vec()), whole: book::whole(bytes) }),
     })
 }
 
@@ -1046,13 +1104,15 @@ impl Work {
             unwritten: false,
             version: 1,
             blanks: [None, None],
+            book: l.book,
         };
-        for ((file, spread), bytes) in l.pages.into_iter().zip(files) {
+        for (((file, spread), node), bytes) in l.pages.into_iter().zip(l.nodes).zip(files) {
             if let Some(n) = file.strip_prefix("page").and_then(|s| s.get(..4)).and_then(|s| s.parse::<u32>().ok()) {
                 w.max_file = w.max_file.max(n);
             }
             let mut p = Page::new(file, spread, Arc::new(bytes));
             p.unwritten = false;
+            p.nodes = vec![node];
             w.pages.push(p);
         }
         w
@@ -1061,7 +1121,7 @@ impl Work {
     /// File `i`'s document (read from its file); the layer chosen in it.
     pub fn document(&self, i: usize) -> Result<(Document, LayerId), String> {
         let p = self.pages.get(i).ok_or("There is no such page.")?;
-        let (doc, chosen, _) = crate::clip::read(&p.bytes)?;
+        let (doc, chosen, _) = crate::clip::read_from(&p.bytes)?;
         Ok((doc, chosen))
     }
 }

@@ -133,6 +133,13 @@ impl Database<'_> {
             .collect()
     }
 
+    /// Everything the schema lists, in its order: each its kind ("table", "index" ...), its name, the
+    /// table it is of and its line (empty for an index SQLite made for a key).
+    pub fn entries(&self) -> Vec<(String, String, String, String)> {
+        let text = |r: &[Value], k: usize| r.get(k).and_then(Value::as_text).unwrap_or_default().to_owned();
+        self.rows(1).into_iter().map(|(_, r)| (text(&r, 0), text(&r, 1), text(&r, 2), text(&r, 4))).collect()
+    }
+
     /// The table named `name` (any case); none if there is none.
     pub fn table(&self, name: &str) -> Option<Table> {
         let (root, sql) = self.entry("table", name)?;

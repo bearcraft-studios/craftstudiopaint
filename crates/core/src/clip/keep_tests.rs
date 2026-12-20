@@ -330,6 +330,18 @@ fn opened() -> (Vec<u8>, Document, LayerId) {
     (source, doc, chosen)
 }
 
+/// The file of every kind from another app, its layer "Painted" one of a kind this app doesn't read (a
+/// correction layer: here a raster layer without a picture).
+pub(crate) fn from_elsewhere() -> Vec<u8> {
+    let d = every_kind();
+    let (mut tables, chunks) = keep::tests_parse(&foreign(&write(&d, d.layers[0].id)));
+    let correction = |t: &keep::Table, r: &[Value]| r[at(t, "LayerName")] == words("Painted");
+    let layers = tab(&mut tables, "Layer");
+    put(layers, "FilterLayerInfo", "BLOB", |t, r| correction(t, r).then(|| Value::Blob(vec![3; 16])));
+    put(layers, "LayerType", "INTEGER", |t, r| correction(t, r).then(|| int(4098)));
+    keep::tests_build(&tables, &chunks)
+}
+
 #[test]
 fn a_file_saved_back_as_it_was_opened_is_the_file_it_was() {
     let (source, doc, chosen) = opened();
@@ -540,14 +552,7 @@ fn a_resized_or_turned_canvas_of_a_file_holding_more_says_so() {
 
 #[test]
 fn a_layer_of_a_kind_this_app_doesnt_read_is_told_when_it_changes_not_when_it_goes() {
-    // a correction layer: here a raster layer without a picture
-    let d = every_kind();
-    let (mut tables, chunks) = keep::tests_parse(&foreign(&write(&d, d.layers[0].id)));
-    let correction = |t: &keep::Table, r: &[Value]| r[at(t, "LayerName")] == words("Painted");
-    let layers = tab(&mut tables, "Layer");
-    put(layers, "FilterLayerInfo", "BLOB", |t, r| correction(t, r).then(|| Value::Blob(vec![3; 16])));
-    put(layers, "LayerType", "INTEGER", |t, r| correction(t, r).then(|| int(4098)));
-    let source = keep::tests_build(&tables, &chunks);
+    let source = from_elsewhere();
     let (doc, chosen, _) = read(&source).unwrap();
     let id = id_of(&doc, "Painted");
     assert_eq!(losses(&doc), NONE);

@@ -76,6 +76,14 @@ pub fn losses(doc: &Document) -> Vec<Loss> {
     out
 }
 
+/// What laying `doc` out anew as part of another page would lose of the file it was read from (two
+/// pages put into a spread, a spread cut in two): every layer is written anew then.
+pub fn remade(doc: &Document) -> Vec<Loss> {
+    let mut d = doc.clone();
+    d.kept = d.kept.as_ref().map(craftstudiopaint_engine::document::Kept::reshaped);
+    losses(&d)
+}
+
 /// Whether a project file keeps everything `losses` names (the layers hold it here): the format the
 /// new file is first offered in.
 pub fn project_keeps(losses: &[Loss]) -> bool {
@@ -84,8 +92,32 @@ pub fn project_keeps(losses: &[Loss]) -> bool {
 
 /// Why a save that would lose `losses` goes to a new file, in one line.
 pub fn reason(doc: &Document, losses: &[Loss]) -> String {
+    let what = what(doc, losses);
+    if what.is_empty() { what } else { format!("{what} Save it as a new file?") }
+}
+
+/// What [`remade`] found in `doc`, in one sentence.
+pub fn remade_reason(doc: &Document, losses: &[Loss]) -> String {
+    // (a layer's own first: it says more)
+    let first = losses.iter().find(|l| matches!(l, Loss::Unread(..) | Loss::Ours(..))).or(losses.first());
+    match first {
+        Some(Loss::Reshaped) => "Parts of the page that this app doesn't read can't be kept.".to_owned(),
+        Some(Loss::Timelines) => "Parts of the page's timeline can't be kept.".to_owned(),
+        Some(Loss::Unread(id, what)) => {
+            let name: String = doc.layer(*id).map_or_else(String::new, |l| l.name.chars().take(40).collect());
+            let what: &str = what;
+            let (first, rest) = what.split_at_checked(1).unwrap_or(("", what));
+            format!("{}{rest} (layer \u{201C}{name}\u{201D}) can't be kept.", first.to_ascii_uppercase())
+        }
+        Some(l) => what(doc, &[*l]),
+        None => String::new(),
+    }
+}
+
+/// What would be lost, the first of `losses`, in one sentence (empty for none).
+pub fn what(doc: &Document, losses: &[Loss]) -> String {
     let name = |id: LayerId| doc.layer(id).map_or_else(String::new, |l| l.name.chars().take(40).collect());
-    let what = match losses.first() {
+    match losses.first() {
         Some(Loss::Damaged) => "Parts of this file couldn't be read.".to_owned(),
         Some(Loss::Reshaped) => "The canvas was resized, and parts of this file wouldn't fit it.".to_owned(),
         Some(Loss::Timelines) => "The timeline was changed, and parts of it can't be kept.".to_owned(),
@@ -93,9 +125,8 @@ pub fn reason(doc: &Document, losses: &[Loss]) -> String {
         Some(Loss::Ours(id, what)) => {
             format!("A .clip file can't keep {what} (layer \u{201C}{}\u{201D}).", name(*id))
         }
-        None => return String::new(),
-    };
-    format!("{what} Save it as a new file?")
+        None => String::new(),
+    }
 }
 
 /// What layer `l` holds that a `.clip` file doesn't keep (`kept`: its row goes back as the file had
