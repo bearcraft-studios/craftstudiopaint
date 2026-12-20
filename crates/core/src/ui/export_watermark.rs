@@ -446,20 +446,9 @@ pub fn drag(
     }
 }
 
-/// The page drawn over the settings (`image`: the preview's picture as the frame names it).
-pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Option<FieldId>) {
+/// The preview at `view`: the output fitted, the watermark on it, its frame and handles.
+pub fn draw_preview(out: &mut Out, view: R, x: &ExportSettings, th: &Theme) {
     let w = &x.options.watermark;
-    let b = page_rect(r);
-    out.hit(r, Hit::Block);
-    out.rect_a(R::new(b.x + 3.0, b.y + 3.0, b.w, b.h), 0x5000_0000, 2.0);
-    out.rect(b, th.bar);
-    out.outline(b, th.menu_rim, 1.0, 0.0);
-    let (bar, _) = b.split_top(21.0);
-    out.rect(bar, th.header);
-    out.system_words(bar, "Watermark settings", TEXT, th.text_dim, Align::Centre);
-    out.hit(b, Hit::Block);
-    // the preview: the output fitted, the watermark on it, its frame and handles
-    let view = preview_rect(b);
     out.rect(view, 0x2C2C2C);
     out.outline(view, th.splitter, 1.0, 0.0);
     let size = x.out_size();
@@ -497,6 +486,21 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Op
         out.disc(kx, ky, 4.0, 0xFFFFFF);
         out.unclip();
     }
+}
+
+/// The page drawn over the settings (`image`: the preview's picture as the frame names it).
+pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Option<FieldId>) {
+    let w = &x.options.watermark;
+    let b = page_rect(r);
+    out.hit(r, Hit::Block);
+    out.rect_a(R::new(b.x + 3.0, b.y + 3.0, b.w, b.h), 0x5000_0000, 2.0);
+    out.rect(b, th.bar);
+    out.outline(b, th.menu_rim, 1.0, 0.0);
+    let (bar, _) = b.split_top(21.0);
+    out.rect(bar, th.header);
+    out.system_words(bar, "Watermark settings", TEXT, th.text_dim, Align::Centre);
+    out.hit(b, Hit::Block);
+    draw_preview(out, preview_rect(b), x, th);
     let col = b.x + 326.0;
     let label = |out: &mut Out, y: f32, text: &str, live: bool| {
         let colour = if live { th.text } else { th.text_disabled };

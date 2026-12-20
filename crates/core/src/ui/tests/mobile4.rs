@@ -1,8 +1,8 @@
-//! The phone layout's full pages: New with its forms, and Preferences, their parts where measured on the phone, every press of the tablet's dialogs among them;
+//! The phone layout's full pages: New with its forms, Preferences and the export settings, their parts where measured on the phone, every press of the tablet's dialogs among them;
 //! their lists, their pop-up slider, their scrolling, the box typed in over the keyboard.
 
-use super::super::export_popup;
 use super::super::mobile::{PX, form, new_page, page, slider};
+use super::super::{export_popup, export_presets as ep};
 use super::*;
 
 const PHONE: (f32, f32, f32) = (1080.0, 2156.0, 2.056);
@@ -36,6 +36,13 @@ fn tablet(action: Action) -> Rig {
     r.ui.act(&mut r.e, &mut r.t, action);
     r.frame();
     r
+}
+
+fn export(r: &mut Rig, kind: FileKind) {
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(kind));
+    r.ui.take_requests();
+    r.ui.export_chosen(&r.e, "p", "/x/p", kind);
+    r.frame();
 }
 
 /// Where `hit` takes presses, screen pixels (the last drawn with it).
@@ -291,6 +298,22 @@ fn a_pages_list_hangs_under_its_box_at_its_width_or_over_it_and_lights_the_box()
             if (x * PHONE.2 - b[0]).abs() < 1.0 && (y * PHONE.2 - b[1]).abs() < 1.0 && colour & 0xFF_FFFF == lit)
     });
     assert!(rim, "the last list's box");
+    // at the page's foot: over its box (measured: the export's unit list)
+    let mut r = phone_of(PHONE.0, PHONE.1, PHONE.2);
+    export(&mut r, FileKind::Webp);
+    if let Some(d) = r.ui.dialog.as_mut() {
+        d.toggle(ToggleId::Export(dialog::EXPORT_PIXELS));
+    }
+    r.ui.scroll_to(BODY, 1e6);
+    let list = Hit::Choice(ChoiceId::AdjustList(super::super::export_size::UNIT_LIST));
+    let y = px_of(&mut r, list)[1];
+    let top = r.ui.scroll.get(&BODY).copied().unwrap_or(0.0);
+    r.ui.scroll_to(BODY, top - (1940.0 - y) / r.ui.density);
+    let b = px_of(&mut r, list);
+    assert!(b[1] + b[3] + 5.0 * 50.0 > PHONE.1, "no room under it: {b:?}");
+    tap(&mut r, list);
+    let last = px_of(&mut r, Hit::PopupItem(4));
+    assert!((last[1] + last[3] + 2.0 - b[1]).abs() < 1.5, "{last:?} over {b:?}");
 }
 
 // ---- the pop-up slider ----
@@ -450,6 +473,73 @@ fn every_live_setting_of_the_tablets_preferences_is_on_the_phones_pages() {
     }
 }
 
+// ---- the export settings ----
+
+#[test]
+fn every_press_of_the_tablets_export_settings_is_on_the_phones_page() {
+    use super::super::{export_colour as ec, export_watermark as wm};
+    let rigs = || (Rig::tablet(1280.0, 900.0), phone_of(PHONE.0, PHONE.1, PHONE.2));
+    let toggle = |r: &mut Rig, k: u8| {
+        if let Some(d) = r.ui.dialog.as_mut() {
+            d.toggle(ToggleId::Export(k));
+        }
+    };
+    for kind in [FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Psd, FileKind::Tiff, FileKind::Pdf] {
+        let (mut t, mut p) = rigs();
+        export(&mut t, kind);
+        export(&mut p, kind);
+        if kind != FileKind::Pdf {
+            // the watermark's settings wait for its tick on the phone (measured), not on the tablet
+            assert!(!offered(&mut p, BODY).contains(&Hit::Toggle(ToggleId::Export(wm::OPEN))), "{kind:?}");
+        }
+        toggle(&mut t, wm::ON);
+        toggle(&mut p, wm::ON);
+        same_presses(&mut t, BODY, &mut p, &format!("{kind:?}"), &|_| false);
+        // the size typed, then the resolution: their boxes live in turn
+        for k in [dialog::EXPORT_PIXELS, dialog::EXPORT_DPI] {
+            toggle(&mut t, k);
+            toggle(&mut p, k);
+            same_presses(&mut t, BODY, &mut p, &format!("{kind:?}, {k}"), &|_| false);
+        }
+    }
+    // the pages over it
+    for k in [ep::ADD, ep::EDIT, wm::OPEN, ec::OPEN] {
+        let (mut t, mut p) = rigs();
+        for r in [&mut t, &mut p] {
+            export(r, FileKind::Png);
+            toggle(r, k);
+        }
+        let have = offered(&mut p, ScrollId::Page(page::SUB));
+        // (the strength's slider under its box is the page's pop-up slider)
+        let own = |h: &Hit| tablets_own(h) || *h == Hit::Toggle(ToggleId::Export(wm::STRENGTH_POP));
+        let want = offered(&mut t, BODY);
+        let missing: Vec<&Hit> = want.iter().filter(|h| !own(h) && !have.contains(h)).collect();
+        assert!(missing.is_empty() && want.len() > 3, "page {k}: {missing:?} of {want:?}");
+    }
+}
+
+#[test]
+fn webps_export_rows_stand_where_measured_and_the_size_not_chosen_is_greyed() {
+    let mut r = phone_of(PHONE.0, PHONE.1, PHONE.2);
+    export(&mut r, FileKind::Webp);
+    at(px_of(&mut r, Hit::Choice(ChoiceId::AdjustList(ep::PRESET_LIST))), [40.0, 137.0, 855.0, 64.0], 3.0);
+    at(px_of(&mut r, Hit::Toggle(ToggleId::Export(ep::EDIT))), [976.0, 137.0, 64.0, 64.0], 3.0);
+    let [x, y, _, h] = px_of(&mut r, Hit::Toggle(ToggleId::Export(dialog::EXPORT_DRAFT)));
+    at([x, y, h, 0.0], [40.0, 676.0, 41.0, 0.0], 2.0);
+    let [x, _, w, _] = px_of(&mut r, Hit::Choice(ChoiceId::AdjustList(dialog::EXPORT_COLOUR_LIST)));
+    at([x, w, 0.0, 0.0], [295.0, 745.0, 0.0, 0.0], 2.0);
+    // the quality greyed while it comes first; the scale's box live, the width's not
+    let have = offered(&mut r, BODY);
+    assert!(!have.contains(&Hit::Field(FieldId::Adjust(0))) && !have.contains(&Hit::Field(FieldId::DialogWidth)));
+    assert!(have.contains(&Hit::Field(FieldId::DialogAmount)));
+    // the scale typed, then stepped on its pop-up slider
+    type_in(&mut r, FieldId::DialogAmount, "50");
+    tap(&mut r, Hit::Toggle(ToggleId::PageSlider(FieldId::DialogAmount)));
+    tap(&mut r, Hit::Toggle(ToggleId::PageStep(0)));
+    let shown = r.ui.dialog.as_ref().map(|d| d.field(FieldId::DialogAmount));
+    assert_eq!(shown.as_deref(), Some("60.00"));
+}
+
 // ---- scrolling, typing, narrow screens ----
 
 #[test]
@@ -477,4 +567,38 @@ fn a_finger_scrolls_a_page_and_a_low_box_typed_in_stands_in_the_upper_half() {
     let name = px_of(&mut r, Hit::Field(FieldId::DialogName));
     tap(&mut r, Hit::Field(FieldId::DialogName));
     assert_eq!(px_of(&mut r, Hit::Field(FieldId::DialogName)), name);
+}
+
+#[test]
+fn on_a_narrow_phone_every_word_keeps_inside_the_screen() {
+    // 360 dp across: labels and boxes share their row
+    let wide = 360.0;
+    let inside = |r: &mut Rig, what: &str| {
+        for s in &r.frame().shapes {
+            if let Shape::Text { x, w, text, size, align, scale_x, .. } = s {
+                let tw = super::super::build::text_width(text, *size) * scale_x.unwrap_or(1.0);
+                let left = match align {
+                    Align::Left => *x,
+                    Align::Centre => x + (w - tw) / 2.0,
+                    Align::Right => x + w - tw,
+                };
+                assert!(left > -0.5 && left + tw < wide + 0.5, "{what}: {text:?} from {left}, {tw} wide");
+            }
+        }
+    };
+    let narrow = || phone_of(1080.0, 2300.0, 3.0);
+    let mut r = narrow();
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    inside(&mut r, "New");
+    let mut r = narrow();
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    for (n, name) in dialog::PREFERENCE_PAGES.iter().enumerate() {
+        r.ui.act(&mut r.e, &mut r.t, Action::PreferencesPage(n as u8));
+        inside(&mut r, name);
+    }
+    for kind in [FileKind::Webp, FileKind::Png] {
+        let mut r = narrow();
+        export(&mut r, kind);
+        inside(&mut r, "the export settings");
+    }
 }

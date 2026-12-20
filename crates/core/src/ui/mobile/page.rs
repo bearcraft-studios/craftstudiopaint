@@ -1,6 +1,6 @@
 //! The phone layout's full-page dialogs (measured on the phone): which dialogs have one, and which page
 //! each shows. New with its forms and Canvas Properties ([`super::new_page`]), Preferences
-//! ([`super::prefs_page`]), Blur border, Expand and Shrink selected area, and messages; every other
+//! ([`super::prefs_page`]), the export settings ([`super::export_page`]), Blur border, Expand and Shrink selected area, and messages; every other
 //! dialog is the tablet's, fitted to the screen.
 
 use super::super::Ui;
@@ -11,7 +11,7 @@ use super::super::icons::Icon;
 use super::super::story::StoryDialog;
 use super::super::theme::Theme;
 use super::form::{self, Button, CANCEL_OK, Form};
-use super::{new_page, prefs_page, px};
+use super::{export_page, new_page, prefs_page, px};
 
 /// The pages' scrolling (`ScrollId::Page`): the dialog's own, the one open over it and the colour
 /// settings' (which come over Preferences and go back to it where it was).
@@ -37,6 +37,7 @@ pub fn built(d: &Dialog) -> bool {
         | Dialog::Selection(_)
         | Dialog::NewCanvas(_)
         | Dialog::Preferences { .. }
+        | Dialog::ExportSettings(_)
         | Dialog::Message(_) => true,
         Dialog::Story(s) => matches!(&**s, StoryDialog::New(_)),
         _ => false,
@@ -142,6 +143,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, d: &Dialog, th: &Theme) {
             let rows = |f: &mut Form<'_>| prefs_page::preferences(f, s, live);
             form::page(out, ui, d, "Preferences", id, &CANCEL_OK, th, &rows);
         }
+        Dialog::ExportSettings(x) => export_page::draw(out, ui, d, x, th),
         _ => {}
     }
 }

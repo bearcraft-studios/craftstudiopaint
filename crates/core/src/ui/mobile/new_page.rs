@@ -4,7 +4,6 @@
 //! forms the same way (GUESS: not seen on a phone; the lines of the tablet's forms in its order, the
 //! left column's before the right one's), and Add to presets.
 
-use super::super::Ui;
 use super::super::animation::{self, AnimAction};
 use super::super::build::text_width;
 use super::super::dialog::{self, Dialog, NewCanvas};
@@ -13,6 +12,7 @@ use super::super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
 use super::super::icons::Icon;
 use super::super::new_presets::{self, AddPreset};
 use super::super::story::{self, NewComic, StoryAction};
+use super::super::{Ui, export_presets};
 use super::form::{Form, GAP, RIM, ROW, STACKED, TICK, TIGHT, WORDS};
 use super::px;
 use crate::editor::Editor;
@@ -371,6 +371,29 @@ pub(super) fn add_preset(f: &mut Form<'_>, add: &AddPreset) {
         let inset = if k < new_presets::PROFILE { px(51.0) } else { 0.0 };
         let on = add.items.get(k).copied().unwrap_or(false);
         f.check_row(inset, on, name, Some(Hit::Toggle(ToggleId::NewPreset(new_presets::TICK + k as u8))));
+    }
+}
+
+/// The export settings' Add to presets, the same way: its name, whether it is taken, the parts it holds.
+pub(super) fn add_export_preset(
+    f: &mut Form<'_>,
+    name: &str,
+    groups: &[bool],
+    asked: bool,
+    items: &[(usize, &'static str, bool)],
+) {
+    f.caption("Preset name:");
+    let r = f.place(ROW);
+    f.field_at(r, name, Some(FieldId::DialogName));
+    if asked {
+        f.lead = TIGHT;
+        f.text_row("That name is taken: OK again to replace it.", None);
+    }
+    f.heading("Items to be included in preset");
+    for (g, words, live) in items {
+        let on = *live && groups.get(*g).copied().unwrap_or(false);
+        let hit = live.then_some(Hit::Toggle(ToggleId::Export(export_presets::TICK + *g as u8)));
+        f.check_row(0.0, on, words, hit);
     }
 }
 

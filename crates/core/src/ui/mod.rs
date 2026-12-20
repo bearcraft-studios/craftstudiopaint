@@ -6414,15 +6414,14 @@ impl Ui {
     /// The watermark's preview dragged from `from` to `to`: the part of its frame the press took
     /// found where it went down (a finger's grip wider), then moved, scaled or turned by it.
     fn watermark_drag(&mut self, from: (f32, f32), to: (f32, f32), keys: (bool, bool), finger: bool, held: f64) {
-        let lift = self.dialog_lift();
-        let area = self.area;
+        let Some(d @ Dialog::ExportSettings(_)) = self.dialog.as_ref() else { return };
+        let view = self.watermark_view(d.rect_in(self.area, self.dialog_lift()));
         let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() else { return };
         if x.watermark_before.is_none() {
             return;
         }
-        let r = Dialog::ExportSettings(x.clone()).rect_in(area, lift);
         let out = x.out_size();
-        let pic = export_watermark::picture_rect(export_watermark::preview_rect(export_watermark::page_rect(r)), out);
+        let pic = export_watermark::picture_rect(view, out);
         let (start, part, started) = x
             .watermark_grab
             .get_or_insert_with(|| {

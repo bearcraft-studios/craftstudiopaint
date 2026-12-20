@@ -440,6 +440,12 @@ impl Form<'_> {
         self.heading_at(y, self.x0 + px(28.0), px(13.0), text);
     }
 
+    /// A heading from the rows' left with its line straight after it (measured in the export settings).
+    pub fn plain_heading(&mut self, text: &str) {
+        let y = self.y + OVER_HEAD;
+        self.heading_at(y, self.x0 + RIM, px(3.0), text);
+    }
+
     /// A heading's words from `x`, its line at `y` from `after` behind them to the rows' right.
     pub fn heading_at(&mut self, y: f32, x: f32, after: f32, text: &str) {
         let ink = self.th.text;

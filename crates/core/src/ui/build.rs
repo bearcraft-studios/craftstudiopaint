@@ -352,8 +352,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             _ => None,
         };
         if let Some(x) = marked {
-            let b = super::export_watermark::page_rect(dr);
-            let pic = super::export_watermark::picture_rect(super::export_watermark::preview_rect(b), x.out_size());
+            let pic = super::export_watermark::picture_rect(ui.watermark_view(dr), x.out_size());
             let id = super::images::WATERMARK_PREVIEW;
             let mut h = std::collections::hash_map::DefaultHasher::new();
             std::hash::Hash::hash(&serde_json::to_string(&x.options.watermark.json()).unwrap_or_default(), &mut h);

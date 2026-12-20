@@ -6,6 +6,7 @@
 //! bar; the main menu fills the screen under the edit bar's first button ([`menu`]). Upright only so
 //! far: a landscape window is laid out the same way.
 
+mod export_page;
 pub(super) mod form;
 pub mod menu;
 pub(super) mod new_page;
