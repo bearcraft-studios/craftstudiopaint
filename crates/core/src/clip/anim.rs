@@ -1224,22 +1224,41 @@ fn odd_track(node: &Node, kind: i64, fps: f64) -> bool {
     let Some(info) = clip.child("AnimInfo") else { return false };
     let param =
         |n: &str| info.children.iter().find(|c| c.name == "Param" && c.attr_of("Name") == Some(n)).map(|c| &c.value);
-    // a layer moved, turned or scaled with no key of it either
-    let still = param("ImageAspectScale").is_none_or(|v| matches!(v, Val::Pair([x, y]) if *x == 100.0 && *y == 100.0))
+    // a layer moved, turned or scaled with no key of it either (a keyed layer's values are read)
+    let still = kind == KEYS
+        || param("ImageAspectScale").is_none_or(|v| matches!(v, Val::Pair([x, y]) if *x == 100.0 && *y == 100.0))
         && param("ImageRotation").is_none_or(|v| matches!(v, Val::Double(r) if *r == 0.0))
         && param("ImageCenter") == param("ImagePosition");
     let curve = if kind == CELS { CEL_CURVE } else { "Opacity" };
+    // a keyed layer's curves are all read: the scale, the centre, the place, the turn and the opacity,
+    // each as one curve or one an axis
+    let read = |c: &Node| match c.attr_of("Type") {
+        Some(t) if kind == KEYS => {
+            let axes = VALUES.iter().find(|(n, _)| *n == t).map(|(_, ch)| ch.len());
+            match c.attr_of("Axis") {
+                None => t == WHOLE_SCALE || axes == Some(1),
+                Some("X" | "Y") => axes == Some(2),
+                Some(_) => false,
+            }
+        }
+        t => t == Some(curve),
+    };
     !still
         || info.children.iter().any(|c| match c.name.as_str() {
             "Param" => false,
-            "FCurve" if c.attr_of("Type") == Some(curve) && kind != PAPER => {
+            "FCurve" if read(c) && kind != PAPER => {
                 c.children.iter().any(|part| match (part.name.as_str(), &part.value) {
                     ("Frame", Val::Reals(v)) => v.iter().any(|t| {
                         let frame = t * fps / TICKS_PER_SECOND;
                         frame < 0.0 || (frame - frame.round()).abs() > 1e-3
                     }),
                     ("LeftSlope" | "RightSlope", Val::Reals(v)) => v.iter().any(|s| *s != 0.0),
-                    ("Interp", Val::Strs(v)) => kind == CELS && v.iter().any(|i| i != "Constant"),
+                    ("Interp", Val::Strs(v)) => match kind {
+                        CELS => v.iter().any(|i| i != "Constant"),
+                        // (the names this app has for how a key moves on)
+                        KEYS => v.iter().any(|i| !matches!(i.as_str(), "Constant" | "Linear" | "Default")),
+                        _ => false,
+                    },
                     ("Value" | "ReviseConstant" | "Tag", _) => false,
                     _ => true,
                 })

@@ -684,6 +684,55 @@ fn timelines_go_back_as_they_were_and_are_told_when_changed_only_if_they_hold_mo
 }
 
 #[test]
+fn moving_scaling_and_turning_keys_go_back_whole_and_a_changed_key_is_written_without_telling() {
+    use crate::editor::Editor;
+    use crate::editor::animating::AnimationWork;
+    use craftstudiopaint_engine::animation::Channel;
+    let mut work = AnimationWork::default().document();
+    let ball = work.add_above(None, LayerKind::Raster);
+    work.layer_mut(ball).unwrap().name = "Ball".into();
+    let mut e = Editor::new(work);
+    e.select_layer(ball);
+    assert!(e.toggle_keyframes());
+    e.go_to_frame(3);
+    assert!(e.set_key_number(Channel::PlaceX, 40.5));
+    e.go_to_frame(10);
+    assert!(e.set_key_number(Channel::Turn, 30.0) && e.set_key_number(Channel::ScaleX, 60.0));
+    let source = foreign(&write(e.document(), ball));
+    let (doc, chosen, _) = read(&source).unwrap();
+    let curves = |d: &Document, id: LayerId, c: Channel| {
+        d.animation.as_ref().unwrap().timeline().unwrap().keys(id).unwrap().curve(c).to_vec()
+    };
+    let id = id_of(&doc, "Ball");
+    assert_eq!(curves(&doc, id, Channel::Turn).len(), 1, "the turn key is read");
+    // untouched: nothing to tell, the file comes back as it was
+    assert_eq!(losses(&doc), NONE);
+    assert_eq!(differences(&source, &write(&doc, chosen)), SAME);
+    // another frame shown, the layer standing elsewhere there: its row is as it was
+    let mut later = doc.clone();
+    later.animation.as_mut().unwrap().timelines[0].current = 10;
+    later.show_frame();
+    assert_eq!(losses(&later), NONE);
+    let found = differences(&source, &write(&later, chosen));
+    assert!(found.iter().all(|f| f.table != "Layer"), "{found:?}");
+    // a key changed: nothing is lost, so nothing is told, and the change is what is written
+    let mut e = Editor::new(doc.clone());
+    e.select_layer(id);
+    e.go_to_frame(10);
+    assert!(e.set_key_number(Channel::Turn, 90.0));
+    let changed = e.document().clone();
+    assert_eq!(losses(&changed), NONE);
+    let saved = write(&changed, chosen);
+    let after = read(&saved).unwrap().0;
+    let id = id_of(&after, "Ball");
+    for c in [Channel::PlaceX, Channel::Turn, Channel::ScaleX] {
+        assert_eq!(curves(&after, id, c), curves(&changed, changed.all().iter().find(|l| l.name == "Ball").unwrap().id, c));
+    }
+    assert_ne!(curves(&after, id, Channel::Turn), curves(&doc, id, Channel::Turn));
+    assert!(sound(&changed, &saved));
+}
+
+#[test]
 fn a_damaged_file_is_never_saved_over() {
     let (source, _, _) = opened();
     // a page of the database's layers wiped: the rest reads, the file isn't whole
