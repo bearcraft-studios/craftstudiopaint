@@ -371,6 +371,8 @@ pub enum Action {
     MainMenuBack,
     /// The phone layout's edit bar's tool `i`.
     EditTool(u8),
+    /// The phone layout's tool pages: 0 shut, 1 Select tool, 2 Edit tool properties.
+    ToolPage(u8),
     /// The edit bar's switch between the tool in hand and the eraser.
     ToolSwitch,
     /// A button whose work needs an online service we don't have: a plain notice that it isn't

@@ -588,7 +588,7 @@ pub fn body(a: R) -> R {
 }
 
 /// The page's ground and title bar, everything under it held; the close button does `close`.
-fn ground(out: &mut Out, a: R, title: &str, close: Hit, th: &Theme) {
+pub(super) fn ground(out: &mut Out, a: R, title: &str, close: Hit, th: &Theme) {
     out.hit(a, Hit::Block);
     out.rect(a, th.bar);
     let (bar, _) = a.split_top(TITLE);
@@ -604,7 +604,7 @@ fn ground(out: &mut Out, a: R, title: &str, close: Hit, th: &Theme) {
 }
 
 /// The buttons across the page's foot, the last the default.
-fn foot(out: &mut Out, a: R, buttons: &[Button<'_>], lk: &Look, th: &Theme) {
+pub(super) fn foot(out: &mut Out, a: R, buttons: &[Button<'_>], lk: &Look, th: &Theme) {
     let (h, side, gap) = FOOT;
     let n = buttons.len().max(1);
     let w = ((a.w - 2.0 * side - gap * (n - 1) as f32) / n as f32).max(1.0);

@@ -2520,6 +2520,10 @@ impl Ui {
             }
             return true;
         }
+        // a phone's tool page: Esc (the system's back) goes back a page (ours)
+        if k == "ESCAPE" && self.dialog.is_none() && self.mobile.menu.is_none() && self.tool_page_back() {
+            return true;
+        }
         // the phone layout's menu sheet: Esc (the system's back) goes up a list, or shuts it (ours)
         if k == "ESCAPE" && self.dialog.is_none() && self.mobile.menu.is_some() {
             if self.mobile.menu.as_ref().is_some_and(|s| s.path.is_empty()) {
@@ -2903,7 +2907,9 @@ impl Ui {
             }
             Hit::SubToolCheck(i) => self.tick_sub_tool(e, usize::from(i)),
             Hit::SubTool(i) => {
-                if palettes::slot_mode(self.slot) == ToolMode::Draw {
+                if self.tool_page_again(e, i) {
+                    // (the phone's Select tool: the sub tool in hand pressed again shows its settings)
+                } else if palettes::slot_mode(self.slot) == ToolMode::Draw {
                     e.tools_mut().select_sub_tool(i as usize);
                     // a press on a row leaves only it ticked (measured on the chosen row)
                     self.sub_ticks.1.clear();
@@ -4598,6 +4604,7 @@ impl Ui {
             Action::MainMenuRow(i) => self.main_menu_row(e, t, i),
             Action::MainMenuBack => self.main_menu_back(),
             Action::EditTool(k) => self.edit_tool(e, t, k),
+            Action::ToolPage(k) => self.tool_page(k),
             Action::ToolSwitch => self.tool_switch(e, t),
             // (over a dialog, its unbuilt parts: the dialog stays under the notice)
             Action::NotYet if self.dialog.is_some() => self.tell_over(NOT_YET.to_owned()),

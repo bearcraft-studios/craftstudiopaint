@@ -31,7 +31,8 @@ pub struct Fade {
 impl Ui {
     /// What shows now against what did: a palette or a menu that wasn't there starts its fade.
     pub(super) fn follow_fade(&mut self) {
-        let now = (self.mobile.open, self.mobile.menu.is_some());
+        // (a tool page comes up as the main menu does)
+        let now = (self.mobile.open, self.mobile.menu.is_some() || self.mobile.tool_page.is_some());
         let f = &mut self.mobile.fade;
         let was = std::mem::replace(&mut f.shown, now);
         f.shapes = (0, 0);

@@ -613,6 +613,14 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::New);
             return;
         }
+        // the phone layout's tool pages (app-mobile-): Select tool, and Edit tool properties over it
+        "tool-page" | "tool-properties" => {
+            act(Action::ToolPage(1));
+            if scene == "tool-properties" {
+                act(Action::ToolPage(2));
+            }
+            return;
+        }
         // the phone layout's full pages (app-mobile-): New's forms, its lists and its pop-up slider, each
         // page of Preferences, the export settings and the pages over them, each with -end scrolled down
         s if s.starts_with("new-") && s != "new-anim"

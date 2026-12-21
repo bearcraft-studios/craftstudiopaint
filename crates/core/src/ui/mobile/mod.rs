@@ -15,6 +15,7 @@ pub(super) mod new_page;
 pub mod page;
 mod prefs_page;
 pub(super) mod slider;
+pub(super) mod tool_page;
 
 use super::Ui;
 use super::draw::{Align, Out, R};
@@ -180,6 +181,8 @@ pub struct Mobile {
     pub typed_fill: Option<u32>,
     /// A palette or a menu coming up.
     pub fade: fade::Fade,
+    /// The tool page shown over the whole screen (a press on the tool in hand opens it).
+    pub tool_page: Option<tool_page::ToolPage>,
 }
 
 impl Default for Mobile {
@@ -195,6 +198,7 @@ impl Default for Mobile {
             slider: None,
             typed_fill: None,
             fade: fade::Fade::default(),
+            tool_page: None,
         }
     }
 }
@@ -366,6 +370,12 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
         let from = out.shapes.len();
         popup(out, ui, e, t, b, f.popup, th);
         ui.mobile.fade.covers(fade::Faded::Palette, from, out.shapes.len());
+    }
+    // the tool page over the whole screen (it fades in as the main menu does: measured)
+    if ui.mobile.tool_page.is_some() {
+        let from = out.shapes.len();
+        tool_page::draw(out, ui, e, t, th);
+        ui.mobile.fade.covers(fade::Faded::Menu, from, out.shapes.len());
     }
     // the advanced tool settings float over the bars, under any dialog or menu
     super::advanced::draw(out, ui, e, th);
@@ -595,11 +605,13 @@ impl Ui {
         self.bump();
     }
 
-    /// Edit bar tool `k`: taken up (the one in hand already: nothing yet; its tool page is to come).
+    /// Edit bar tool `k`: taken up; the one in hand already opens Select tool (measured).
     pub(crate) fn edit_tool(&mut self, e: &mut Editor, t: &mut Touches, k: u8) {
         let Some(slot) = edit_tools(self).get(usize::from(k)).copied() else { return };
         if slot != self.slot {
             self.take_slot(e, t, slot);
+        } else {
+            self.tool_page(1);
         }
     }
 
