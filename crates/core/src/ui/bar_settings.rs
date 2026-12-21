@@ -427,7 +427,30 @@ pub(crate) fn rows(tree: &[Item], open: &[Vec<u16>]) -> Vec<Row> {
 
 /// The rows dialog `d` shows.
 pub(crate) fn shown(ui: &Ui, e: &Editor, d: &BarSettings) -> Vec<Row> {
+    if d.bar == Bar::QuickAccess && d.source != 0 {
+        // the other lists are flat: one line for each item (`quick_access::source_lines`)
+        let lines = super::quick_access::source_lines(e, d.source).into_iter().map(|(_, label)| Item {
+            label,
+            keys: "",
+            action: Some(Action::Nothing),
+            enabled: true,
+            checked: false,
+            sub: Vec::new(),
+            separator: false,
+        });
+        return rows(&lines.collect::<Vec<_>>(), &d.open);
+    }
     rows(&tree(ui, e, d.source), &d.open)
+}
+
+/// The key Quick Access Settings' Add would put in the set from one of its other lists (pop-up
+/// palettes, options, tools, the drawing colours): the chosen line's item.
+pub(crate) fn quick_adding(_ui: &Ui, e: &Editor, d: &BarSettings) -> Option<String> {
+    if d.bar != Bar::QuickAccess || d.source == 0 {
+        return None;
+    }
+    let at = usize::from(*d.chosen.as_ref()?.first()?);
+    super::quick_access::source_lines(e, d.source).into_iter().nth(at).map(|l| l.0)
 }
 
 /// How a button looks.
@@ -518,7 +541,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // group's last); the rest greyed (not built); Restore default layout lit (measured lit with the bar
     // as made)
     let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
-    let adds = adding(ui, e, d).is_some();
+    let adds = adding(ui, e, d).is_some() || quick_adding(ui, e, d).is_some();
     let chosen = d.button.filter(|(g, i)| groups.get(usize::from(*g)).is_some_and(|g| usize::from(*i) < g.len()));
     let splits = chosen.is_some_and(|(g, i)| groups.get(usize::from(g)).is_some_and(|g| usize::from(i) + 1 < g.len()));
     let looks = [

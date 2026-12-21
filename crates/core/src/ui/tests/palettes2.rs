@@ -3,8 +3,10 @@
 
 use super::super::animation::AnimAction;
 use super::super::docking::{Dragged, Spot, spot_at};
+use super::super::quick_access::QuickAction;
 use super::super::timeline;
 use super::*;
+use craftstudiopaint_engine::colour::Rgba;
 
 /// A press at `from`, moved in steps to `to`, let go there (units).
 fn drag(r: &mut Rig, from: (f32, f32), to: (f32, f32)) {
@@ -124,4 +126,71 @@ fn only_the_timeline_goes_to_the_foot() {
     assert_eq!(spot(&r, Dragged::Palette(Palette::Timeline)), Some(Spot::Foot));
     assert_ne!(spot(&r, Dragged::Palette(Palette::Layer)), Some(Spot::Foot));
     assert_ne!(spot(&r, Dragged::Booth { side: Side::Right, col: 1, booth: 1 }), Some(Spot::Foot));
+}
+
+/// Quick Access Settings open on its source `source`, line `line` chosen, Add pressed; the dialog shut.
+fn add_from(r: &mut Rig, source: usize, line: usize) -> bool {
+    use super::super::bar_settings::{Bar, BarSettings};
+    r.ui.act(&mut r.e, &mut r.t, Action::Quick(QuickAction::Settings));
+    let Some(Dialog::BarSettings(b)) = r.ui.dialog.as_mut() else { panic!("the dialog") };
+    assert_eq!(b.bar, Bar::QuickAccess);
+    b.choose_source(source);
+    b.chosen = Some(vec![line as u16]);
+    let b: BarSettings = b.clone();
+    let before = r.ui.quick.sets[0].groups.iter().map(Vec::len).sum::<usize>();
+    let lit = super::super::bar_settings::quick_adding(&r.ui, &r.e, &b).is_some();
+    r.ui.act(&mut r.e, &mut r.t, Action::BarAdd);
+    r.ui.dialog = None;
+    let after = r.ui.quick.sets[0].groups.iter().map(Vec::len).sum::<usize>();
+    assert_eq!(after == before + 1, lit, "Add adds exactly when it is lit");
+    lit
+}
+
+/// The last item of the set shown, pressed on the palette.
+fn press_last(r: &mut Rig) -> String {
+    let n = r.ui.quick.sets[0].groups.iter().map(Vec::len).sum::<usize>() - 1;
+    let key = r.ui.quick.sets[0].groups.iter().flatten().last().cloned().expect("an item");
+    r.ui.quick_press(&mut r.e, &mut r.t, n as u16);
+    key
+}
+
+#[test]
+fn quick_access_settings_adds_from_every_source_and_each_item_does_its_thing() {
+    use super::super::bar_settings::SOURCES;
+    use super::super::layout::Palette as P;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // every source but the auto actions (the app has none) lists lines
+    for s in [1, 2, 3, 5] {
+        assert!(!super::super::quick_access::source_lines(&r.e, s).is_empty(), "{}", SOURCES[s]);
+    }
+    assert!(super::super::quick_access::source_lines(&r.e, 4).is_empty());
+    assert!(!add_from(&mut r, 4, 0), "nothing to add from the auto actions");
+    // a pop-up palette: the History palette, hidden, shows when its item is pressed
+    let at = P::all().iter().position(|p| *p == P::History).expect("listed");
+    r.ui.hide_palette(&mut r.e, P::History);
+    assert!(add_from(&mut r, 1, at));
+    assert_eq!(press_last(&mut r), "palette:History");
+    assert!(r.ui.work.shows(P::History));
+    // an option: swap the colours
+    r.e.set_colour(Rgba::from_rgb_hex(0x112233));
+    r.e.set_sub_colour(Rgba::from_rgb_hex(0x445566));
+    assert!(add_from(&mut r, 2, 0));
+    assert_eq!(press_last(&mut r), "option:swapColours");
+    assert_eq!((r.e.colour().rgb_hex(), r.e.sub_colour().rgb_hex()), (0x445566, 0x112233));
+    // a tool: the Eraser
+    let eraser = super::super::palettes::SLOTS.iter().position(|s| s.name == "Eraser").expect("a slot");
+    assert!(add_from(&mut r, 3, eraser));
+    press_last(&mut r);
+    assert_eq!(usize::from(r.ui.slot), eraser);
+    // a drawing colour: the main one now, taken back after another is drawn with
+    r.e.set_colour(Rgba::from_rgb_hex(0x336699));
+    assert!(add_from(&mut r, 5, 0));
+    r.e.set_colour(Rgba::from_rgb_hex(0x000001));
+    assert_eq!(press_last(&mut r), "colour:336699");
+    assert_eq!(r.e.colour().rgb_hex(), 0x336699);
+    // all of them kept with the settings
+    let json = r.ui.quick.to_json();
+    let mut back = super::super::quick_access::QuickAccess::default();
+    back.apply_json(&json);
+    assert_eq!(back.sets, r.ui.quick.sets);
 }

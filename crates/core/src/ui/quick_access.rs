@@ -163,6 +163,39 @@ const BRUSH_DOWN: &str = "brushSizeDown";
 /// A tool's item ("tool:" and its slot's name) and a colour's ("colour:" and its RRGGBB).
 const TOOL: &str = "tool:";
 const COLOUR: &str = "colour:";
+/// A pop-up palette's item ("palette:" and its name) and an option's ("option:" and its key).
+const PALETTE: &str = "palette:";
+const OPTION: &str = "option:";
+
+/// The Options list (ours; the reference's lists each palette's settings, which aren't all built):
+/// the palettes' own commands that no menu line holds, by key, words, picture and what they do.
+const OPTIONS: [(&str, &str, Icon, Action); 5] = [
+    ("swapColours", "Swap main and sub color", Icon::Swap, Action::SwapColours),
+    ("resetSubTool", "Reset sub tool settings", Icon::ResetRotation, Action::AskReset),
+    ("registerDefault", "Register sub tool settings as default", Icon::Save, Action::SaveSubToolDefault),
+    ("duplicateSubTool", "Duplicate sub tool", Icon::Duplicate, Action::DuplicateSubTool),
+    ("subToolProperties", "Sub tool properties", Icon::BarSettings, Action::ToolProperties),
+];
+
+/// The lines Quick Access Settings lists for source `source` (1 Pop-up palettes, 2 Options, 3 Tools,
+/// 4 Auto actions, 5 Drawing color): each item's key and its words. Auto actions: none (the app has no
+/// auto actions); Drawing color: the main and the sub colour as they are now (ours: the reference opens
+/// its colour dialog to choose one).
+pub(crate) fn source_lines(e: &Editor, source: usize) -> Vec<(String, String)> {
+    match source {
+        1 => super::layout::Palette::all()
+            .into_iter()
+            .map(|p| (format!("{PALETTE}{}", p.name()), p.name().to_owned()))
+            .collect(),
+        2 => OPTIONS.iter().map(|o| (format!("{OPTION}{}", o.0), o.1.to_owned())).collect(),
+        3 => super::palettes::SLOTS.iter().map(|s| (format!("{TOOL}{}", s.name), s.name.to_owned())).collect(),
+        5 => vec![
+            (format!("{COLOUR}{:06X}", e.colour().rgb_hex()), "Main color".to_owned()),
+            (format!("{COLOUR}{:06X}", e.sub_colour().rgb_hex()), "Sub color".to_owned()),
+        ],
+        _ => Vec::new(),
+    }
+}
 /// The most sets and items a set (ours).
 pub const MOST_SETS: usize = 32;
 pub const MOST_ITEMS: usize = 256;
@@ -224,6 +257,14 @@ fn item_of(ui: &Ui, e: &Editor, key: &str) -> Option<(Icon, Action, String)> {
         let slot = super::palettes::SLOTS.iter().position(|s| s.name == name)?;
         let icon = super::palettes::SLOTS.get(slot).map_or(Icon::ToolPen, |s| s.icon);
         return Some((icon, Action::Quick(QuickAction::Found(u16::MAX - slot as u16)), name.to_owned()));
+    }
+    if let Some(name) = key.strip_prefix(PALETTE) {
+        let p = super::layout::Palette::named(name)?;
+        return Some((super::palettes::tab_icon(p), Action::TogglePalette(p), name.to_owned()));
+    }
+    if let Some(k) = key.strip_prefix(OPTION) {
+        let o = OPTIONS.iter().find(|o| o.0 == k)?;
+        return Some((o.2, o.3, o.1.to_owned()));
     }
     if let Some(hex) = key.strip_prefix(COLOUR) {
         let _ = u32::from_str_radix(hex, 16).ok()?;
@@ -821,7 +862,9 @@ impl Ui {
         }
         match a {
             Action::BarAdd => {
-                if let Some(key) = super::bar_settings::adding(self, e, b) {
+                if let Some(key) = super::bar_settings::quick_adding(self, e, b) {
+                    self.quick.add(&key);
+                } else if let Some(key) = super::bar_settings::adding(self, e, b) {
                     self.quick.add(key);
                 }
             }
