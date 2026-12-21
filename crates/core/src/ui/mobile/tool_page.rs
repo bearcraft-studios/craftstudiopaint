@@ -127,7 +127,34 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     palettes::draw(out, ui, e, t, Palette::ToolGroup, subs, th);
 }
 
+/// Where a sub tool dragged to `x`, `y` lands among the cells: before the one whose left half holds `x`
+/// in the line at `y`, after the line's last past its middle, after them all under them.
+pub(crate) fn cell_slot(hits: &[(R, Hit)], x: f32, y: f32) -> usize {
+    let mut cells: Vec<(usize, R)> = hits
+        .iter()
+        .filter_map(|(r, h)| if let Hit::SubTool(i) = h { Some((usize::from(*i), *r)) } else { None })
+        .collect();
+    cells.sort_by_key(|(i, _)| *i);
+    for (k, (i, r)) in cells.iter().enumerate() {
+        if y >= r.bottom() {
+            continue;
+        }
+        let last = cells.get(k + 1).is_none_or(|(_, n)| n.y > r.y + r.h / 2.0);
+        if x < r.x + r.w / 2.0 {
+            return *i;
+        } else if last {
+            return i + 1;
+        }
+    }
+    cells.last().map_or(0, |(i, _)| i + 1)
+}
+
 impl Ui {
+    /// The sub tools show in the phone's cells two across (Select tool: measured).
+    pub(crate) fn tool_cells(&self) -> bool {
+        self.mobile_shown() && self.mobile.tool_page == Some(ToolPage::Select)
+    }
+
     /// A tool page button: 0 shuts the pages, 1 Select tool (Edit tool properties' Close goes back to
     /// it: GUESS), 2 Edit tool properties.
     pub(crate) fn tool_page(&mut self, k: u8) {

@@ -708,7 +708,7 @@ pub struct Ui {
     /// The tool settings palette heads its rows with their categories.
     pub(crate) show_category: bool,
     /// A sub tool being dragged along its list: which, and where the pointer is.
-    pub(crate) reorder: Option<(usize, f32)>,
+    pub(crate) reorder: Option<(usize, f32, f32)>,
     /// View › Selection Launcher and Text launcher: the bars under a selection and under the text
     /// being typed show (both on, measured).
     pub(crate) selection_launcher: bool,
@@ -2238,13 +2238,15 @@ impl Ui {
                 } else if let Hit::SubTool(i) = p.hit
                     && ev.kind != PointerKind::Touch
                     && palettes::slot_mode(self.slot) == ToolMode::Draw
-                    && (self.reorder.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
+                    && (self.reorder.is_some()
+                        || (y - p.start.1).abs() > SCROLL_SLOP
+                        || (self.tool_cells() && (x - p.start.0).abs() > SCROLL_SLOP))
                 {
                     // measured: the row follows the pointer, a red line where it will land
                     if self.reorder.is_none() {
                         e.tools_mut().select_sub_tool(usize::from(i));
                     }
-                    self.reorder = Some((usize::from(i), y));
+                    self.reorder = Some((usize::from(i), x, y));
                 } else if let Hit::ColourSetHandle(i) = p.hit
                     && let Some(Dialog::ColourSets(d)) = self.dialog.as_mut()
                 {
@@ -2318,8 +2320,8 @@ impl Ui {
                     self.material_drop(e, t, id, x, y);
                 } else if let Some(d) = self.quick.drag.take() {
                     self.quick_drop(d, x, y);
-                } else if let Some((from, _)) = self.reorder.take() {
-                    let to = self.drop_slot(y);
+                } else if let Some((from, ..)) = self.reorder.take() {
+                    let to = self.drop_slot(x, y);
                     e.tools_mut().move_sub_tool(from, to);
                 } else if let Some((id, _)) = self.layer_drag.take() {
                     if let Some((target, drop)) = self.layer_drop(e, y) {
@@ -5952,8 +5954,12 @@ impl Ui {
     // ---- dragging ----
 
     /// Where a sub tool dragged along its list to `y` would land: before the row whose upper half
-    /// holds `y`, else after the last.
-    pub(crate) fn drop_slot(&self, y: f32) -> usize {
+    /// holds `y`, else after the last; among the phone's cells, before the one whose left half holds
+    /// `x` in the line at `y`.
+    pub(crate) fn drop_slot(&self, x: f32, y: f32) -> usize {
+        if self.tool_cells() {
+            return mobile::tool_page::cell_slot(&self.hits, x, y);
+        }
         slot_among(&self.hits, y, |h| if let Hit::SubTool(i) = h { Some(*i) } else { None })
     }
 

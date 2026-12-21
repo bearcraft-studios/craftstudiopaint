@@ -126,3 +126,57 @@ fn select_tool_fades_in_as_the_main_menu_does() {
     let (from, to, come) = r.ui.fading(r.clock);
     assert!(to > from && come < 1.0, "the page's shapes fade in: {from}..{to} at {come}");
 }
+
+/// The sub tools' names of the group in hand.
+fn sub_names(r: &Rig) -> Vec<String> {
+    let tool = r.e.tools().tool().expect("a drawing tool in hand");
+    let group = tool.groups.get(tool.selected).expect("a group");
+    group.sub_tools.iter().map(|s| s.name.clone()).collect()
+}
+
+#[test]
+fn select_tools_sub_tools_stand_in_cells_two_across_and_the_palette_keeps_its_rows() {
+    let mut r = phone();
+    r.ui.act(&mut r.e, &mut r.t, Action::Theme(ThemeKind::Light));
+    let k = in_hand(&r);
+    tap(&mut r, Hit::Act(Action::EditTool(k)));
+    let any: &dyn Fn(&[f32; 4]) -> bool = &|_| true;
+    // measured (039): from 256 px on the screen (171 here), 396 px wide, 93 px apart
+    for (i, x, line) in [(0, 248.0, 0.0), (1, 644.0, 0.0), (2, 248.0, 1.0), (3, 644.0, 1.0)] {
+        near(place(&mut r, Hit::SubTool(i), any), [x, 171.0 + 93.0 * line, 396.0, 92.0], 2.0);
+    }
+    // the chosen cell's name on the list's grey at half (measured #CED8E2 over #B8CADE)
+    let grey = super::super::theme::with_alpha(0xE6E6E6, 0.5);
+    let shapes = r.frame().shapes;
+    let chips = shapes.iter().filter(|s| matches!(s, Shape::Rect { colour, .. } if *colour == grey)).count();
+    assert_eq!(chips, 1, "one name's box, in the light interface's grey");
+}
+
+#[test]
+fn a_pen_drags_a_sub_tool_to_any_place_among_the_cells() {
+    let mut r = phone();
+    let k = in_hand(&r);
+    tap(&mut r, Hit::Act(Action::EditTool(k)));
+    let was = sub_names(&r);
+    assert!(was.len() >= 4, "{was:?}");
+    let drag = |r: &mut Rig, from: u8, over: u8, part: f32| {
+        let [x, y, w, h] = place(r, Hit::SubTool(from), &|_| true);
+        let [tx, ty, tw, th] = place(r, Hit::SubTool(over), &|_| true);
+        let (a, b) = ((x + w / 2.0, y + h / 2.0), (tx + tw * part, ty + th / 2.0));
+        let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        for (at, phase) in [(a, Phase::Down), (mid, Phase::Move), (b, Phase::Move), (b, Phase::Up)] {
+            r.clock += 0.05;
+            let ev = PointerEvent::new(4, phase, PointerKind::Pen, at.0, at.1, 0.5, 0.0, r.clock);
+            r.ui.pointer(&mut r.e, &mut r.t, &ev);
+            r.frame();
+        }
+    };
+    let order = |names: &[usize]| names.iter().map(|i| was[*i].clone()).collect::<Vec<_>>();
+    // along its line only, past the middle of the cell beside it: the two trade places
+    drag(&mut r, 0, 1, 0.75);
+    assert_eq!(sub_names(&r)[..4], order(&[1, 0, 2, 3])[..]);
+    // to the left half of the second line's right cell: between the two there
+    drag(&mut r, 0, 3, 0.25);
+    assert_eq!(sub_names(&r)[..4], order(&[0, 2, 1, 3])[..]);
+    assert_eq!(r.ui.mobile.tool_page, Some(ToolPage::Select), "the page stays");
+}

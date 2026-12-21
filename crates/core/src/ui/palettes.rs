@@ -15,7 +15,7 @@ use super::hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
 use super::icons::Icon;
 use super::images;
 use super::layout::{ICON, Palette, SMALL_ICON, TEXT, ThumbSize};
-use super::theme::{Theme, with_alpha};
+use super::theme::{Theme, ThemeKind, with_alpha};
 use crate::commands::{Command, SIZE_STEPS};
 use crate::editor::Editor;
 use crate::layers::{self, LayerAction};
@@ -654,6 +654,13 @@ fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
 fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
     let tablet = ui.work.app;
+    // the phone's Select tool: the sub tools in cells two across, the words its pages' size
+    let cells = ui.tool_cells();
+    let sub_words = match (cells, tablet) {
+        (true, _) => super::mobile::form::WORDS,
+        (_, true) => super::layout::SUB_TOOL_TEXT,
+        _ => super::layout::sub_tool_text(),
+    };
     let l = super::layout::DEVICE_LINE;
     // the tablet app's foot as Tool Settings' (measured: 1350-1408 px under the list's last pixel)
     let (foot, list_r) = r.split_bottom(if tablet { TABLET_SETTINGS_FOOT } else { 24.0 });
@@ -843,8 +850,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let words = if tablet { TABLET_GROUP_WORDS } else { 26.0 };
         let text = R::new(b.x + words, b.y, b.w - words - 2.0, b.h);
         out.clip(text);
-        let size = if tablet { super::layout::SUB_TOOL_TEXT } else { super::layout::sub_tool_text() };
-        out.text(text, name.clone(), size, th.text, Align::Left);
+        out.text(text, name.clone(), sub_words, th.text, Align::Left);
         out.unclip();
         out.hit(b, hit);
         x += w + gap;
@@ -917,26 +923,31 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // a drawing tool's list ends with "Add from downloads" (measured; ours takes no press: no
     // downloads)
     let downloads = mode == ToolMode::Draw;
-    let count = names.len() + usize::from(downloads);
+    let across = if cells { 2 } else { 1 };
+    let lines = names.len().div_ceil(across);
+    let count = lines + usize::from(downloads);
     let view = rows_view;
     out.clip(view);
     // measured: the list keeps its scroll track at the right even when everything fits
-    if count as f32 * row_h <= view.h {
+    let fits = count as f32 * row_h <= view.h;
+    if fits && !cells {
         out.rect(scroll_track(ui, view), th.scroll_track);
     }
     // the tablet app's thumb the share of the rows shown whole (measured in landscape: 10 px of the
     // 70 px track, seven rows of which one shows whole; their pixels' share would be 12 px)
     let share = tablet.then(|| (view.h / row_h).floor().max(1.0) / count.max(1) as f32);
     let offset = scroll_list_by(out, ui, ScrollId::SubTools, view, count as f32 * row_h, share, th);
-    let w = view.w - track_space(ui);
+    // (the phone's cells reach the panel's right, no track while they fit: measured)
+    let room = if cells && fits { view.w } else { view.w - track_space(ui) };
+    let w = room / across as f32;
     // the line under each row and at its right (the tablet app's a device pixel, measured)
     let line = if tablet { l } else { 2.0 / 3.0 };
     if downloads {
         // measured at 150 %: a filled 18 px disc with a plus and the words 10 px after it, the
         // two centred across the list (its scroll track too) and 43.5 px under the last row's top
-        let row = R::new(view.x, view.y + names.len() as f32 * row_h - offset, w, row_h - 1.0);
+        let row = R::new(view.x, view.y + lines as f32 * row_h - offset, w, row_h - 1.0);
         let label = "Add from downloads";
-        let size = if tablet { super::layout::SUB_TOOL_TEXT } else { super::layout::sub_tool_text() };
+        let size = sub_words;
         let text_w = text_width(label, size);
         if tablet {
             // measured on the tablet (see `TABLET_DOWNLOADS`): lit, the plus on whole pixels
@@ -976,7 +987,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         // measured: 53 px of row and a 1 px line under it at 150 % (the tablet's 89 px and 1 px), the
         // desktop's from a pixel in (the list's grey at the column's first pixel)
         let inset = if tablet { 0.0 } else { 1.0 / 1.5 };
-        let row = R::new(view.x + inset, view.y + i as f32 * row_h - offset, w - inset, row_h - line);
+        let (left, down) = (view.x + (i % across) as f32 * w, view.y + (i / across) as f32 * row_h - offset);
+        let row = R::new(left + inset, down, w - inset, row_h - line);
         if row.bottom() < view.y || row.y > view.bottom() {
             continue;
         }
@@ -1009,8 +1021,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         // the tablet's names a little narrower than ours at the desktop's size (see
         // `TABLET_SUB_NAME_FIT`)
-        let name_size =
-            if tablet { super::layout::SUB_TOOL_TEXT * TABLET_SUB_NAME_FIT } else { super::layout::sub_tool_text() };
+        let name_size = if tablet && !cells { sub_words * TABLET_SUB_NAME_FIT } else { sub_words };
         let tw = text_width(&name, name_size);
         if tablet {
             // measured on the tablet (2.5 px a unit): the words' ink ends 8 px short of the row's
@@ -1022,7 +1033,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             let tx = row.right() - end - tw;
             let chip = R::new(tx - before, row.y + down - raise, row.right() - after - (tx - before), tall);
             if i == chosen || tick {
-                out.rect_a(chip, with_alpha(TABLET_SUB_CHIP, 0.5), 0.0);
+                // (the light interface's: the list's grey, measured on the phone: #CED8E2 over #B8CADE)
+                let over = if ui.theme == ThemeKind::Light { th.list } else { TABLET_SUB_CHIP };
+                out.rect_a(chip, with_alpha(over, 0.5), 0.0);
             }
             out.text(R::new(tx, chip.y, tw, chip.h), name.clone(), name_size, th.text, Align::Left);
             if locks.get(i) == Some(&true) {
@@ -1049,23 +1062,33 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             let [inset, size] = SUB_CHECK;
             out.hit(R::new(row.x + inset, row.y + inset, size, size), Hit::SubToolCheck(i as u8));
         }
-        if let Some((from, y)) = ui.reorder
+        if let Some((from, x, y)) = ui.reorder
             && from == i
         {
-            dragged = Some((row, y, name));
+            dragged = Some((row, x, y, name));
         }
     }
     // a sub tool dragged along the list: a red line where it will land, its copy at the pointer
-    if let Some((row, y, name)) = dragged {
-        let slot = ui.drop_slot(y);
-        let line_y = view.y + slot as f32 * row_h - offset - 1.0;
-        out.rect(R::new(view.x, line_y - 1.0, w, 2.0), 0xDC5A5F);
-        let ghost = R::new(row.x, y - row.h / 2.0, row.w, row.h);
+    if let Some((row, x, y, name)) = dragged {
+        let slot = ui.drop_slot(x, y);
+        if cells {
+            // (between cells side by side: upright, the copy's middle at the pointer; ours)
+            let (left, top) = (view.x + (slot % across) as f32 * w, view.y + (slot / across) as f32 * row_h - offset);
+            out.rect(R::new((left - 1.0).max(view.x), top, 2.0, row_h), DROP_LINE);
+        } else {
+            let line_y = view.y + slot as f32 * row_h - offset - 1.0;
+            out.rect(R::new(view.x, line_y - 1.0, w, 2.0), DROP_LINE);
+        }
+        let ghost_x = if cells { x - row.w / 2.0 } else { row.x };
+        let ghost = R::new(ghost_x, y - row.h / 2.0, row.w, row.h);
         out.rect_a(ghost, 0x80808080, 0.0);
         out.text(R::new(ghost.x, ghost.y + 16.0, ghost.w - 8.0, 17.0), name, TEXT, th.text, Align::Right);
     }
     out.unclip();
 }
+
+/// The line where a dragged sub tool will land.
+const DROP_LINE: u32 = 0xDC5A5F;
 
 /// GUESS (not measured): a locked sub tool's padlock, its box's size and the room after it before
 /// the name's box.
