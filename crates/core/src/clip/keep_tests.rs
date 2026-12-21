@@ -710,8 +710,11 @@ fn moving_scaling_and_turning_keys_go_back_whole_and_a_changed_key_is_written_wi
     assert_eq!(differences(&source, &write(&doc, chosen)), SAME);
     // another frame shown, the layer standing elsewhere there: its row is as it was
     let mut later = doc.clone();
-    later.animation.as_mut().unwrap().timelines[0].current = 10;
+    let read_at = doc.animation.as_ref().unwrap().timelines[0].current;
+    later.animation.as_mut().unwrap().timelines[0].current = if read_at == 10 { 3 } else { 10 };
     later.show_frame();
+    let moved = |d: &Document| d.layer(id).unwrap().moved;
+    assert_ne!(moved(&later), moved(&doc), "it stands elsewhere there");
     assert_eq!(losses(&later), NONE);
     let found = differences(&source, &write(&later, chosen));
     assert!(found.iter().all(|f| f.table != "Layer"), "{found:?}");
