@@ -502,8 +502,8 @@ impl Editor {
 
     /// Takes what all open documents share from `other` (the editor of the document shown until
     /// now): the tools and their settings, the colours, the clipboard, the rulers' and frames'
-    /// settings, the screen's size and the keys held. The document, its view, history and
-    /// selection stay each document's own.
+    /// settings, the Preferences, the screen's size and the keys held. The document, its view,
+    /// history and selection stay each document's own.
     pub fn take_shared_from(&mut self, other: &mut Editor) {
         std::mem::swap(&mut self.tools, &mut other.tools);
         std::mem::swap(&mut self.colour, &mut other.colour);
@@ -545,6 +545,8 @@ impl Editor {
         std::mem::swap(&mut self.liquify, &mut other.liquify);
         std::mem::swap(&mut self.mesh_modes, &mut other.mesh_modes);
         std::mem::swap(&mut self.snapping, &mut other.snapping);
+        // (the Preferences are the app's: a page or a document opened after works by them too)
+        self.set_prefs(other.prefs.clone());
         self.strokes = self.strokes.max(other.strokes);
         self.setting_changes = self.setting_changes.wrapping_add(other.setting_changes).wrapping_add(1);
         // shown afresh: past every revision either showed

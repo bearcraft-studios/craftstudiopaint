@@ -146,6 +146,24 @@ fn switching_the_layout_keeps_the_open_documents_their_changes_and_their_steps()
 }
 
 #[test]
+fn every_open_document_works_by_the_same_preferences() {
+    let mut r = Rig::tablet(640.0, 1024.0);
+    let mut p = r.e.prefs().clone();
+    p.more.page_tabs = false;
+    p.undo_levels = 7;
+    r.e.set_prefs(p.clone());
+    // a document opened after works by them too
+    r.ui.add_doc(&mut r.e, Document::new(300, 200, 72), "Second", false, None, FileKind::Project);
+    assert_eq!((r.e.prefs().more.page_tabs, r.e.prefs().undo_levels), (false, 7));
+    // changed there, they hold for the first one when it shows again
+    p.more.save_page_left = true;
+    r.e.set_prefs(p);
+    assert!(r.ui.switch_doc(&mut r.e, 0));
+    let shown = r.e.prefs();
+    assert_eq!((shown.more.page_tabs, shown.more.save_page_left, shown.undo_levels), (false, true, 7));
+}
+
+#[test]
 fn the_mobile_layout_is_listed_as_the_others_are_and_picking_it_shows_it() {
     let mut r = Rig::tablet(640.0, 1024.0);
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
