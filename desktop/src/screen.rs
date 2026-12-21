@@ -61,8 +61,10 @@ impl Screen {
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
         let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
         let canvas = Renderer::new(&device, format);
+        let ctx = egui::Context::default();
+        keys_to_the_canvas(&ctx);
         let egui = egui_winit::State::new(
-            egui::Context::default(),
+            ctx,
             egui::ViewportId::ROOT,
             &window,
             Some(window.scale_factor() as f32),
@@ -193,6 +195,12 @@ fn configure(
     Some(config)
 }
 
+/// Ctrl (Command) with + - 0 zoom the canvas (the app's own shortcuts), not egui's whole interface:
+/// egui's own zoom keys would take those presses before the app saw them.
+pub fn keys_to_the_canvas(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +214,52 @@ mod tests {
         // egui's "never" and no output at all
         assert_eq!(next_frame(Some(Duration::MAX), now), (false, None));
         assert_eq!(next_frame(None, now), (false, None));
+    }
+
+    /// One frame with `key` pressed under Ctrl (and Shift): the interface's scale after it, and the
+    /// key events the frame left for the app.
+    fn press(ctx: &egui::Context, key: egui::Key, shift: bool) -> (f32, usize) {
+        let modifiers = egui::Modifiers { ctrl: true, command: true, shift, ..Default::default() };
+        let raw = egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers },
+            ],
+            ..Default::default()
+        };
+        let mut seen = 0;
+        let mut out = ctx.run_ui(raw, |ui| {
+            seen = ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. })).count());
+        });
+        // no painter here: the textures are dropped on purpose
+        out.textures_delta.clear();
+        // a new scale is taken up at the start of the next frame
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        (ctx.zoom_factor(), seen)
+    }
+
+    #[test]
+    fn ctrl_plus_and_minus_reach_the_app_and_leave_the_interface_scale_alone() {
+        for (key, shift) in [
+            (egui::Key::Plus, false),
+            (egui::Key::Equals, false),
+            (egui::Key::Equals, true),
+            (egui::Key::Plus, true),
+            (egui::Key::Minus, false),
+        ] {
+            let ctx = egui::Context::default();
+            keys_to_the_canvas(&ctx);
+            let (zoom, seen) = press(&ctx, key, shift);
+            assert_eq!(zoom, 1.0, "{key:?} shift {shift}: the interface was scaled");
+            assert_eq!(seen, 1, "{key:?} shift {shift}: the app didn't get the key");
+        }
+    }
+
+    /// What egui does without the switch, so the test above proves something.
+    #[test]
+    fn egui_left_to_itself_scales_its_interface() {
+        let ctx = egui::Context::default();
+        let (zoom, _) = press(&ctx, egui::Key::Plus, false);
+        assert!(zoom > 1.0, "zoom {zoom}");
     }
 }

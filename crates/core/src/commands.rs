@@ -146,7 +146,8 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Command
     match (ctrl, shift, alt, k.as_str()) {
         (true, false, false, "Z") => Some(Command::Undo),
         (true, false, false, "Y") | (true, true, false, "Z") => Some(Command::Redo),
-        (true, false, false, "PLUS" | "SEMICOLON") => Some(Command::ZoomIn),
+        // Ctrl+Shift+= is the plus on most keyboards
+        (true, _, false, "PLUS" | "SEMICOLON") => Some(Command::ZoomIn),
         (true, false, false, "MINUS") => Some(Command::ZoomOut),
         (true, false, false, "0") => Some(Command::Fit),
         (true, false, true, "0") => Some(Command::ActualSize),
@@ -180,6 +181,7 @@ mod tests {
         assert_eq!(shortcut("Z", true, true, false), Some(Command::Redo));
         assert_eq!(shortcut("Semicolon", true, false, false), Some(Command::ZoomIn));
         assert_eq!(shortcut("Plus", true, false, false), Some(Command::ZoomIn));
+        assert_eq!(shortcut("Plus", true, true, false), Some(Command::ZoomIn), "Ctrl+Shift+= is the plus");
         assert_eq!(shortcut("0", true, false, false), Some(Command::Fit));
         assert_eq!(shortcut("At", true, false, false), Some(Command::ResetDisplay));
         assert_eq!(shortcut("Caret", false, false, false), Some(Command::RotateRight));
