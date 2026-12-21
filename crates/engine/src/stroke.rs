@@ -8,7 +8,11 @@
 //!   square root of the samples left over half the window (measured). That tail is shown while the
 //!   pen is held ([`StrokeEngine::tail`]) and laid as it is when the pen lifts. A mouse isn't
 //!   stabilized at all (measured; [`StrokeEngine::unstabilized`]).
-//! - **Dabs** are laid along the smoothed path one gap apart: a share of the dab's size (the
+//! - **The line** runs along a curve through the smoothed points ([`Curve`]), so a quick stroke whose
+//!   samples lie far apart comes out as round as a slow one's. A piece waits for the sample after it,
+//!   which says how it bends at its end; until then the tail shows it. Points close together, and a
+//!   stroke held to a ruler or the grid ([`StrokeEngine::straight`]), are joined straight.
+//! - **Dabs** are laid along the line one gap apart: a share of the dab's size (the
 //!   automatic gaps), or the fixed interval's percentage of it. Each dab works out its size,
 //!   density, opacity, thickness, angle, picture, flips, texture density, colour (the jitter) and
 //!   paint mixing from the settings' dynamics and from starting and ending.
@@ -194,6 +198,19 @@ pub const IN_OUT_SPEED: (f32, f32) = (208.0, 1.0 / 4615.0);
 /// The running colour's automatic blur: this share of the brush size. (A placeholder.)
 pub const AUTO_BLUR_SHARE: f32 = 0.1;
 
+/// Smoothed points up to this far apart (canvas pixels) are joined straight and laid at once: a curve
+/// between them would leave their chord by less than a dab shows.
+pub const STRAIGHT_UP_TO: f32 = 2.0;
+/// How far the curve's pieces may lie off the curve itself, canvas pixels.
+pub const CURVE_TOLERANCE: f32 = 0.04;
+/// The line bends round a point where it turns by up to the first angle, comes to a corner there from
+/// the second on, and goes from one to the other between them (degrees). (GUESS)
+pub const CORNER_TURN: (f32, f32) = (75.0, 120.0);
+/// How long the pen's speed is averaged over for "adjust by speed", seconds: the window would else
+/// jump from sample to sample with the jitter of their times, and the smoothed line with it. (GUESS;
+/// a steady speed's window is as measured.)
+pub const PACE_TIME: f32 = 0.05;
+
 /// How many samples stabilization at `level` (0..100) averages, at the pen's `speed` (canvas
 /// pixels a second): the level itself (measured), at least one. "Adjust by speed" in the "more when
 /// slow" mode raises a low level when drawing slowly (measured at 200 and 400 px/s: about 18 and 7;
@@ -254,6 +271,99 @@ pub struct Finished {
     pub path: Vec<PathPoint>,
 }
 
+/// The line through a stroke's smoothed points, worked out as they come: a cubic between each two,
+/// its direction at a point taken from the points either side, weighed by the square roots of their
+/// distances (a centripetal Catmull-Rom curve: it neither loops nor swings out where a long piece
+/// meets a short one). At the stroke's two ends the piece is as a parabola would run.
+#[derive(Clone, Debug, Default)]
+struct Curve {
+    /// The point before the last one laid.
+    before: Option<PathPoint>,
+    /// The last point laid.
+    from: Option<PathPoint>,
+    /// The point after it, waiting for the one that follows.
+    held: Option<PathPoint>,
+    /// Points joined straight, whatever their distance.
+    straight: bool,
+}
+
+impl Curve {
+    /// The newest point taken.
+    fn last(&self) -> Option<&PathPoint> {
+        self.held.as_ref().or(self.from.as_ref())
+    }
+
+    /// Takes the next point; the line's points now settled are added to `out`.
+    fn push(&mut self, p: PathPoint, out: &mut Vec<PathPoint>) {
+        self.settle(Some(&p), out);
+        match self.from {
+            Some(from) if !self.straight && from.distance(&p) > STRAIGHT_UP_TO => self.held = Some(p),
+            _ => {
+                out.push(p);
+                self.before = self.from.replace(p);
+            }
+        }
+    }
+
+    /// Lays the piece still waiting, `next` the point after it (none: the line ends there).
+    fn settle(&mut self, next: Option<&PathPoint>, out: &mut Vec<PathPoint>) {
+        let Some(to) = self.held.take() else { return };
+        if let (Some(from), false) = (self.from, self.straight) {
+            curve_between(self.before.as_ref(), &from, &to, next, out);
+        }
+        out.push(to);
+        self.before = self.from.replace(to);
+    }
+}
+
+/// The curve's direction at `b`, between `a` and `c`, for the piece on its side `toward` (that piece's
+/// own chord, which it follows where the line comes to a corner), as long as that chord calls for.
+fn direction_at(a: &PathPoint, b: &PathPoint, c: &PathPoint, toward: (f32, f32)) -> (f32, f32) {
+    let (ux, uy, vx, vy) = (b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y);
+    let (lu, lv) = (ux.hypot(uy), vx.hypot(vy));
+    if !(lu > 0.0 && lv > 0.0) {
+        return toward;
+    }
+    let (tu, tv) = (lu.sqrt(), lv.sqrt());
+    let long = toward.0.hypot(toward.1).sqrt();
+    let way = |u: f32, v: f32| (u / tu - (u + v) / (tu + tv) + v / tv) * long;
+    let turn = ((ux * vx + uy * vy) / (lu * lv)).clamp(-1.0, 1.0).acos().to_degrees();
+    let k = ((turn - CORNER_TURN.0) / (CORNER_TURN.1 - CORNER_TURN.0)).clamp(0.0, 1.0);
+    let k = k * k * (3.0 - 2.0 * k);
+    let mix = |w: f32, t: f32| w + (t - w) * k;
+    (mix(way(ux, vx), toward.0), mix(way(uy, vy), toward.1))
+}
+
+/// Adds the curve's points between `b` and `c` (neither of them) to `out`, `a` and `d` the points
+/// before and after, if any: as few as keep within [`CURVE_TOLERANCE`], none where it runs straight.
+fn curve_between(a: Option<&PathPoint>, b: &PathPoint, c: &PathPoint, d: Option<&PathPoint>, out: &mut Vec<PathPoint>) {
+    let chord = (c.x - b.x, c.y - b.y);
+    let long = chord.0.hypot(chord.1);
+    // at an end: the way that makes the piece a parabola
+    let mirrored = |m: (f32, f32)| (2.0 * chord.0 - m.0, 2.0 * chord.1 - m.1);
+    let (at_b, at_c) = match (a.map(|a| direction_at(a, b, c, chord)), d.map(|d| direction_at(b, c, d, chord))) {
+        (Some(m), Some(n)) => (m, n),
+        (Some(m), None) => (m, mirrored(m)),
+        (None, Some(n)) => (mirrored(n), n),
+        (None, None) => return,
+    };
+    // how far the curve leaves the chord at most, from its two handles
+    let off = |m: (f32, f32)| (m.0 * chord.1 - m.1 * chord.0).abs() / (3.0 * long);
+    let pieces = (0.75 * off(at_b).max(off(at_c)) / CURVE_TOLERANCE).sqrt().ceil();
+    if !(pieces.is_finite() && pieces > 1.0) {
+        return;
+    }
+    let n = pieces.min(64.0) as usize;
+    for k in 1..n {
+        let t = k as f32 / n as f32;
+        let (t2, t3) = (t * t, t * t * t);
+        let (h1, h2, h3) = (t3 - 2.0 * t2 + t, 3.0 * t2 - 2.0 * t3, t3 - t2);
+        let x = b.x + h1 * at_b.0 + h2 * chord.0 + h3 * at_c.0;
+        let y = b.y + h1 * at_b.1 + h2 * chord.1 + h3 * at_c.1;
+        out.push(PathPoint { x, y, ..b.lerp(c, t) });
+    }
+}
+
 /// A stroke being laid.
 #[derive(Clone, Debug)]
 pub struct StrokeEngine {
@@ -276,6 +386,12 @@ pub struct StrokeEngine {
     /// The raw direction last moved (sharp angles).
     raw_heading: Option<(f32, f32)>,
     speed: f32,
+    /// The speed "adjust by speed" goes by: averaged over [`PACE_TIME`].
+    pace: Option<f32>,
+    /// The smoothed points.
+    points: Vec<PathPoint>,
+    curve: Curve,
+    /// The line laid through them.
     path: Vec<PathPoint>,
     main_walker: Walker,
     dual_walker: Option<Walker>,
@@ -305,6 +421,9 @@ impl StrokeEngine {
             heading_from: 0,
             raw_heading: None,
             speed: 0.0,
+            pace: None,
+            points: Vec::new(),
+            curve: Curve::default(),
             path: Vec::new(),
             main_walker: Walker::new(false, seed),
             dual_walker: settings.dual.on.then(|| Walker::new(true, seed.wrapping_add(0xD0A1))),
@@ -320,11 +439,16 @@ impl StrokeEngine {
         self
     }
 
+    /// From now on the samples are joined straight, as they are: a stroke held to a ruler or the grid.
+    pub fn straight(&mut self) {
+        self.curve.straight = true;
+    }
+
     pub fn settings(&self) -> &BrushSettings {
         &self.s
     }
 
-    /// The smoothed path so far.
+    /// The line laid so far.
     pub fn path(&self) -> &[PathPoint] {
         &self.path
     }
@@ -339,7 +463,7 @@ impl StrokeEngine {
         // (measured: 20 samples a dab each, however fast they come)
         let still = self.s.stroke.continuous && self.last_raw.is_some_and(|l| l.x == s.x && l.y == s.y);
         let speed = self.measure_speed(&s);
-        self.stabilize(&s, speed);
+        self.stabilize(&s, speed, self.pace.unwrap_or(0.0));
         self.last_raw = Some(s);
         let before = self.path.len();
         let mut out = self.smooth(false);
@@ -361,24 +485,41 @@ impl StrokeEngine {
 
     /// One continuous spraying dab (and the second brush's) where the pen stands.
     fn spray_still(&mut self) -> Vec<Dab> {
-        let Some(at) = self.path.last().copied() else { return Vec::new() };
+        // the pen has stopped: the line reaches it
+        let mut out = self.settle();
+        let Some(at) = self.path.last().copied() else { return out };
         let still = PathPoint { speed: 0.0, ..at };
-        let mut out = self.main_walker.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom);
+        out.extend(self.main_walker.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom));
         if let Some(w) = self.dual_walker.as_mut() {
             out.extend(w.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom));
         }
         out
     }
 
-    /// The stroke's end as it would be laid were the pen lifted now: the points still waiting for
-    /// their stabilization windows, tapering to the pen. Shown while the pen is held and laid
-    /// afresh each time (nothing here is kept); [`StrokeEngine::finish`] lays the same.
+    /// The stroke's end as it would be laid were the pen lifted now: the line's piece still waiting
+    /// for the next sample, and the points waiting for their stabilization windows, tapering to the
+    /// pen. Shown while the pen is held and laid afresh each time (nothing here is kept);
+    /// [`StrokeEngine::finish`] lays the same.
     pub fn tail(&self) -> Vec<Dab> {
-        if self.smoothed >= self.raw.len() {
+        if self.smoothed >= self.raw.len() && self.curve.held.is_none() {
             return Vec::new();
         }
-        let mut e = self.clone();
-        e.smooth(true)
+        let (mut curve, mut line) = (self.curve.clone(), Vec::new());
+        for i in self.smoothed..self.raw.len() {
+            if let Some(p) = self.smoothed_point(i, true).filter(|p| moved(&curve, p)) {
+                curve.push(p, &mut line);
+            }
+        }
+        curve.settle(None, &mut line);
+        let (mut main, mut dual) = (self.main_walker.clone(), self.dual_walker.clone());
+        let mut out = Vec::new();
+        for p in &line {
+            out.extend(main.feed(&self.s, p, None, self.main, self.sub, self.zoom));
+            if let Some(w) = dual.as_mut() {
+                out.extend(w.feed(&self.s, p, None, self.main, self.sub, self.zoom));
+            }
+        }
+        out
     }
 
     /// Time passes with the pen held: continuous spraying lays more dabs where it is.
@@ -406,8 +547,9 @@ impl StrokeEngine {
     pub fn finish(&mut self) -> Finished {
         // the stabilized stroke catches up with the pen: the last samples' windows narrow to it
         let mut more = self.smooth(true);
+        more.extend(self.settle());
         // the taper carries the line on
-        let tail = taper_tail(&self.path, self.s.correction.taper, self.s.size_px());
+        let tail = taper_tail(&self.points, self.s.correction.taper, self.s.size_px());
         let redo = self.s.correction.post || self.ending_needs_length();
         if !redo {
             for p in tail {
@@ -464,6 +606,13 @@ impl StrokeEngine {
         out
     }
 
+    /// Lays the line's piece still waiting for the next sample, as the line's end.
+    fn settle(&mut self) -> Vec<Dab> {
+        let mut line = Vec::new();
+        self.curve.settle(None, &mut line);
+        line.into_iter().flat_map(|p| self.extend(p)).collect()
+    }
+
     /// The pen's speed from the last sample, smoothed (more when correcting the velocity input).
     fn measure_speed(&mut self, s: &Sample) -> f32 {
         let Some(prev) = self.last_raw else { return 0.0 };
@@ -475,12 +624,15 @@ impl StrokeEngine {
         // measured: corrected, the input settles within two or three samples (about 10 ms)
         let tau = if self.s.stroke.adjust_velocity { 0.01 } else { 0.004 };
         let k = 1.0 - (-dt / tau).exp();
-        self.speed += (raw.min(FULL_VELOCITY * 4.0) - self.speed) * k;
+        let raw = raw.min(FULL_VELOCITY * 4.0);
+        self.speed += (raw - self.speed) * k;
+        self.pace = Some(self.pace.map_or(raw, |p| p + (raw - p) * (1.0 - (-dt / PACE_TIME).exp())));
         self.speed
     }
 
-    /// Takes a sample into the stabilization: its window and whether the pen turned sharply there.
-    fn stabilize(&mut self, s: &Sample, speed: f32) {
+    /// Takes a sample into the stabilization: its window (by the pen's `pace`) and whether the pen
+    /// turned sharply there.
+    fn stabilize(&mut self, s: &Sample, speed: f32, pace: f32) {
         let raw = PathPoint {
             x: s.x,
             y: s.y,
@@ -494,7 +646,7 @@ impl StrokeEngine {
             opacity: 1.0,
         };
         let c = &self.s.correction;
-        let window = if self.mouse { 1.0 } else { stabilization_window(c.stabilization, c.by_speed, c.mode, speed) };
+        let window = if self.mouse { 1.0 } else { stabilization_window(c.stabilization, c.by_speed, c.mode, pace) };
         let (sharp, half) = (c.sharp_corners, (window - 1.0) / 2.0);
         if sharp && self.turned_sharply(s) {
             self.corners.push(self.raw.len().saturating_sub(1));
@@ -502,37 +654,48 @@ impl StrokeEngine {
         self.raw.push((raw, half));
     }
 
-    /// Lays the path's points whose windows are whole (`end`: all of them, the windows narrowing
-    /// to the last sample and the size tapering to it); returns their dabs.
+    /// Lays the line through the points whose windows are whole (`end`: all of them, the windows
+    /// narrowing to the last sample and the size tapering to it), but for its piece still waiting;
+    /// returns their dabs.
     fn smooth(&mut self, end: bool) -> Vec<Dab> {
         let mut out = Vec::new();
-        let n = self.raw.len();
-        while let Some(&(centre, half)) = self.raw.get(self.smoothed) {
-            let i = self.smoothed;
-            // the window narrows at the start, at sharp corners and (at the end) at the last sample
-            let mut h = half.min(i as f32);
-            for &c in &self.corners {
-                h = h.min((i as f32 - c as f32).abs());
-            }
-            let reach = h.ceil() as usize;
-            let mut scale = 1.0;
-            if i + reach >= n {
-                if !end {
-                    break;
-                }
-                let left = (n - 1 - i) as f32;
-                h = h.min(left);
-                if half > 0.0 && left < half {
-                    scale = (left / half).sqrt();
-                }
-            }
-            let p = PathPoint { scale, ..self.average(i, h, centre) };
+        let mut line = Vec::new();
+        while let Some(p) = self.smoothed_point(self.smoothed, end) {
             self.smoothed += 1;
-            if self.path.last().is_none_or(|last| last.distance(&p) > 1e-4) {
+            if !moved(&self.curve, &p) {
+                continue;
+            }
+            self.points.push(p);
+            self.curve.push(p, &mut line);
+            for p in line.drain(..) {
                 out.extend(self.extend(p));
             }
         }
         out
+    }
+
+    /// Sample `i` smoothed; none while its window isn't whole yet (`end`: it narrows to the last
+    /// sample instead, the size tapering).
+    fn smoothed_point(&self, i: usize, end: bool) -> Option<PathPoint> {
+        let n = self.raw.len();
+        let &(centre, half) = self.raw.get(i)?;
+        // the window narrows at the start, at sharp corners and (at the end) at the last sample
+        let mut h = half.min(i as f32);
+        for &c in &self.corners {
+            h = h.min((i as f32 - c as f32).abs());
+        }
+        let mut scale = 1.0;
+        if i + h.ceil() as usize >= n {
+            if !end {
+                return None;
+            }
+            let left = (n - 1 - i) as f32;
+            h = h.min(left);
+            if half > 0.0 && left < half {
+                scale = (left / half).sqrt();
+            }
+        }
+        Some(PathPoint { scale, ..self.average(i, h, centre) })
     }
 
     /// The raw samples round `i` averaged over the half-window `h` (the outermost ones weighed by
@@ -569,6 +732,11 @@ impl StrokeEngine {
         self.raw_heading = Some(heading);
         turned
     }
+}
+
+/// Whether `p` lies off the newest point `curve` took.
+fn moved(curve: &Curve, p: &PathPoint) -> bool {
+    curve.last().is_none_or(|last| last.distance(p) > 1e-4)
 }
 
 /// Lays one brush's dabs (the main one's or the second one's) along the path.
@@ -1441,10 +1609,17 @@ mod tests {
         out
     }
 
+    /// [`line`] with its end as shown while the pen is held.
+    fn whole_line(e: &mut StrokeEngine, x0: f32, x1: f32, y: f32, step: f32, speed: f32, p: f32) -> Vec<Dab> {
+        let mut out = line(e, x0, x1, y, step, speed, p);
+        out.extend(e.tail());
+        out
+    }
+
     #[test]
     fn dabs_are_eight_hundredths_of_their_size_apart_at_the_normal_gap() {
         let mut e = engine(&flat(50.0));
-        let dabs = line(&mut e, 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
+        let dabs = whole_line(&mut e, 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
         // 50 px dabs every 4 px (measured): one at 0, then 25 more up to 100
         assert_eq!(dabs.len(), 26);
         assert!((dabs[1].x - 4.0).abs() < 1e-3 && (dabs[25].x - 100.0).abs() < 1e-2);
@@ -1454,7 +1629,7 @@ mod tests {
             let mut s = flat(50.0);
             s.stroke.gap = gap;
             s.stroke.interval = interval;
-            line(&mut engine(&s), 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0).len()
+            whole_line(&mut engine(&s), 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0).len()
         };
         assert_eq!(gaps(Gap::Narrow, 0.0), 51);
         assert_eq!(gaps(Gap::Wide, 0.0), 17);
@@ -1465,12 +1640,12 @@ mod tests {
             s.tip.hardness = 1.0;
             s.stroke.gap = gap;
             s.stroke.interval = interval;
-            line(&mut engine(&s), 0.0, 120.0, 0.0, 120.0, 1000.0, 1.0).len()
+            whole_line(&mut engine(&s), 0.0, 120.0, 0.0, 120.0, 1000.0, 1.0).len()
         };
         assert_eq!(soft(Gap::Normal, 0.0), 11);
         assert_eq!(soft(Gap::Fixed, 10.0), 25);
         // a small brush's dabs stay a pixel apart (measured)
-        let small = line(&mut engine(&flat(4.0)), 0.0, 20.0, 0.0, 20.0, 1000.0, 1.0);
+        let small = whole_line(&mut engine(&flat(4.0)), 0.0, 20.0, 0.0, 20.0, 1000.0, 1.0);
         assert_eq!(small.len(), 21);
     }
 
@@ -1718,7 +1893,7 @@ mod tests {
             s.stroke.gap = Gap::Fixed;
             s.stroke.interval = 100.0;
             let mut e = engine(&s);
-            line(&mut e, 0.0, (n as f32 - 1.0) * 10.0, 0.0, 10.0, 1000.0, 1.0)
+            whole_line(&mut e, 0.0, (n as f32 - 1.0) * 10.0, 0.0, 10.0, 1000.0, 1.0)
                 .iter()
                 .map(|d| d.picture.unwrap())
                 .collect::<Vec<u16>>()
@@ -2232,7 +2407,7 @@ mod tests {
         s.dual.size = Length::px(10.0);
         s.dual.stroke.gap = Gap::Wide;
         let mut e = engine(&s);
-        let dabs = line(&mut e, 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
+        let dabs = whole_line(&mut e, 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
         let (dual, main): (Vec<Dab>, Vec<Dab>) = dabs.into_iter().partition(|d| d.dual);
         assert_eq!(main.len(), 63);
         // 10 px dabs (its own pixels at the main's set size) every 1.2 px (the wide gap)
@@ -2271,5 +2446,211 @@ mod tests {
         assert!(e.add(Sample { tilt: f32::NAN, ..Sample::new(1.0, 1.0, 2.0, 0.0) }).len() == 1);
         let end = e.finish();
         assert!(end.more.is_empty() && end.redo.is_none() && end.path.len() == 1);
+    }
+
+    /// Samples along `at` (seconds to a point) for `long` seconds, `hz` a second.
+    fn samples(at: Way, long: f64, hz: f64) -> Vec<Sample> {
+        (0..=(long * hz) as usize)
+            .map(|i| {
+                let (x, y) = at(i as f64 / hz);
+                Sample::new(x as f32, y as f32, 1.0, i as f64 / hz)
+            })
+            .collect()
+    }
+
+    fn drawn(mut e: StrokeEngine, samples: &[Sample]) -> (Vec<Dab>, Vec<PathPoint>) {
+        let mut dabs: Vec<Dab> = samples.iter().flat_map(|s| e.add(*s)).collect();
+        let end = e.finish();
+        dabs.extend(end.more);
+        (dabs, end.path)
+    }
+
+    /// The samples joined straight, as strokes were laid before.
+    fn joined(s: &BrushSettings) -> StrokeEngine {
+        let mut e = engine(s);
+        e.straight();
+        e
+    }
+
+    /// A circle of 100 px round (300, 300) at 1200 px a second.
+    fn circle(t: f64) -> (f64, f64) {
+        let a = t * 12.0;
+        (300.0 + 100.0 * a.cos(), 300.0 + 100.0 * a.sin())
+    }
+
+    /// An S 80 px either side, a wave every 400 px, at about 1000 px a second.
+    fn ess(t: f64) -> (f64, f64) {
+        let x = t * 600.0;
+        (x, 80.0 * (x / 400.0 * std::f64::consts::TAU).sin())
+    }
+
+    /// Where a pen is at a time, seconds.
+    type Way<'a> = &'a dyn Fn(f64) -> (f64, f64);
+
+    /// The greatest distance of any dab from the way `at` runs over `long` seconds.
+    fn furthest(dabs: &[Dab], at: Way, long: f64) -> f64 {
+        let n = (long * 20_000.0) as usize;
+        let way: Vec<(f64, f64)> = (0..=n).map(|i| at(i as f64 / 20_000.0)).collect();
+        dabs.iter()
+            .map(|d| way.iter().map(|(x, y)| (x - f64::from(d.x)).hypot(y - f64::from(d.y))).fold(f64::MAX, f64::min))
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_quick_stroke_runs_along_the_curve_its_samples_lie_on() {
+        // samples a second, the most the line may be off, the least it was joined straight
+        let cases: [(&str, Way, f64, f64, f64, f64); 6] = [
+            ("circle", &circle, 0.5, 240.0, 0.06, 0.02),
+            ("circle", &circle, 0.5, 60.0, 0.1, 0.45),
+            ("circle", &circle, 0.5, 30.0, 0.2, 1.8),
+            ("S", &ess, 0.6667, 240.0, 0.06, 0.02),
+            ("S", &ess, 0.6667, 60.0, 0.1, 0.2),
+            ("S", &ess, 0.6667, 30.0, 0.2, 0.9),
+        ];
+        let s = flat(4.0);
+        for (name, at, long, hz, most, least) in cases {
+            let samples = samples(at, long, hz);
+            let was = furthest(&drawn(joined(&s), &samples).0, at, long);
+            let is = furthest(&drawn(engine(&s), &samples).0, at, long);
+            println!("{name} at {hz} samples a second: {was:.3} px off joined straight, {is:.3} px along the curve");
+            assert!(was >= least, "{name} {hz}: joined straight only {was} px off");
+            assert!(is <= most, "{name} {hz}: {is} px off");
+        }
+    }
+
+    #[test]
+    fn the_line_turns_no_corner_at_its_samples() {
+        // the greatest turn from one piece to the next, a circle at 30 samples a second
+        let turn = |path: &[PathPoint]| {
+            path.windows(3)
+                .map(|w| {
+                    let a = (w[1].y - w[0].y).atan2(w[1].x - w[0].x);
+                    let b = (w[2].y - w[1].y).atan2(w[2].x - w[1].x);
+                    let d = (b - a).abs();
+                    d.min(std::f32::consts::TAU - d).to_degrees()
+                })
+                .fold(0.0f32, f32::max)
+        };
+        // as drawn with a mouse, and as a finger's or pen's stabilized as the pens ship
+        let mut six = flat(4.0);
+        six.correction.stabilization = 6;
+        six.correction.by_speed = true;
+        let samples = samples(&circle, 0.5, 30.0);
+        for s in [flat(4.0), six] {
+            let (was, is) = (turn(&drawn(joined(&s), &samples).1), turn(&drawn(engine(&s), &samples).1));
+            println!("greatest corner: {was:.1} degrees joined straight, {is:.1} along the curve");
+            assert!(was > 20.0 && is < 8.0, "{was} {is}");
+        }
+    }
+
+    #[test]
+    fn corners_and_stops_do_not_swing_out() {
+        let pts = |p: &[(f32, f32)]| -> Vec<Sample> {
+            p.iter().enumerate().map(|(i, p)| Sample::new(p.0, p.1, 1.0, i as f64 / 60.0)).collect()
+        };
+        let s = flat(4.0);
+        // a square corner, 20 px a sample
+        let (_, path) = drawn(
+            engine(&s),
+            &pts(&[(0.0, 0.0), (20.0, 0.0), (40.0, 0.0), (60.0, 0.0), (60.0, 20.0), (60.0, 40.0), (60.0, 60.0)]),
+        );
+        let out = path.iter().map(|p| (p.x - 60.0).max(-p.y)).fold(0.0f32, f32::max);
+        println!("a square corner swings out {out:.2} px");
+        assert!(out < 1.5, "{out}");
+        // a sharp turn back (a W's) comes to its point
+        let (_, path) = drawn(engine(&s), &pts(&[(0.0, 0.0), (10.0, 30.0), (20.0, 60.0), (30.0, 30.0), (40.0, 0.0)]));
+        assert!(path.iter().all(|p| p.y <= 60.0 + 1e-3 && p.y >= -1e-3), "{path:?}");
+        // there and back along one line stays on it
+        let (_, path) = drawn(engine(&s), &pts(&[(0.0, 0.0), (30.0, 0.0), (60.0, 0.0), (35.0, 0.0), (5.0, 0.0)]));
+        assert!(path.iter().all(|p| p.y == 0.0 && p.x <= 60.0 && p.x >= 0.0));
+        // a quick pen stopping dead, with a tremble as it lifts
+        let (_, path) =
+            drawn(engine(&s), &pts(&[(0.0, 0.0), (30.0, 0.0), (60.0, 0.0), (62.0, 0.0), (62.3, 0.4), (62.3, 0.4)]));
+        assert!(path.iter().all(|p| p.x <= 62.31 && p.y > -0.15 && p.y <= 0.41), "{path:?}");
+    }
+
+    #[test]
+    fn dense_and_straight_strokes_come_out_as_they_did() {
+        let mut six = flat(6.0);
+        six.correction.stabilization = 6;
+        six.correction.by_speed = false;
+        // a slow circle, 1.5 px a sample, laid at once with nothing waiting (as the mouse is)
+        let slow = samples(&|t| circle(t / 8.0), 4.0, 100.0);
+        for s in [flat(6.0), six.clone()] {
+            assert_eq!(drawn(joined(&s), &slow).0, drawn(engine(&s), &slow).0);
+        }
+        let mut e = engine(&flat(6.0));
+        for p in &slow {
+            e.add(*p);
+            assert!(e.tail().is_empty());
+        }
+        // a quick straight line, 30 px a sample, even and uneven
+        for s in [flat(6.0), six] {
+            for way in [|t: f64| (t * 1800.0, 50.0), |t: f64| (t * t * 1800.0, 50.0)] {
+                let line = samples(&way, 0.5, 60.0);
+                let (was, is) = (drawn(joined(&s), &line), drawn(engine(&s), &line));
+                assert!(was == is, "{} {}", was.0.len(), is.0.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_quick_stroke_is_shown_up_to_the_pen_and_kept_as_drawn() {
+        let mut both = flat(6.0);
+        both.correction.stabilization = 6;
+        both.dual.on = true;
+        for s in [flat(6.0), both] {
+            let mut e = engine(&s);
+            let mut dabs = Vec::new();
+            for p in samples(&circle, 0.5, 60.0) {
+                dabs.extend(e.add(p));
+                // the tail reaches the pen at every sample: no more behind it than a dab's gap
+                let tail = e.tail();
+                let at = tail.iter().chain(&dabs).map(|d| (d.x - p.x).hypot(d.y - p.y)).fold(f32::MAX, f32::min);
+                assert!(at <= 1.01, "{at} px behind the pen");
+            }
+            // lifting the pen lays the tail as shown, and a vector layer lays its line again the same
+            let tail = e.tail();
+            let end = e.finish();
+            assert!(!tail.is_empty() && end.redo.is_none());
+            assert_eq!(end.more, tail);
+            dabs.extend(end.more);
+            let (main, sub) = e.colours();
+            assert_eq!(dabs, lay_path(&s, &end.path, main, sub, 1.0, e.seed()));
+        }
+    }
+
+    #[test]
+    fn uneven_sample_times_do_not_shake_a_line_stabilized_by_speed() {
+        // a circle at 400 px a second, 60 samples a second, their times 2 ms early or late in turn
+        let mut s = flat(4.0);
+        s.correction.stabilization = 6;
+        s.correction.by_speed = true;
+        let mut e = engine(&s);
+        for (i, p) in samples(&|t| circle(t / 3.0), 2.0, 60.0).into_iter().enumerate() {
+            let late = [0.002, -0.001, -0.002, 0.001, 0.002][i % 5];
+            e.add(Sample { time: p.time + late, ..p });
+        }
+        e.finish();
+        let r: Vec<f32> = e.points.iter().map(|p| (p.x - 300.0).hypot(p.y - 300.0)).collect();
+        let r = &r[20..r.len() - 20];
+        let shake = r.windows(3).map(|w| (w[1] - (w[0] + w[2]) / 2.0).abs()).fold(0.0f32, f32::max);
+        println!("the smoothed points shake by {shake:.3} px");
+        assert!(shake < 0.25, "{shake}");
+    }
+
+    #[test]
+    fn a_spray_goes_on_where_the_pen_stopped() {
+        let mut s = flat(10.0);
+        s.stroke.continuous = true;
+        // stopped dead 30 px after the last sample: it sprays there, by its samples or by time
+        for by_time in [false, true] {
+            let mut e = engine(&s);
+            for i in 0..=5 {
+                e.add(Sample::new(i as f32 * 30.0, 0.0, 1.0, f64::from(i) / 60.0));
+            }
+            let laid = if by_time { e.tick(2.0) } else { e.add(Sample::new(150.0, 0.0, 1.0, 0.1)) };
+            assert_eq!(laid.last().map(|d| d.x), Some(150.0));
+        }
     }
 }

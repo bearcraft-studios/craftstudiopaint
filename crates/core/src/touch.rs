@@ -1364,6 +1364,48 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_circle_comes_out_round_by_finger_pen_and_mouse_on_both_layers() {
+        // a circle of 100 px at 1200 px a second, 60 samples a second
+        for kind in [PointerKind::Touch, PointerKind::Pen, PointerKind::Mouse] {
+            for vector in [false, true] {
+                let mut e = Editor::new(Document::new(400, 400, 72));
+                e.set_viewport(Viewport { width: 400.0, height: 400.0, density: 1.0, insets: [0.0; 4] });
+                e.actual_size();
+                if vector {
+                    e.add_vector_layer();
+                }
+                let mut t = Touches::default();
+                t.settings.finger_drawing = true;
+                for i in 0..=36 {
+                    let (sin, cos) = (i as f32 * 0.2).sin_cos();
+                    let phase = match i {
+                        0 => Phase::Down,
+                        36 => Phase::Up,
+                        _ => Phase::Move,
+                    };
+                    let time = 1.0 + f64::from(i) / 60.0;
+                    t.handle(&mut e, ev(1, phase, kind, 200.0 + 100.0 * cos, 200.0 + 100.0 * sin, time));
+                }
+                assert!(painted(&mut e), "{kind:?} {vector}");
+                if !vector {
+                    continue;
+                }
+                // the line kept turns a little at a time: joined straight it turned 11 degrees a sample
+                let line = e.document().layers.iter().find_map(|l| l.strokes.first()).expect("a line").clone();
+                let turn = line
+                    .path
+                    .windows(3)
+                    .map(|w| {
+                        let (ax, ay, bx, by) = (w[1].x - w[0].x, w[1].y - w[0].y, w[2].x - w[1].x, w[2].y - w[1].y);
+                        (ax * by - ay * bx).atan2(ax * bx + ay * by).abs().to_degrees()
+                    })
+                    .fold(0.0f32, f32::max);
+                assert!(turn < 7.0, "{kind:?}: {turn} degrees");
+            }
+        }
+    }
+
+    #[test]
     fn a_cancelled_pen_stroke_leaves_nothing() {
         let (mut e, mut t) = (editor(), Touches::default());
         t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 100.0, 100.0, 0.0));

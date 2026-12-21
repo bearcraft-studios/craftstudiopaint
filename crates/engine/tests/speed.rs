@@ -97,3 +97,48 @@ fn default_brushes_paint_a_long_stroke_quickly() {
     }
     assert!(slow.is_empty(), "slower than a one-second stroke: {slow:?}");
 }
+
+/// What laying a stroke's line takes (no painting): microseconds a sample with the tail worked out
+/// once a frame, over the first and the last thousand of a long stroke's samples.
+#[test]
+#[ignore]
+fn a_sample_takes_as_long_late_in_a_stroke_as_early() {
+    let set = ToolSet::defaults();
+    let s = &set.tools[set.find("Pen").expect("tool")].groups[0].sub_tools[0].settings;
+    let mut late = 0.0;
+    for (what, hz, mouse) in
+        [("finger 60 Hz", 60.0, false), ("pen 240 Hz", 240.0, false), ("mouse 125 Hz", 125.0, true)]
+    {
+        let part = |from: usize, to: usize| {
+            (0..3)
+                .map(|_| {
+                    let mut e = StrokeEngine::new(s, Rgba::BLACK, Rgba::WHITE, 1.0, 1);
+                    if mouse {
+                        e = e.unstabilized();
+                    }
+                    let mut started = Instant::now();
+                    let mut dabs = 0;
+                    for i in 0..to {
+                        if i == from {
+                            started = Instant::now();
+                        }
+                        let t = i as f64 / hz;
+                        let (y, x) = ((t * 12.0) as f32).sin_cos();
+                        dabs += e.add(Sample::new(300.0 + 100.0 * x, 300.0 + 100.0 * y, 1.0, t)).len();
+                        // a frame every 1/60 s
+                        if i % (hz / 60.0) as usize == 0 {
+                            dabs += e.tail().len();
+                        }
+                    }
+                    assert!(dabs > 0);
+                    started.elapsed().as_secs_f64() * 1e6 / (to - from) as f64
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        let (a, b) = (part(0, 1000), part(19_000, 20_000));
+        println!("{what:<14} {a:>7.1} µs a sample at the start, {b:>7.1} after 19 000 samples");
+        late = b.max(late);
+    }
+    // a frame is 16 667 µs
+    assert!(late < 500.0, "{late} µs a sample");
+}

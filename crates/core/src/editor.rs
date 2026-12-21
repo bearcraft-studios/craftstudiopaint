@@ -1956,7 +1956,10 @@ impl Editor {
         let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at, pen.time)) } else { None };
         let snap_grid = snap.is_none() && aim.is_none() && self.snap_grid && self.grid.shown;
         // snapped to the grid, laid as snapped: its staircase's corners sharp (measured)
-        let engine = if snap_grid { engine.unstabilized() } else { engine };
+        let mut engine = if snap_grid { engine.unstabilized() } else { engine };
+        if snap_grid || snap.is_some() {
+            engine.straight();
+        }
         self.stroke = Some(Stroke {
             engine,
             paint,
@@ -2001,6 +2004,7 @@ impl Editor {
                     if let Some(s) = self.stroke.as_mut() {
                         s.snap = Some(line);
                         s.aim = None;
+                        s.engine.straight();
                     }
                 }
                 None => {
