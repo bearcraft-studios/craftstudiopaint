@@ -50,6 +50,17 @@ impl CreateStory {
     }
 }
 
+/// The open illustration on its way to being a work's first page.
+#[derive(Clone, Debug)]
+pub struct PageIn {
+    pub name: String,
+    pub setup: PageSetup,
+    pub binding: Binding,
+    pub start: Side,
+    pub bytes: Vec<u8>,
+    pub then: StoryAction,
+}
+
 /// The commands that turn a single illustration into a work.
 pub fn needs_work(a: StoryAction) -> bool {
     matches!(
@@ -136,21 +147,34 @@ impl Ui {
         e.flush();
         let bytes = crate::clip::write_with(e.document(), e.layer(), e.quick_mask_layer());
         let setup = PageSetup::of_document(e.document());
-        let mut work = Work::from_page(&c.name, setup, c.binding, c.start, bytes);
+        self.place_page(
+            PageIn { name: c.name, setup, binding: c.binding, start: c.start, bytes, then: c.then },
+            folder,
+        );
+        self.bump();
+    }
+
+    /// The name is free in the folder (a taken one was numbered on): the work is made from the
+    /// page, shown, written, and the command that asked goes on.
+    pub(super) fn placed_page(&mut self, e: &mut Editor, p: PageIn, folder: String, name: String) {
+        if !matches!(self.story.shown, TabKind::Document) {
+            return;
+        }
+        let mut work = Work::from_page(&name, p.setup, p.binding, p.start, p.bytes);
         work.folder = Some(folder);
-        work.sub = Some(c.name.clone());
+        work.sub = Some(name);
         work.selected = [0].into_iter().collect();
         let file = work.pages.first().map(|p| p.file.clone()).unwrap_or_default();
-        let id = self.story.add(work);
+        let id = self.story.add(work, std::collections::HashMap::new());
         self.set_shown_kind(TabKind::Page { work: id, file });
         self.refresh_page_names();
         self.save_page(e);
         let done = matches!(
-            c.then,
+            p.then,
             StoryAction::OpenPage | StoryAction::OpenPageTab | StoryAction::Next | StoryAction::PageSettings
         );
         if !done {
-            self.story_action(e, c.then);
+            self.story_action(e, p.then);
         }
         self.bump();
     }

@@ -36,6 +36,8 @@ pub enum Then {
 enum Put {
     New(Box<NewComic>),
     Whole(u64),
+    /// The open illustration, the first page of a new work.
+    Page(Box<super::story_create::PageIn>),
 }
 
 /// Where a work is being put: the folder once picked, and the name tried there (numbered after the
@@ -345,6 +347,13 @@ impl Ui {
         true
     }
 
+    /// The open illustration put into `folder` as the first page of a new work.
+    pub(super) fn place_page(&mut self, p: super::story_create::PageIn, folder: String) {
+        let name = p.name.clone();
+        self.story.placing = Some(Placing { put: Put::Page(Box::new(p)), folder: Some(folder), name, tries: 0 });
+        self.try_place();
+    }
+
     /// A new work put into `folder`.
     pub(super) fn place_new(&mut self, n: NewComic, folder: String) {
         let name = n.name.clone();
@@ -377,7 +386,11 @@ impl Ui {
         let Some(folder) = p.folder else { return true };
         match p.put {
             Put::New(n) => {
-                let mut work = Work::new(&name, n.setup(), n.binding, n.start, n.pages, n.spreads);
+                let mut work = if n.cover {
+                    Work::new_covered(&name, n.setup(), n.binding, n.pages, n.spreads)
+                } else {
+                    Work::new(&name, n.setup(), n.binding, n.start, n.pages, n.spreads)
+                };
                 work.folder = Some(folder);
                 work.sub = Some(name);
                 let id = self.story.add(work, HashMap::new());
@@ -385,6 +398,7 @@ impl Ui {
                 self.show_manager(e, id);
             }
             Put::Whole(id) => self.placed_whole(e, id, folder, &name),
+            Put::Page(p) => self.placed_page(e, *p, folder, name),
         }
         self.bump();
         true

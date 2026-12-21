@@ -3852,11 +3852,13 @@ impl Ui {
                     start: 1,
                     end: 1,
                     split: self.story.split,
+                    cover: false,
                 };
                 if let Some(w) = self.story.shown_work().and_then(|id| self.story.work(id)) {
                     let count = w.work.count();
                     b.prefix = w.work.name.clone();
                     b.pages = Some(count);
+                    b.cover = w.work.cover;
                     b.end = count;
                     let chosen: Vec<usize> = w.work.selected.iter().copied().collect();
                     if let (Some(&a), Some(&z), story::TabKind::Manager { .. }) =

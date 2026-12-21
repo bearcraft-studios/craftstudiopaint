@@ -28,6 +28,8 @@ pub struct BatchExport {
     pub range: u8,
     pub start: u32,
     pub end: u32,
+    /// The work has a cover (the cover page range is live then).
+    pub cover: bool,
     /// Split spread pages (measured: ticked at first, kept).
     pub split: bool,
 }
@@ -76,6 +78,7 @@ pub fn batch_file_name(prefix: &str, kind: FileKind) -> String {
         range: 0,
         start: 1,
         end: 1,
+        cover: false,
         split: true,
     }
     .file_name()
@@ -382,7 +385,7 @@ pub fn batch(out: &mut Out, r: R, b: &BatchExport, th: &Theme, typing: Option<Fi
     for (y, name, k) in [(687.0, "All", 0u8), (725.0, "Only cover page", 1), (800.0, "Only body pages", 2)] {
         let (cx, cy) = (r.x + u(81.0), r.y + u(y));
         let on = b.range == k;
-        let live = k == 0 || (work && k == 2);
+        let live = k == 0 || (work && (k == 2 || (k == 1 && b.cover)));
         out.ring(cx, cy, 6.7, if live { th.icon } else { th.separator }, 1.0);
         if on {
             out.disc(cx, cy, 3.7, th.text);

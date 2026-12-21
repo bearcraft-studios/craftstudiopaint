@@ -93,6 +93,8 @@ pub enum StoryAction {
     /// the first page's side.
     SaveTo,
     Spreads,
+    /// New's and the project's Cover page check.
+    CoverPage,
     Bind(bool),
     StartRight(bool),
     /// Batch export's page range (0 all, 2 the body pages) and Split spread pages.
@@ -576,6 +578,8 @@ pub struct NewComic {
     pub expression: usize,
     pub pages: u32,
     pub spreads: bool,
+    /// Cover page: the start page then follows the binding (the cover alone on its side).
+    pub cover: bool,
     pub binding: Binding,
     pub start: Side,
     /// OK pressed before a folder was chosen: it goes on once one is.
@@ -596,6 +600,7 @@ impl NewComic {
             expression: 2,
             pages: 8,
             spreads: false,
+            cover: false,
             binding: Binding::Left,
             start: Side::Right,
             waiting: false,
@@ -1058,11 +1063,13 @@ fn new_comic(out: &mut Out, r: R, n: &NewComic, th: &Theme, field: Option<FieldI
     radio(out, px(239.0), py(1232.0), n.binding == Binding::Left, "Left binding", Some(StoryAction::Bind(false)), th);
     radio(out, px(412.0), py(1232.0), n.binding == Binding::Right, "Right binding", Some(StoryAction::Bind(true)), th);
     lab(out, 219.0, 1269.0, "Start page:", true);
-    radio(out, px(239.0), py(1269.0), n.start == Side::Left, "From left", Some(StoryAction::StartRight(false)), th);
-    radio(out, px(412.0), py(1269.0), n.start == Side::Right, "From right", Some(StoryAction::StartRight(true)), th);
+    // (not available with a cover: it stands alone on its own side)
+    let start = |right: bool| (!n.cover).then_some(StoryAction::StartRight(right));
+    radio(out, px(239.0), py(1269.0), n.start == Side::Left, "From left", start(false), th);
+    radio(out, px(412.0), py(1269.0), n.start == Side::Right, "From right", start(true), th);
     // the right column (not built: greyed as drawn)
     out.vline(px(674.0), py(280.0), py(1300.0), th.separator);
-    check(out, at(689.0, 279.0, 23.0, 23.0), false, "Cover page", None, th);
+    check(out, at(689.0, 279.0, 23.0, 23.0), n.cover, "Cover page", Some(StoryAction::CoverPage), th);
     heading(out, px(689.0), py(638.0), px(1309.0), "Story Information", th);
     for (y, text, w) in [(675.0, "Story name:", 288.0), (765.0, "Subtitle:", 288.0), (811.0, "Author:", 288.0)] {
         lab(out, 876.0, y, text, false);
@@ -1363,6 +1370,7 @@ impl Ui {
         match moved {
             Ok(()) => self.write_work(id, &[]),
             Err(story::Refused::SpreadSplit) => self.tell(SPREAD_TEXT.to_owned()),
+            Err(story::Refused::Uneven) => self.tell(UNEVEN_TEXT.to_owned()),
             Err(story::Refused::Nothing) => {}
         }
         self.refresh_page_names();
@@ -1424,10 +1432,26 @@ impl Ui {
                     }
                 }
             }
+            StoryAction::CoverPage => {
+                if let Some(Dialog::Story(d)) = self.dialog.as_mut()
+                    && let StoryDialog::New(n) = d.as_mut()
+                {
+                    n.cover = !n.cover;
+                    if n.cover {
+                        n.pages = n.pages.max(story::MOST_COVER_PAGES).next_multiple_of(2);
+                        n.start = n.binding.leading().other();
+                    }
+                }
+            }
             StoryAction::Bind(right) => {
                 if let Some(Dialog::Story(d)) = self.dialog.as_mut() {
                     match d.as_mut() {
-                        StoryDialog::New(n) => n.binding = if right { Binding::Right } else { Binding::Left },
+                        StoryDialog::New(n) => {
+                            n.binding = if right { Binding::Right } else { Binding::Left };
+                            if n.cover {
+                                n.start = n.binding.leading().other();
+                            }
+                        }
                         StoryDialog::Create(c) => c.binding = if right { Binding::Right } else { Binding::Left },
                         _ => {}
                     }
@@ -1577,6 +1601,7 @@ impl Ui {
                     n.pages = w.work.count();
                     n.binding = w.work.binding;
                     n.start = w.work.start;
+                    n.cover = w.work.cover;
                     n.project = Some(id);
                     self.dialog = Some(Dialog::Story(Box::new(StoryDialog::New(n))));
                     self.scroll.insert(ScrollId::StoryDialog, 0.0);
@@ -1616,12 +1641,21 @@ impl Ui {
             StoryDialog::New(n) if n.project.is_some() => {
                 let Some(id) = n.project else { return };
                 let Some(w) = self.story.work_mut(id) else { return };
-                let before = (w.work.binding, w.work.start);
+                let backup = w.work.clone();
                 w.work.binding = n.binding;
                 w.work.start = n.start;
+                let covered = if n.cover == w.work.cover { Ok(()) } else { w.work.set_cover(n.cover, false) };
+                if w.work.cover {
+                    w.work.start = w.work.binding.leading().other();
+                }
+                if let Err(why) = covered {
+                    w.work = backup;
+                    self.tell(if why == story::Refused::Uneven { UNEVEN_TEXT } else { SPREAD_TEXT }.to_owned());
+                    return;
+                }
                 if !w.work.aligned() {
                     // measured: asked whether a page goes in at the start to keep the spreads
-                    (w.work.binding, w.work.start) = before;
+                    w.work = backup;
                     self.dialog = Some(Dialog::Story(Box::new(StoryDialog::AlignAsk(n))));
                     return;
                 }
@@ -1910,6 +1944,7 @@ impl Ui {
                 self.refresh_page_names();
             }
             Err(story::Refused::SpreadSplit) => self.tell(SPREAD_TEXT.to_owned()),
+            Err(story::Refused::Uneven) => self.tell(UNEVEN_TEXT.to_owned()),
             Err(story::Refused::Nothing) => self.tell(LAST_PAGE_TEXT.to_owned()),
         }
     }
@@ -2097,6 +2132,7 @@ impl Ui {
         let pages = b.pages?;
         let id = self.story.shown_work()?;
         let range = match b.range {
+            1 => Range::Cover,
             2 => Range::Body(b.start, b.end),
             _ => Range::All,
         };
@@ -2274,6 +2310,8 @@ fn stem(file: &str) -> String {
 
 /// Our notices (no facts on the reference's words).
 pub const SPREAD_TEXT: &str = "A two-page spread would no longer start on its spread's first side.";
+/// (Ours: the manual only says an odd count can't have a cover.)
+pub const UNEVEN_TEXT: &str = "A work with a cover keeps an even number of pages, four at least.";
 pub const LAST_PAGE_TEXT: &str = "A work keeps at least one page.";
 pub const OPEN_UNSAVED_TEXT: &str = "Save the open pages first.";
 pub const PAGES_OPEN_TEXT: &str = "Close the work's open pages first.";

@@ -33,6 +33,7 @@ fn made(r: &mut Rig, a: StoryAction) -> Vec<(String, Vec<u8>)> {
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert!(r.ui.take_requests().contains(&UiRequest::ChooseFolder));
     r.ui.folder_chosen(&mut r.e, "/w", "/w");
+    super::story1::nothing_there(r);
     let reqs = r.ui.take_requests();
     let mut out = Vec::new();
     for name in written(&reqs) {
@@ -121,4 +122,116 @@ fn cancelling_the_story_folder_dialog_makes_no_work() {
     r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
     assert!(r.ui.dialog.is_none() && r.ui.story.works.is_empty());
     assert!(matches!(r.ui.story.shown, TabKind::Document));
+}
+
+#[test]
+fn a_work_of_the_same_name_in_the_folder_has_the_new_one_numbered_on() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    act(&mut r, StoryAction::Next);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    r.ui.take_requests();
+    r.ui.folder_chosen(&mut r.e, "/w", "/w");
+    // the first name is taken there, the second is free
+    let asked: Vec<String> =
+        r.ui.take_requests()
+            .into_iter()
+            .filter_map(|q| if let UiRequest::ReadInFolder { name, .. } = q { Some(name) } else { None })
+            .collect();
+    assert_eq!(asked.len(), 1);
+    r.ui.read_in_folder(&mut r.e, &asked[0], Some(b"x".to_vec()));
+    assert!(r.ui.story.works.is_empty());
+    let again: Vec<String> =
+        r.ui.take_requests()
+            .into_iter()
+            .filter_map(|q| if let UiRequest::ReadInFolder { name, .. } = q { Some(name) } else { None })
+            .collect();
+    assert_eq!(again.len(), 1);
+    assert!(again[0].starts_with(&format!("{} 2/", asked[0].split('/').next().unwrap())), "{again:?}");
+    r.ui.read_in_folder(&mut r.e, &again[0], None);
+    let w = &r.ui.story.works.last().expect("a work").work;
+    assert_eq!(format!("{} 2", asked[0].split('/').next().unwrap()), w.name);
+}
+
+/// New's comic page with the cover on, `pages` pages, the folder "/w".
+fn covered_work(r: &mut Rig, pages: &str, right: bool) -> Vec<UiRequest> {
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    r.click(Hit::Act(Action::Story(StoryAction::Kind(2))));
+    let Some(Dialog::Story(d)) = r.ui.dialog.as_mut() else { panic!("no comic page") };
+    assert!(d.set_field(FieldId::DialogAmount, pages));
+    act(r, StoryAction::CoverPage);
+    if right {
+        act(r, StoryAction::Bind(true));
+    }
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    r.ui.take_requests();
+    r.ui.folder_chosen(&mut r.e, "/w", "/w");
+    super::story1::nothing_there(r);
+    r.ui.take_requests()
+}
+
+#[test]
+fn new_with_the_cover_on_makes_a_work_with_four_cover_pages_an_even_count_and_no_start_page_choice() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    r.click(Hit::Act(Action::Story(StoryAction::Kind(2))));
+    assert!(r.find(Hit::Act(Action::Story(StoryAction::StartRight(false)))).is_some());
+    act(&mut r, StoryAction::CoverPage);
+    // the start page isn't offered with a cover
+    assert!(r.find(Hit::Act(Action::Story(StoryAction::StartRight(false)))).is_none());
+    assert!(r.find(Hit::Act(Action::Story(StoryAction::CoverPage))).is_some());
+    let Some(Dialog::Story(d)) = r.ui.dialog.as_ref() else { panic!() };
+    assert!(matches!(&**d, StoryDialog::New(n) if n.cover && n.pages == 8));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    for (pages, right, count, start) in [("7", false, 8, Side::Right), ("3", true, 4, Side::Left)] {
+        let mut r = Rig::new(LayoutKind::Desktop);
+        covered_work(&mut r, pages, right);
+        let w = &r.ui.story.works.last().expect("a work").work;
+        assert_eq!((w.cover, w.count(), w.start), (true, count, start), "{pages}");
+        assert_eq!(w.kind_of(1), crate::story::PageKind::Cover);
+    }
+}
+
+#[test]
+fn the_batch_exports_cover_range_is_live_only_with_a_cover_and_writes_the_cover_pages() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    covered_work(&mut r, "8", false);
+    r.ui.act(&mut r.e, &mut r.t, Action::BatchExport);
+    let Some(Dialog::BatchExport(b)) = &r.ui.dialog else { panic!("no batch export") };
+    assert!(b.cover);
+    assert!(r.find(Hit::Act(Action::Story(StoryAction::BatchRange(1)))).is_some());
+    act(&mut r, StoryAction::BatchRange(1));
+    let id = r.ui.story.shown_work().unwrap();
+    let Some(Dialog::BatchExport(b)) = &r.ui.dialog else { panic!() };
+    let p = r.ui.batch_pages(b).expect("pages");
+    assert_eq!((p.work, p.range), (id, crate::story::Range::Cover));
+    // without a cover the range stays out of reach
+    let mut r = Rig::new(LayoutKind::Desktop);
+    super::story1::new_work(&mut r, "4", false);
+    r.ui.act(&mut r.e, &mut r.t, Action::BatchExport);
+    assert!(r.find(Hit::Act(Action::Story(StoryAction::BatchRange(1)))).is_none());
+}
+
+#[test]
+fn project_settings_turn_the_cover_on_and_off_and_say_when_the_count_cannot_take_it() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    super::story1::new_work(&mut r, "4", false);
+    let id = r.ui.story.shown_work().unwrap();
+    act(&mut r, StoryAction::ProjectSettings);
+    act(&mut r, StoryAction::CoverPage);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let w = &r.ui.story.work(id).unwrap().work;
+    assert_eq!((w.cover, w.count()), (true, 8));
+    act(&mut r, StoryAction::ProjectSettings);
+    act(&mut r, StoryAction::CoverPage);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(!r.ui.story.work(id).unwrap().work.cover);
+    // an odd count: told, nothing changed
+    let mut r = Rig::new(LayoutKind::Desktop);
+    super::story1::new_work(&mut r, "5", false);
+    let id = r.ui.story.shown_work().unwrap();
+    act(&mut r, StoryAction::ProjectSettings);
+    act(&mut r, StoryAction::CoverPage);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let w = &r.ui.story.work(id).unwrap().work;
+    assert_eq!((w.cover, w.count()), (false, 5));
 }

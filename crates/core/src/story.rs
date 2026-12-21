@@ -230,6 +230,27 @@ pub enum Refused {
     SpreadSplit,
     /// Nothing chosen, or not what the command takes.
     Nothing,
+    /// A work with a cover keeps an even number of pages, four at least.
+    Uneven,
+}
+
+/// What a page of a work with a cover is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageKind {
+    Body,
+    Cover,
+    InsideCover,
+    InsideBack,
+    Back,
+}
+
+/// The fewest pages a work with a cover has: the cover, its inside, the inside of the back and the
+/// back (GUESS: the manual says an odd count can't have one and too few pages can't be replaced).
+pub const MOST_COVER_PAGES: u32 = 4;
+
+/// Whether a work of `count` pages can have a cover.
+pub fn can_cover(count: u32) -> bool {
+    count >= MOST_COVER_PAGES && count % 2 == 0
 }
 
 /// The management file a work was read from, kept for what of it this app doesn't read.
@@ -247,6 +268,10 @@ pub struct Work {
     pub binding: Binding,
     /// The first page's side.
     pub start: Side,
+    /// It has a cover (the first two pages and the last two are its four: the cover, its inside,
+    /// the inside of the back, the back); the pages then count even, and the cover stands alone on
+    /// the side the binding doesn't lead from.
+    pub cover: bool,
     pub setup: PageSetup,
     pub pages: Vec<Page>,
     /// The highest number a page file has had (new files go on from it).
@@ -287,10 +312,23 @@ impl Work {
     /// A new work of `count` pages (spreads where two pages meet when `spreads`), blank as
     /// `setup` says, named `name`.
     pub fn new(name: &str, setup: PageSetup, binding: Binding, start: Side, count: u32, spreads: bool) -> Work {
+        Work::new_with(name, setup, binding, start, count, spreads, false)
+    }
+
+    fn new_with(
+        name: &str,
+        setup: PageSetup,
+        binding: Binding,
+        start: Side,
+        count: u32,
+        spreads: bool,
+        covered: bool,
+    ) -> Work {
         let mut w = Work {
             name: name.to_owned(),
             binding,
             start,
+            cover: false,
             setup,
             pages: Vec::new(),
             max_file: 0,
@@ -308,7 +346,9 @@ impl Work {
         let mut k = 1;
         while k <= count.max(1) {
             let n = w.next_file();
-            let pair = double.as_ref().filter(|_| k < count && w.side_of(k) == binding.leading());
+            // (a cover's pages stay single: the first two and the last two)
+            let body = !covered || (k >= 3 && k + 3 <= count);
+            let pair = double.as_ref().filter(|_| body && k < count && w.side_of(k) == binding.leading());
             match pair {
                 Some(b) => {
                     w.pages.push(Page::blank(page_file(n), true, b));
@@ -323,12 +363,88 @@ impl Work {
         w
     }
 
+    /// A new work with a cover: `count` pages made even and four at least, the cover alone on the
+    /// side the binding doesn't lead from (the start page isn't asked), the cover pages never
+    /// part of a spread.
+    pub fn new_covered(name: &str, setup: PageSetup, binding: Binding, count: u32, spreads: bool) -> Work {
+        let count = count.max(MOST_COVER_PAGES).next_multiple_of(2);
+        let start = binding.leading().other();
+        let mut w = Work::new_with(name, setup, binding, start, count, spreads, true);
+        w.cover = true;
+        w
+    }
+
     /// A work of one page, the file `bytes` (an open illustration the story's commands turn into
     /// a work), named `name`.
     pub fn from_page(name: &str, setup: PageSetup, binding: Binding, start: Side, bytes: Vec<u8>) -> Work {
         let mut w = Work::new(name, setup, binding, start, 1, false);
         w.set_page(0, bytes);
         w
+    }
+
+    /// What page number `n` is: the cover's four when the work has one, else a body page.
+    pub fn kind_of(&self, n: u32) -> PageKind {
+        let last = self.count();
+        match (self.cover, n) {
+            (false, _) => PageKind::Body,
+            (true, 1) => PageKind::Cover,
+            (true, 2) => PageKind::InsideCover,
+            (true, k) if k == last => PageKind::Back,
+            (true, k) if k + 1 == last => PageKind::InsideBack,
+            _ => PageKind::Body,
+        }
+    }
+
+    /// A blank page put at `at` when a work with a cover would count odd.
+    fn even_up(&mut self, at: usize) -> Option<usize> {
+        if !self.cover || self.count() % 2 == 0 {
+            return None;
+        }
+        let single = self.blank_page(false);
+        let f = self.next_file();
+        let at = at.min(self.pages.len());
+        self.pages.insert(at, Page::blank(page_file(f), false, &single));
+        Some(at)
+    }
+
+    /// The cover turned on or off. On: the cover pages are added round the pages (`replace` off:
+    /// two blank pages before and two after) or the first two pages and the last two become them
+    /// (`replace` on: no page is added); refused when the count would be odd or too small, or a
+    /// spread would be split. Off: the cover pages are body pages from now on.
+    pub fn set_cover(&mut self, on: bool, replace: bool) -> Result<(), Refused> {
+        if !on {
+            if self.cover {
+                self.cover = false;
+                self.changed();
+            }
+            return Ok(());
+        }
+        if self.cover {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        next.start = next.binding.leading().other();
+        next.cover = true;
+        if !replace {
+            let single = next.blank_page(false);
+            for k in 0..2 {
+                let f = next.next_file();
+                next.pages.insert(k, Page::blank(page_file(f), false, &single));
+                let f = next.next_file();
+                next.pages.push(Page::blank(page_file(f), false, &single));
+            }
+        }
+        if !can_cover(next.count()) {
+            return Err(Refused::Uneven);
+        }
+        if !next.aligned() {
+            return Err(Refused::SpreadSplit);
+        }
+        next.selected.clear();
+        next.anchor = None;
+        next.changed();
+        *self = next;
+        Ok(())
     }
 
     fn next_file(&mut self) -> u32 {
@@ -430,6 +546,10 @@ impl Work {
             self.pages.insert(at, Page::blank(page_file(f), false, &single));
             made.push(at);
         }
+        let end = made.last().map_or(at, |l| l + 1);
+        if let Some(k) = self.even_up(end) {
+            made.push(k);
+        }
         self.selected.clear();
         self.changed();
         made
@@ -442,11 +562,14 @@ impl Work {
         let at = after.map_or(self.pages.len(), |a| (a + 1).min(self.pages.len()));
         let f = self.next_file();
         self.pages.insert(at, Page::new(page_file(f), false, Arc::new(bytes)));
+        let mut end = at + 1;
         if !self.aligned() {
             let single = self.blank_page(false);
             let f = self.next_file();
             self.pages.insert(at + 1, Page::blank(page_file(f), false, &single));
+            end += 1;
         }
+        self.even_up(end);
         self.changed();
         at
     }
@@ -464,6 +587,9 @@ impl Work {
             if i < next.pages.len() {
                 next.pages.remove(i);
             }
+        }
+        if next.cover && !can_cover(next.count()) {
+            return Err(Refused::Uneven);
         }
         if !next.aligned() {
             return Err(Refused::SpreadSplit);
@@ -494,6 +620,10 @@ impl Work {
             let f = self.next_file();
             self.pages.insert(at, Page::blank(page_file(f), false, &single));
             made.push(at);
+            at += 1;
+        }
+        if let Some(k) = self.even_up(at) {
+            made.push(k);
         }
         self.selected = made.iter().copied().collect();
         self.changed();
@@ -876,6 +1006,7 @@ impl Work {
             "ProjectRootCanvasNode" => int(1),
             "ComicBindPosition" => int(i64::from(self.binding == Binding::Right)),
             "ComicStartPage" => int(i64::from(self.start == Side::Right)),
+            "ComicCoverExist" => int(i64::from(self.cover)),
             "ComicWebtoonWrapDirection" | "ComicStoryStoryIndex" | "ComicStoryStoryPosition" => int(1),
             "ComicStoryAuthorPosition" | "ComicStoryNombreEdgeUnit" => int(2),
             "ComicStoryPageNumberStart" | "ComicStoryNombreStart" => int(1),
@@ -1023,6 +1154,7 @@ impl Work {
 pub struct Listing {
     pub binding: Binding,
     pub start: Side,
+    pub cover: bool,
     pub setup: PageSetup,
     pub max_file: u32,
     pub pages: Vec<(String, bool)>,
@@ -1102,6 +1234,7 @@ pub fn read_cmc(bytes: &[u8]) -> Result<Listing, String> {
     Ok(Listing {
         binding: if int("ComicBindPosition") == 1 { Binding::Right } else { Binding::Left },
         start: if int("ComicStartPage") == 1 { Side::Right } else { Side::Left },
+        cover: int("ComicCoverExist") == 1,
         setup,
         max_file: u32::try_from(int("MaxCanvasFileIndex")).unwrap_or(0),
         pages,
@@ -1119,6 +1252,7 @@ impl Work {
             name: name.to_owned(),
             binding: l.binding,
             start: l.start,
+            cover: l.cover,
             setup: l.setup,
             pages: Vec::new(),
             max_file: l.max_file,
@@ -1159,6 +1293,8 @@ impl Work {
 pub enum Range {
     All,
     Body(u32, u32),
+    /// The cover's pages only (a work without a cover has none).
+    Cover,
 }
 
 /// One picture of a multi-page export: the file it comes from, the half of a spread (none: the
@@ -1178,8 +1314,14 @@ impl Work {
         let (lo, hi) = match range {
             Range::All => (1, self.count()),
             Range::Body(a, b) => (a.min(b).max(1), a.max(b)),
+            Range::Cover => (1, self.count()),
         };
-        let inside = |n: u32| n >= lo && n <= hi;
+        let inside = |n: u32| {
+            let body = self.kind_of(n) == PageKind::Body;
+            n >= lo
+                && n <= hi
+                && matches!((range, body), (Range::All, _) | (Range::Body(..), true) | (Range::Cover, false))
+        };
         let mut out = Vec::new();
         for i in 0..self.pages.len() {
             let (a, b) = self.numbers(i);
@@ -1621,5 +1763,119 @@ mod tests {
         assert_eq!(w.pages[1].file, "page0002-page0003.clip");
         assert_eq!(w.pages[2].file, "page0004.clip");
         assert_eq!(gone, vec!["page0002.clip".to_owned(), "page0003.clip".to_owned()]);
+    }
+
+    fn covered(count: u32, binding: Binding, spreads: bool) -> Work {
+        Work::new_covered("Book", small(), binding, count, spreads)
+    }
+
+    #[test]
+    fn a_work_with_a_cover_counts_even_and_the_cover_stands_alone_on_the_side_the_binding_does_not_lead_from() {
+        let w = covered(5, Binding::Left, false);
+        assert_eq!((w.count(), w.cover, w.start), (6, true, Side::Right));
+        assert_eq!(covered(1, Binding::Left, false).count(), MOST_COVER_PAGES);
+        let r = covered(6, Binding::Right, false);
+        assert_eq!(r.start, Side::Left);
+        // page 1 alone, then 2-3 and 4-5, the back alone
+        let cells = w.cells();
+        assert_eq!(cells[0], Cell { first: None, second: Some(0) });
+        assert_eq!(cells[1], Cell { first: Some(1), second: Some(2) });
+        assert_eq!(cells.last().copied(), Some(Cell { first: Some(5), second: None }));
+        let kinds: Vec<PageKind> = (1..=6).map(|n| w.kind_of(n)).collect();
+        assert_eq!(
+            kinds,
+            [
+                PageKind::Cover,
+                PageKind::InsideCover,
+                PageKind::Body,
+                PageKind::Body,
+                PageKind::InsideBack,
+                PageKind::Back
+            ]
+        );
+        assert_eq!(work(6).kind_of(1), PageKind::Body);
+    }
+
+    #[test]
+    fn the_cover_pages_never_join_a_spread() {
+        for binding in [Binding::Left, Binding::Right] {
+            let w = covered(8, binding, true);
+            assert!(w.aligned());
+            for i in [0, 1] {
+                assert!(!w.pages[i].spread, "{binding:?} {i}");
+            }
+            let n = w.pages.len();
+            assert!(!w.pages[n - 1].spread && !w.pages[n - 2].spread, "{binding:?}");
+            assert!(w.pages.iter().any(|p| p.spread));
+        }
+    }
+
+    #[test]
+    fn adding_and_duplicating_keep_a_covered_work_even_and_deleting_cannot_make_it_odd() {
+        let mut w = covered(6, Binding::Left, false);
+        // one page asked: two come (the manual)
+        let made = w.add_pages(Some(2), 1, false);
+        assert_eq!((made.len(), w.count()), (2, 8));
+        w.press(3, false, false);
+        let made = w.duplicate_selected().unwrap();
+        assert_eq!((made.len(), w.count()), (2, 10));
+        w.press(3, false, false);
+        assert_eq!(w.delete_selected(), Err(Refused::Uneven));
+        assert_eq!(w.count(), 10);
+        w.press(3, false, false);
+        w.press(4, true, false);
+        assert!(w.delete_selected().is_ok());
+        assert_eq!(w.count(), 8);
+        // a page imported: a blank one with it
+        w.insert_page(Some(2), w.pages[0].bytes.to_vec());
+        assert_eq!(w.count() % 2, 0);
+        // not below four
+        let mut small_one = covered(4, Binding::Left, false);
+        small_one.press(2, false, false);
+        small_one.press(3, true, false);
+        assert_eq!(small_one.delete_selected(), Err(Refused::Uneven));
+        // a work without a cover adds one page as before
+        let mut plain = work(4);
+        assert_eq!(plain.add_pages(Some(0), 1, false).len(), 1);
+    }
+
+    #[test]
+    fn the_cover_is_turned_on_round_the_pages_or_over_the_first_and_last_two_and_off_again() {
+        let mut w = work(6);
+        w.set_cover(true, false).unwrap();
+        assert_eq!((w.count(), w.cover, w.start), (10, true, Side::Right));
+        w.set_cover(false, false).unwrap();
+        assert!(!w.cover && w.count() == 10);
+        let mut v = work(6);
+        v.set_cover(true, true).unwrap();
+        assert_eq!((v.count(), v.cover), (6, true));
+        // an odd count or too few pages: refused, nothing changed
+        let mut odd = work(5);
+        assert_eq!(odd.set_cover(true, false), Err(Refused::Uneven));
+        assert!(!odd.cover && odd.count() == 5);
+        let mut few = work(2);
+        assert_eq!(few.set_cover(true, true), Err(Refused::Uneven));
+    }
+
+    #[test]
+    fn the_management_file_keeps_the_cover_and_a_work_read_from_it_has_it() {
+        let w = covered(6, Binding::Left, false);
+        let bytes = w.cmc_bytes();
+        let db = sqlite::open(&bytes).unwrap();
+        let p = db.table("Project").unwrap();
+        let at = p.columns.iter().position(|c| c == "ComicCoverExist").unwrap();
+        assert_eq!(p.rows[0][at], Value::Int(1));
+        assert!(read_cmc(&bytes).unwrap().cover);
+        assert!(!read_cmc(&work(4).cmc_bytes()).unwrap().cover);
+    }
+
+    #[test]
+    fn exporting_only_the_cover_takes_its_four_pages_and_the_body_range_leaves_them_out() {
+        let w = covered(8, Binding::Left, false);
+        let nums = |r: Range| -> Vec<u32> { w.export_items(r, false).iter().map(|i| i.numbers.0).collect() };
+        assert_eq!(nums(Range::Cover), [1, 2, 7, 8]);
+        assert_eq!(nums(Range::Body(1, 8)), [3, 4, 5, 6]);
+        assert_eq!(nums(Range::All).len(), 8);
+        assert!(work(4).export_items(Range::Cover, false).is_empty());
     }
 }
