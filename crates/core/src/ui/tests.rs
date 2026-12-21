@@ -48,6 +48,7 @@ mod select8;
 mod simple1;
 mod story1;
 mod story2;
+mod story3;
 mod text1;
 mod tools10;
 mod tools2;

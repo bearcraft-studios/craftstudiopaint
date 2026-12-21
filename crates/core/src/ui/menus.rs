@@ -339,6 +339,7 @@ pub fn story_items(st: &crate::ui::story::MenuState) -> Vec<Item> {
     use crate::ui::story::{ManagerLayout, StoryAction as S};
     let a = |s: S| Action::Story(s);
     let (work, page) = (st.work, st.work && st.page);
+    let one = st.single;
     let layouts: Vec<Item> = ManagerLayout::NAMES
         .iter()
         .enumerate()
@@ -346,26 +347,26 @@ pub fn story_items(st: &crate::ui::story::MenuState) -> Vec<Item> {
         .chain([sep(), checked("Auto-scroll", "", a(S::AutoScroll), work, st.auto_scroll)])
         .collect();
     vec![
-        item("Open page(J)", "", a(S::OpenPage), page),
-        item("Open page with new tab(K)", "", a(S::OpenPageTab), page),
+        item("Open page(J)", "", a(S::OpenPage), page || one),
+        item("Open page with new tab(K)", "", a(S::OpenPageTab), page || one),
         item("First Page", "", a(S::First), page && !st.first),
         item("Previous Page", "", a(S::Previous), page && !st.first),
-        item("Next Page", "", a(S::Next), page && !st.last),
+        item("Next Page", "", a(S::Next), (page && !st.last) || one),
         item("Last Page", "", a(S::Last), page && !st.last),
         item("Specific Page...", "", a(S::Specific), page),
         sep(),
-        item("Add Page(N)", "", a(S::Add), page),
-        item("Add Page (Advanced)...", "", a(S::AddAdvanced), page),
-        item("Import Page(s)...", "", a(S::Import), page),
+        item("Add Page(N)", "", a(S::Add), page || one),
+        item("Add Page (Advanced)...", "", a(S::AddAdvanced), page || one),
+        item("Import Page(s)...", "", a(S::Import), page || one),
         off("Replace page(H)...", ""),
-        item("Duplicate Page", "", a(S::Duplicate), page),
+        item("Duplicate Page", "", a(S::Duplicate), page || one),
         item("Delete Page", "", a(S::Delete), page),
         sep(),
         item("Combine Pages...", "", a(S::Combine), page && st.combine),
         item("Split Pages...", "", a(S::Split), page && st.split),
         sep(),
-        off("Change page settings(B)...", ""),
-        item("Change project settings...", "", a(S::ProjectSettings), work),
+        item("Change page settings(B)...", "", a(S::PageSettings), one),
+        item("Change project settings...", "", a(S::ProjectSettings), work || one),
         item("Sort page file names", "", a(S::SortNames), work),
         sep(),
         item("Page Manager(W)", "", a(S::PageManager), work),

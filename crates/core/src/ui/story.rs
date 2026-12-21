@@ -72,6 +72,9 @@ pub enum StoryAction {
     Combine,
     Split,
     ProjectSettings,
+    /// Change page settings: with no work open it leads to the story folder dialog (a work's own
+    /// page settings are not built).
+    PageSettings,
     SortNames,
     /// Import Page(s): files picked become pages after the chosen one.
     Import,
@@ -652,6 +655,8 @@ pub enum StoryDialog {
     },
     /// Delete Page's question.
     Delete,
+    /// The Create story folder dialog (a single illustration turned into a work).
+    Create(super::story_create::CreateStory),
 }
 
 impl StoryDialog {
@@ -664,6 +669,7 @@ impl StoryDialog {
             StoryDialog::AlignAsk(_) => crate::APP_NAME,
             StoryDialog::Combine { .. } => "Combine Pages",
             StoryDialog::Delete => crate::APP_NAME,
+            StoryDialog::Create(_) => "Create story folder",
         }
     }
 
@@ -680,12 +686,14 @@ impl StoryDialog {
             StoryDialog::AlignAsk(_) => u(720.0, 164.0),
             StoryDialog::Combine { .. } => u(786.0, 249.0),
             StoryDialog::Delete => u(443.0, 164.0),
+            StoryDialog::Create(_) => super::story_create::SIZE,
         }
     }
 
     pub fn field_text(&self, id: FieldId) -> Option<String> {
         match (self, id) {
             (StoryDialog::New(n), FieldId::DialogName) => Some(n.name.clone()),
+            (StoryDialog::Create(c), FieldId::DialogName) => Some(c.name.clone()),
             (StoryDialog::New(n), FieldId::DialogWidth) => Some(format!("{:.2}", n.trim.0)),
             (StoryDialog::New(n), FieldId::DialogHeight) => Some(format!("{:.2}", n.trim.1)),
             (StoryDialog::New(n), FieldId::DialogAmount) => Some(n.pages.to_string()),
@@ -701,6 +709,10 @@ impl StoryDialog {
             (StoryDialog::New(n), FieldId::DialogName) => {
                 let clean: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
                 n.name = clean.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+            }
+            (StoryDialog::Create(c), FieldId::DialogName) => {
+                let clean: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
+                c.name = clean.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
             }
             (StoryDialog::New(n), FieldId::DialogWidth) => {
                 if let Some(v) = crate::numbers::number(text) {
@@ -792,6 +804,7 @@ impl StoryDialog {
         match self {
             StoryDialog::New(n) => new_comic(out, r, n, th, field, n.scroll),
             StoryDialog::AddPages(a) => add_pages(out, r, a, th, field),
+            StoryDialog::Create(c) => super::story_create::draw(out, r, c, th, field),
             StoryDialog::Specific(t, count) => {
                 // (measured at 150 %: "Page:" ending at 107 px, its box 123-183 x 52-88, the range
                 // after it, OK and Cancel 288-407 at 51 and 97)
@@ -843,7 +856,7 @@ impl StoryDialog {
     }
 }
 
-fn frame(out: &mut Out, r: R, title: &str, th: &Theme) {
+pub(super) fn frame(out: &mut Out, r: R, title: &str, th: &Theme) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.bar);
     out.outline(r, th.menu_rim, 1.0, 0.0);
@@ -855,16 +868,16 @@ fn frame(out: &mut Out, r: R, title: &str, th: &Theme) {
     out.hit(close, Hit::Act(Action::DialogCancel));
 }
 
-fn ok_cancel(out: &mut Out, ok: R, cancel: R, th: &Theme) {
+pub(super) fn ok_cancel(out: &mut Out, ok: R, cancel: R, th: &Theme) {
     super::adjust::button(out, ok, "OK", Some(Action::DialogOk), true, th);
     super::adjust::button(out, cancel, "Cancel", Some(Action::DialogCancel), false, th);
 }
 
-fn label(out: &mut Out, b: R, text: &str, live: bool, th: &Theme) {
+pub(super) fn label(out: &mut Out, b: R, text: &str, live: bool, th: &Theme) {
     out.text(b, text.to_owned(), TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
 }
 
-fn field_box(out: &mut Out, b: R, text: String, id: Option<FieldId>, typing: Option<FieldId>, th: &Theme) {
+pub(super) fn field_box(out: &mut Out, b: R, text: String, id: Option<FieldId>, typing: Option<FieldId>, th: &Theme) {
     out.rect(b, th.field);
     out.outline(b, th.splitter, 1.0 / 1.5, 0.0);
     if id.is_none() || typing != id {
@@ -903,7 +916,7 @@ fn check(out: &mut Out, b: R, on: bool, text: &str, action: Option<StoryAction>,
     }
 }
 
-fn radio(out: &mut Out, cx: f32, cy: f32, on: bool, text: &str, action: Option<StoryAction>, th: &Theme) {
+pub(super) fn radio(out: &mut Out, cx: f32, cy: f32, on: bool, text: &str, action: Option<StoryAction>, th: &Theme) {
     let live = action.is_some();
     out.disc(cx, cy, 7.5, th.field);
     out.ring(cx, cy, 7.5, th.splitter, 1.0 / 1.5);
@@ -1124,6 +1137,8 @@ pub struct MenuState {
     /// A page is open in the shown tab (its crop marks can show), and whether they do.
     pub page_open: bool,
     pub marks: bool,
+    /// One single illustration shows and no work: the page commands that make a work are live.
+    pub single: bool,
 }
 
 impl Ui {
@@ -1134,6 +1149,7 @@ impl Ui {
                 layout: self.story.layout as u8,
                 auto_scroll: self.story.auto_scroll,
                 marks: self.story.marks,
+                single: matches!(self.story.shown, TabKind::Document),
                 ..MenuState::default()
             };
         };
@@ -1152,6 +1168,7 @@ impl Ui {
             reorder_ctrl: self.story.reorder_ctrl,
             page_open: matches!(self.story.shown, TabKind::Page { .. }),
             marks: self.story.marks,
+            single: false,
         }
     }
 
@@ -1388,6 +1405,11 @@ impl Ui {
 
     /// A Story action.
     pub(crate) fn story_action(&mut self, e: &mut Editor, a: StoryAction) {
+        // no work open: the commands that make one ask for its folder first
+        if self.story_single(a) {
+            self.bump();
+            return;
+        }
         let id = self.story.shown_work();
         let chosen = self.story_page();
         match a {
@@ -1403,17 +1425,21 @@ impl Ui {
                 }
             }
             StoryAction::Bind(right) => {
-                if let Some(Dialog::Story(d)) = self.dialog.as_mut()
-                    && let StoryDialog::New(n) = d.as_mut()
-                {
-                    n.binding = if right { Binding::Right } else { Binding::Left };
+                if let Some(Dialog::Story(d)) = self.dialog.as_mut() {
+                    match d.as_mut() {
+                        StoryDialog::New(n) => n.binding = if right { Binding::Right } else { Binding::Left },
+                        StoryDialog::Create(c) => c.binding = if right { Binding::Right } else { Binding::Left },
+                        _ => {}
+                    }
                 }
             }
             StoryAction::StartRight(right) => {
-                if let Some(Dialog::Story(d)) = self.dialog.as_mut()
-                    && let StoryDialog::New(n) = d.as_mut()
-                {
-                    n.start = if right { Side::Right } else { Side::Left };
+                if let Some(Dialog::Story(d)) = self.dialog.as_mut() {
+                    match d.as_mut() {
+                        StoryDialog::New(n) => n.start = if right { Side::Right } else { Side::Left },
+                        StoryDialog::Create(c) => c.start = if right { Side::Right } else { Side::Left },
+                        _ => {}
+                    }
                 }
             }
             StoryAction::DropEmpty => {
@@ -1556,6 +1582,7 @@ impl Ui {
                     self.scroll.insert(ScrollId::StoryDialog, 0.0);
                 }
             }
+            StoryAction::PageSettings => {}
             StoryAction::SortNames => {
                 if let Some(id) = id
                     && let Some(w) = self.story.work_mut(id)
@@ -1661,6 +1688,7 @@ impl Ui {
                     self.delete_pages(e, id);
                 }
             }
+            StoryDialog::Create(c) => self.create_story_ok(e, c),
         }
         self.bump();
     }
@@ -1675,6 +1703,18 @@ impl Ui {
             return true;
         }
         let Some(Dialog::Story(d)) = self.dialog.as_mut() else { return false };
+        if let StoryDialog::Create(c) = d.as_mut() {
+            c.folder = Some((location.to_owned(), shown.to_owned()));
+            self.story_folder = c.folder.clone();
+            if c.waiting {
+                c.waiting = false;
+                if let Some(Dialog::Story(d)) = self.dialog.take() {
+                    self.story_ok(e, *d);
+                }
+            }
+            self.bump();
+            return true;
+        }
         let StoryDialog::New(n) = d.as_mut() else { return false };
         n.folder = Some((location.to_owned(), shown.to_owned()));
         self.story_folder = n.folder.clone();

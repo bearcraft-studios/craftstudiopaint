@@ -48,6 +48,7 @@ pub mod simple;
 pub mod size_dialogs;
 mod size_ring;
 pub mod story;
+pub mod story_create;
 mod story_save;
 pub mod theme;
 pub mod timeline;

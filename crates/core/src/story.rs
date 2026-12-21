@@ -104,6 +104,23 @@ impl PageSetup {
         (mm_to_px(w, self.dpi), mm_to_px(self.canvas.1, self.dpi))
     }
 
+    /// The setup of a page that is one single illustration (Story's commands on a document with no
+    /// work): its canvas at its resolution, no bleed, the trim and the inner border the canvas
+    /// itself (GUESS: the illustration has no crop frame).
+    pub fn of_document(doc: &Document) -> PageSetup {
+        let mm = |px: u32| (f64::from(px) * 25.4 / f64::from(doc.dpi.max(1)) * 100.0).round() / 100.0;
+        let canvas = (mm(doc.width), mm(doc.height));
+        PageSetup {
+            canvas,
+            dpi: doc.dpi.max(1),
+            trim: canvas,
+            bleed: 0.0,
+            inner: canvas,
+            expression: doc.basic.index().min(2) as u8,
+            paper: doc.paper.visible,
+        }
+    }
+
     /// A blank page as its file: the canvas, its paper and one clear layer, expressed as the
     /// setup says.
     pub fn blank(&self, spread: bool) -> Vec<u8> {
@@ -303,6 +320,14 @@ impl Work {
                 }
             }
         }
+        w
+    }
+
+    /// A work of one page, the file `bytes` (an open illustration the story's commands turn into
+    /// a work), named `name`.
+    pub fn from_page(name: &str, setup: PageSetup, binding: Binding, start: Side, bytes: Vec<u8>) -> Work {
+        let mut w = Work::new(name, setup, binding, start, 1, false);
+        w.set_page(0, bytes);
         w
     }
 
@@ -1231,6 +1256,21 @@ mod tests {
             inner: (10.0, 20.0),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_single_illustration_becomes_a_one_page_work_of_its_own_size() {
+        // a canvas of 2100 x 2970 px at 254 dpi is 213.36 x 302.26 mm: no bleed, trim and inner border the canvas
+        let doc = Document::expressed(2100, 2970, 254, Expression::Grey);
+        let s = PageSetup::of_document(&doc);
+        assert_eq!((s.canvas, s.dpi, s.expression, s.bleed), ((213.36, 302.26), 254, 1, 0.0));
+        assert_eq!((s.trim, s.inner), (s.canvas, s.canvas));
+        assert_eq!(s.pixels(false), (2100, 2970));
+        let bytes = crate::clip::write(&doc, doc.layers.last().map_or(0, |l| l.id));
+        let w = Work::from_page("Study", s, Binding::Left, Side::Right, bytes.clone());
+        assert_eq!((w.count(), w.pages[0].file.as_str()), (1, "page0001.clip"));
+        assert_eq!(*w.pages[0].bytes, bytes);
+        assert!(w.pages[0].unwritten);
     }
 
     fn work(count: u32) -> Work {
