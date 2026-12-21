@@ -23,6 +23,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.logAppClosed
 import io.github.artcraftandroid.craftstudiopaint.core.logAppInBackground
 import io.github.artcraftandroid.craftstudiopaint.core.setLogFolder
 import io.github.artcraftandroid.craftstudiopaint.ui.EditorScreen
+import io.github.artcraftandroid.craftstudiopaint.ui.openSharedFiles
 
 /**
  * The app's one screen, the editor: a thin Compose shell over the core's session (crates/core,
@@ -59,6 +60,34 @@ class MainActivity : ComponentActivity() {
                 EditorScreen(model)
             }
         }
+        // a file another app opened the app with (a cold start): a recreated activity has had it
+        if (savedInstanceState == null) takeSharedFiles(intent)
+    }
+
+    /** The app already running, opened or shared to again. */
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        takeSharedFiles(intent)
+    }
+
+    /**
+     * Files another app opened the app with or shared to it (one or several): brought in once, the
+     * intent's action cleared after, so that a recreated activity doesn't bring them in again.
+     */
+    private fun takeSharedFiles(intent: android.content.Intent?) {
+        intent ?: return
+        // opened again from the list of recent apps: the file came in the first time
+        if (intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val uris = when (intent.action) {
+            android.content.Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            android.content.Intent.ACTION_SEND ->
+                listOfNotNull(androidx.core.content.IntentCompat.getParcelableExtra(intent, android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java))
+            android.content.Intent.ACTION_SEND_MULTIPLE ->
+                androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java).orEmpty()
+            else -> return
+        }
+        intent.action = null
+        openSharedFiles(this, vm, uris)
     }
 
     /** A hardware keyboard: the keys held (they change what the pen does), each press and let-go. */

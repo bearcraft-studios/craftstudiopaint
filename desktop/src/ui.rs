@@ -777,6 +777,28 @@ pub fn drop_path(session: &Session, path: &Path) {
     }
 }
 
+/// Reads the files at `paths` and hands them together to the core's sub tool import (one notice tells
+/// what came in); one that can't be read, or is larger than the core takes, is named in it.
+pub fn import_sub_tool_paths(session: &Session, paths: &[PathBuf]) {
+    let (mut names, mut files, mut unread) = (Vec::new(), Vec::new(), Vec::new());
+    for path in paths {
+        let name = file_name(path);
+        let large = std::fs::metadata(path).is_ok_and(|m| m.len() > craftstudiopaint_core::SUB_TOOL_FILE_LIMIT);
+        if large {
+            unread.push(format!("{name}: it is larger than the app takes."));
+            continue;
+        }
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                names.push(name);
+                files.push(bytes);
+            }
+            Err(e) => unread.push(format!("{name}: it couldn't be read: {e}")),
+        }
+    }
+    session.import_sub_tool_files(names, files, unread);
+}
+
 /// Runs what the core asked for: the system's open and save dialogs, leaving.
 fn requests(session: &Session, state: &mut UiState) {
     for r in session.take_requests() {
@@ -815,20 +837,17 @@ fn requests(session: &Session, state: &mut UiState) {
             }
             UiRequest::OpenLocation { location } => open_path(session, Path::new(&location)),
             UiRequest::ImportSubTool => {
-                // the measured filters: all, sub tools, tool groups, Photoshop brushes
+                // the measured filters: all, sub tools, tool groups, Photoshop brushes; several files
+                // at once, and a .zip of them, are taken too
                 let picked = rfd::FileDialog::new()
-                    .add_filter("All supported formats", &["sut", "sutg", "abr"])
+                    .add_filter("All supported formats", &["sut", "sutg", "abr", "zip"])
                     .add_filter("Tool file", &["sut"])
                     .add_filter("Tool group file", &["sutg"])
                     .add_filter("Photoshop brush file", &["abr"])
-                    .pick_file();
-                let Some(path) = picked else { continue };
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        session.import_sub_tool(file_name(&path), bytes);
-                    }
-                    Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
-                }
+                    .add_filter("Archive of tool files", &["zip"])
+                    .pick_files();
+                let Some(paths) = picked else { continue };
+                import_sub_tool_paths(session, &paths);
             }
             UiRequest::ImportColourSet => {
                 let picked = rfd::FileDialog::new().add_filter("Swatch file", &["aco"]).pick_file();

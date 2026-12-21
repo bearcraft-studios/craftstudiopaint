@@ -139,8 +139,8 @@ fun EditorScreen(vm: CanvasViewModel) {
     val openPicture = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { addPicture(context, vm, uri) }
     }
-    val importSubTool = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.viewModelScope.launch { importSubTool(context, vm, uri) }
+    val importSubTool = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.viewModelScope.launch { importToolFiles(context, vm, uris) }
     }
     val importPages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) inTurn(vm) { importPages(context, vm, uris) }
@@ -763,12 +763,79 @@ private suspend fun exportColourSet(context: Context, vm: CanvasViewModel, uri: 
     vm.changed()
 }
 
-/** A sub tool file the user picked (the tool group palette's Import tool). */
-private suspend fun importSubTool(context: Context, vm: CanvasViewModel, uri: Uri) {
-    val name = displayName(context, uri)
-    val bytes = readBytes(context, uri)
-    if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.importSubTool(name, bytes)
+/** The most a tool file (or the .zip of them) may be: what the core takes (SUB_TOOL_FILE_LIMIT). */
+private const val TOOL_FILE_LIMIT = 256L * 1024 * 1024
+
+/** The most files taken in one go. */
+private const val TOOL_FILES_AT_ONCE = 500
+
+/** What was read of a file: its bytes, or why none. */
+private class Read(val bytes: ByteArray?, val tooLarge: Boolean)
+
+/** Reads [uri] whole, off the main thread, never more than [limit] bytes (a larger file is not read on). */
+private suspend fun readLimited(context: Context, uri: Uri, limit: Long): Read = withContext(Dispatchers.IO) {
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (out.size() + n > limit) return@use Read(null, true)
+                out.write(buffer, 0, n)
+            }
+            Read(out.toByteArray(), false)
+        } ?: Read(null, false)
+    }.getOrDefault(Read(null, false))
+}
+
+/**
+ * Sub tool files, tool group files, brush files or .zip archives of them (the picker's several
+ * files, or what another app shared or opened with the app): read within bounds, handed to the core
+ * together, which tells in one line what came in and where, and which files did not and why.
+ */
+internal suspend fun importToolFiles(context: Context, vm: CanvasViewModel, uris: List<Uri>) {
+    val names = ArrayList<String>()
+    val files = ArrayList<ByteArray>()
+    val unread = ArrayList<String>()
+    var held = 0L
+    for (uri in uris.take(TOOL_FILES_AT_ONCE)) {
+        val name = displayName(context, uri)
+        val read = readLimited(context, uri, TOOL_FILE_LIMIT)
+        val bytes = read.bytes
+        when {
+            bytes == null && read.tooLarge -> unread.add("$name: it is larger than the app takes.")
+            bytes == null -> unread.add("$name: it couldn't be read.")
+            held + bytes.size > TOOL_FILE_LIMIT -> unread.add("$name: not taken, the files are too large together.")
+            else -> {
+                held += bytes.size
+                names.add(name)
+                files.add(bytes)
+            }
+        }
+    }
+    if (uris.size > TOOL_FILES_AT_ONCE) unread.add("${uris.size - TOOL_FILES_AT_ONCE} more files: not taken, $TOOL_FILES_AT_ONCE at most at once.")
+    vm.session.importSubToolFiles(names, files, unread)
     vm.changed()
+}
+
+/** Whether a shared or opened file is one of the tool files or an archive of them, by its name or type. */
+private fun isToolFile(context: Context, uri: Uri): Boolean {
+    val name = displayName(context, uri).lowercase()
+    if (listOf(".sut", ".sutg", ".abr", ".zip").any { name.endsWith(it) }) return true
+    val type = context.contentResolver.getType(uri)
+    return type == "application/zip" || type == "application/x-zip" || type == "application/x-zip-compressed"
+}
+
+/**
+ * Files another app shared to the app or opened with it, warm or cold: the tool files and archives
+ * together as one import; any other file is opened as a document, one after the other.
+ */
+internal fun openSharedFiles(context: Context, vm: CanvasViewModel, uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    val (tools, documents) = uris.partition { isToolFile(context, it) }
+    if (tools.isNotEmpty()) inTurn(vm) { importToolFiles(context, vm, tools) }
+    for (uri in documents) inTurn(vm) { openFile(context, vm, uri) }
 }
 
 /** Files the user picked made pages of the work shown (Story > Import Page(s)), in their order. */

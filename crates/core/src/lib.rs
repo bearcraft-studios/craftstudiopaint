@@ -37,12 +37,17 @@ pub mod saving;
 pub mod settings;
 pub mod spaces;
 pub mod story;
+mod subimport;
 pub mod subview;
 pub mod sut;
 pub mod touch;
 pub mod ui;
 pub mod vp8;
 pub mod watermark;
+mod zipread;
+
+/// The largest file the sub tool import takes (the apps read no larger).
+pub const SUB_TOOL_FILE_LIMIT: u64 = zipread::MAX_ARCHIVE as u64;
 
 pub(crate) use craftstudiopaint_engine::par;
 #[cfg(target_os = "android")]
@@ -1151,28 +1156,10 @@ impl Session {
     /// (measured); the file is kept with the settings so it is there next time. False (the user
     /// told why) when it can't be read.
     pub fn import_sub_tool(&self, name: String, bytes: Vec<u8>) -> bool {
-        // a tool group file or a Photoshop brush file: a group of its own (measured)
-        if sut::is_group(&bytes) || sut::is_brush_file(&bytes) {
-            return self.import_tool_group(name, bytes);
-        }
-        let read = sut::read(&name, &bytes);
-        self.with(|st| match read {
-            Ok(file) => {
-                let key = sut::key_of(&bytes);
-                if let Some(dir) = &st.settings_dir
-                    && let Err(e) = settings::keep_sub_tool_file(dir, &key, &bytes)
-                {
-                    log::warn!("keeping sub tool file {key}: {e}");
-                }
-                st.sub_tool_files.insert(key.clone(), std::sync::Arc::new(bytes));
-                let sub = sut::sub_tool_of(file, key);
-                if st.editor.tools_mut().add_sub_tool(sub) {
-                    st.ui.bump_revision();
-                    true
-                } else {
-                    st.ui.tell("There is no tool to take this sub tool.".to_owned());
-                    false
-                }
+        self.with(|st| match subimport::bring_in(st, &name, bytes) {
+            Ok(_) => {
+                st.ui.bump_revision();
+                true
             }
             Err(e) => {
                 st.ui.tell(e);
@@ -1186,41 +1173,14 @@ impl Session {
     /// name, numbered when the tool has it already; a brush file's presets as the tool in hand's
     /// kind); the file is kept with the settings so the group is there next time.
     pub fn import_tool_group(&self, name: String, bytes: Vec<u8>) -> bool {
-        self.with(|st| {
-            let kind = st
-                .editor
-                .tools()
-                .group()
-                .and_then(|g| g.sub_tools.first())
-                .filter(|s| s.op.is_none())
-                .map_or(craftstudiopaint_engine::subtool::ToolKind::Brush, |s| s.settings.kind);
-            let read = if sut::is_brush_file(&bytes) {
-                sut::read_brushes(&name, &bytes, kind)
-            } else {
-                sut::read_group(&name, &bytes)
-            };
-            match read {
-                Ok(group) => {
-                    let key = sut::key_of(&bytes);
-                    if let Some(dir) = &st.settings_dir
-                        && let Err(e) = settings::keep_sub_tool_file(dir, &key, &bytes)
-                    {
-                        log::warn!("keeping tool group file {key}: {e}");
-                    }
-                    st.sub_tool_files.insert(key.clone(), std::sync::Arc::new(bytes));
-                    let subs = group.sub_tools.into_iter().map(sut::group_sub_tool).collect();
-                    if st.editor.tools_mut().add_group(&group.name, subs, Some(key)) {
-                        st.ui.bump_revision();
-                        true
-                    } else {
-                        st.ui.tell("There is no tool to take these sub tools.".to_owned());
-                        false
-                    }
-                }
-                Err(e) => {
-                    st.ui.tell(e);
-                    false
-                }
+        self.with(|st| match subimport::bring_in_group(st, &name, bytes) {
+            Ok(_) => {
+                st.ui.bump_revision();
+                true
+            }
+            Err(e) => {
+                st.ui.tell(e);
+                false
             }
         })
     }
@@ -1335,11 +1295,19 @@ impl Session {
     /// it; empty when unknown): a sub tool file is brought in, anything else opens as File › Open
     /// would.
     pub fn drop_file(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
+        // an archive of brush files (what testers and sites hand out): opened, its tools taken
+        if name.to_ascii_lowercase().ends_with(".zip") && zipread::looks_like_zip(&bytes) {
+            return self.import_sub_tool_files(vec![name], vec![bytes], Vec::new());
+        }
         let lower = name.to_ascii_lowercase();
         let sub_tool = [sut::EXTENSION, sut::GROUP_EXTENSION, "abr"].iter().any(|e| lower.ends_with(&format!(".{e}")))
             || sut::is_sub_tool(&bytes)
             || sut::is_brush_file(&bytes);
-        if sub_tool { self.import_sub_tool(name, bytes) } else { self.open_file_at(name, location, bytes) }
+        if sub_tool {
+            self.import_sub_tool_files(vec![name], vec![bytes], Vec::new())
+        } else {
+            self.open_file_at(name, location, bytes)
+        }
     }
 
     /// A picture picked as `UiRequest::OpenPicture` or `OpenMatchPicture` asked: the watermark's, the

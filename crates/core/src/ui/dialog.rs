@@ -2832,7 +2832,12 @@ impl Dialog {
             Dialog::OutputCurve(_) => super::output_curve::SIZE,
             Dialog::BlurBorder(..) => BLUR_SIZE,
             Dialog::Adjust(a) => a.kind.size(),
-            Dialog::About | Dialog::Message(_) => (380.0, 150.0),
+            Dialog::About => (380.0, 150.0),
+            // a long line (what an import tells) gets a wider box, up to a screen's worth
+            Dialog::Message(m) => {
+                let text = super::build::text_width(m, TEXT);
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).clamp(380.0, 900.0), 150.0)
+            }
             Dialog::Licences => super::licences_dialog::SIZE,
             // measured: 711 × 324, 474 × 174 (delete), 566 × 174 (reset) px at 150 %
             Dialog::ToolProps(_) => (474.0, 216.0),
