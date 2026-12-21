@@ -244,9 +244,20 @@ fn a_file_that_cant_go_back_whole_says_so() {
     let odd = spoiled("CREATE TABLE Extra(k TEXT COLLATE NOCASE)", vec![vec![words("x")]]);
     assert!(!work(&odd).cmc().1);
     // cut short: what is left of it is read, but never written over it
-    let short = &bytes[..bytes.len() - 3 * 4096];
-    assert_eq!(work(short).pages.len(), 2);
-    assert!(!work(short).cmc().1);
+    let mut readable = 0;
+    for page in 1..bytes.len() / 4096 {
+        // (a page of a table's rows, or of their order)
+        if !matches!(bytes[page * 4096], 0x05 | 0x0D) {
+            continue;
+        }
+        let mut broken = bytes.clone();
+        broken[page * 4096..page * 4096 + 64].fill(0);
+        if let Ok(listing) = read_cmc(&broken) {
+            readable += 1;
+            assert!(!Work::from_listing("Comic", listing, files.clone()).cmc().1, "page {page}");
+        }
+    }
+    assert!(readable > 0, "what is left of it is read, but never written over it");
     // a work made here has nothing to lose, and its own file goes back the same way
     let mut new = Work::new("Comic", small(), Binding::Left, Side::Right, 3, true);
     let (first, whole) = new.cmc();

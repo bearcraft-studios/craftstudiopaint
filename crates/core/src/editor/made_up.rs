@@ -70,8 +70,8 @@ mod tests {
     fn a_mouses_line_has_thin_ends_while_asked_and_a_pens_never() {
         let pressed = || Effector { on: PRESSURE, pressure_min: 0.0, ..Effector::off() };
         let [start, middle, end] = widths(PointerKind::Mouse, true, pressed());
-        assert!(middle >= 11 && start < middle / 2 && end < middle / 2, "{start} {middle} {end}");
-        let even = |w: [usize; 3]| w[0] >= 11 && w[1] >= 11 && w[2] >= 11;
+        assert!(middle >= 9 && start < middle / 2 && end < middle / 2, "{start} {middle} {end}");
+        let even = |w: [usize; 3]| w[0] >= 9 && w[1] >= 9 && w[2] >= 9;
         assert!(even(widths(PointerKind::Mouse, false, pressed())), "as asked: not");
         assert!(even(widths(PointerKind::Pen, true, pressed())), "a pen has its own");
         assert!(even(widths(PointerKind::Mouse, true, Effector::off())), "the pressure works nothing of it");

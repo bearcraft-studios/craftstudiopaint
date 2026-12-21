@@ -173,16 +173,25 @@ fn a_new_work_never_goes_over_one_that_is_there() {
     let there = write_all(&mut r, &reqs);
     r.ui.act(&mut r.e, &mut r.t, Action::New);
     r.click(Hit::Act(Action::Story(StoryAction::Kind(2))));
+    let Some(Dialog::Story(d)) = r.ui.dialog.as_mut() else { panic!("no comic page: {:?}", r.ui.dialog) };
+    assert!(d.set_field(FieldId::DialogWidth, "10"));
+    assert!(d.set_field(FieldId::DialogHeight, "12"));
+    assert!(d.set_field(FieldId::DialogAmount, "1"));
+    d.choose(ChoiceId::AdjustList(crate::ui::story::EXPRESSION_LIST), 0);
+    d.choose(ChoiceId::AdjustList(crate::ui::story::DPI_LIST), 0);
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
-    r.ui.take_requests();
-    r.ui.folder_chosen(&mut r.e, "/w", "/w");
+    // the name taken by the work open is left alone: the next is looked for in the folder, and the
+    // next one after it where that is there too
     let reqs = r.ui.take_requests();
-    assert_eq!(reqs, [UiRequest::ReadInFolder { folder: "/w".into(), name: format!("{name}/{name}.cmc") }]);
-    r.ui.read_in_folder(&mut r.e, &format!("{name}/{name}.cmc"), Some(there[1].1.clone()));
-    nothing_there(&mut r);
+    let (second, third) = (format!("{name} 2/{name} 2.cmc"), format!("{name} 2 2/{name} 2 2.cmc"));
+    assert_eq!(reqs, [UiRequest::ReadInFolder { folder: "/w".into(), name: second.clone() }]);
+    r.ui.read_in_folder(&mut r.e, &second, Some(there[1].1.clone()));
+    let reqs = r.ui.take_requests();
+    assert_eq!(reqs, [UiRequest::ReadInFolder { folder: "/w".into(), name: third.clone() }]);
+    r.ui.read_in_folder(&mut r.e, &third, None);
     let files = written(&r.ui.take_requests());
-    assert!(!files.is_empty() && files.iter().all(|f| f.starts_with(&format!("{name} 2/"))), "{files:?}");
-    assert_eq!(work_name(&r), format!("{name} 2"));
+    assert!(!files.is_empty() && files.iter().all(|f| f.starts_with(&format!("{name} 2 2/"))), "{files:?}");
+    assert_eq!(work_name(&r), format!("{name} 2 2"));
 }
 
 #[test]
@@ -472,7 +481,10 @@ fn pages_open_in_tabs_or_in_place_and_the_one_left_is_saved_as_preferred() {
     assert_eq!(shown(&r), "page0002.clip");
     let tabs = r.ui.doc_count();
     // saved as it is left, when asked, and then its tab shows the next
-    set(&mut r, &|m| m.save_page_left = true);
+    set(&mut r, &|m| {
+        m.save_page_left = true;
+        m.page_tabs = false;
+    });
     r.e.add_layer();
     open(&mut r, 2);
     let reqs = r.ui.take_requests();

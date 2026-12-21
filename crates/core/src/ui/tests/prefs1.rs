@@ -151,10 +151,7 @@ fn the_handles_are_as_large_as_chosen_drawn_and_taken() {
     open(&mut r, TOOLS_PAGE);
     let list = ChoiceId::Pref(HANDLE_SIZE);
     let shown = r.ui.dialog.as_ref().map(|d| d.choices(list));
-    assert_eq!(
-        shown.map(|(names, at)| (names, at)),
-        Some((vec!["Small".into(), "Medium".into(), "Large".into()], Some(1)))
-    );
+    assert_eq!(shown, Some((vec!["Small".into(), "Medium".into(), "Large".into()], Some(1))));
     r.click(Hit::Choice(list));
     r.click(Hit::PopupItem(2));
     r.click(Hit::Act(Action::DialogOk));

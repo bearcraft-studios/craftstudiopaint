@@ -421,7 +421,7 @@ fn every_number_with_a_live_greater_than_on_a_page_has_a_slider_that_sets_it() {
         }
     }
     // New's width and height, the hold time and the drag length, the two selection dialogs' widths
-    assert_eq!(count, 6);
+    assert_eq!(count, 7);
 }
 
 // ---- Preferences ----
