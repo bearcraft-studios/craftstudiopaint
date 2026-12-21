@@ -912,6 +912,8 @@ pub enum Hit {
     FloatClose(u8),
     FloatEdge(u8, WindowEdge),
     FloatTab(u8, u8),
+    /// The Timeline palette's tab at the canvas window's foot (it drags the palette out).
+    FootTab,
     /// A material palette's tree line (its folder shown), its opener, a material of its list (chosen;
     /// dragged onto the canvas, pasted there), its check box, the splitter beside the tree (dragged).
     MatFolder(u8, u16),

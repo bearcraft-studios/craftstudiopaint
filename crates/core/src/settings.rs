@@ -267,7 +267,9 @@ pub(crate) fn workspace_json(w: &Workspace) -> Value {
         "command_bar": w.command_bar,
         "scroll_bar": w.scroll_bar,
         "always_tabs": w.always_tabs,
-        "timeline": w.timeline,
+        // (kept as before for a version that doesn't know the palette moves: shown at the foot)
+        "timeline": w.find_foot(crate::ui::layout::Palette::Timeline).is_some(),
+        "foot": crate::ui::docking::foot_json(w),
         "bars_hidden": w.bars_hidden,
         // the whole tree is kept since palettes can be moved: read back as it is (`docking`)
         "tree": crate::ui::docking::TREE,
@@ -291,7 +293,7 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
         w.always_tabs = b;
     }
     if let Some(b) = v.get("timeline").and_then(Value::as_bool) {
-        w.timeline = b;
+        crate::ui::docking::set_foot_shown(w, b);
     }
     if let Some(n) = v.get("bars_hidden").and_then(Value::as_u64) {
         w.bars_hidden = n.min(2) as u8;

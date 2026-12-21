@@ -1293,7 +1293,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         scroll_bar: ui.work.scroll_bar,
         advanced: ui.advanced.is_some(),
         always_tabs: ui.work.always_tabs,
-        timeline: ui.work.timeline,
+        timeline: ui.work.shows(layout::Palette::Timeline),
         animated: ui.animated,
         selection_launcher: ui.selection_launcher,
         selection_border: ui.selection_border,
@@ -5425,7 +5425,7 @@ fn tablet_strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, t
         let hit = Hit::Act(action);
         let fill = match page {
             Some(true) => th.strip_well,
-            None if ui.work.timeline => th.chosen,
+            None if ui.work.shows(Palette::Timeline) => th.chosen,
             _ if ui.hover == Some(hit) => th.hover,
             _ => th.bar,
         };

@@ -405,6 +405,9 @@ pub enum Palette {
     Material(u8),
     /// Commands, tools and colours gathered in sets (`super::quick_access`).
     QuickAccess,
+    /// The animation work's frames and tracks (`super::timeline`): at the canvas window's foot as shipped, a
+    /// palette like the others wherever it is put.
+    Timeline,
 }
 
 /// The material palettes' names, as Window › Material › lists them (measured), each opening on its
@@ -449,6 +452,7 @@ impl Palette {
             Palette::History => "History",
             Palette::Material(k) => MATERIAL_PALETTES.get(usize::from(k)).copied().unwrap_or("Material"),
             Palette::QuickAccess => "Quick Access",
+            Palette::Timeline => "Timeline",
         }
     }
 
@@ -473,6 +477,7 @@ impl Palette {
             Palette::SubView,
             Palette::History,
             Palette::Information,
+            Palette::Timeline,
         ];
         v.extend((0..MATERIAL_PALETTES.len() as u8).map(Palette::Material));
         v
@@ -604,9 +609,10 @@ pub struct Workspace {
     /// Window › Hide All Palettes is in effect: every column folded to its bar, each one's folding
     /// before it (left, then right) kept to put back.
     pub hidden: Option<Vec<(bool, bool)>>,
-    /// Window › Timeline: the Timeline palette shows at the foot of the canvas window's column
-    /// (measured: hidden as shipped, shown there when chosen).
-    pub timeline: bool,
+    /// The booth at the foot of the canvas window's column, which holds the Timeline palette as shipped
+    /// (measured: hidden as shipped, shown there when chosen). It holds nothing once the palette has
+    /// been put elsewhere (a booth, a floating window); Reset to Default brings it back.
+    pub foot: Booth,
     /// Palettes floating in windows of their own (`super::docking`), back to front.
     pub floats: Vec<Float>,
     /// Window › Palette dock: Lock palette position (no palette dragged out or docked), Fix the width
@@ -670,6 +676,11 @@ fn paged_booth() -> Booth {
     let mut paged: Vec<Palette> = (0..MATERIAL_PALETTES.len() as u8).map(Palette::Material).collect();
     paged.push(Palette::QuickAccess);
     Booth::holding(&[], &paged, None)
+}
+
+/// The canvas window's foot booth as shipped: the Timeline palette in it, hidden.
+fn foot_booth() -> Booth {
+    Booth::holding(&[], &[Palette::Timeline], None)
 }
 
 /// The tool palette's column (measured: its double chevron folds it to its header alone, a 21 px bar
@@ -764,7 +775,7 @@ impl Workspace {
                 bars_hidden: 0,
                 always_tabs: false,
                 hidden: None,
-                timeline: false,
+                foot: foot_booth(),
                 floats: Vec::new(),
                 locked: false,
                 fixed_width: false,
@@ -800,7 +811,7 @@ impl Workspace {
                     bars_hidden: 0,
                     always_tabs: false,
                     hidden: None,
-                    timeline: false,
+                    foot: foot_booth(),
                     floats: Vec::new(),
                     locked: false,
                     fixed_width: false,
@@ -821,7 +832,7 @@ impl Workspace {
                 bars_hidden: 0,
                 always_tabs: false,
                 hidden: None,
-                timeline: false,
+                foot: foot_booth(),
                 floats: Vec::new(),
                 locked: false,
                 fixed_width: false,
@@ -921,6 +932,11 @@ impl Workspace {
     /// nothing gives its room to the others and a column left with nothing goes (measured: the Tool
     /// palette's). False when it wasn't shown.
     pub fn hide(&mut self, palette: Palette) -> bool {
+        if let Some(t) = self.find_foot(palette) {
+            self.foot.tabs.remove(t);
+            self.foot.front = 0;
+            return true;
+        }
         if let Some((f, t)) = self.find_float(palette) {
             let Some(booth) = self.floats.get_mut(f).map(|f| &mut f.booth) else { return false };
             booth.tabs.remove(t);
@@ -954,11 +970,12 @@ impl Workspace {
     /// Puts a hidden `palette`'s tab back in its booth, in its place among the others shown (false when
     /// it shows already or no booth holds it).
     pub fn restore(&mut self, palette: Palette) -> bool {
-        if self.find(palette).is_some() || self.find_float(palette).is_some() {
+        if self.find(palette).is_some() || self.find_float(palette).is_some() || self.find_foot(palette).is_some() {
             return false;
         }
         let docked = self.left.iter_mut().chain(self.right.iter_mut()).flat_map(|c| c.booths.iter_mut());
-        for booth in docked.chain(self.floats.iter_mut().map(|f| &mut f.booth)) {
+        let loose = self.floats.iter_mut().map(|f| &mut f.booth).chain(std::iter::once(&mut self.foot));
+        for booth in docked.chain(loose) {
             if !booth.all.contains(&palette) {
                 continue;
             }
@@ -975,6 +992,9 @@ impl Workspace {
     /// Whether `palette` shows now (its column open, its booth on the page shown and it in front; or
     /// floating in front of its window).
     pub fn shows(&self, palette: Palette) -> bool {
+        if let Some(t) = self.find_foot(palette) {
+            return self.foot.front == t;
+        }
         if let Some((f, t)) = self.find_float(palette) {
             return self.floats.get(f).is_some_and(|f| f.booth.front == t);
         }
@@ -985,6 +1005,11 @@ impl Workspace {
                     && col.booths.get(b as usize).is_some_and(|booth| booth.front == t as usize)
             })
         })
+    }
+
+    /// Where `palette` stands at the canvas window's foot: its tab in the foot booth.
+    pub fn find_foot(&self, palette: Palette) -> Option<usize> {
+        self.foot.tabs.iter().position(|p| *p == palette)
     }
 
     /// Where `palette` floats: its window and its tab.
@@ -1269,7 +1294,7 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (tab_bar, window) = window.split_top(if tabs { TAB_BAR } else { 0.0 });
     // the Timeline palette under the canvas window, across its column (measured at 150 %: 301 px tall
     // with the 2 px line over it, the canvas window's whole width with its scroll bar)
-    let shown = if w.timeline { super::timeline::BOOTH_HEIGHT.min(window.h * 0.6) } else { 0.0 };
+    let shown = if !w.foot.tabs.is_empty() { super::timeline::BOOTH_HEIGHT.min(window.h * 0.6) } else { 0.0 };
     let (timeline, window) = window.split_bottom(shown);
     let (bottom_bar, r) = window.split_bottom(if w.canvas_bars { m.bottom_bar } else { 0.0 });
     // View › Scroll Bar off: the canvas window takes the vertical bar's strip too (ours, not measured)

@@ -1434,7 +1434,7 @@ impl Ui {
         let now = self.clock;
         match a {
             AnimAction::TimelinePalette => {
-                self.work.timeline = !self.work.timeline;
+                self.toggle_palette(e, super::layout::Palette::Timeline);
                 self.sync_viewport(e);
             }
             AnimAction::NewFolder => {

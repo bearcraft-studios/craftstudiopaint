@@ -76,6 +76,8 @@ pub enum Spot {
     Column { side: Side, at: u8 },
     /// A floating window's palettes.
     Float(usize),
+    /// The booth at the canvas window's foot (only the Timeline palette goes there).
+    Foot,
 }
 
 /// How a spot is marked.
@@ -128,6 +130,8 @@ impl Workspace {
                     self.column_mut(side, c)?.booths.get_mut(usize::from(b)).map(|b| (b, usize::from(t)))
                 } else if let Some((f, t)) = self.find_float(p) {
                     self.floats.get_mut(f).map(|f| (&mut f.booth, t))
+                } else if let Some(t) = self.find_foot(p) {
+                    Some((&mut self.foot, t))
                 } else {
                     None
                 };
@@ -220,6 +224,7 @@ impl Workspace {
                     into(&mut f.booth, None);
                 }
             }
+            Spot::Foot => into(&mut self.foot, None),
         }
     }
 
@@ -249,6 +254,10 @@ impl Workspace {
     /// shows alone there, on its page (measured: the column shows it alone, one at a time).
     pub fn bring(&mut self, palette: Palette) {
         self.restore(palette);
+        if let Some(t) = self.find_foot(palette) {
+            self.foot.front = t;
+            return;
+        }
         if let Some((f, t)) = self.find_float(palette) {
             if let Some(f) = self.floats.get_mut(f) {
                 f.booth.front = t;
@@ -319,6 +328,7 @@ fn no_move(w: &Workspace, what: Dragged, spot: Option<Spot>) -> bool {
                     .is_some_and(|b| b.all.len() == 1);
                 alone && home(side, col, booth)
             }
+            None if w.find_foot(p).is_some() => spot == Spot::Foot,
             None => w.find_float(p).is_some_and(|(f, t)| {
                 spot == Spot::Float(f)
                     && w.floats.get(f).is_some_and(|x| x.booth.tabs.len() == 1 || t + 1 == x.booth.tabs.len())
@@ -327,6 +337,28 @@ fn no_move(w: &Workspace, what: Dragged, spot: Option<Spot>) -> bool {
         Dragged::Booth { side, col, booth } => home(side, col, booth),
         Dragged::Float(i) => spot == Spot::Float(i),
     }
+}
+
+/// Whether `what` is the Timeline palette alone (the palette, or a floating window holding only it).
+fn is_timeline(w: &Workspace, what: Dragged) -> bool {
+    match what {
+        Dragged::Palette(p) => p == Palette::Timeline,
+        Dragged::Float(i) => w.floats.get(i).is_some_and(|f| f.booth.all == [Palette::Timeline]),
+        Dragged::Booth { .. } => false,
+    }
+}
+
+/// The canvas window's foot as a drop place for `what`: the booth where it stands, or (nothing shown
+/// there) the room it would take. Only the Timeline palette goes there.
+fn foot_spot(ui: &Ui, what: Dragged, f: &layout::Frame) -> Option<R> {
+    if !is_timeline(&ui.work, what) || f.canvas.w <= 0.0 {
+        return None;
+    }
+    if f.timeline.h > 0.0 {
+        return Some(f.timeline);
+    }
+    let h = super::timeline::BOOTH_HEIGHT.min(f.canvas.h * 0.6);
+    Some(R::new(f.canvas.x, f.canvas.bottom() - h, f.canvas.w, h))
 }
 
 /// Where a drag of `what` would land with the pointer at (`x`, `y`), and its mark (none: open room).
@@ -345,6 +377,12 @@ pub fn spot_at(ui: &Ui, what: Dragged, x: f32, y: f32) -> Option<(Spot, Mark)> {
     }
     let frame = ui.layout_frame();
     let m = w.metrics();
+    // the canvas window's foot takes the Timeline palette (and a window holding only it)
+    if let Some(foot) = foot_spot(ui, what, &frame) {
+        if foot.contains(x, y) {
+            return Some((Spot::Foot, Mark::Room(foot.inset(INSET))));
+        }
+    }
     for side in [Side::Left, Side::Right] {
         let (cols, rects) = if side == Side::Left { (&w.left, &frame.left) } else { (&w.right, &frame.right) };
         for (k, (col, (r, split))) in cols.iter().zip(rects).enumerate() {
@@ -447,6 +485,10 @@ fn room_of(ui: &Ui, p: Palette) -> Option<R> {
     if let Some((f, _)) = w.find_float(p) {
         return w.floats.get(f).map(|f| content_rect(ui, f));
     }
+    if w.find_foot(p).is_some() {
+        let room = super::timeline::foot_room(ui.layout_frame().timeline);
+        return (room.w > 0.0 && room.h > 0.0).then_some(room);
+    }
     let (side, col, b, _) = w.find(p)?;
     let frame = ui.layout_frame();
     let c = w.column(side, col)?;
@@ -502,6 +544,7 @@ impl Ui {
                 w.floats.get(usize::from(f))?.booth.tabs.get(usize::from(t)).copied().map(Dragged::Palette)
             }
             Hit::BoothGrip { side, col, booth } => Some(Dragged::Booth { side, col, booth }),
+            Hit::FootTab => w.find_foot(Palette::Timeline).map(|_| Dragged::Palette(Palette::Timeline)),
             _ => None,
         }
     }
@@ -875,6 +918,21 @@ pub(crate) fn floats_json(w: &Workspace) -> serde_json::Value {
         .collect()
 }
 
+/// The foot booth as kept (the Timeline palette's tab and place; empty once it was put elsewhere).
+pub(crate) fn foot_json(w: &Workspace) -> serde_json::Value {
+    let names = |v: &[Palette]| v.iter().map(|p| p.name()).collect::<Vec<_>>();
+    serde_json::json!({ "tabs": names(&w.foot.tabs), "all": names(&w.foot.all) })
+}
+
+/// A layout kept before the Timeline palette could move: shown at the foot or hidden there (only while
+/// the palette is still there).
+pub(crate) fn set_foot_shown(w: &mut Workspace, shown: bool) {
+    if w.foot.all.contains(&Palette::Timeline) {
+        w.foot.tabs = if shown { vec![Palette::Timeline] } else { Vec::new() };
+        w.foot.front = 0;
+    }
+}
+
 /// Puts back a palette layout kept as a whole tree (columns as they were moved, booths, floating
 /// windows, the dock's locks) over `w`, laid out afresh in its kind: every palette at most once,
 /// names this version doesn't know left out, a palette the kept tree lacks (a newer one) hidden where
@@ -942,6 +1000,22 @@ pub(crate) fn apply_tree(w: &mut Workspace, v: &serde_json::Value) -> bool {
             h: at("h", LOOSE_ROOM.1).clamp(LEAST.1, 4000.0),
             folded: fv.get("folded").and_then(Value::as_bool).unwrap_or(false),
         });
+    }
+    // the Timeline palette: in a booth or window of the tree, else at the foot as kept ("foot"; a layout
+    // kept before it could move has only its "timeline", read before)
+    if seen.contains(&Palette::Timeline) {
+        w.foot = Booth { tabs: Vec::new(), front: 0, height: None, all: Vec::new() };
+    } else if let Some(fv) = v.get("foot") {
+        let has = |k: &str| {
+            fv.get(k).and_then(Value::as_array).is_some_and(|a| a.iter().any(|n| n.as_str() == Some("Timeline")))
+        };
+        let there = has("all");
+        w.foot = Booth {
+            tabs: if there && has("tabs") { vec![Palette::Timeline] } else { Vec::new() },
+            front: 0,
+            height: None,
+            all: if there { vec![Palette::Timeline] } else { Vec::new() },
+        };
     }
     let fresh = w.clone();
     w.left = left;
@@ -1223,5 +1297,62 @@ mod tests {
         assert!(w.shows(P::Material(0)) && !w.shows(P::Navigator));
         w.column_mut(side, c).unwrap().page = None;
         assert!(w.shows(P::Navigator));
+    }
+
+    #[test]
+    fn the_timeline_moves_like_the_other_palettes_and_comes_back_by_name() {
+        let mut w = desktop();
+        assert!(!w.shows(P::Timeline) && w.foot.all == [P::Timeline], "hidden at the foot as shipped");
+        w.bring(P::Timeline);
+        assert!(w.shows(P::Timeline) && w.find_foot(P::Timeline) == Some(0));
+        // out to a window, hidden, shown again there
+        assert!(w.dock(Dragged::Palette(P::Timeline), None, (700.0, 150.0), (300.0, 200.0)));
+        assert!(w.foot.tabs.is_empty() && w.foot.all.is_empty() && w.find_float(P::Timeline) == Some((0, 0)));
+        assert!(w.hide(P::Timeline) && !w.shows(P::Timeline));
+        w.bring(P::Timeline);
+        assert!(w.shows(P::Timeline) && w.floats.len() == 1);
+        // into the Layer palette's booth as its first tab, then back to the foot
+        let spot = Spot::Tabs { side: Side::Right, col: 1, booth: 1, at: 0 };
+        assert!(w.dock(Dragged::Palette(P::Timeline), Some(spot), (700.0, 150.0), (0.0, 0.0)));
+        assert_eq!(w.find(P::Timeline), Some((Side::Right, 1, 1, 0)));
+        assert!(w.floats.is_empty(), "the emptied window went");
+        // dropped on the foot it goes back there, and a second drop there changes nothing
+        assert!(w.dock(Dragged::Palette(P::Timeline), Some(Spot::Foot), (700.0, 150.0), (0.0, 0.0)));
+        assert!(w.find(P::Timeline).is_none() && w.shows(P::Timeline) && w.find_foot(P::Timeline) == Some(0));
+        assert!(!w.dock(Dragged::Palette(P::Timeline), Some(Spot::Foot), (700.0, 150.0), (0.0, 0.0)));
+    }
+
+    #[test]
+    fn the_timelines_place_is_kept_and_a_layout_kept_before_it_moved_opens_as_it_was() {
+        let kept = |w: &Workspace| {
+            let mut back = desktop();
+            crate::settings::apply_workspace(&mut back, &crate::settings::workspace_json(w));
+            back
+        };
+        // at the foot shown, hidden; in a booth; in a window folded
+        let mut w = desktop();
+        assert_eq!(kept(&w), w);
+        w.bring(P::Timeline);
+        assert_eq!(kept(&w), w);
+        let spot = Spot::Tabs { side: Side::Right, col: 1, booth: 1, at: 1 };
+        w.dock(Dragged::Palette(P::Timeline), Some(spot), (700.0, 150.0), (0.0, 0.0));
+        assert_eq!(kept(&w), w);
+        assert_eq!(kept(&w).find(P::Timeline), Some((Side::Right, 1, 1, 1)));
+        w.dock(Dragged::Palette(P::Timeline), None, (700.0, 150.0), (300.0, 200.0));
+        w.floats[0].folded = true;
+        let back = kept(&w);
+        assert_eq!(back, w);
+        assert!(back.foot.all.is_empty() && back.find_float(P::Timeline).is_some());
+        // a layout kept before: the tree without the palette and the foot's flag alone
+        let mut old = crate::settings::workspace_json(&desktop());
+        old.as_object_mut().unwrap().remove("foot");
+        old["timeline"] = serde_json::json!(true);
+        let mut opened = desktop();
+        crate::settings::apply_workspace(&mut opened, &old);
+        assert!(opened.shows(P::Timeline) && opened.find_foot(P::Timeline) == Some(0));
+        old["timeline"] = serde_json::json!(false);
+        let mut opened = desktop();
+        crate::settings::apply_workspace(&mut opened, &old);
+        assert!(!opened.shows(P::Timeline) && opened.foot.all == [P::Timeline]);
     }
 }

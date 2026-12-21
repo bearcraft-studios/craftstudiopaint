@@ -3356,6 +3356,7 @@ impl Ui {
             Hit::FloatFold(i) => self.float_fold(i),
             Hit::FloatClose(i) => self.float_close(i),
             Hit::FloatTab(i, t) => self.float_tab(i, t),
+            Hit::FootTab => {}
             Hit::BoothGrip { .. } => {}
             Hit::Collapse { side, col } => {
                 if let Some(c) = self.work.column_mut(side, col) {

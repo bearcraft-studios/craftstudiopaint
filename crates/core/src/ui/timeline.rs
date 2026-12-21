@@ -234,16 +234,24 @@ pub struct Parts {
     pub hbar: R,
 }
 
+/// The booth's places at the canvas window's foot.
 pub fn parts(r: R) -> Parts {
+    parts_in(r, true)
+}
+
+/// The booth's places (`foot`: at the canvas window's foot, with its own line and tab row over them),
+/// or those of a room a booth or a floating window gives it (its tab row is the booth's).
+pub fn parts_in(r: R, foot: bool) -> Parts {
+    let (top_line, tab_row) = if foot { (TOP_LINE, TAB_ROW) } else { (0.0, 0.0) };
     let x0 = r.x + LEFT_LINE + STRIP + LINE;
-    let y_tab = r.y + TOP_LINE;
-    let y_tools = y_tab + TAB_ROW;
+    let y_tab = r.y + top_line;
+    let y_tools = y_tab + tab_row;
     let y_ruler = y_tools + TOOL_ROW + LINE;
     let y_tracks = y_ruler + RULER_ROW + LINE;
     let bottom = r.bottom() - HBAR;
     let frames_x = x0 + HEAD + LINE;
     Parts {
-        tab: R::new(r.x, y_tab, r.w, TAB_ROW),
+        tab: R::new(r.x, y_tab, r.w, tab_row),
         tools: R::new(x0, y_tools, r.right() - x0, TOOL_ROW),
         list: R::new(x0, y_ruler, HEAD - 5.0 / 1.5, RULER_ROW),
         ruler: R::new(frames_x, y_ruler, r.right() - frames_x, RULER_ROW),
@@ -264,34 +272,38 @@ pub fn frame_at(x0: f32, x: f32, fw: f32, scroll: f32) -> Option<u32> {
     (d >= 0.0).then(|| (d / fw.max(0.1)).floor() as u32)
 }
 
-/// Draws the palette in booth `r`.
+/// The room's size the booth at the foot gives the palette: under its line and tab row.
+pub fn foot_room(r: R) -> R {
+    R::new(r.x, r.y + TOP_LINE + TAB_ROW, r.w, (r.h - TOP_LINE - TAB_ROW).max(0.0))
+}
+
+/// Draws the palette in the booth at the canvas window's foot `r` (with its line and tab row).
 pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    body(out, ui, e, r, th, true);
+}
+
+/// Draws the palette in a room `r` a booth or a floating window gives it, wherever it is put.
+pub fn draw_room(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    body(out, ui, e, r, th, false);
+}
+
+fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
     out.hit(r, Hit::Block);
     out.rect(r, th.bar);
-    out.rect(R::new(r.x, r.y, r.w, TOP_LINE), th.splitter);
-    let p = parts(r);
+    let top_line = if foot { TOP_LINE } else { 0.0 };
+    if foot {
+        out.rect(R::new(r.x, r.y, r.w, TOP_LINE), th.splitter);
+    }
+    let p = parts_in(r, foot);
     // the strip down the left with the menu mark and the folding chevrons (measured: 30 px wide)
     let strip = R::new(r.x + LEFT_LINE, p.tab.bottom(), STRIP, r.bottom() - p.tab.bottom());
-    out.rect(R::new(r.x, r.y + TOP_LINE, LEFT_LINE, r.h - TOP_LINE), th.splitter);
+    out.rect(R::new(r.x, r.y + top_line, LEFT_LINE, r.h - top_line), th.splitter);
     out.rect(strip, th.header);
     out.rect(R::new(strip.right(), strip.y, LINE, strip.h), th.splitter);
     out.icon(R::new(strip.x, strip.bottom() - 20.0, strip.w, 16.0), Icon::ChevronsDown, 10.0, th.icon_dim);
-    // the tab row: the menu mark and the palette's one tab (measured: 100 px across from 64 px in)
-    out.rect(p.tab, th.header);
-    let menu = R::new(r.x + 40.0 / 1.5, p.tab.y, 16.0, p.tab.h);
-    out.icon(menu, Icon::Menu, 11.0, th.icon);
-    let tab = R::new(r.x + 64.0 / 1.5, p.tab.y + 8.0 / 1.5, 100.0 / 1.5, p.tab.h - 8.0 / 1.5);
-    out.rect(tab, th.splitter);
-    let inner = R::new(tab.x + LINE, tab.y + LINE, tab.w - 2.0 * LINE, tab.h - LINE);
-    out.rect(inner, th.bar);
-    out.icon(R::new(inner.x + 4.0, inner.y, 16.0, inner.h), Icon::Timeline, 12.0, th.icon);
-    out.system_words(
-        R::new(inner.x + 22.0, inner.y, inner.w - 22.0, inner.h),
-        "Timeline",
-        TEXT * 0.85,
-        th.text,
-        Align::Left,
-    );
+    if foot {
+        foot_tab(out, r, &p, th);
+    }
     // the buttons
     let playing = e.playing();
     let looped = e.play_settings().looped;
@@ -347,6 +359,27 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let scroll = horizontal(out, ui, &p, content, th);
     ruler(out, t, &p, fw, scroll, th);
     track_rows(out, ui, e, t, &p, fw, scroll, th);
+}
+
+/// The foot booth's tab row: the menu mark and the palette's one tab (measured: 100 px across from 64 px
+/// in), which drags the palette out.
+fn foot_tab(out: &mut Out, r: R, p: &Parts, th: &Theme) {
+    out.rect(p.tab, th.header);
+    let menu = R::new(r.x + 40.0 / 1.5, p.tab.y, 16.0, p.tab.h);
+    out.icon(menu, Icon::Menu, 11.0, th.icon);
+    let tab = R::new(r.x + 64.0 / 1.5, p.tab.y + 8.0 / 1.5, 100.0 / 1.5, p.tab.h - 8.0 / 1.5);
+    out.rect(tab, th.splitter);
+    let inner = R::new(tab.x + LINE, tab.y + LINE, tab.w - 2.0 * LINE, tab.h - LINE);
+    out.rect(inner, th.bar);
+    out.icon(R::new(inner.x + 4.0, inner.y, 16.0, inner.h), Icon::Timeline, 12.0, th.icon);
+    out.system_words(
+        R::new(inner.x + 22.0, inner.y, inner.w - 22.0, inner.h),
+        "Timeline",
+        TEXT * 0.85,
+        th.text,
+        Align::Left,
+    );
+    out.hit(tab, Hit::FootTab);
 }
 
 /// The readout at the tool row's right: the frame shown, the range's first and last (measured

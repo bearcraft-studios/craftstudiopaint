@@ -33,6 +33,7 @@ mod mobile6;
 mod mobile7;
 mod new1;
 mod palettes1;
+mod palettes2;
 mod pointers1;
 mod prefs1;
 mod presets1;
