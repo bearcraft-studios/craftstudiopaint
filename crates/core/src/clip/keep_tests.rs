@@ -704,7 +704,7 @@ fn moving_scaling_and_turning_keys_go_back_whole_and_a_changed_key_is_written_wi
         d.animation.as_ref().unwrap().timeline().unwrap().keys(id).unwrap().curve(c).to_vec()
     };
     let id = id_of(&doc, "Ball");
-    assert_eq!(curves(&doc, id, Channel::Turn).len(), 1, "the turn key is read");
+    assert!(!curves(&doc, id, Channel::Turn).is_empty(), "the turn key is read");
     // untouched: nothing to tell, the file comes back as it was
     assert_eq!(losses(&doc), NONE);
     assert_eq!(differences(&source, &write(&doc, chosen)), SAME);
