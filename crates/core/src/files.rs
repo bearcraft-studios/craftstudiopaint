@@ -3273,6 +3273,25 @@ mod tests {
         assert!(!any_text);
     }
 
+    /// What lies off the canvas is kept column by column, the canvas row by row: a picture whose end is damaged
+    /// gives all of both that is there.
+    #[test]
+    fn a_damaged_picture_keeps_what_lies_off_the_canvas() {
+        let mut r = Raster::new(200, 200);
+        let places = [(5, 5), (150, 5), (5, 150), (-10, 10), (-10, 200), (260, 10)];
+        for (i, (x, y)) in places.into_iter().enumerate() {
+            r.set_pixel_at(x, y, [i as u8 + 1, 0, 0, 255]);
+        }
+        let blob = tiles_blob(&r);
+        assert_eq!(raster_from(Some(&blob), 200, 200), (r.clone(), true));
+        // (its checksum gone: everything is there, but it can't be told to be)
+        let (back, whole) = raster_from(Some(&blob[..blob.len() - 2]), 200, 200);
+        assert!(!whole);
+        for (i, (x, y)) in places.into_iter().enumerate() {
+            assert_eq!(back.pixel_at(x, y), [i as u8 + 1, 0, 0, 255], "{x} {y}");
+        }
+    }
+
     #[test]
     fn the_png_compression_level_packs_smaller_and_keeps_the_picture() {
         use crate::prefs::PngLevel;
