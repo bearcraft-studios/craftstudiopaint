@@ -14,6 +14,8 @@ struct App {
     seen: u64,
     shown: UiFrame,
     reads: u32,
+    /// What the tools showed over the canvas then.
+    over: Vec<Shape>,
     /// What it should have read and didn't.
     missed: Vec<String>,
     checks: u32,
@@ -31,7 +33,8 @@ impl App {
             e.to_screen().apply(craftstudiopaint_engine::geom::Vec2::new(w as f32 / 2.0, h as f32 / 2.0))
         });
         let shown = s.ui_frame();
-        let mut app = App { s, mid: (m.x, m.y), seen: 0, shown, reads: 0, missed: Vec::new(), checks: 0 };
+        let mut app =
+            App { s, mid: (m.x, m.y), seen: 0, shown, over: Vec::new(), reads: 0, missed: Vec::new(), checks: 0 };
         app.read();
         app
     }
@@ -41,6 +44,7 @@ impl App {
         self.shown = self.s.ui_frame();
         self.s.take_requests();
         self.s.ui_wake_after();
+        self.over = self.over_now();
         self.reads += 1;
     }
 
@@ -51,6 +55,26 @@ impl App {
             self.read();
         } else if !moving {
             self.check(what);
+        } else {
+            self.check_over(what);
+        }
+    }
+
+    fn over_now(&self) -> Vec<Shape> {
+        self.s.look(|st| st.ui.peek_over(&st.editor, &st.touches))
+    }
+
+    /// The pointers moved and the interface wasn't read: what shows over the canvas is as it was.
+    fn check_over(&mut self, what: &str) {
+        let now = self.over_now();
+        if now != self.over {
+            let at = now.iter().zip(&self.over).position(|(a, b)| a != b);
+            let word = |f: &[Shape]| at.and_then(|i| f.get(i)).map(|s| format!("{s:?}")).unwrap_or_default();
+            self.missed.push(format!(
+                "{what}, moving, over the canvas: {:.100} for {:.100}",
+                word(&now),
+                word(&self.over)
+            ));
         }
     }
 
@@ -178,7 +202,10 @@ fn a_press_on_the_canvas_builds_nothing_before_the_strokes_first_samples() {
 #[test]
 fn whatever_a_press_changes_is_read_whichever_tool_is_in_hand() {
     let (mut missed, mut checks, mut reads) = (Vec::new(), 0, 0);
-    for (name, kind, simple, screen) in FORMS {
+    // (on the tablet with a selection showing too)
+    let forms = FORMS.map(|f| (f, false)).into_iter().chain([(FORMS[0], true)]);
+    for ((name, kind, simple, screen), selected) in forms {
+        let name = if selected { "tablet, a selection" } else { name };
         let tools: Vec<(usize, usize, usize)> = Session::for_app(kind, false).with_editor(|e| {
             let mut all = Vec::new();
             for (t, tool) in e.tools().tools.iter().enumerate() {
@@ -201,6 +228,9 @@ fn whatever_a_press_changes_is_read_whichever_tool_is_in_hand() {
                 format!("{name}, {} \u{203a} {}", e.tools().tool().map_or("", |t| &t.name), e.tools().sub_tool().name)
             });
             app.read();
+            if selected {
+                mark_canvas(&mut app, "a selection");
+            }
             app.s.hover(app.mid.0 - 60.0, app.mid.1);
             if app.s.ui_revision() != app.seen {
                 app.read();
@@ -224,6 +254,87 @@ fn whatever_a_press_changes_is_read_whichever_tool_is_in_hand() {
     }
     assert!(missed.is_empty(), "{} not shown", missed.len());
     assert!(checks > 500, "{checks}");
+}
+
+/// Something of each kind over the canvas.
+fn mark_canvas(app: &mut App, what: &str) {
+    use craftstudiopaint_engine::geom::Vec2;
+    app.s.with_ui(|ui, e, _| match what {
+        "a selection" => {
+            e.select_all();
+            e.shrink_selection(200.0, false, true);
+        }
+        "the grid" => {
+            e.set_grid_shown(true);
+        }
+        "the ruler bars" => ui.ruler_bar = true,
+        "a ruler" => {
+            let (a, b) = (Vec2::new(300.0, 0.0), Vec2::new(300.0, 100.0));
+            let ruler = craftstudiopaint_engine::rulers::Ruler::Symmetry { a, b, lines: 2, mirror: true };
+            let (mut doc, id) = (e.document().clone(), e.layer());
+            doc.layer_mut(id).unwrap().rulers.push(ruler);
+            e.replace_document(doc);
+        }
+        _ => {}
+    });
+    app.read();
+}
+
+#[test]
+fn a_stroke_under_a_selection_rulers_or_the_grid_reads_nothing_and_they_follow_two_fingers() {
+    for what in ["nothing", "a selection", "the grid", "the ruler bars", "a ruler"] {
+        for (name, kind, simple, screen) in FORMS {
+            if what == "the ruler bars" && name != "tablet" {
+                continue;
+            }
+            let run = |by_revision: bool| {
+                let mut app = App::new(kind, simple, screen);
+                app.s.set_gesture_settings(GestureSettings { finger_drawing: false, ..app.s.gesture_settings() });
+                app.stroke("warm up", PointerKind::Pen);
+                mark_canvas(&mut app, what);
+                app.s.look(|st| st.ui.over_by_revision = by_revision);
+                app.read();
+                assert_eq!(
+                    app.over.iter().any(|s| !matches!(s, Shape::Clip { .. } | Shape::Unclip)),
+                    !matches!(what, "nothing" | "the ruler bars"),
+                    "{name}, {what}"
+                );
+                // (the border marches by the clock: its steps are read whatever the pen does)
+                let ants = |app: &App| app.s.look(|st| st.ui.ants) as u32;
+                let (reads, marched) = (app.reads, ants(&app));
+                app.one("pen", Phase::Down, PointerKind::Pen, -60.0, 0.0);
+                for i in 1..=40 {
+                    app.one("pen", Phase::Move, PointerKind::Pen, -60.0 + i as f32 * 3.0, i as f32);
+                }
+                let stroke = (app.reads - reads, ants(&app) - marched);
+                app.one("pen", Phase::Up, PointerKind::Pen, 60.0, 40.0);
+                app.read();
+                let reads = app.reads;
+                app.two_fingers("fingers");
+                (stroke, app.reads - reads, app.missed)
+            };
+            let (before, now) = (run(true), run(false));
+            eprintln!(
+                "LAG interface, {name}, {what} over the canvas: reads by a stroke's 41 samples {} -> {} ({} steps of the border), by two fingers' 10 {} -> {}, left behind {} -> {}",
+                before.0.0,
+                now.0.0,
+                now.0.1,
+                before.1,
+                now.1,
+                before.2.len(),
+                now.2.len()
+            );
+            assert_eq!(now.2, Vec::<String>::new(), "{name}, {what}");
+            let steps = if what == "a selection" { now.0.1 } else { 0 };
+            assert!(now.0.0 <= steps, "{name}, {what}: {:?}", now.0);
+            if what == "a selection" {
+                assert!(before.0.0 >= 30, "{name}: as it was {:?}", before.0);
+            }
+            if what != "nothing" {
+                assert!(now.1 >= 5, "{name}, {what}: they follow the canvas");
+            }
+        }
+    }
 }
 
 #[test]

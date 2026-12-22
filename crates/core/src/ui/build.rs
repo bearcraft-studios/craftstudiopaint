@@ -6,7 +6,7 @@ use craftstudiopaint_engine::geom::Vec2;
 
 use super::adjust::AdjustKind;
 use super::animation::AnimAction;
-use super::draw::{Align, Out, R};
+use super::draw::{Align, Out, R, Shape};
 use super::hits::{Action, FieldId, Hit, ScrollId, SliderId};
 use super::icons::Icon;
 use super::layout::{self, Column, LayoutKind, Palette, Side};
@@ -4035,9 +4035,44 @@ fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R) {
     out.unclip();
 }
 
+/// What [`build`] draws over the canvas and what moves there with it, but the selection's border (it may
+/// have a great many lines): by it [`Ui::overlay_key`] tells whether any of it changed. Nothing when
+/// nothing shows there.
+pub(super) fn over_canvas(ui: &Ui, e: &Editor, t: &Touches) -> Vec<Shape> {
+    let th = &ui.theme.colours().for_app(ui.work.app);
+    let mut out = Out::without_border();
+    if ui.simple {
+        canvas_overlay(&mut out, ui, e, ui.canvas_rect(), th);
+    } else if ui.mobile_shown() {
+        let canvas = super::mobile::frame_of(ui).canvas;
+        canvas_overlay(&mut out, ui, e, canvas, th);
+        ui.draw_page_marks(&mut out, e, canvas);
+    } else {
+        let canvas = ui.layout_frame().canvas;
+        canvas_overlay(&mut out, ui, e, canvas, th);
+        ui.draw_page_marks(&mut out, e, canvas);
+        ruler_bars(&mut out, ui, e, canvas);
+    }
+    super::size_ring::draw(&mut out, ui, e, t);
+    if out.shapes.iter().all(|s| matches!(s, Shape::Clip { .. } | Shape::Unclip)) {
+        out.shapes.clear();
+    }
+    out.shapes
+}
+
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.
 pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
+    #[cfg(test)]
+    let from = out.shapes.len();
+    draw_over_canvas(out, ui, e, canvas, th);
+    #[cfg(test)]
+    {
+        out.over = from..out.shapes.len();
+    }
+}
+
+fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     super::animation::output_frame(out, ui.density.max(1e-3), e, canvas);
     let d = ui.density.max(1e-3);
     let m = e.to_screen();
@@ -4278,7 +4313,7 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
     // View › Selection Border unticked: the border goes (ours, not measured). The border stands on
     // the screen pixels just inside the selection's edge (measured at 100 %: a 400 x 260 selection's
     // dashes on its first and last columns and rows), so each side moves half a pixel inwards.
-    if let Some(sel) = e.selection().filter(|_| ui.selection_border) {
+    if let Some(sel) = e.selection().filter(|_| ui.selection_border && !out.no_border) {
         let phase = (ui.ants % 8) as f32;
         let dashed = sel.outline.len() <= MAX_DASHED;
         for seg in sel.outline.iter() {

@@ -3214,7 +3214,10 @@ fn view_selection_border_hides_and_shows_the_selections_border() {
     let sides = r.e.selection().map_or(0, |s| s.outline.len());
     assert!(sides >= 4 && w + sides == white && b < black, "{sides} {w} {white} {b} {black}");
     assert!(r.ui.wake_after(&r.e, 0.0).is_none());
-    assert_eq!(r.ui.overlay_key(&r.e), 0);
+    let key = r.ui.overlay_key(&r.e, &r.t);
+    r.ui.set_clock(100.0);
+    assert_eq!(r.ui.overlay_key(&r.e, &r.t), key);
+    r.ui.set_clock(0.0);
     assert!(r.e.selection().is_some());
     assert!(r.find(Hit::Act(Action::ClearOutside)).is_some());
     // without a selection the line is greyed and unticked again, the tick kept for the next one

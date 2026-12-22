@@ -53,10 +53,12 @@ pub mod timeline;
 mod tips;
 pub(crate) mod tool_materials;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::geom::{Affine, Vec2};
 use craftstudiopaint_engine::transform::Placement;
 
 pub(crate) use build::TEXT_BOX_PAD;
@@ -321,6 +323,30 @@ struct Shown {
     editor: u64,
 }
 
+/// What shows over the canvas, as [`Ui::overlay_key`] last saw it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Over {
+    shapes: Vec<draw::Shape>,
+    border: Option<Border>,
+    /// The editor's revision while a text is typed on the canvas (its field shows more than its shapes).
+    typing: Option<u64>,
+}
+
+/// The selection's border as it shows: its lines, where the view puts them, how far it marched.
+#[derive(Clone, Debug)]
+struct Border {
+    outline: Arc<Vec<[f32; 6]>>,
+    view: Affine,
+    ants: u64,
+}
+
+impl PartialEq for Border {
+    /// (the lines themselves aren't gone through: a selection changed has others)
+    fn eq(&self, o: &Border) -> bool {
+        Arc::ptr_eq(&self.outline, &o.outline) && self.view == o.view && self.ants == o.ants
+    }
+}
+
 /// One frame of the interface: its shapes in painting order, the canvas window's place and the
 /// text field being typed in (interface units).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -544,12 +570,17 @@ pub struct Ui {
     hits: Vec<(R, Hit)>,
     /// What the interface last read by an app showed (none: something may have changed since).
     read: Option<Shown>,
+    /// What shows over the canvas as last looked at, and how often it had changed.
+    over: RefCell<(Over, u64)>,
     /// How often the interface was built, and whether an app reads it whenever a press comes or
     /// goes, as they did (the tests' "before").
     #[cfg(test)]
     pub(crate) builds: u32,
     #[cfg(test)]
     pub(crate) read_always: bool,
+    /// What shows over the canvas told by the editor's revision, as it was (the tests' "before").
+    #[cfg(test)]
+    pub(crate) over_by_revision: bool,
     requests: Vec<UiRequest>,
     pub(crate) images: images::Images,
     revision: u64,
@@ -852,10 +883,13 @@ impl Ui {
             extents: HashMap::new(),
             hits: Vec::new(),
             read: None,
+            over: RefCell::default(),
             #[cfg(test)]
             builds: 0,
             #[cfg(test)]
             read_always: false,
+            #[cfg(test)]
+            over_by_revision: false,
             requests: Vec::new(),
             images: images::Images::default(),
             revision: 1,
@@ -1187,16 +1221,37 @@ impl Ui {
         }
     }
 
-    /// A number that changes whenever what shows over the canvas changes on its own (the
-    /// selection's border marching, a shape being drawn, the view moving under a selection):
-    /// the apps read the frame again when it does.
-    pub fn overlay_key(&self, e: &Editor) -> u64 {
-        let live = e.job_overlay().is_some() || e.editing_text().is_some();
-        match (e.selection().is_some() && self.selection_border, live) {
-            (true, _) => e.revision().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.ants,
-            (false, true) => e.revision().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-            (false, false) => 0,
+    /// A number that changes whenever what shows over the canvas does (the selection's border
+    /// marching, a shape, ruler or frame being drawn, a transform's box, the view moving under any
+    /// of them), and only then: a stroke under a selection leaves it as it is. The apps read the
+    /// frame again when it changes.
+    pub fn overlay_key(&self, e: &Editor, t: &Touches) -> u64 {
+        const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+        #[cfg(test)]
+        if self.over_by_revision {
+            let live = e.job_overlay().is_some() || e.editing_text().is_some();
+            return match (e.selection().is_some() && self.selection_border, live) {
+                (true, _) => e.revision().wrapping_mul(SPREAD) ^ self.ants,
+                (false, true) => e.revision().wrapping_mul(SPREAD),
+                (false, false) => 0,
+            };
         }
+        let now = Over {
+            shapes: build::over_canvas(self, e, t),
+            border: e.selection().filter(|_| self.selection_border).map(|s| Border {
+                outline: s.outline.clone(),
+                view: e.to_screen(),
+                ants: self.ants,
+            }),
+            typing: e.editing_text().map(|_| e.revision()),
+        };
+        let nothing = now == Over::default();
+        let mut over = self.over.borrow_mut();
+        if over.0 != now {
+            over.0 = now;
+            over.1 = over.1.wrapping_add(1);
+        }
+        if nothing { 0 } else { over.1.wrapping_mul(SPREAD) }
     }
 
     /// Seconds until what shows over the canvas changes on its own (none: it won't).
@@ -2220,7 +2275,7 @@ impl Ui {
         let refused = t.refused_at().map_or(0, |p| {
             ((u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
         });
-        self.revision() ^ self.overlay_key(e) ^ refused
+        self.revision() ^ self.overlay_key(e, t) ^ refused
     }
 
     fn shown(&self, e: &Editor, t: &Touches) -> Shown {
@@ -2260,6 +2315,15 @@ impl Ui {
         let frame = self.frame(e, t);
         (self.read, self.builds) = (read, builds);
         frame
+    }
+
+    /// What the tools show over the canvas as it would be read now, counted as neither.
+    #[cfg(test)]
+    pub(crate) fn peek_over(&mut self, e: &Editor, t: &Touches) -> Vec<draw::Shape> {
+        let builds = self.builds;
+        let mut out = self.build(e, t);
+        self.builds = builds;
+        out.shapes.drain(out.over).collect()
     }
 
     /// Whether the interface may show something else than when it was last read. What a stroke under

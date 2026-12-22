@@ -245,9 +245,19 @@ pub struct Out {
     /// How large the canvas's handles are drawn (none: the middle size; see
     /// `Editor::handle_scale`).
     pub handles: Option<f32>,
+    /// The selection's border is left out (see `build::over_canvas`).
+    pub no_border: bool,
+    /// Which of `shapes` are what the tools show over the canvas.
+    #[cfg(test)]
+    pub over: std::ops::Range<usize>,
 }
 
 impl Out {
+    /// None yet, the selection's border to be left out.
+    pub fn without_border() -> Out {
+        Out { no_border: true, ..Out::default() }
+    }
+
     /// How large a handle on the canvas is drawn, beside the middle size.
     pub fn handle(&self) -> f32 {
         self.handles.unwrap_or(1.0)
