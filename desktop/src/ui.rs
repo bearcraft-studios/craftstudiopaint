@@ -25,8 +25,12 @@ pub struct UiState {
     mouse_down: bool,
     /// The button held is the right or middle one (the modifier key settings say what it does).
     other_button: bool,
-    /// Touches (and pens) held.
-    touches: Vec<u64>,
+    /// Touches (and pens) held, and what each is.
+    touches: Vec<(u64, PointerKind)>,
+    /// The touches begun since the last frame, whether each is a pen (where the system says).
+    begun: HashMap<u64, bool>,
+    /// When the pointers were last read (the session's clock).
+    read_at: f64,
     held: HeldKeys,
     /// The window's size and scale the core was last told.
     viewport: Option<(f32, f32, f32)>,
@@ -52,6 +56,19 @@ impl UiState {
     /// come.
     pub fn release_mouse(&mut self) {
         self.mouse_down = false;
+    }
+
+    /// Whether a field is being typed in.
+    pub fn typing(&self) -> bool {
+        self.field_open
+    }
+
+    /// Touch `id` begins: a pen's, a finger's, or not known (then a touch with a pressure is a pen's).
+    pub fn touch_begins(&mut self, id: u64, pen: Option<bool>) {
+        match pen {
+            Some(pen) => self.begun.insert(id, pen),
+            None => self.begun.remove(&id),
+        };
     }
 }
 
@@ -612,40 +629,63 @@ fn keys(ui: &mut Ui, session: &Session, state: &mut UiState) {
     }
 }
 
+/// The longest two samples of a frame are taken to be apart, seconds: a pen or mouse that tells 125 a
+/// second.
+const SAMPLE_APART: f64 = 0.008;
+
+/// How far apart (seconds) the `count` samples of a frame `since` the last one are taken to be.
+fn samples_apart(since: f64, count: usize) -> f64 {
+    (since / count.max(1) as f64).clamp(0.0, SAMPLE_APART)
+}
+
+/// Whether an event is a pointer's sample.
+fn is_sample(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Touch { .. } | egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })
+}
+
 /// Hands the pointers to the core, in screen pixels: it decides what is the interface's and what
 /// the canvas's.
 fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
     let events = ui.input(|i| i.events.clone());
     let origin = ui.max_rect().min;
+    // the samples of a frame come together: each is given its time, evenly up to now and none before the
+    // last frame's (a stroke's speed is told by them)
     let now = session.now();
+    let mut left = events.iter().filter(|e| is_sample(e)).count();
+    let apart = samples_apart(now - state.read_at, left);
+    state.read_at = now;
     let px = |p: Pos2| ((p.x - origin.x) * ppp, (p.y - origin.y) * ppp);
-    let send = |id: u64, phase: Phase, kind: PointerKind, at: Pos2, pressure: f32| {
-        let (x, y) = px(at);
-        session.pointer(PointerEvent::new(id, phase, kind, x, y, pressure, 0.0, now));
-    };
     for event in events {
+        if is_sample(&event) {
+            left -= 1;
+        }
+        let time = now - left as f64 * apart;
+        let send = |id: u64, phase: Phase, kind: PointerKind, at: Pos2, pressure: f32| {
+            let (x, y) = px(at);
+            session.pointer(PointerEvent::new(id, phase, kind, x, y, pressure, 0.0, time));
+        };
         match event {
             egui::Event::Touch { id, phase, pos, force, .. } => {
                 let key = id.0;
+                if phase == egui::TouchPhase::Start {
+                    // what it is as it begins, to its lift (a pen lifting tells no pressure)
+                    let pen = state.begun.remove(&key).unwrap_or(force.is_some());
+                    state.touches.retain(|t| t.0 != key);
+                    state.touches.push((key, if pen { PointerKind::Pen } else { PointerKind::Touch }));
+                }
+                let Some(&(_, kind)) = state.touches.iter().find(|t| t.0 == key) else { continue };
                 let phase = match phase {
-                    egui::TouchPhase::Start => {
-                        state.touches.push(key);
-                        Phase::Down
-                    }
-                    egui::TouchPhase::Move if state.touches.contains(&key) => Phase::Move,
-                    egui::TouchPhase::End if state.touches.contains(&key) => {
-                        state.touches.retain(|t| *t != key);
-                        Phase::Up
-                    }
-                    egui::TouchPhase::Cancel if state.touches.contains(&key) => {
-                        state.touches.retain(|t| *t != key);
-                        Phase::Cancel
-                    }
-                    _ => continue,
+                    egui::TouchPhase::Start => Phase::Down,
+                    egui::TouchPhase::Move => Phase::Move,
+                    egui::TouchPhase::End => Phase::Up,
+                    egui::TouchPhase::Cancel => Phase::Cancel,
                 };
-                // a pen reports its pressure; a finger doesn't
-                let kind = if force.is_some() { PointerKind::Pen } else { PointerKind::Touch };
-                send(key, phase, kind, pos, force.unwrap_or(1.0));
+                if matches!(phase, Phase::Up | Phase::Cancel) {
+                    state.touches.retain(|t| t.0 != key);
+                }
+                // a pen without a pressure at a sample presses with none
+                let pressure = if kind == PointerKind::Pen { force.unwrap_or(0.0) } else { 1.0 };
+                send(key, phase, kind, pos, pressure);
             }
             // the mouse (touches also come as a simulated mouse: those are left out)
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. }
@@ -687,9 +727,12 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
                     session.hover(x, y);
                 }
             }
-            egui::Event::PointerGone if state.mouse_down => {
+            // past the window's edge with the button held: its moves and its release still come
+            egui::Event::PointerGone if state.mouse_down => {}
+            // another window took the focus: the release may never come
+            egui::Event::WindowFocused(false) if state.mouse_down => {
                 state.mouse_down = false;
-                send(0, Phase::Cancel, PointerKind::Mouse, origin, 1.0);
+                session.pointer_lost(0);
                 if std::mem::take(&mut state.other_button) {
                     session.set_pointer_buttons(PointerButtons::default());
                 }
@@ -701,7 +744,8 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
                 let d = if delta.y == 0.0 && modifiers.shift { delta.x } else { delta.y };
                 let notches = match unit {
                     egui::MouseWheelUnit::Point => d / 120.0,
-                    egui::MouseWheelUnit::Line => d / 3.0,
+                    // (a notch is one line)
+                    egui::MouseWheelUnit::Line => d,
                     egui::MouseWheelUnit::Page => d,
                 };
                 let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(origin);
@@ -1126,6 +1170,117 @@ fn requests(session: &Session, state: &mut UiState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The interface over a session, fed the window system's events a frame at a time.
+    struct Played {
+        ctx: egui::Context,
+        session: std::sync::Arc<Session>,
+        state: UiState,
+    }
+
+    /// On the canvas, in the middle of the window.
+    const MIDDLE: Pos2 = pos2(720.0, 450.0);
+
+    impl Played {
+        fn new() -> Played {
+            let session = Session::for_app(craftstudiopaint_core::LayoutKind::Desktop, true);
+            let state = UiState { headless: true, ..UiState::default() };
+            let mut p = Played { ctx: egui::Context::default(), session, state };
+            p.frame(vec![]);
+            p.frame(vec![]);
+            p
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)));
+            let raw = egui::RawInput { screen_rect, events, ..Default::default() };
+            let (session, state) = (&self.session, &mut self.state);
+            // (nothing is painted: the pictures are let go)
+            self.ctx.run_ui(raw, |ui| editor(ui, session, state)).textures_delta.clear();
+        }
+
+        fn drawn(&self) -> bool {
+            self.session.tool_state().can_undo
+        }
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        let button = egui::PointerButton::Primary;
+        egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::default() }
+    }
+
+    fn touch(id: u64, phase: egui::TouchPhase, pos: Pos2, force: Option<f32>) -> egui::Event {
+        egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force }
+    }
+
+    #[test]
+    fn a_mouse_stroke_off_the_window_and_back_is_one_stroke_and_one_cut_by_the_focus_is_kept() {
+        let mut p = Played::new();
+        p.frame(vec![egui::Event::PointerMoved(MIDDLE), button(MIDDLE, true)]);
+        p.frame(vec![egui::Event::PointerMoved(MIDDLE + vec2(60.0, 0.0))]);
+        // over the edge: the system says the pointer is gone, then tells its moves all the same
+        p.frame(vec![egui::Event::PointerGone, egui::Event::PointerMoved(pos2(-40.0, 450.0))]);
+        assert!(p.state.mouse_down, "the button is still held");
+        p.frame(vec![egui::Event::PointerMoved(pos2(-60.0, 480.0)), button(pos2(-60.0, 480.0), false)]);
+        assert!(p.drawn() && !p.state.mouse_down);
+        assert!(p.session.command(craftstudiopaint_core::Command::Undo));
+        assert!(!p.drawn(), "one step");
+        // another window takes the focus: what was drawn stays, and the next press draws again
+        p.frame(vec![button(MIDDLE, true), egui::Event::PointerMoved(MIDDLE + vec2(60.0, 0.0))]);
+        p.frame(vec![egui::Event::WindowFocused(false)]);
+        assert!(p.drawn() && !p.state.mouse_down);
+    }
+
+    #[test]
+    fn a_notch_of_the_wheel_zooms_a_step() {
+        let mut p = Played::new();
+        let was = p.session.view_map()[0];
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        p.frame(vec![egui::Event::PointerMoved(MIDDLE), wheel]);
+        assert!(p.session.view_map()[0] > was);
+    }
+
+    #[test]
+    fn a_screens_fingers_pinch_though_they_tell_a_pressure_and_a_pen_stays_one_to_its_lift() {
+        use egui::TouchPhase as T;
+        let mut p = Played::new();
+        let was = p.session.view_map()[0];
+        let at = |dx: f32| MIDDLE + vec2(dx, 0.0);
+        p.state.touch_begins(11, Some(false));
+        p.state.touch_begins(12, Some(false));
+        let half = Some(0.5);
+        p.frame(vec![touch(11, T::Start, at(-50.0), half), touch(12, T::Start, at(50.0), half)]);
+        for k in 1..=5 {
+            let d = 50.0 + 20.0 * k as f32;
+            p.frame(vec![touch(11, T::Move, at(-d), half), touch(12, T::Move, at(d), half)]);
+        }
+        p.frame(vec![touch(11, T::End, at(-150.0), None), touch(12, T::End, at(150.0), None)]);
+        assert!(p.session.view_map()[0] > was * 1.5, "{was} {}", p.session.view_map()[0]);
+        assert!(!p.drawn());
+        // a pen, with fingers not drawing: its lift tells no pressure
+        p.session.set_gesture_settings(craftstudiopaint_core::GestureSettings {
+            finger_drawing: false,
+            ..p.session.gesture_settings()
+        });
+        p.state.touch_begins(13, Some(true));
+        p.frame(vec![touch(13, T::Start, at(0.0), None), touch(13, T::Move, at(40.0), half)]);
+        p.frame(vec![touch(13, T::End, at(40.0), None)]);
+        assert!(p.drawn() && p.state.touches.is_empty());
+    }
+
+    #[test]
+    fn a_frames_samples_are_spread_over_it() {
+        assert!((samples_apart(0.010, 5) - 0.002).abs() < 1e-9);
+        // after a pause they are no further apart than a device tells them
+        assert_eq!(samples_apart(3.0, 4), SAMPLE_APART);
+        assert_eq!(samples_apart(-1.0, 0), 0.0);
+    }
 
     const BUILT_IN: &[u8] = craftstudiopaint_core::engine::fonts::BUILT_IN;
 

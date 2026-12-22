@@ -47,6 +47,29 @@ pub fn width() -> Option<(f32, f32)> {
     (px > 0 && mm > 0).then_some((px as f32, mm as f32))
 }
 
+/// Whether touch `id` is a pen's (none when the system doesn't say). Windows gives fingers a pressure
+/// too, so that tells nothing there.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn is_pen(id: u64) -> Option<bool> {
+    const PT_PEN: i32 = 3;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetPointerType(pointer: u32, kind: *mut i32) -> i32;
+    }
+    let pointer = u32::try_from(id).ok()?;
+    let mut kind = 0;
+    // SAFETY: GetPointerType takes a plain id and writes one number to `kind`, which outlives the call.
+    let known = unsafe { GetPointerType(pointer, &mut kind) } != 0;
+    known.then_some(kind == PT_PEN)
+}
+
+/// Elsewhere a pen tells its pressure and a finger doesn't.
+#[cfg(not(windows))]
+pub fn is_pen(_id: u64) -> Option<bool> {
+    None
+}
+
 /// Elsewhere the screen's width isn't asked (Display resolution settings start from 96 dpi).
 #[cfg(not(windows))]
 pub fn width() -> Option<(f32, f32)> {

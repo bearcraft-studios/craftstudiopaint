@@ -175,6 +175,14 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
+        // Ctrl+C, Ctrl+X and Ctrl+V are the canvas's, as keys, while nothing is typed in a field
+        screen.egui.set_clipboard_shortcuts(self.ui.typing());
+        // whether a touch is a finger or a pen: asked now, the system forgets it with the lift
+        if let WindowEvent::Touch(t) = &event
+            && t.phase == winit::event::TouchPhase::Started
+        {
+            self.ui.touch_begins(t.id, touch_screen::is_pen(t.id));
+        }
         let response = screen.egui.on_window_event(&screen.window, &event);
         match event {
             // closing asks to save a changed document first (the core says when it may go)
