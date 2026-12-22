@@ -44,8 +44,18 @@ pub struct Composite {
     picture: Raster,
     /// The picture without the selection layers laid over it (the same tiles where none shows).
     plain: Raster,
+    /// What the whole picture was last worked out from (none: never), told by [`whole_key`].
+    whole: Option<u64>,
     /// What each tile was worked out from (0: never).
     keys: Vec<u64>,
+    /// The correction layers' settings as numbers, kept while they stay.
+    corrections: CorrectionKeys,
+    /// How often the tiles' layers were looked over, counted by the tile, and whether they are
+    /// looked over whether anything changed or not, as they were (the tests' "before").
+    #[cfg(test)]
+    looked: usize,
+    #[cfg(test)]
+    look_always: bool,
     /// The paper's tile, shared by every tile nothing is painted on.
     paper: Option<(u32, Arc<Tile>)>,
     /// What working the tiles out took since last asked.
@@ -57,7 +67,19 @@ impl Composite {
         let picture = Raster::new(width, height);
         let (cols, rows) = picture.grid();
         let plain = picture.clone();
-        Composite { picture, plain, keys: vec![0; (cols * rows) as usize], paper: None, times: Default::default() }
+        Composite {
+            picture,
+            plain,
+            whole: None,
+            keys: vec![0; (cols * rows) as usize],
+            corrections: CorrectionKeys::default(),
+            #[cfg(test)]
+            looked: 0,
+            #[cfg(test)]
+            look_always: false,
+            paper: None,
+            times: Default::default(),
+        }
     }
 
     /// What working the tiles out took since this was last asked (for the log's slow frames).
@@ -92,8 +114,20 @@ impl Composite {
 
     /// The tiles whose layers changed worked out again; how many.
     fn work_out(&mut self, doc: &Document) -> usize {
-        let props = properties_key(doc);
+        let props = properties_key(doc, &mut self.corrections);
+        // nothing of it changed (only the view moved): the tiles aren't looked over at all
+        let whole = Some(whole_key(doc, props));
+        #[cfg(test)]
+        let whole = whole.filter(|_| !self.look_always);
+        if whole.is_some() && self.whole == whole {
+            return 0;
+        }
+        self.whole = whole;
         let (cols, rows) = self.picture.grid();
+        #[cfg(test)]
+        {
+            self.looked += (cols * rows) as usize;
+        }
         let mut done = 0;
         // the painted ones: the long part, worked out together below
         let mut changed = Vec::new();
@@ -817,17 +851,65 @@ fn lay_skins(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: 
     }
 }
 
-/// A number standing for every layer property that changes the picture (not the pixels).
+/// The correction layers' settings as numbers, in the layers' order: worked out again only for the
+/// ones that changed (it goes by way of text).
+#[derive(Clone, Debug, Default)]
+struct CorrectionKeys {
+    known: Vec<(crate::adjust::Correction, u64)>,
+    /// The next one asked for, counted from the first layer.
+    next: usize,
+    #[cfg(test)]
+    spelled: usize,
+}
+
+impl CorrectionKeys {
+    fn key(&mut self, c: &crate::adjust::Correction) -> u64 {
+        let i = self.next;
+        self.next += 1;
+        if let Some((known, k)) = self.known.get(i)
+            && known == c
+        {
+            return *k;
+        }
+        #[cfg(test)]
+        {
+            self.spelled += 1;
+        }
+        let k = correction_key(c);
+        self.known.truncate(i);
+        self.known.push((c.clone(), k));
+        k
+    }
+}
+
 /// A correction's settings as a number (they change the tiles under a correction layer).
 fn correction_key(c: &crate::adjust::Correction) -> u64 {
     format!("{c:?}").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
-fn properties_key(doc: &Document) -> u64 {
+/// A number standing for everything the picture is worked out from: the properties and every
+/// layer's and mask's pixels, by their stamps.
+fn whole_key(doc: &Document, props: u64) -> u64 {
+    fn go(list: &[Layer], h: &mut Hasher) {
+        for l in list {
+            h.add(l.pixels.stamp());
+            h.add(l.mask.as_ref().map_or(0, |m| m.hidden.stamp()));
+            go(&l.children, h);
+        }
+    }
+    let mut h = Hasher::new();
+    h.add(props);
+    go(&doc.layers, &mut h);
+    h.0
+}
+
+/// A number standing for every layer property that changes the picture (not the pixels).
+fn properties_key(doc: &Document, corrections: &mut CorrectionKeys) -> u64 {
+    corrections.next = 0;
     let mut h = Hasher::new();
     h.add(u64::from(doc.paper.shows()));
     h.add(u64::from(u32::from_le_bytes(doc.paper.colour.premultiplied_bytes())));
-    fn go(list: &[Layer], h: &mut Hasher) {
+    fn go(list: &[Layer], h: &mut Hasher, corrections: &mut CorrectionKeys) {
         h.add(list.len() as u64);
         for l in list {
             h.add(l.id);
@@ -847,13 +929,13 @@ fn properties_key(doc: &Document) -> u64 {
             h.add(l.tone.as_ref().map_or(0, |t| t.key()));
             h.add(l.border.key());
             h.add(l.expression.key());
-            h.add(l.correction.as_ref().map_or(0, correction_key));
+            h.add(l.correction.as_ref().map_or(0, |c| corrections.key(c)));
             let c = &l.colour;
             h.add(u64::from(c.on) << 63 | u64::from(c.main.rgb_hex()) << 24 | u64::from(c.sub.rgb_hex()));
-            go(&l.children, h);
+            go(&l.children, h, corrections);
         }
     }
-    go(&doc.layers, &mut h);
+    go(&doc.layers, &mut h, corrections);
     h.0
 }
 
@@ -1337,6 +1419,94 @@ mod tests {
         // an export's compositing, unwatched, keeps nothing
         let _ = compose_tile(&doc, 0, 0);
         assert_eq!(comp.take_times().effects.len(), 0);
+    }
+
+    #[test]
+    fn a_picture_nothing_changed_in_is_not_looked_over_and_corrections_are_spelled_once() {
+        // A4 at 600 dpi, eight layers with three corrections among them, one in a folder: sixty
+        // frames with only the view moved, then twenty with a stroke's tile painted in each
+        let run = |look_always: bool| {
+            let mut doc = Document::new(4961, 7016, 600);
+            let first = doc.layers[0].id;
+            for x in 0..4 {
+                doc.add_layer();
+                let at = IRect::new(x * 200, 100, x * 200 + 40, 140);
+                fill_rect(&mut doc.layers.last_mut().unwrap().pixels, at, [90, 20, 20, 255]);
+            }
+            for c in [crate::adjust::Correction::Reverse, crate::adjust::Correction::Reverse] {
+                doc.add_correction(Some(first), c);
+            }
+            let mut comp = Composite::new(4961, 7016);
+            comp.look_always = look_always;
+            // (worked out whole once, and not counted)
+            comp.update(&doc);
+            (comp.looked, comp.corrections.spelled) = (0, 0);
+            for _ in 0..60 {
+                if look_always {
+                    // as it was: every correction spelled out every frame
+                    comp.corrections.known.clear();
+                }
+                assert_eq!(comp.update(&doc), 0);
+            }
+            let view = (comp.looked, comp.corrections.spelled);
+            for i in 0..20 {
+                let layer = doc.layer_mut(first).unwrap();
+                layer.pixels.set_pixel(1000 + i * TILE, 3000, [9, 9, 9, 255]);
+                assert_eq!(comp.update(&doc), 1, "the stroke's tile shows");
+            }
+            (view, comp.looked - view.0, comp.corrections.spelled - view.1)
+        };
+        let (before, now) = (run(true), run(false));
+        let tiles = 4961_usize.div_ceil(TILE as usize) * 7016_usize.div_ceil(TILE as usize);
+        eprintln!(
+            "LAG compose, view frames: tiles looked over a frame {} -> {}, corrections spelled a frame {} -> {}",
+            before.0.0 / 60,
+            now.0.0 / 60,
+            before.0.1 / 60,
+            now.0.1 / 60
+        );
+        assert_eq!(before.0, (60 * tiles, 60 * 2));
+        assert_eq!(now.0, (0, 0));
+        assert_eq!((now.1, now.2), (20 * tiles, 0), "a stroke's frames look the tiles over, no correction spelled");
+    }
+
+    #[test]
+    fn whatever_changes_the_picture_is_seen_past_the_whole_picture_s_key() {
+        let mut doc = Document::new(200, 130, 72);
+        let one = doc.layers[0].id;
+        let c = doc.add_correction(
+            Some(one),
+            crate::adjust::Correction::BrightnessContrast { brightness: 0.0, contrast: 0.0 },
+        );
+        let mut comp = Composite::new(200, 130);
+        comp.update(&doc);
+        let mut step = |what: &str, doc: &Document| {
+            assert!(comp.update(doc) > 0, "{what}");
+            let mut fresh = Composite::new(200, 130);
+            fresh.update(doc);
+            assert_eq!(comp.picture(), fresh.picture(), "{what}");
+            assert_eq!(comp.update(doc), 0, "{what}: seen once");
+        };
+        let before = doc.layer(one).unwrap().pixels.clone();
+        doc.layer_mut(one).unwrap().pixels.set_pixel(5, 5, [200, 0, 0, 255]);
+        step("a pixel", &doc);
+        let painted = std::mem::replace(&mut doc.layer_mut(one).unwrap().pixels, before);
+        step("an undo", &doc);
+        doc.layer_mut(one).unwrap().pixels = painted;
+        step("a redo", &doc);
+        let tile = doc.layer(one).unwrap().pixels.tile(0, 0).cloned();
+        doc.layer_mut(one).unwrap().pixels.set_tile(1, 1, tile);
+        step("a tile set", &doc);
+        doc.layer_mut(c).unwrap().correction =
+            Some(crate::adjust::Correction::BrightnessContrast { brightness: 30.0, contrast: 0.0 });
+        step("a correction's settings", &doc);
+        doc.layer_mut(one).unwrap().mask = Some(Mask::clear(200, 130));
+        doc.layer_mut(one).unwrap().mask.as_mut().unwrap().hidden.set_pixel(5, 5, [255; 4]);
+        step("a mask", &doc);
+        doc.layer_mut(c).unwrap().visible = false;
+        step("a layer hidden", &doc);
+        doc.layer_mut(one).unwrap().pixels.clear();
+        step("a layer cleared", &doc);
     }
 
     /// Noise over `rect` of `r`: clear, solid and every share between (premultiplied).

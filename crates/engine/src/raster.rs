@@ -48,6 +48,8 @@ pub struct Raster {
     cols: u32,
     rows: u32,
     tiles: Arc<Vec<Option<Arc<Tile>>>>,
+    /// Stamped whenever any tile may have changed (see [`next_version`]).
+    stamp: u64,
 }
 
 impl PartialEq for Raster {
@@ -67,7 +69,12 @@ impl Raster {
     pub fn new(width: u32, height: u32) -> Raster {
         let (width, height) = (width.max(1), height.max(1));
         let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
-        Raster { width, height, cols, rows, tiles: Arc::new(vec![None; (cols * rows) as usize]) }
+        Raster { width, height, cols, rows, tiles: Arc::new(vec![None; (cols * rows) as usize]), stamp: next_version() }
+    }
+
+    /// A number that changes whenever any of its tiles may have: two alike, nothing did.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     pub fn width(&self) -> u32 {
@@ -104,6 +111,7 @@ impl Raster {
         let slot = Arc::make_mut(&mut self.tiles).get_mut(i)?;
         let tile = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Tile::transparent())));
         tile.version = next_version();
+        self.stamp = tile.version;
         Some(tile)
     }
 
@@ -113,6 +121,7 @@ impl Raster {
             && let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i)
         {
             *slot = tile;
+            self.stamp = next_version();
         }
     }
 
@@ -196,6 +205,7 @@ impl Raster {
     /// Lets go of tiles that are fully transparent.
     pub fn drop_clear_tiles(&mut self) {
         if self.tiles.iter().flatten().any(|t| t.is_clear()) {
+            self.stamp = next_version();
             for slot in Arc::make_mut(&mut self.tiles).iter_mut() {
                 if slot.as_ref().is_some_and(|t| t.is_clear()) {
                     *slot = None;
