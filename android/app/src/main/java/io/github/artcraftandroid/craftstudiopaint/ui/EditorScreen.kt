@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -86,6 +87,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.UiFrame
 import io.github.artcraftandroid.craftstudiopaint.core.UiRequest
 import io.github.artcraftandroid.craftstudiopaint.core.iconMaskPlaced
 import io.github.artcraftandroid.craftstudiopaint.core.statusBarColour
+import io.github.artcraftandroid.craftstudiopaint.core.textsKept
 import io.github.artcraftandroid.craftstudiopaint.core.keepSave
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaveBytes
 import io.github.artcraftandroid.craftstudiopaint.core.keptSavePath
@@ -93,6 +95,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.keptSaves
 import io.github.artcraftandroid.craftstudiopaint.core.saveDone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,7 +124,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     val context = LocalContext.current
     val version = vm.version
     val frame = remember(version) { vm.session.uiFrame() }
-    val measurer = rememberTextMeasurer(cacheSize = 256)
+    val measurer = rememberTextMeasurer(cacheSize = remember { textsKept().toInt() })
     val pictures = remember { Pictures() }
     val inter = remember {
         FontFamily(androidx.compose.ui.text.font.Typeface(android.graphics.Typeface.createFromAsset(context.assets, "Inter-Regular.ttf")))
@@ -291,13 +294,10 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
 
     // what shows over the canvas may change on its own (a selection's border marching)
-    LaunchedEffect(version) {
-        val wake = vm.session.uiWakeAfter()
-        if (wake >= 0.0) {
-            delay((wake * 1000.0).toLong().coerceAtLeast(10L))
-            vm.changedIfInterface()
-        }
-    }
+    LaunchedEffect(version) { readWhenDue(vm) }
+    // a press or lift that left the interface as it was may still start or end such a wait (a finger
+    // held still becoming a long press); asked outside the composition, so nothing is painted for it
+    LaunchedEffect(Unit) { snapshotFlow { vm.presses }.collectLatest { readWhenDue(vm) } }
 
     // the navigation bar shows under the phone layout, hidden under the others
     LaunchedEffect(frame.navigationBar) {
@@ -316,6 +316,14 @@ fun EditorScreen(vm: CanvasViewModel) {
             frame.field?.let { Field(it, vm, inter) }
         }
     }
+}
+
+/** Waits until the interface changes on its own, if it will, and reads it then. */
+private suspend fun readWhenDue(vm: CanvasViewModel) {
+    val wake = vm.session.uiWakeAfter()
+    if (wake < 0.0) return
+    delay((wake * 1000.0).toLong().coerceAtLeast(10L))
+    vm.changedIfInterface()
 }
 
 /** Paints the frame's shapes in order. */

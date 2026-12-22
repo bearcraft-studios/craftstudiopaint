@@ -301,6 +301,23 @@ pub struct TextField {
     pub select_version: u64,
 }
 
+/// What the interface showed when it was last read, as far as a press on the canvas can change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shown {
+    /// [`Ui::shown_revision`].
+    revision: u64,
+    /// The tools' settings and the colours.
+    settings: u64,
+    clear_colour: bool,
+    /// Whether a finger draws.
+    fingers: bool,
+    /// What is asked of the app and not taken yet.
+    requests: usize,
+    typing: bool,
+    /// The editor's own revision: the document and its view.
+    editor: u64,
+}
+
 /// One frame of the interface: its shapes in painting order, the canvas window's place and the
 /// text field being typed in (interface units).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -522,6 +539,14 @@ pub struct Ui {
     /// How tall each list's content was when last drawn, and its view's height.
     pub(crate) extents: HashMap<ScrollId, (f32, f32)>,
     hits: Vec<(R, Hit)>,
+    /// What the interface last read by an app showed (none: something may have changed since).
+    read: Option<Shown>,
+    /// How often the interface was built, and whether an app reads it whenever a press comes or
+    /// goes, as they did (the tests' "before").
+    #[cfg(test)]
+    pub(crate) builds: u32,
+    #[cfg(test)]
+    pub(crate) read_always: bool,
     requests: Vec<UiRequest>,
     pub(crate) images: images::Images,
     revision: u64,
@@ -812,6 +837,11 @@ impl Ui {
             scroll: HashMap::new(),
             extents: HashMap::new(),
             hits: Vec::new(),
+            read: None,
+            #[cfg(test)]
+            builds: 0,
+            #[cfg(test)]
+            read_always: false,
             requests: Vec::new(),
             images: images::Images::default(),
             revision: 1,
@@ -2032,7 +2062,7 @@ impl Ui {
             (Some((FieldId::CanvasText, _)), None) => self.field = None,
             _ => {}
         }
-        let out = build::build(self, e, t);
+        let out = self.build(e, t);
         self.hits = out.hits;
         let (system_text, system_face) = (out.system_text, out.system_face);
         let c = self.canvas_rect();
@@ -2071,7 +2101,6 @@ impl Ui {
         }
     }
 
-    /// The hits of the interface as it stands (laid out again, without keeping the shapes).
     /// What the Preferences asked of the fingers reaches the touch settings (kept with them).
     pub(crate) fn fingers_sync(&mut self, t: &mut Touches) {
         if let Some(on) = self.fingers_asked.take() {
@@ -2079,8 +2108,81 @@ impl Ui {
         }
     }
 
+    /// The hits of the interface as it stands (laid out again, without keeping the shapes).
     fn relayout(&mut self, e: &Editor, t: &Touches) {
-        self.hits = build::build(self, e, t).hits;
+        self.hits = self.build(e, t).hits;
+    }
+
+    fn build(&mut self, e: &Editor, t: &Touches) -> draw::Out {
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+        build::build(self, e, t)
+    }
+
+    /// A number that changes whenever the interface's own state does, or what shows over the canvas,
+    /// or the sign under a refused stroke's pointer (which follows it).
+    pub(crate) fn shown_revision(&self, e: &Editor, t: &Touches) -> u64 {
+        let refused = t.refused_at().map_or(0, |p| {
+            ((u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
+        });
+        self.revision() ^ self.overlay_key(e) ^ refused
+    }
+
+    fn shown(&self, e: &Editor, t: &Touches) -> Shown {
+        Shown {
+            revision: self.shown_revision(e, t),
+            settings: e.setting_changes(),
+            clear_colour: e.clear_colour(),
+            fingers: t.settings.finger_drawing,
+            requests: self.requests.len(),
+            typing: self.field.is_some(),
+            editor: e.revision(),
+        }
+    }
+
+    /// The app has read the frame as it stands: until something changes, a press neither lays the
+    /// interface out again nor has the app read it again.
+    pub(crate) fn mark_read(&mut self, e: &Editor, t: &Touches) {
+        self.read = Some(self.shown(e, t));
+    }
+
+    /// Something other than a pointer on the canvas may have changed the interface.
+    pub(crate) fn mark_unread(&mut self) {
+        self.read = None;
+    }
+
+    /// What was asked of the app is taken (it asks once it has read the frame).
+    pub(crate) fn requests_taken(&mut self) {
+        if let Some(read) = &mut self.read {
+            read.requests = 0;
+        }
+    }
+
+    /// The frame as it would be read now, counting neither as read nor as built.
+    #[cfg(test)]
+    pub(crate) fn peek(&mut self, e: &Editor, t: &Touches) -> UiFrame {
+        let (read, builds) = (self.read, self.builds);
+        let frame = self.frame(e, t);
+        (self.read, self.builds) = (read, builds);
+        frame
+    }
+
+    /// Whether the interface may show something else than when it was last read. What a stroke under
+    /// way, or two fingers moving the canvas, change of the document counts once they are over: what
+    /// shows it (undo, the thumbnails, the zoom) is read then.
+    pub(crate) fn unread(&self, e: &Editor, t: &Touches) -> bool {
+        #[cfg(test)]
+        if self.read_always {
+            return true;
+        }
+        let Some(read) = &self.read else { return true };
+        let mut now = self.shown(e, t);
+        if e.stroking() || t.moving_canvas() {
+            now.editor = read.editor;
+        }
+        *read != now
     }
 
     /// The requests made since the last call.
@@ -2098,6 +2200,9 @@ impl Ui {
     /// A pointer event (screen pixels); true when the interface took it.
     pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
         let taken = self.pointer_event(e, t, ev);
+        if taken {
+            self.mark_unread();
+        }
         self.fingers_sync(t);
         self.line_tone_sync(e);
         self.export_preset_sync();
@@ -2158,7 +2263,9 @@ impl Ui {
                     // a second finger while one is on the interface: nothing
                     return true;
                 }
-                self.relayout(e, t);
+                if self.unread(e, t) {
+                    self.relayout(e, t);
+                }
                 let Some((rect, hit)) = draw::Out::hit_at(&self.hits, x, y) else {
                     self.mobile_canvas_pressed();
                     // off the interface: a field being typed in is done, the press goes to the

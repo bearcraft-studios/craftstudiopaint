@@ -11,6 +11,7 @@ import android.view.SurfaceView
 import android.view.ViewConfiguration
 import io.github.artcraftandroid.craftstudiopaint.core.Phase
 import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
+import io.github.artcraftandroid.craftstudiopaint.core.PointerSample
 import io.github.artcraftandroid.craftstudiopaint.core.SessionException
 
 /**
@@ -66,34 +67,36 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val phase = Input.phase(e.actionMasked) ?: return false
+        val samples = ArrayList<PointerSample>()
+        val now = SystemClock.uptimeMillis()
         when (phase) {
             Phase.DOWN -> {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
                 // the buttons held, for the core to say what the press does
                 vm.session.setPointerButtons(Input.buttons(e, e.actionIndex))
-                send(e, e.actionIndex, phase)
+                samples += sample(e, e.actionIndex, phase, now)
             }
             Phase.MOVE -> for (i in 0 until e.pointerCount) {
                 // the samples gathered since the last event first, for smooth strokes
                 for (h in 0 until e.historySize) {
-                    val pen = Input.kind(e.getToolType(i)) == PointerKind.PEN
-                    vm.session.pointerSample(
-                        e.getPointerId(i).toULong(), Phase.MOVE, Input.kind(e.getToolType(i)),
+                    val kind = Input.kind(e.getToolType(i))
+                    val pen = kind == PointerKind.PEN
+                    samples += PointerSample(
+                        e.getPointerId(i).toULong(), Phase.MOVE, kind,
                         e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
                         e.getHistoricalTouchMajor(i, h) / 2f,
                         if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else Float.NaN,
                         if (pen) Input.azimuth(e.getHistoricalOrientation(i, h)) else Float.NaN,
-                        Input.age(SystemClock.uptimeMillis(), e.getHistoricalEventTime(h)),
+                        Input.age(now, e.getHistoricalEventTime(h)),
                     )
                 }
-                send(e, i, phase)
+                samples += sample(e, i, phase, now)
             }
-            Phase.UP -> send(e, e.actionIndex, phase)
-            Phase.CANCEL -> for (i in 0 until e.pointerCount) send(e, i, phase)
+            Phase.UP -> samples += sample(e, e.actionIndex, phase, now)
+            Phase.CANCEL -> for (i in 0 until e.pointerCount) samples += sample(e, i, phase, now)
         }
-        // the interface shows what a stroke or tap changed once it ends (undo, redo, thumbnails);
-        // while a press moves, only when it moved the interface itself (a slider)
-        if (phase != Phase.MOVE) vm.changed() else vm.changedIfInterface()
+        // in one call, the whole report at once
+        vm.report(samples, phase == Phase.MOVE)
         return true
     }
 
@@ -116,15 +119,15 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         return true
     }
 
-    private fun send(e: MotionEvent, i: Int, phase: Phase) {
+    private fun sample(e: MotionEvent, i: Int, phase: Phase, now: Long): PointerSample {
         val kind = Input.kind(e.getToolType(i))
         val pen = kind == PointerKind.PEN
-        vm.session.pointerSample(
+        return PointerSample(
             e.getPointerId(i).toULong(), phase, kind,
             e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
             if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else Float.NaN,
             if (pen) Input.azimuth(e.getOrientation(i)) else Float.NaN,
-            Input.age(SystemClock.uptimeMillis(), e.eventTime),
+            Input.age(now, e.eventTime),
         )
     }
 

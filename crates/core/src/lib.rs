@@ -147,6 +147,55 @@ pub(crate) struct State {
     recovery_since: Option<f64>,
     /// The sub tool files brought in, by their keys (kept in the settings folder too).
     pub(crate) sub_tool_files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    #[cfg(test)]
+    counts: Counts,
+}
+
+/// How often the state was locked by the apps' calls, and looked after once they were done (what
+/// isn't kept yet looked at, the canvas's thread woken).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    locks: u32,
+    looked_after: u32,
+}
+
+/// One sample of a pointer as the system reports it, `age` seconds old (a pen's samples gathered by
+/// the system come late): its place in screen pixels, a pen's lean from upright (`tilt`, radians)
+/// and the way it leans on the screen (`azimuth`, radians as screen angles go), either not a number
+/// when unknown.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PointerSample {
+    pub id: u64,
+    pub phase: Phase,
+    pub kind: PointerKind,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub radius: f32,
+    pub tilt: f32,
+    pub azimuth: f32,
+    pub age: f64,
+}
+
+impl PointerSample {
+    fn event(&self, now: f64) -> PointerEvent {
+        let s = *self;
+        let time = now - if s.age.is_finite() { s.age.clamp(0.0, 1.0) } else { 0.0 };
+        let ev = PointerEvent::new(s.id, s.phase, s.kind, s.x, s.y, s.pressure, s.radius, time);
+        PointerEvent { tilt: s.tilt, azimuth: s.azimuth, ..ev }
+    }
+}
+
+/// What a report of the pointers leaves an app to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PointerReport {
+    /// [`Session::ui_revision`] after it: while pointers move, the interface is read again when it
+    /// changed.
+    pub revision: u64,
+    /// Whether the interface may show something else than when it was last read: once a pointer came
+    /// down or lifted, it is read again when so.
+    pub read: bool,
 }
 
 impl State {
@@ -369,8 +418,33 @@ impl Session {
 }
 
 impl Session {
+    /// Runs `f` on the state, which may change anything: what isn't kept yet is looked at after it,
+    /// the canvas is drawn again if it changed, and the interface counts as changed.
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        self.with_canvas_state(|st| {
+            st.ui.mark_unread();
+            f(st)
+        })
+    }
+
+    /// Only looks something up: nothing is looked after and nobody woken.
+    fn look<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
+        #[cfg(test)]
+        {
+            st.counts.locks += 1;
+        }
+        f(&mut st)
+    }
+
+    /// As [`Session::with`], for what changes the interface only in ways [`Ui::unread`] sees.
+    fn with_canvas_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut st = self.shared.state.lock();
+        #[cfg(test)]
+        {
+            st.counts.locks += 1;
+            st.counts.looked_after += 1;
+        }
         let tool = tool_in_hand(&st.editor);
         let out = f(&mut st);
         if !st.ui.material_jobs.is_empty() {
@@ -387,11 +461,29 @@ impl Session {
         out
     }
 
+    /// One pointer event taken in: the interface's, or the canvas's (see [`Session::pointer`]).
+    fn take_pointer(&self, st: &mut State, event: PointerEvent, arrived: f64) -> Option<TouchOutcome> {
+        let was = st.editor.stroking();
+        let out = if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
+            None
+        } else {
+            let out = st.touches.handle(&mut st.editor, event);
+            st.ui.canvas_menu_from(&mut st.touches);
+            // what the press has to tell (a pin that can't be added)
+            if let Some(m) = st.editor.take_notice() {
+                st.ui.tell(m);
+            }
+            out
+        };
+        self.shared.watch_stroke(st, &event, was, arrived);
+        out
+    }
+
     /// Where the window's own maximise button took presses in the last frame (screen pixels: x, y,
     /// width, height); none where it doesn't show (the system's title bar, the bar hidden, a
     /// dialog over it). The desktop app tells the system, whose snap layouts come up over it.
     pub fn maximise_button(&self) -> Option<[f32; 4]> {
-        self.with(|st| st.ui.hit_pixels(ui::Hit::Act(ui::Action::WindowMaximise)))
+        self.look(|st| st.ui.hit_pixels(ui::Hit::Act(ui::Action::WindowMaximise)))
     }
 
     fn edit<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> T {
@@ -535,6 +627,8 @@ impl Session {
             recovery: recovery::Recovery::default(),
             recovery_since: None,
             sub_tool_files: std::collections::HashMap::new(),
+            #[cfg(test)]
+            counts: Counts::default(),
         };
         Arc::new(Session {
             shared: Arc::new(Shared {
@@ -593,7 +687,7 @@ impl Session {
     /// The mouse moved over the window with no button down (screen pixels).
     pub fn hover(&self, x: f32, y: f32) {
         let now = self.shared.now();
-        self.with(|st| {
+        self.with_canvas_state(|st| {
             st.ui.set_clock(now);
             st.ui.hover(&mut st.editor, x, y)
         });
@@ -601,7 +695,7 @@ impl Session {
 
     /// The mouse (or a hovering pen) left the window: nothing stays lit, no tooltip shows.
     pub fn hover_gone(&self) {
-        self.with(|st| st.ui.hover_gone(&mut st.editor));
+        self.with_canvas_state(|st| st.ui.hover_gone(&mut st.editor));
     }
 
     /// Zooms by `scale` round screen point (`x`, `y`): a trackpad's pinch.
@@ -614,21 +708,25 @@ impl Session {
     /// canvas follows two fingers then.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
         let arrived = self.shared.now();
-        self.with(|st| {
-            let was = st.editor.stroking();
-            let out = if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
-                None
-            } else {
-                let out = st.touches.handle(&mut st.editor, event);
-                st.ui.canvas_menu_from(&mut st.touches);
-                // what the press has to tell (a pin that can't be added)
-                if let Some(m) = st.editor.take_notice() {
-                    st.ui.tell(m);
-                }
-                out
-            };
-            self.shared.watch_stroke(st, &event, was, arrived);
-            out
+        self.with_canvas_state(|st| self.take_pointer(st, event, arrived))
+    }
+
+    /// One report of the system's pointers, its samples in order (those gathered since the last
+    /// report first): all taken in at once, then the canvas follows two fingers to where they are,
+    /// what isn't kept yet is looked at and the canvas is drawn, once for them all. Returns what the
+    /// app has to read again.
+    pub fn pointer_report(&self, samples: Vec<PointerSample>) -> PointerReport {
+        let now = self.shared.now();
+        self.with_canvas_state(|st| {
+            for s in &samples {
+                self.take_pointer(st, s.event(now), now);
+            }
+            st.ui.set_clock(now);
+            st.fingers_held(now);
+            PointerReport {
+                revision: st.ui.shown_revision(&st.editor, &st.touches),
+                read: st.ui.unread(&st.editor, &st.touches),
+            }
         })
     }
 
@@ -663,9 +761,8 @@ impl Session {
         azimuth: f32,
         age: f64,
     ) -> Option<TouchOutcome> {
-        let age = if age.is_finite() { age.clamp(0.0, 1.0) } else { 0.0 };
-        let time = self.shared.now() - age;
-        self.pointer(PointerEvent { tilt, azimuth, ..PointerEvent::new(id, phase, kind, x, y, pressure, radius, time) })
+        let sample = PointerSample { id, phase, kind, x, y, pressure, radius, tilt, azimuth, age };
+        self.pointer(sample.event(self.shared.now()))
     }
 
     /// The session's clock, seconds (for pointer events' times).
@@ -677,9 +774,9 @@ impl Session {
     /// wants calling again.
     pub fn tick(&self) -> bool {
         let time = self.shared.now();
-        self.edit(|e| {
-            e.tick(time);
-            e.wants_ticks()
+        self.with_canvas_state(|st| {
+            st.editor.tick(time);
+            st.editor.wants_ticks()
         })
     }
 
@@ -707,7 +804,7 @@ impl Session {
     /// does (as shipped the right button takes the eyedropper, the eraser end the eraser). Set
     /// before the press, cleared after its lift.
     pub fn set_pointer_buttons(&self, buttons: PointerButtons) {
-        self.with(|st| st.touches.buttons = buttons.mask());
+        self.look(|st| st.touches.buttons = buttons.mask());
     }
 
     // ---- commands ----
@@ -763,7 +860,9 @@ impl Session {
             st.ui.set_clock(now);
             st.fingers_held(now);
             st.editor.flush();
-            st.ui.frame(&st.editor, &st.touches)
+            let frame = st.ui.frame(&st.editor, &st.touches);
+            st.ui.mark_read(&st.editor, &st.touches);
+            frame
         });
         // a slow one is told: the interface is built whole each time, on the thread the touches come on
         let done = self.shared.now();
@@ -776,7 +875,7 @@ impl Session {
 
     /// A picture the last frame named (`Shape::Image`), at the size it named.
     pub fn ui_image(&self, id: u64) -> Option<UiImage> {
-        self.with(|st| st.ui.image(id, &st.editor))
+        self.look(|st| st.ui.image(id, &st.editor))
     }
 
     /// Changes whenever the interface's own state changes (not with every stroke): an app redraws
@@ -784,13 +883,10 @@ impl Session {
     /// pointer follows it, so its place counts too.
     pub fn ui_revision(&self) -> u64 {
         let now = self.shared.now();
-        self.with(|st| {
+        self.with_canvas_state(|st| {
             st.ui.set_clock(now);
             st.fingers_held(now);
-            let refused = st.touches.refused_at().map_or(0, |p| {
-                ((u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
-            });
-            st.ui.revision() ^ st.ui.overlay_key(&st.editor) ^ refused
+            st.ui.shown_revision(&st.editor, &st.touches)
         })
     }
 
@@ -799,7 +895,7 @@ impl Session {
     /// won't.
     pub fn ui_wake_after(&self) -> f64 {
         let now = self.shared.now();
-        self.with(|st| {
+        self.look(|st| {
             let held = st.touches.hold_in(now);
             [st.ui.wake_after(&st.editor, now), held, st.recovery_wake(now)]
                 .into_iter()
@@ -910,7 +1006,7 @@ impl Session {
     /// What the interface asked of the app since the last call (files, leaving).
     pub fn take_requests(&self) -> Vec<UiRequest> {
         // the Sub View's picture opened as a document of its own (measured), here: no file to pick
-        let open = self.with(|st| {
+        let open = self.look(|st| {
             std::mem::take(&mut st.ui.open_sub_view_picture)
                 .then(|| st.ui.sub_view.picture().map(|p| (format!("{}.png", p.name), p.bytes.as_ref().clone())))
                 .flatten()
@@ -918,8 +1014,10 @@ impl Session {
         if let Some((name, bytes)) = open {
             self.open_file(name, bytes);
         }
-        self.with(|st| {
+        self.with_canvas_state(|st| {
             let asked = st.ui.take_requests();
+            // (taken: no more to read than before they were asked)
+            st.ui.requests_taken();
             // closing as it should: what isn't saved was let go
             if asked.contains(&UiRequest::Quit) {
                 st.recovery.close();
@@ -1656,6 +1754,17 @@ pub(crate) fn named_build(version: &str, commit: Option<&str>) -> String {
     }
 }
 
+/// How many of the interface's texts an app keeps laid out: more than a tablet shows with every
+/// palette open at once and each menu after another over them (counted: 208, and 417). With fewer kept than a frame has, each frame lays them all out again (the
+/// one needed next is always the one just let go).
+pub const TEXTS_KEPT: u32 = 512;
+
+/// See [`TEXTS_KEPT`].
+#[uniffi::export]
+pub fn texts_kept() -> u32 {
+    TEXTS_KEPT
+}
+
 /// The app's name (see [`APP_NAME`]).
 #[uniffi::export]
 pub fn app_name() -> String {
@@ -1789,6 +1898,9 @@ pub fn system_font_folders() -> Vec<String> {
     }
     out.into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
+
+#[cfg(test)]
+mod read_tests;
 
 #[cfg(test)]
 mod tests {

@@ -352,6 +352,11 @@ impl Touches {
         self.refused.map(|(_, at)| at)
     }
 
+    /// Whether two fingers hold the canvas.
+    pub fn moving_canvas(&self) -> bool {
+        self.gesture.is_some()
+    }
+
     /// Takes one event; returns what it did beyond drawing and moving the canvas.
     pub fn handle(&mut self, e: &mut Editor, ev: PointerEvent) -> Option<TouchOutcome> {
         let at = Vec2::new(ev.x, ev.y);

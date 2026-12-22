@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.core.DeviceFacts
 import io.github.artcraftandroid.craftstudiopaint.core.FileKind
 import io.github.artcraftandroid.craftstudiopaint.core.LayoutKind
+import io.github.artcraftandroid.craftstudiopaint.core.PointerSample
 import io.github.artcraftandroid.craftstudiopaint.core.Session
 import io.github.artcraftandroid.craftstudiopaint.core.systemFontFolders
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,10 @@ class CanvasViewModel : ViewModel() {
 
     /** Moves on whenever the session may have changed: what the interface shows is read again. */
     var version by mutableIntStateOf(0)
+        private set
+
+    /** Moves on with each press or lift that left the interface as it was. */
+    var presses by mutableIntStateOf(0)
         private set
 
     /** The interface's own revision when last read. */
@@ -61,6 +66,20 @@ class CanvasViewModel : ViewModel() {
     /** Reads the interface again only when its own state moved (a slider dragged), not with every stroke. */
     fun changedIfInterface() {
         if (session.uiRevision() != uiSeen) changed()
+    }
+
+    /**
+     * Hands one report's [samples] to the core. While the pointers move, the interface is read again
+     * only when its own state moved; once one came down or lifted (not [moving]), when anything it
+     * shows may have changed (undo, the thumbnails), not before a stroke's first samples when nothing did.
+     */
+    fun report(samples: List<PointerSample>, moving: Boolean) {
+        val after = session.pointerReport(samples)
+        if (if (moving) after.revision != uiSeen else after.read) {
+            changed()
+        } else if (!moving) {
+            presses++
+        }
     }
 
     override fun onCleared() {
