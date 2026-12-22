@@ -1,5 +1,6 @@
 package io.github.artcraftandroid.craftstudiopaint.canvas
 
+import android.os.Build
 import android.view.KeyEvent
 import android.view.MotionEvent
 import kotlin.math.PI
@@ -25,6 +26,16 @@ object Input {
         MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> Phase.UP
         MotionEvent.ACTION_CANCEL -> Phase.CANCEL
         else -> null
+    }
+
+    /**
+     * The phase of pointer event [e]: a finger the system called off as a palm lifts with a flag of its
+     * own (Android 13 on), and is cancelled, not lifted.
+     */
+    fun phase(e: MotionEvent): Phase? {
+        val phase = phase(e.actionMasked)
+        val calledOff = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (e.flags and MotionEvent.FLAG_CANCELED) != 0
+        return if (phase == Phase.UP && calledOff) Phase.CANCEL else phase
     }
 
     /**

@@ -2,6 +2,8 @@ package io.github.artcraftandroid.craftstudiopaint.canvas
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
@@ -41,6 +43,8 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         )
         // the interface is laid out for the window's size
         vm.changed()
+        // a stroke from the window's edge is a stroke, not the system's back
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) systemGestureExclusionRects = listOf(Rect(0, 0, width, height))
         if (attached) {
             s.resizeWindow(width.toUInt(), height.toUInt())
             return
@@ -66,7 +70,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val phase = Input.phase(e.actionMasked) ?: return false
+        val phase = Input.phase(e) ?: return false
         val samples = ArrayList<PointerSample>()
         val now = SystemClock.uptimeMillis()
         when (phase) {
@@ -93,7 +97,12 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                 samples += sample(e, i, phase, now)
             }
             Phase.UP -> samples += sample(e, e.actionIndex, phase, now)
-            Phase.CANCEL -> for (i in 0 until e.pointerCount) samples += sample(e, i, phase, now)
+            // the whole touch, or one finger of it
+            Phase.CANCEL -> if (e.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+                samples += sample(e, e.actionIndex, phase, now)
+            } else {
+                for (i in 0 until e.pointerCount) samples += sample(e, i, phase, now)
+            }
         }
         // in one call, the whole report at once
         vm.report(samples, phase == Phase.MOVE)

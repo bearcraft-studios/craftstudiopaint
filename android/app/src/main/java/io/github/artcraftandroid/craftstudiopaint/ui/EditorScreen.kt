@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -128,6 +129,16 @@ fun EditorScreen(vm: CanvasViewModel) {
     val pictures = remember { Pictures() }
     val inter = remember {
         FontFamily(androidx.compose.ui.text.font.Typeface(android.graphics.Typeface.createFromAsset(context.assets, "Inter-Regular.ttf")))
+    }
+    // back ends the typing or closes what is open, as Escape does; with nothing open the app goes to
+    // the background as it stands (finished, it would lose the undo steps)
+    BackHandler {
+        when {
+            vm.session.typing() -> vm.session.fieldDone(true)
+            vm.session.key("Escape", false, false, false) -> Unit
+            else -> (context as? android.app.Activity)?.moveTaskToBack(true)
+        }
+        vm.changed()
     }
     // saves an earlier run left cut short are finished first (in the model's scope: a turned
     // screen doesn't stop them half way)

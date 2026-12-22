@@ -94,18 +94,25 @@ class MainActivity : ComponentActivity() {
     // Activity's own public method; androidx's ComponentActivity only marks its override restricted
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // a field being typed in takes the keys
-        if (vm.session.typing()) return super.dispatchKeyEvent(event)
+        // a field being typed in takes the keys (one let go there is still let go for the canvas)
+        if (vm.session.typing()) {
+            hold(
+                HeldKeys(
+                    space = held.space && !(event.keyCode == KeyEvent.KEYCODE_SPACE && event.action == KeyEvent.ACTION_UP),
+                    shift = held.shift && event.isShiftPressed,
+                    ctrl = held.ctrl && (event.isCtrlPressed || event.isMetaPressed),
+                    alt = held.alt && event.isAltPressed,
+                ),
+            )
+            return super.dispatchKeyEvent(event)
+        }
         val now = HeldKeys(
             space = if (event.keyCode == KeyEvent.KEYCODE_SPACE) event.action == KeyEvent.ACTION_DOWN else held.space,
             shift = event.isShiftPressed,
             ctrl = event.isCtrlPressed || event.isMetaPressed,
             alt = event.isAltPressed,
         )
-        if (now != held) {
-            held = now
-            vm.session.setHeldKeys(now)
-        }
+        hold(now)
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val name = Input.keyName(event.keyCode)
             if (name != null && vm.session.key(name, now.ctrl, now.shift, now.alt)) {
@@ -122,6 +129,19 @@ class MainActivity : ComponentActivity() {
         }
         if (event.keyCode == KeyEvent.KEYCODE_SPACE) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    /** The keys held now, told to the core when they changed. */
+    private fun hold(now: HeldKeys) {
+        if (now == held) return
+        held = now
+        vm.session.setHeldKeys(now)
+    }
+
+    /** Another window has the keys now (Alt+Tab, the system's panels): their let-go won't come here. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) hold(HeldKeys(space = false, shift = false, ctrl = false, alt = false))
     }
 
     /** Leaving the app (or turning the screen off) keeps the settings as they stand. */
