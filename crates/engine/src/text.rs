@@ -1750,9 +1750,13 @@ impl TextBox {
             }
             up.pixel(x as u32, y as u32).map(f32::from)
         };
+        // the middle it turns about, worked out once: it takes the whole text set out
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (sn, cs) = angle.sin_cos();
         for py in by0..by1 {
             for px in bx0..bx1 {
-                let (ux, uy) = self.upright_point(px as f32 + 0.5, py as f32 + 0.5, dpi);
+                let (ax, ay) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                let (ux, uy) = (cx + ax * cs + ay * sn, cy - ax * sn + ay * cs);
                 let (fx, fy) = (ux - ox as f32 - 0.5, uy - oy as f32 - 0.5);
                 let (ix, iy) = (fx.floor() as i64, fy.floor() as i64);
                 let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
