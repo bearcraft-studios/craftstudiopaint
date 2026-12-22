@@ -54,6 +54,7 @@ fn frame(s: &Session, show: &mut Show) -> Work {
 fn add(to: &mut Work, w: Work) {
     to.tiles_sent += w.tiles_sent;
     to.bytes_sent += w.bytes_sent;
+    to.uploads += w.uploads;
     to.composed += w.composed;
     to.passes += w.passes;
     to.shown += w.shown;
@@ -119,11 +120,13 @@ fn two_fingers_moving_the_canvas_lay_nothing_again_and_a_stroke_only_its_part() 
     {
         let ms = |w: Work, rate: f64| (w.composed + w.shown) as f64 / f64::from(frames) / rate;
         eprintln!(
-            "LAG session {name}: canvas px laid a frame {} -> {}, tiles sent a frame {} -> {}, passes a frame {} -> {}; modelled ms a frame slow {:.1} -> {:.1}, mid {:.1} -> {:.1}",
+            "LAG session {name}: canvas px laid a frame {} -> {}, tiles sent a frame {} -> {}, uploads a frame {} -> {}, passes a frame {} -> {}; modelled ms a frame slow {:.1} -> {:.1}, mid {:.1} -> {:.1}",
             before.composed / u64::from(frames),
             now.composed / u64::from(frames),
             before.tiles_sent / frames,
             now.tiles_sent / frames,
+            before.uploads / frames,
+            now.uploads / frames,
             before.passes / frames,
             now.passes / frames,
             ms(before, 75_000.0),
@@ -145,5 +148,6 @@ fn two_fingers_moving_the_canvas_lay_nothing_again_and_a_stroke_only_its_part() 
     assert_eq!(read_again, 0, "the interface is read again while only the canvas moves");
     // a stroke: its tiles sent, and under a tenth of the canvas laid again a frame
     assert!(stroke.tiles_sent > 0 && stroke.composed > 0);
+    assert!(stroke.uploads <= 2 * 20, "{} uploads in 20 frames", stroke.uploads);
     assert!(stroke.composed / 20 < canvas / 10, "{} px a frame", stroke.composed / 20);
 }

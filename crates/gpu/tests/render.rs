@@ -272,6 +272,7 @@ fn strokes_of_the_default_brushes_show_as_the_engine_painted_them() {
 fn add(to: &mut Work, w: Work) {
     to.tiles_sent += w.tiles_sent;
     to.bytes_sent += w.bytes_sent;
+    to.uploads += w.uploads;
     to.composed += w.composed;
     to.passes += w.passes;
     to.shown += w.shown;
@@ -356,6 +357,83 @@ fn a_moved_view_lays_nothing_again_and_a_stroke_only_its_part() {
     assert_eq!(stroke.tiles_sent, stroke_before.tiles_sent);
     assert!(stroke.composed > 0 && stroke.composed / 60 < canvas / 50, "{} px a frame", stroke.composed / 60);
     assert!(pictures[0] == pictures[1], "the parts laid again leave another picture than the whole");
+}
+
+/// Whatever of a picture changes, sent in blocks: the texture holds it to the bit, in fewer uploads than
+/// tiles, with few tiles more; a wide pen's frames above all.
+#[test]
+fn tiles_sent_together_are_the_picture_to_the_bit_in_fewer_uploads() {
+    let Some(gpu) = gpu() else { return };
+    // whole, and shrunk to a half and a quarter for want of memory
+    for (budget, shrink) in [(u64::MAX, 1), (8_000_000, 2), (2_000_000, 4)] {
+        sent_together(&gpu, budget, shrink);
+    }
+}
+
+fn sent_together(gpu: &Gpu, budget: u64, shrink: u32) {
+    // (edges that cut their tiles short)
+    let (w, h) = (1500u32, 1111u32);
+    let out = target(gpu, 8, 8);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, ink: &Raster| {
+        let layers = vec![FrameLayer { id: 1, pixels: ink, opacity: 1.0, tint: None }];
+        let frame = Frame { canvas: (w, h), paper: None, layers };
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (8, 8), IDENTITY, [0.0; 4])]);
+        r.last_work()
+    };
+    let mut ink = Raster::new(w, h);
+    let mut seed = 3u32;
+    let mut next = |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % below
+    };
+    fill(&mut ink, 0, 0, w, h, [40, 50, 60, 255]);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let mut one = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    one.lay_whole_always(true);
+    r.set_budget(budget);
+    one.set_budget(budget);
+    let whole = (draw(&mut one, &ink), draw(&mut r, &ink));
+    assert_eq!((one.shrink(), r.shrink()), (shrink, shrink));
+    let (mut before, mut now) = (Work::default(), Work::default());
+    let was = ink.clone();
+    for i in 0..30u32 {
+        // a 400 px pen's box, a few spots elsewhere, now and then a tile gone and the picture as it was
+        let (x, y) = (20 + i * 40, 30 + i * 20);
+        fill(&mut ink, x, y, (x + 400).min(w), (y + 400).min(h), [i as u8 * 8, 90, 10, 255]);
+        if i % 5 == 4 {
+            for _ in 0..6 {
+                let (x, y) = (next(w - 4), next(h - 4));
+                fill(&mut ink, x, y, x + 4, y + 4, [0, 200, 0, 255]);
+            }
+            ink.set_tile(next(20), next(15), None);
+        }
+        if i == 17 {
+            ink = was.clone();
+        }
+        let sent = (draw(&mut one, &ink), draw(&mut r, &ink));
+        assert_eq!(sent.0.tiles_sent, sent.1.tiles_sent, "frame {i}");
+        if i % 5 != 4 && i != 17 {
+            add(&mut before, sent.0);
+            add(&mut now, sent.1);
+        }
+        assert!(r.read_canvas(gpu).unwrap() == one.read_canvas(gpu).unwrap(), "frame {i}");
+    }
+    let frames = 23;
+    eprintln!(
+        "LAG gpu, a 400 px pen's frames, shrunk {shrink}: {} tiles, uploads a frame {} -> {}, KB a frame {} -> {}; the picture opened: uploads {} -> {}",
+        now.tiles_sent / frames,
+        before.uploads / frames,
+        now.uploads / frames,
+        before.bytes_sent / 1024 / u64::from(frames),
+        now.bytes_sent / 1024 / u64::from(frames),
+        whole.0.uploads,
+        whole.1.uploads,
+    );
+    assert_eq!(before.uploads, before.tiles_sent);
+    assert!(now.uploads <= 2 * frames, "{} uploads", now.uploads);
+    assert!(now.bytes_sent * 2 <= before.bytes_sent * 3);
+    assert!(whole.1.uploads * 20 <= whole.0.uploads);
 }
 
 /// A part laid again is the whole's to the bit with the paper showing, a layer at an opacity, one in

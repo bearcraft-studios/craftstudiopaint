@@ -104,14 +104,15 @@ pub(crate) fn slow_interface_line(seen: u64, ms: f64, shapes: usize) -> String {
     format!("slow interface ({seen} so far): {} ms building its {shapes} shapes", short(ms))
 }
 
-/// What drawing a frame cost the GPU, counted: `the GPU was sent 12 tiles (192 KB), laid 61440 px of
+/// What drawing a frame cost the GPU, counted: `the GPU was sent 12 tiles (192 KB in 2), laid 61440 px of
 /// the canvas again (0: only the view moved) and showed it in 4096000 px, 13 passes`. The same counts
 /// on every device: a slow frame with small counts is the device's, one with big counts ours.
 pub(crate) fn gpu_said(w: &craftstudiopaint_gpu::Work) -> String {
     format!(
-        "the GPU was sent {} ({} KB), laid {} px of the canvas again (0: only the view moved) and showed it in {} px, {} passes",
+        "the GPU was sent {} ({} KB in {}), laid {} px of the canvas again (0: only the view moved) and showed it in {} px, {} passes",
         tiles(w.tiles_sent as usize),
         w.bytes_sent / 1024,
+        w.uploads,
         w.composed,
         w.shown,
         w.passes,

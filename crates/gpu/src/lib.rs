@@ -12,6 +12,7 @@
 //! and so on of it (each kept pixel the average of those it stands for): it shows less sharp close
 //! up, and the picture itself, which the core holds, loses nothing.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -185,9 +186,11 @@ impl Frame<'_> {
 /// device, for the log's frames and the tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
-    /// Tiles sent to the pictures' textures, and their bytes.
+    /// Tiles sent to the pictures' textures for having changed, the bytes sent (those of tiles sent
+    /// along with them too) and in how many uploads.
     pub tiles_sent: u32,
     pub bytes_sent: u64,
+    pub uploads: u32,
     /// Pixels drawn into the canvas texture and its smaller copies: every layer's and every copy's.
     pub composed: u64,
     /// Passes begun (compositing, each smaller copy, showing).
@@ -207,6 +210,45 @@ fn joined(a: Option<Part>, b: Option<Part>) -> Option<Part> {
         (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
         (a, b) => a.or(b),
     }
+}
+
+/// The most tiles sent in one upload (4 MB).
+const UPLOAD_MOST: u32 = 256;
+
+/// The uploads that send the changed `tiles` (row by row), each a block of tiles (left, top, right,
+/// bottom): one round them all when at most half as many again go along (each upload has a buffer of
+/// its own made for it, which costs more than a few tiles' bytes), else the runs in their rows, those
+/// alike in rows under each other together.
+fn uploads(tiles: &[(u32, u32)]) -> Vec<Part> {
+    let all = tiles.iter().fold(None, |a, &(x, y)| joined(a, Some([x, y, x + 1, y + 1])));
+    let Some(all) = all else { return Vec::new() };
+    let area = |p: Part| (p[2] - p[0]).saturating_mul(p[3] - p[1]);
+    if area(all) <= UPLOAD_MOST && u64::from(area(all)) * 2 <= tiles.len() as u64 * 3 {
+        return vec![all];
+    }
+    let mut runs: Vec<Part> = Vec::new();
+    for &(x, y) in tiles {
+        match runs.last_mut() {
+            Some(r) if r[1] == y && r[2] == x && x - r[0] < UPLOAD_MOST => r[2] = x + 1,
+            _ => runs.push([x, y, x + 1, y + 1]),
+        }
+    }
+    let mut out: Vec<Part> = Vec::new();
+    // (from `open` on: the blocks that may still grow, those reaching the row above)
+    let mut open = 0;
+    for run in runs {
+        while out.get(open).is_some_and(|b| b[3] < run[1]) {
+            open += 1;
+        }
+        let over = out.iter_mut().skip(open).find(|b| {
+            b[3] == run[1] && b[0] == run[0] && b[2] == run[2] && area([b[0], b[1], b[2], run[3]]) <= UPLOAD_MOST
+        });
+        match over {
+            Some(b) => b[3] = run[3],
+            None => out.push(run),
+        }
+    }
+    out
 }
 
 /// `part` of the whole picture as it lies in the smaller copy `level` (0: itself) of a picture of
@@ -245,8 +287,9 @@ struct LayerTex {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: (u32, u32),
-    /// Each tile's version as sent (0: clear).
+    /// Each tile's version as sent (0: clear), and the picture's stamp then (0: never).
     versions: Vec<u64>,
+    stamp: u64,
     /// The render that last drew it.
     used: u64,
 }
@@ -291,6 +334,8 @@ pub struct Renderer {
     layers: HashMap<u64, LayerTex>,
     renders: u64,
     work: Work,
+    /// Where the tiles of an upload are put together, kept between frames while small.
+    block: Vec<u8>,
     whole: bool,
     /// The checker's two colours under clear parts of the canvas, `0xRRGGBB`: the light squares'
     /// (the canvas's corner) and the others'.
@@ -405,6 +450,12 @@ fn begin<'e>(
 
 static ZEROS: [u8; TILE_BYTES] = [0; TILE_BYTES];
 
+/// A tile's line of pixels, bytes.
+const TILE_LINE: usize = TILE as usize * 4;
+
+/// The largest block kept between frames, bytes.
+const BLOCK_KEPT: usize = 1 << 20;
+
 impl Renderer {
     /// A renderer drawing into targets of `format`.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Renderer {
@@ -509,6 +560,7 @@ impl Renderer {
             composed: None,
             layers: HashMap::new(),
             renders: 0,
+            block: Vec::new(),
             work: Work::default(),
             whole: false,
             checker: CHECKER,
@@ -562,8 +614,8 @@ impl Renderer {
         self.work
     }
 
-    /// Lays the whole canvas again on every frame, as the renderer did before it followed the parts
-    /// painted: what the tests and the log's numbers are compared with.
+    /// Lays the whole canvas again on every frame and sends each tile by itself, as the renderer did
+    /// before it followed the parts painted: what the tests and the log's numbers are compared with.
     pub fn lay_whole_always(&mut self, on: bool) {
         self.whole = on;
     }
@@ -690,58 +742,92 @@ impl Renderer {
                 .ok_or(Refused)?;
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let versions = vec![0; (cols * rows) as usize];
-                self.layers.entry(id).insert_entry(LayerTex { texture, view, size, versions, used: renders }).into_mut()
+                self.layers
+                    .entry(id)
+                    .insert_entry(LayerTex { texture, view, size, versions, stamp: 0, used: renders })
+                    .into_mut()
             }
         };
         tex.used = renders;
+        // the tiles changed since the last time, or all of them where the picture can't tell
+        let mut changed: Vec<(u32, u32)> = match pixels.changed_since(tex.stamp) {
+            Some(tiles) => tiles.collect(),
+            None => (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).collect(),
+        };
+        tex.stamp = pixels.stamp();
+        changed.sort_unstable_by_key(|&(tx, ty)| (ty, tx));
+        changed.dedup();
+        changed.retain(|&(tx, ty)| {
+            let version = pixels.tile_version(tx, ty);
+            tex.versions.get_mut((ty * cols + tx) as usize).is_some_and(|v| std::mem::replace(v, version) != version)
+        });
+        self.work.tiles_sent += changed.len() as u32;
+        let blocks =
+            if self.whole { changed.iter().map(|&(x, y)| [x, y, x + 1, y + 1]).collect() } else { uploads(&changed) };
+        // (a shrunk picture's tiles are as much smaller)
+        let line_bytes = TILE_LINE / shrink as usize;
         let mut waiting = 0;
-        for ty in 0..rows {
-            for tx in 0..cols {
-                let Some(kept) = tex.versions.get_mut((ty * cols + tx) as usize) else { continue };
-                let version = pixels.tile_version(tx, ty);
-                if *kept == version {
-                    continue;
-                }
-                *kept = version;
+        for [x0, y0, x1, y1] in blocks {
+            let (x, y) = (x0 * TILE, y0 * TILE);
+            let (across, down) = ((x1 - x0) * TILE, (y1 - y0) * TILE);
+            let (w, h) = (across.min(size.0 - x), down.min(size.1 - y));
+            let (left, top) = (x / shrink, y / shrink);
+            let (w, h) = (w.div_ceil(shrink), h.div_ceil(shrink));
+            let px = |tx: u32, ty: u32| {
                 let data = pixels.tile(tx, ty).map_or(&ZEROS[..], |t| &t.px[..]);
-                let (x, y) = (tx * TILE, ty * TILE);
-                let (w, h) = (TILE.min(size.0 - x), TILE.min(size.1 - y));
-                let small;
-                let data = if shrink > 1 {
-                    small = shrunk_tile(data, (w, h), shrink);
-                    &small[..]
+                if shrink > 1 {
+                    let own = (TILE.min(size.0 - tx * TILE), TILE.min(size.1 - ty * TILE));
+                    Cow::Owned(shrunk_tile(data, own, shrink))
                 } else {
-                    data
-                };
-                let side = TILE / shrink;
-                let (left, top) = (x / shrink, y / shrink);
-                let (w, h) = (w.div_ceil(shrink), h.div_ceil(shrink));
-                sent = joined(sent, Some([left, top, left + w, top + h]));
-                self.work.tiles_sent += 1;
-                self.work.bytes_sent += u64::from(w) * u64::from(h) * 4;
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &tex.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x: left, y: top, z: 0 },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    data,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(side * 4),
-                        rows_per_image: Some(side),
-                    },
-                    extent(w, h),
-                );
-                // a whole large picture goes in parts, or its copies on the way take as much again
-                waiting += data.len();
-                if waiting >= SENT_AT_ONCE {
-                    waiting = 0;
-                    queue.submit([]);
-                    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                    Cow::Borrowed(data)
                 }
+            };
+            let one;
+            let data = if (x1 - x0, y1 - y0) == (1, 1) {
+                one = px(x0, y0);
+                &one[..]
+            } else {
+                self.block.clear();
+                for ty in y0..y1 {
+                    let row: Vec<Cow<'_, [u8]>> = (x0..x1).map(|tx| px(tx, ty)).collect();
+                    for line in 0..(TILE / shrink) as usize {
+                        let at = line * line_bytes;
+                        for tile in &row {
+                            self.block.extend_from_slice(tile.get(at..at + line_bytes).unwrap_or(&[]));
+                        }
+                    }
+                }
+                &self.block[..]
+            };
+            sent = joined(sent, Some([left, top, left + w, top + h]));
+            self.work.uploads += 1;
+            self.work.bytes_sent += u64::from(w) * u64::from(h) * 4;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: left, y: top, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(across / shrink * 4),
+                    rows_per_image: Some(down / shrink),
+                },
+                extent(w, h),
+            );
+            // a whole large picture goes in parts, or its copies on the way take as much again
+            waiting += data.len();
+            if waiting >= SENT_AT_ONCE {
+                waiting = 0;
+                queue.submit([]);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
             }
+        }
+        // (a whole picture's blocks aren't kept)
+        if self.block.capacity() > BLOCK_KEPT {
+            self.block = Vec::new();
         }
         Ok(sent)
     }
@@ -1138,5 +1224,44 @@ mod tests {
         assert_eq!(px.len(), 1250 * 25 * 4);
         assert_eq!(px[px.len() - 4..], [239, 239, 239, 255], "a sixteenth of the last pixel's black");
         assert!(!stray.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn uploads_send_every_changed_tile_once_in_bounded_blocks() {
+        let mut seed = 9u64;
+        for case in 0..300u32 {
+            // tiles strewn over a grid, from few to all of it
+            let (cols, rows) = (1 + case % 40, 1 + case % 23);
+            let mut tiles = Vec::new();
+            for y in 0..rows {
+                for x in 0..cols {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    if seed % 10 < u64::from(case % 11) {
+                        tiles.push((x, y));
+                    }
+                }
+            }
+            let blocks = uploads(&tiles);
+            let mut sent: Vec<(u32, u32)> = Vec::new();
+            for b in &blocks {
+                assert!((b[2] - b[0]) * (b[3] - b[1]) <= UPLOAD_MOST, "{b:?}");
+                sent.extend((b[1]..b[3]).flat_map(|y| (b[0]..b[2]).map(move |x| (x, y))));
+            }
+            let count = sent.len();
+            sent.sort_unstable_by_key(|&(x, y)| (y, x));
+            sent.dedup();
+            assert_eq!(sent.len(), count, "a tile sent twice");
+            assert!(tiles.iter().all(|t| sent.contains(t)), "a tile left out");
+            assert!(count * 2 <= tiles.len() * 3, "{count} sent for {}", tiles.len());
+            assert!(blocks.len() <= tiles.len());
+        }
+        // a pen's box of tiles with a corner missing: one; a large picture whole: a few
+        let pen: Vec<_> = (0..6).flat_map(|y| (0..6).map(move |x| (x + 3, y + 2))).filter(|t| *t != (3, 2)).collect();
+        assert_eq!(uploads(&pen), [[3, 2, 9, 8]]);
+        let whole: Vec<_> = (0..110).flat_map(|y| (0..78).map(move |x| (x, y))).collect();
+        assert_eq!(uploads(&whole).len(), 110usize.div_ceil(3));
+        assert!(uploads(&[]).is_empty());
     }
 }
