@@ -127,6 +127,9 @@ pub const HOLD_TIME: f64 = 0.5;
 /// Two fingers turn the canvas once they have turned further than this (degrees; measured: 7.5 turns
 /// nothing, 8 turns it 8).
 pub const TURN_START: f32 = 7.75;
+/// How long after a pen lifted a finger that lands is still the hand's beside it (seconds,
+/// GUESS: a hand set down again between two strokes comes sooner, a tap meant to undo later).
+pub const AFTER_PEN: f64 = 0.25;
 /// How far a notch of the wheel scrolls the canvas when set to scroll (interface units, GUESS: as
 /// far as a notch scrolls a palette's list).
 pub const WHEEL_SCROLL: f32 = 40.0;
@@ -282,6 +285,18 @@ enum ViewDrag {
     Size { id: u64, from: Vec2, size: f32 },
 }
 
+impl ViewDrag {
+    /// The pointer dragging.
+    fn id(self) -> u64 {
+        match self {
+            ViewDrag::Pan { id, .. }
+            | ViewDrag::Rotate { id, .. }
+            | ViewDrag::Zoom { id }
+            | ViewDrag::Size { id, .. } => id,
+        }
+    }
+}
+
 /// The pointers down on the canvas.
 #[derive(Debug, Default)]
 pub struct Touches {
@@ -330,6 +345,11 @@ pub struct Touches {
     /// A press set to Show Menu, and where it was made; where its menu opens once it lifts.
     menu: Option<(u64, Vec2)>,
     menu_at: Option<Vec2>,
+    /// The pen or mouse pressed, on the canvas or the interface, and when the pen last lifted.
+    pen_down: Option<u64>,
+    pen_lifted: Option<f64>,
+    /// A pen has told how hard it presses: from then on a pressure of 0 is one.
+    pen_presses: bool,
 }
 
 impl Touches {
@@ -357,6 +377,104 @@ impl Touches {
         self.gesture.is_some()
     }
 
+    /// Whether pointer `id` pressed the canvas and hasn't lifted: what it does next is the canvas's.
+    pub fn owns(&self, id: u64) -> bool {
+        self.fingers.iter().any(|f| f.id == id) || self.works(id)
+    }
+
+    /// Whether pointer `id` draws, works a tool or moves the view.
+    fn works(&self, id: u64) -> bool {
+        let dragging = self.view_drag.is_some_and(|d| d.id() == id);
+        let held = [self.drawing, self.picking, self.ruling, self.operating, self.interlocking.map(|i| i.0)];
+        dragging || held.contains(&Some(id)) || self.menu.is_some_and(|m| m.0 == id)
+    }
+
+    /// Pointer `id`'s lift won't come (another press of its came first, or the window lost it): what it
+    /// was doing ends where it got to and is kept, and it is no tap.
+    pub fn lost(&mut self, e: &mut Editor, id: u64) {
+        if self.fingers.iter().any(|f| f.id == id) {
+            self.tap = None;
+        }
+        self.finish(e, id);
+        self.fingers.retain(|f| f.id != id);
+        if self.gesture.is_some() && self.fingers.len() < 2 {
+            self.gesture = None;
+            self.held = true;
+        }
+        if self.fingers.is_empty() {
+            self.held = false;
+            self.spent = false;
+        }
+        if self.pen_down == Some(id) {
+            self.pen_down = None;
+        }
+    }
+
+    /// Ends what pointer `id` is doing where it got to, as its lift would.
+    fn finish(&mut self, e: &mut Editor, id: u64) {
+        if self.waiting.as_ref().is_some_and(|w| w.id == id) {
+            self.waiting = None;
+        }
+        if self.drawing == Some(id) {
+            e.stroke_end();
+            self.drawing = None;
+        }
+        if self.view_drag.is_some_and(|d| d.id() == id) {
+            self.view_drag = None;
+        }
+        if self.interlocking.is_some_and(|i| i.0 == id) {
+            e.interlock_end();
+            self.interlocking = None;
+        }
+        // (the tools' own work: a Cancel ends it where it got to)
+        if self.works(id) {
+            let ev = PointerEvent::new(id, Phase::Cancel, PointerKind::Touch, 0.0, 0.0, 1.0, 0.0, 0.0);
+            self.tool_job(e, ev, Vec2::ZERO);
+            // (with another tool taken up meanwhile, no tool's work is left to end)
+            for held in [&mut self.picking, &mut self.ruling, &mut self.operating] {
+                *held = held.filter(|by| *by != id);
+            }
+        }
+        self.refused = self.refused.filter(|r| r.0 != id);
+        if self.object_held == Some(id) {
+            self.object_held = None;
+            e.object_for_now_done();
+        }
+        if let Some((by, was)) = self.erasing
+            && by == id
+        {
+            self.erasing = None;
+            e.tool_back(was);
+        }
+    }
+
+    /// Follows the pen (or the mouse), over the canvas or the interface: while it is down, the fingers on
+    /// the canvas are the hand beside it, and neither tap, move the canvas nor start anything until all of
+    /// them are up.
+    pub fn pen_about(&mut self, ev: &PointerEvent) {
+        match ev.phase {
+            _ if ev.kind == PointerKind::Touch => {}
+            Phase::Down => {
+                self.pen_down = Some(ev.id);
+                self.waiting = None;
+                self.tap = None;
+                self.gesture = None;
+                self.spent = !self.fingers.is_empty();
+            }
+            Phase::Up | Phase::Cancel if self.pen_down == Some(ev.id) => {
+                self.pen_down = None;
+                // (a mouse has no hand on the screen)
+                self.pen_lifted = (ev.kind == PointerKind::Pen).then_some(ev.time);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a finger landing at `time` is the hand beside a pen that is down, or just lifted.
+    fn beside_pen(&self, time: f64) -> bool {
+        self.pen_down.is_some() || self.pen_lifted.is_some_and(|t| (0.0..AFTER_PEN).contains(&(time - t)))
+    }
+
     /// Takes one event; returns what it did beyond drawing and moving the canvas.
     pub fn handle(&mut self, e: &mut Editor, ev: PointerEvent) -> Option<TouchOutcome> {
         let at = Vec2::new(ev.x, ev.y);
@@ -369,9 +487,16 @@ impl Touches {
         if !at.is_finite() {
             return None;
         }
-        let pressure = if ev.pressure.is_finite() && ev.pressure > 0.0 { ev.pressure.min(1.0) } else { 1.0 };
+        // (a pen that never told a pressure has none to tell: its 0 is a full one)
+        self.pen_presses |= ev.kind == PointerKind::Pen && ev.pressure > 0.0 && ev.pressure < 1.0;
+        let pressure = match ev.pressure {
+            p if p.is_finite() && p > 0.0 => p.min(1.0),
+            p if p == 0.0 && ev.kind == PointerKind::Pen && self.pen_presses => 0.0,
+            _ => 1.0,
+        };
         match ev.kind {
             PointerKind::Pen | PointerKind::Mouse => {
+                self.pen_about(&ev);
                 self.pen(e, ev, at, pressure);
                 None
             }
@@ -413,9 +538,11 @@ impl Touches {
     }
 
     fn pen(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2, pressure: f32) {
-        // a finger resting beside the pen neither draws nor is a long press
+        // the pen takes over from a finger at work
         if ev.phase == Phase::Down {
-            self.waiting = None;
+            for id in self.fingers.iter().map(|f| f.id).collect::<Vec<_>>() {
+                self.finish(e, id);
+            }
         }
         if self.tool_job(e, ev, at) {
             return;
@@ -588,7 +715,6 @@ impl Touches {
                 }
                 Phase::Cancel => {
                     self.ruling = None;
-                    e.ruler_to(at);
                     e.ruler_end();
                 }
                 Phase::Down => {}
@@ -643,7 +769,9 @@ impl Touches {
                 }
                 Phase::Move if self.operating == Some(ev.id) => e.frame_to(at),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
-                    e.frame_to(at);
+                    if ev.phase == Phase::Up {
+                        e.frame_to(at);
+                    }
                     e.frame_release();
                     self.operating = None;
                 }
@@ -664,7 +792,9 @@ impl Touches {
                 }
                 Phase::Move if self.operating == Some(ev.id) => e.comic_to(at),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
-                    e.comic_to(at);
+                    if ev.phase == Phase::Up {
+                        e.comic_to(at);
+                    }
                     e.comic_release();
                     self.operating = None;
                 }
@@ -935,7 +1065,7 @@ impl Touches {
                 self.view_drag = (ev.phase == Phase::Move).then_some(ViewDrag::Rotate { id, last_angle: angle });
             }
             (Phase::Up, Some(ViewDrag::Zoom { id })) if id == ev.id => self.view_drag = None,
-            (Phase::Cancel, Some(_)) => self.view_drag = None,
+            (Phase::Cancel, Some(d)) if d.id() == ev.id => self.view_drag = None,
             _ => {}
         }
     }
@@ -948,9 +1078,17 @@ impl Touches {
                 if ev.radius.is_finite() && ev.radius > PALM_RADIUS * density {
                     return None;
                 }
-                e.set_finger(true);
-                self.fingers.retain(|f| f.id != ev.id);
+                // (its last lift never came)
+                if self.owns(ev.id) {
+                    self.lost(e, ev.id);
+                }
                 self.fingers.push(Finger { id: ev.id, at, from: at });
+                if self.beside_pen(ev.time) {
+                    self.spent = true;
+                    self.tap = None;
+                    return None;
+                }
+                e.set_finger(true);
                 match self.fingers.len() {
                     1 => {
                         let time = ev.time;
@@ -987,7 +1125,14 @@ impl Touches {
                 None
             }
             Phase::Up | Phase::Cancel => {
-                let known = self.fingers.iter().any(|f| f.id == ev.id);
+                // a pointer that didn't press the canvas has nothing to end here
+                if !self.fingers.iter().any(|f| f.id == ev.id) {
+                    return None;
+                }
+                // a finger the system called off (a palm) makes the others' no tap either
+                if ev.phase == Phase::Cancel {
+                    self.tap = None;
+                }
                 self.settle(e);
                 if self.waiting.as_ref().is_some_and(|w| w.id == ev.id) {
                     if ev.phase == Phase::Cancel {
@@ -1020,8 +1165,6 @@ impl Touches {
                     self.held = false;
                     self.spent = false;
                     if let Some(t) = self.tap.take()
-                        && known
-                        && ev.phase == Phase::Up
                         && t.tapped(slop)
                     {
                         if t.fingers == 2 && self.settings.two_finger_tap_undo {

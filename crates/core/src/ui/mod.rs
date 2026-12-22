@@ -2211,8 +2211,39 @@ impl Ui {
         taken
     }
 
+    /// Whether a pointer is held on the interface.
+    pub fn pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
+    /// Pointer `id`'s lift won't come: its press on the interface is called off.
+    pub fn pointer_lost(&mut self, e: &mut Editor, t: &mut Touches, id: u64) {
+        let (x, y) = self.pointer_at;
+        let (kind, d) = (PointerKind::Mouse, self.density);
+        self.pointer(e, t, &PointerEvent::new(id, Phase::Cancel, kind, x * d, y * d, 1.0, 0.0, f64::NAN));
+    }
+
     fn pointer_event(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
         self.refresh_dialog_scale();
+        // each pointer is its press's to the lift: one that pressed the canvas stays the canvas's
+        // whatever is held or opens on the interface
+        if ev.phase != Phase::Down && t.owns(ev.id) {
+            return false;
+        }
+        if ev.phase == Phase::Down {
+            // a palm presses nothing here either
+            let palm = crate::touch::PALM_RADIUS * e.viewport().density;
+            if ev.kind == PointerKind::Touch && ev.radius.is_finite() && ev.radius > palm {
+                return false;
+            }
+            // (its last lift never came)
+            if t.owns(ev.id) {
+                t.lost(e, ev.id);
+            }
+            if self.press.is_some_and(|p| p.id == ev.id) {
+                self.pointer_lost(e, t, ev.id);
+            }
+        }
         let (x, y) = (ev.x / self.density, ev.y / self.density);
         if !(x.is_finite() && y.is_finite()) {
             return false;
@@ -2259,14 +2290,23 @@ impl Ui {
                     t.pressed = true;
                     self.refresh_tip();
                 }
-                if self.press.is_some() {
-                    // a second finger while one is on the interface: nothing
-                    return true;
-                }
                 if self.unread(e, t) {
                     self.relayout(e, t);
                 }
-                let Some((rect, hit)) = draw::Out::hit_at(&self.hits, x, y) else {
+                let over = draw::Out::hit_at(&self.hits, x, y);
+                if let Some(p) = self.press
+                    && over.is_some()
+                {
+                    // a second finger while one is on the interface: nothing. The pen takes over from
+                    // a finger (a thumb or palm resting there; GUESS)
+                    if !p.finger || ev.kind == PointerKind::Touch {
+                        return true;
+                    }
+                    self.pointer_lost(e, t, p.id);
+                    self.pointer_at = (x, y);
+                    self.relayout(e, t);
+                }
+                let Some((rect, hit)) = over else {
                     self.mobile_canvas_pressed();
                     // off the interface: a field being typed in is done, the press goes to the
                     // canvas (a text typed on the canvas is kept, the press taken: measured)
@@ -2396,7 +2436,7 @@ impl Ui {
             Phase::Move => {
                 let Some(mut p) = self.press else { return false };
                 if p.id != ev.id {
-                    return true;
+                    return false;
                 }
                 if p.finger && (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP {
                     self.finger_tip_up(None);
@@ -2490,7 +2530,7 @@ impl Ui {
             Phase::Up => {
                 let Some(p) = self.press else { return false };
                 if p.id != ev.id {
-                    return true;
+                    return false;
                 }
                 self.press = None;
                 self.release = (x, y);

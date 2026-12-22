@@ -465,6 +465,11 @@ impl Session {
     fn take_pointer(&self, st: &mut State, event: PointerEvent, arrived: f64) -> Option<TouchOutcome> {
         let was = st.editor.stroking();
         let out = if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
+            // (a hand resting on the canvas while the pen is on a palette doesn't tap)
+            // (a press that moves the window has no lift)
+            if event.kind == PointerKind::Pen && (event.phase != Phase::Down || st.ui.pressed()) {
+                st.touches.pen_about(&event);
+            }
             None
         } else {
             let out = st.touches.handle(&mut st.editor, event);
@@ -728,6 +733,15 @@ impl Session {
                 read: st.ui.unread(&st.editor, &st.touches),
             }
         })
+    }
+
+    /// Pointer `id`'s lift won't come (the window lost the focus with it down): what it does on the canvas
+    /// ends where it got to and is kept, and a press on the interface is called off.
+    pub fn pointer_lost(&self, id: u64) {
+        self.with(|st| {
+            st.ui.pointer_lost(&mut st.editor, &mut st.touches, id);
+            st.touches.lost(&mut st.editor, id);
+        });
     }
 
     /// A pointer event stamped with the session's clock (no tilt).

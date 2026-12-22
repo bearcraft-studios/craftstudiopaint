@@ -30,6 +30,7 @@ mod mobile4;
 mod mobile5;
 mod new1;
 mod palettes1;
+mod pointers1;
 mod prefs1;
 mod presets1;
 mod props1;
