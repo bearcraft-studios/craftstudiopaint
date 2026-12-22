@@ -14,6 +14,7 @@ uniffi::setup_scaffolding!();
 pub mod animexport;
 pub mod animfile;
 pub mod applog;
+mod brushfile;
 pub mod clip;
 pub mod colours;
 pub mod commands;

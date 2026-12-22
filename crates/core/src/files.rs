@@ -8,7 +8,7 @@
 //! (with their size and opacity); text keeps its text. Reading is lenient: what can't be read is
 //! left out, never a crash.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
@@ -32,6 +32,8 @@ use craftstudiopaint_engine::tools::ToolSet;
 use craftstudiopaint_engine::vector::{CurveKind, VectorStroke};
 use serde_json::{Value, json};
 
+use crate::brushfile::Brushes;
+
 /// The project file's extension and its first bytes.
 pub const EXTENSION: &str = "craft";
 /// The extension project files had before (still opened; saving one asks where, as `.craft`).
@@ -39,7 +41,6 @@ pub const OLD_EXTENSION: &str = "craftpaint";
 const MAGIC: &[u8; 8] = b"CRAFTPNT";
 const VERSION: u32 = 1;
 /// The most a file's JSON or one picture may unpack to.
-const MAX_JSON: usize = 64 << 20;
 const MAX_LAYERS: usize = 10_000;
 
 /// Why a file couldn't be read.
@@ -109,13 +110,15 @@ fn sub_tool_of(set: &ToolSet, s: &BrushSettings) -> Option<[String; 3]> {
     None
 }
 
-fn stroke_json(set: &ToolSet, s: &VectorStroke) -> Value {
+fn stroke_json(set: &ToolSet, s: &VectorStroke, brushes: &mut Brushes) -> Value {
     let path: Vec<Value> = s
         .path
         .iter()
         .map(|p| json!([p.x, p.y, p.pressure, p.tilt, p.azimuth, p.twist, p.time, p.speed, p.scale, p.opacity]))
         .collect();
     json!({
+        "brush": brushes.number(&s.settings),
+        // (for builds from before the brushes were kept)
         "tool": sub_tool_of(set, &s.settings),
         "size": s.settings.size.value,
         "size_tens": s.settings.size.tens,
@@ -450,7 +453,7 @@ fn streams_from(v: &Value) -> Option<Streams> {
 
 /// A layer's description; the pictures it keeps (their tiles packed later, see [`project_bytes`])
 /// added to `blobs`, the description naming each by its place there.
-fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> Value {
+fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>, brushes: &mut Brushes) -> Value {
     let mut blob = |r: &'a Raster| {
         blobs.push(r);
         blobs.len() - 1
@@ -465,7 +468,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
             "tiling": m.tiling, "tileMethod": m.tile_method as u8, "tileDirection": m.tile_direction as u8,
         })
     });
-    let children: Vec<Value> = l.children.iter().map(|c| layer_json(set, c, blobs)).collect();
+    let children: Vec<Value> = l.children.iter().map(|c| layer_json(set, c, blobs, brushes)).collect();
     json!({
         "id": l.id,
         "name": l.name,
@@ -587,7 +590,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
                 GradientEdge::Nothing => "nothing",
             },
         })),
-        "strokes": l.strokes.iter().map(|s| stroke_json(set, s)).collect::<Vec<_>>(),
+        "strokes": l.strokes.iter().map(|s| stroke_json(set, s, brushes)).collect::<Vec<_>>(),
         "text": l.text.as_ref().map(text_json),
         "texts": l.texts.iter().map(text_json).collect::<Vec<_>>(),
         "balloons": l.balloons.iter().map(balloon_json).collect::<Vec<_>>(),
@@ -652,9 +655,12 @@ fn readings_from(v: Option<&Value>, n: usize) -> Vec<craftstudiopaint_engine::te
 pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
     let set = ToolSet::defaults();
     let mut pictures = Vec::new();
-    let layers: Vec<Value> = doc.layers.iter().map(|l| layer_json(&set, l, &mut pictures)).collect();
-    // each picture's tiles packed on its own, several at once
-    let blobs = crate::par::map(&pictures, |r| tiles_blob(r));
+    let mut brushes = Brushes::default();
+    let layers: Vec<Value> = doc.layers.iter().map(|l| layer_json(&set, l, &mut pictures, &mut brushes)).collect();
+    // each picture's tiles packed on its own, several at once; the brushes' pictures after them
+    let mut blobs = crate::par::map(&pictures, |r| tiles_blob(r));
+    let (kept, kept_pictures) = brushes.json(blobs.len());
+    blobs.extend(brushes.blobs());
     // the basic expression colour new layers take
     let basic = match doc.basic {
         Expression::Colour => "colour",
@@ -675,6 +681,8 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         },
         "chosen": chosen,
         "layers": layers,
+        "brushes": kept,
+        "brushPictures": kept_pictures,
         "animation": doc.animation.as_ref().map(crate::animfile::to_json),
     });
     let text = head.to_string();
@@ -726,29 +734,50 @@ fn colour(v: Option<&Value>, default: Rgba) -> Rgba {
     Rgba::new(c(0, default.r), c(1, default.g), c(2, default.b), c(3, default.a)).clamped()
 }
 
-/// Tiles back into a raster `width` × `height` (what doesn't fit is left out).
-fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> Raster {
+/// Tiles back into a raster `width` × `height` (what doesn't fit is left out), and whether all of it was
+/// there: of a picture cut short, the tiles that are.
+fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> (Raster, bool) {
     let mut r = Raster::new(width, height);
-    let Some(blob) = blob else { return r };
+    let Some(blob) = blob else { return (r, false) };
     let (cols, rows) = r.grid();
     let limit = (cols as usize * rows as usize).saturating_mul(TILE_BYTES + 8);
-    let Ok(raw) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(blob, limit) else { return r };
+    let (raw, mut whole) = match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(blob, limit) {
+        Ok(raw) => (raw, true),
+        Err(e) => (e.output, false),
+    };
     let mut rd = Reader { b: &raw, at: 0 };
+    let mut last = None;
     while let (Some(tx), Some(ty)) = (rd.u32(), rd.u32()) {
-        let Some(px) = rd.bytes(TILE_BYTES) else { break };
+        // (tiles are kept row by row: what is unpacked of a damaged picture ends in zeros, no tile's)
+        if !whole && last.is_some_and(|l| (ty, tx) <= l) {
+            break;
+        }
+        last = Some((ty, tx));
+        // (of a tile cut short, its rows that are there)
+        let px = rd.bytes(TILE_BYTES).map(<[u8]>::to_vec).unwrap_or_else(|| {
+            whole = false;
+            let mut px = raw.get(rd.at..).unwrap_or_default().to_vec();
+            rd.at = raw.len();
+            px.truncate(px.len() / 4 * 4);
+            px.resize(TILE_BYTES, 0);
+            px
+        });
         if tx < cols && ty < rows {
-            let tile =
-                Tile { px: px.to_vec().into_boxed_slice(), version: craftstudiopaint_engine::raster::next_version() };
+            let tile = Tile { px: px.into_boxed_slice(), version: craftstudiopaint_engine::raster::next_version() };
             r.set_tile(tx, ty, Some(Arc::new(tile)));
         }
     }
-    r
+    (r, whole)
 }
 
 /// A project's pictures as stored, those its layers' pixels and masks name unpacked ahead at the
 /// document's size, several at once.
 struct Pictures<'a> {
     blobs: Vec<&'a [u8]>,
+    /// The brushes its vector lines name.
+    brushes: Vec<BrushSettings>,
+    /// A picture named isn't there, or isn't whole.
+    damaged: Cell<bool>,
     ready: RefCell<Vec<Option<Raster>>>,
     width: u32,
     height: u32,
@@ -775,13 +804,14 @@ impl<'a> Pictures<'a> {
         mark(layers, &mut wanted);
         let jobs: Vec<usize> = wanted.iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect();
         let made = crate::par::map(&jobs, |&i| raster_from(blobs.get(i).copied(), width, height));
+        let damaged = Cell::new(made.iter().any(|m| !m.1));
         let mut ready: Vec<Option<Raster>> = blobs.iter().map(|_| None).collect();
         for (i, r) in jobs.into_iter().zip(made) {
             if let Some(slot) = ready.get_mut(i) {
-                *slot = Some(r);
+                *slot = Some(r.0);
             }
         }
-        Pictures { blobs, ready: RefCell::new(ready), width, height }
+        Pictures { blobs, brushes: Vec::new(), damaged, ready: RefCell::new(ready), width, height }
     }
 
     /// The picture `at` names, `width` × `height`: the one unpacked ahead when it is the
@@ -793,7 +823,11 @@ impl<'a> Pictures<'a> {
         {
             return r;
         }
-        raster_from(i.and_then(|i| self.blobs.get(i).copied()), width, height)
+        let (r, whole) = raster_from(i.and_then(|i| self.blobs.get(i).copied()), width, height);
+        if at.is_some_and(|a| !a.is_null()) && !whole {
+            self.damaged.set(true);
+        }
+        r
     }
 }
 
@@ -813,7 +847,7 @@ fn kind_from(s: &str) -> Option<LayerKind> {
     })
 }
 
-fn stroke_from(set: &ToolSet, v: &Value) -> Option<VectorStroke> {
+fn stroke_from(set: &ToolSet, v: &Value, brushes: &[BrushSettings]) -> Option<VectorStroke> {
     let names: Option<Vec<String>> = v
         .get("tool")
         .and_then(Value::as_array)
@@ -823,9 +857,11 @@ fn stroke_from(set: &ToolSet, v: &Value) -> Option<VectorStroke> {
         let g = t.groups.iter().find(|g| Some(&g.name) == n.get(1))?;
         g.sub_tools.iter().find(|s| Some(&s.name) == n.get(2)).map(|s| s.initial.clone())
     });
-    // a stroke whose sub tool isn't one of ours is laid with the pen's first
+    let whole = v.get("brush").and_then(Value::as_u64).and_then(|i| brushes.get(usize::try_from(i).ok()?)).cloned();
+    // (in files from before the brushes were kept) a stroke whose sub tool isn't one of ours is laid
+    // with the pen's first
     let mut settings =
-        found.or_else(|| set.tools.first()?.groups.first()?.sub_tools.first().map(|s| s.initial.clone()))?;
+        whole.or(found).or_else(|| set.tools.first()?.groups.first()?.sub_tools.first().map(|s| s.initial.clone()))?;
     settings.size = craftstudiopaint_engine::subtool::Length {
         value: f(v, "size", settings.size.value).max(0.0),
         tens: b(v, "size_tens", settings.size.tens),
@@ -1229,7 +1265,7 @@ fn layer_from(
         l.strokes = v
             .get("strokes")
             .and_then(Value::as_array)
-            .map(|s| s.iter().filter_map(|s| stroke_from(set, s)).map(Arc::new).collect())
+            .map(|s| s.iter().filter_map(|s| stroke_from(set, s, &pictures.brushes)).map(Arc::new).collect())
             .unwrap_or_default();
     }
     if let Some(t) = v.get("text").filter(|t| t.is_object()) {
@@ -1279,6 +1315,12 @@ fn layer_from(
 
 /// A project file read back: the document and the layer that was chosen.
 pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
+    read_project_told(bytes).map(|(doc, chosen, _)| (doc, chosen))
+}
+
+/// The same, and whether all of it was there: a file cut short or damaged opens with what could be
+/// read, and isn't to be written over.
+pub fn read_project_told(bytes: &[u8]) -> Result<(Document, u64, bool), FileError> {
     if bytes.get(..8) != Some(MAGIC.as_slice()) {
         return Err(FileError::NotOurs);
     }
@@ -1288,16 +1330,17 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
         return Err(FileError::Newer(version));
     }
     let n = rd.u32().ok_or(FileError::Damaged("no contents"))? as usize;
-    if n > MAX_JSON {
-        return Err(FileError::Damaged("contents too long"));
-    }
     let text = rd.bytes(n).ok_or(FileError::Damaged("contents cut short"))?;
     let head: Value = serde_json::from_slice(text).map_err(|_| FileError::Damaged("contents unreadable"))?;
     let mut blobs = Vec::new();
     while let Some(n) = rd.u32() {
         match rd.bytes(n as usize) {
             Some(b) => blobs.push(b),
-            None => break,
+            // (cut short: what is there of it)
+            None => {
+                blobs.push(rd.b.get(rd.at..).unwrap_or_default());
+                break;
+            }
         }
     }
     let width = head.get("width").and_then(Value::as_u64).ok_or(FileError::Damaged("no width"))?;
@@ -1315,7 +1358,8 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
     });
     let shell = Document::from_parts(clamp(width), clamp(height), clamp(dpi).min(100_000), paper, Vec::new());
     let set = ToolSet::defaults();
-    let pictures = Pictures::new(blobs, head.get("layers"), shell.width, shell.height);
+    let brushes = crate::brushfile::read(&head, &blobs);
+    let pictures = Pictures { brushes, ..Pictures::new(blobs, head.get("layers"), shell.width, shell.height) };
     let mut count = 0;
     let layers: Vec<Layer> = head
         .get("layers")
@@ -1345,7 +1389,7 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
     doc.show_frame();
     let chosen = head.get("chosen").and_then(Value::as_u64).filter(|id| doc.layer(*id).is_some_and(|l| !l.is_folder()));
     let chosen = chosen.or_else(|| doc.layers.last().map(|l| l.id)).unwrap_or(0);
-    Ok((doc, chosen))
+    Ok((doc, chosen, !pictures.damaged.get()))
 }
 
 // ---- exports ----
@@ -2728,10 +2772,15 @@ mod tests {
         assert!(pictures.len() >= 4);
         let mut rd = Reader { b: &bytes, at: 12 };
         let n = rd.u32().expect("length") as usize;
-        rd.bytes(n).expect("contents");
+        let head: Value = serde_json::from_slice(rd.bytes(n).expect("contents")).expect("json");
         for r in pictures {
             let n = rd.u32().expect("a picture") as usize;
             assert_eq!(rd.bytes(n).expect("its bytes"), tiles_blob(r).as_slice());
+        }
+        // then those of the lines' brushes
+        for _ in head["brushPictures"].as_array().expect("a list") {
+            let n = rd.u32().expect("a brush's picture") as usize;
+            rd.bytes(n).expect("its bytes");
         }
         assert_eq!(rd.u32(), None);
     }
@@ -2788,17 +2837,17 @@ mod tests {
             assert_eq!(v.len(), layers.len());
             for (v, l) in v.iter().zip(layers) {
                 if l.kind == LayerKind::Raster {
-                    assert!(same(&l.pixels, &raster_from(blob(&v["pixels"]), size.0, size.1)), "layer {}", l.id);
+                    assert!(same(&l.pixels, &raster_from(blob(&v["pixels"]), size.0, size.1).0), "layer {}", l.id);
                     *seen += 1;
                 }
                 if let Some(m) = &l.mask {
-                    assert!(same(&m.hidden, &raster_from(blob(&v["mask"]["blob"]), size.0, size.1)), "mask {}", l.id);
+                    assert!(same(&m.hidden, &raster_from(blob(&v["mask"]["blob"]), size.0, size.1).0), "mask {}", l.id);
                     *seen += 1;
                 }
                 if let Some(m) = &l.material {
                     let (mw, mh) = (m.picture.width(), m.picture.height());
                     assert_eq!((mw, mh), (90, 500));
-                    assert!(same(&m.picture, &raster_from(blob(&v["material"]["blob"]), mw, mh)));
+                    assert!(same(&m.picture, &raster_from(blob(&v["material"]["blob"]), mw, mh).0));
                     *seen += 1;
                 }
                 check(&v["children"], &l.children, blobs, size, seen);
@@ -2864,15 +2913,15 @@ mod tests {
         assert_eq!(v.strokes[0].curve, w.strokes[0].curve);
         let mut spline = (*w.strokes[0]).clone();
         spline.curve = CurveKind::Spline;
-        let json = stroke_json(&ToolSet::defaults(), &spline);
+        let json = stroke_json(&ToolSet::defaults(), &spline, &mut Brushes::default());
         assert_eq!(json.get("curve").and_then(Value::as_u64), Some(0x80));
         let set = ToolSet::defaults();
-        assert_eq!(stroke_from(&set, &json).map(|s| s.curve), Some(CurveKind::Spline));
+        assert_eq!(stroke_from(&set, &json, &[]).map(|s| s.curve), Some(CurveKind::Spline));
         let mut old = json.clone();
         if let Some(o) = old.as_object_mut() {
             o.remove("curve");
         }
-        assert_eq!(stroke_from(&set, &old).map(|s| s.curve), Some(CurveKind::Quadratic));
+        assert_eq!(stroke_from(&set, &old, &[]).map(|s| s.curve), Some(CurveKind::Quadratic));
         // a new layer after reading gets a fresh id
         let mut d = doc;
         let id = d.add_layer();
