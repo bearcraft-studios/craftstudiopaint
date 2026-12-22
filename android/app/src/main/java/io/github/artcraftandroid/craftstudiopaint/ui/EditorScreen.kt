@@ -199,7 +199,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
     val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
-            inTurn(vm) { saveFile(context, vm, uri, FileKind.PROJECT) }
+            save(context, vm, uri, FileKind.PROJECT)
         } else {
             // what waited on this save (the prompt's) stays undone
             vm.session.saveCancelled()
@@ -207,26 +207,26 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
     }
     val savePng = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
-        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.PNG) }
+        if (uri != null) save(context, vm, uri, FileKind.PNG)
     }
     val savePsd = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop")) { uri ->
-        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.PSD) }
+        if (uri != null) save(context, vm, uri, FileKind.PSD)
     }
     val saveJpeg = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
-        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.JPEG) }
+        if (uri != null) save(context, vm, uri, FileKind.JPEG)
     }
     val saveBmp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/bmp")) { uri ->
-        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.BMP) }
+        if (uri != null) save(context, vm, uri, FileKind.BMP)
     }
     val saveTiff = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/tiff")) { uri ->
-        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.TIFF) }
+        if (uri != null) save(context, vm, uri, FileKind.TIFF)
     }
     val saveTga = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/x-tga")) { uri ->
-        if (uri != null) inTurn(vm) { saveFile(context, vm, uri, FileKind.TGA) }
+        if (uri != null) save(context, vm, uri, FileKind.TGA)
     }
     val saveClip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
-            inTurn(vm) { saveFile(context, vm, uri, FileKind.CLIP) }
+            save(context, vm, uri, FileKind.CLIP)
         } else {
             // what waited on this save (the prompt's) stays undone
             vm.session.saveCancelled()
@@ -272,9 +272,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
                 is UiRequest.CopyPicture -> inTurn(vm) { copyPicture(context, vm) }
                 is UiRequest.Save -> {
+                    vm.saving = vm.session.askedDocument()
                     val known = r.location
                     if (!r.ask && known != null) {
-                        inTurn(vm) { saveFile(context, vm, known.toUri(), r.kind, true) }
+                        save(context, vm, known.toUri(), r.kind, true)
                     } else {
                         when (r.kind) {
                             FileKind.PROJECT -> saveProject.launch(r.name)
@@ -550,10 +551,13 @@ private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
 
 /** A document's display name (its file's). */
 private fun displayName(context: Context, uri: Uri): String {
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) return c.getString(0) ?: ""
-    }
-    return uri.lastPathSegment ?: ""
+    // (a file renamed, moved or deleted since may not be asked about any more: its address says the rest)
+    val told = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+    return told ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
 }
 
 private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
@@ -572,7 +576,7 @@ private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         }
-        vm.session.openFileAt(name, uri.toString(), bytes)
+        withContext(Dispatchers.Default) { vm.session.openFileAt(name, uri.toString(), bytes) }
     }
     vm.changed()
 }
@@ -673,14 +677,24 @@ private fun tellTime(context: Context, vm: CanvasViewModel, uri: Uri) = vm.sessi
  * Whether another program changed the document at [uri] (the one shown's own, or a work's [name])
  * since it was read or written here: the core asks what to do then, and it isn't written over.
  */
-private fun changedOutside(context: Context, vm: CanvasViewModel, uri: Uri, name: String): Boolean {
+private fun changedOutside(context: Context, vm: CanvasViewModel, uri: Uri, name: String, doc: ULong? = null): Boolean {
     val now = fileNow(context, uri) ?: return false
-    return when (vm.session.changedOutside(name, now.size?.toULong(), now.time)) {
+    val size = now.size?.toULong()
+    val check = if (doc == null) {
+        vm.session.changedOutside(name, size, now.time)
+    } else {
+        vm.session.documentChangedOutside(doc, size, now.time)
+    }
+    return when (check) {
         FileCheck.SAME -> false
         FileCheck.CHANGED -> true
         FileCheck.READ -> {
             val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-            bytes != null && vm.session.lookedAt(name, bytes)
+            when {
+                bytes == null -> false
+                doc == null -> vm.session.lookedAt(name, bytes)
+                else -> vm.session.documentLookedAt(doc, bytes)
+            }
         }
     }
 }
@@ -746,7 +760,7 @@ private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
             val bytes = if (written || !k.document) null else withContext(Dispatchers.IO) { keptSaveBytes(folder, k.id) }
             when {
                 written -> vm.session.tell("$name wasn't saved whole last time. Its save is finished now.")
-                bytes != null && vm.session.openFile(k.name, bytes) ->
+                bytes != null && withContext(Dispatchers.Default) { vm.session.openKept(k.name, bytes) } ->
                     vm.session.tell("$name wasn't saved whole last time. It is open from the copy kept: save it again.")
                 else -> vm.session.tell("$name wasn't saved whole last time.")
             }
@@ -774,7 +788,7 @@ private suspend fun exportColourSet(context: Context, vm: CanvasViewModel, uri: 
             e.message
         } catch (e: java.io.IOException) {
             e.message
-        } catch (e: SecurityException) {
+        } catch (e: RuntimeException) {
             e.message
         }
     }
@@ -877,7 +891,7 @@ private suspend fun exportSubTool(context: Context, vm: CanvasViewModel, uri: Ur
             e.message
         } catch (e: java.io.IOException) {
             e.message
-        } catch (e: SecurityException) {
+        } catch (e: RuntimeException) {
             e.message
         }
     }
@@ -901,7 +915,18 @@ private fun dropped(context: Context, vm: CanvasViewModel, e: android.view.DragE
                     val name = displayName(context, uri)
                     withContext(Dispatchers.IO) { tellTime(context, vm, uri) }
                     val bytes = readBytes(context, uri)
-                    if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.dropFile(name, uri.toString(), bytes)
+                    // most dropped files are lent for now only: those aren't in File > Recent, nor saved back to
+                    val lasting = runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }.isSuccess
+                    if (bytes == null) {
+                        vm.session.tell("$name couldn't be read.")
+                    } else {
+                        withContext(Dispatchers.Default) { vm.session.dropFile(name, if (lasting) uri.toString() else "", bytes) }
+                    }
                 }
                 vm.changed()
             }
@@ -921,11 +946,24 @@ private suspend fun addPicture(context: Context, vm: CanvasViewModel, uri: Uri) 
     vm.changed()
 }
 
-private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, known: Boolean = false) {
+/** Writes the document the core asked to have saved last to [uri], in turn. */
+private fun save(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, known: Boolean = false) {
+    val doc = vm.saving
+    inTurn(vm) { saveFile(context, vm, uri, asked, doc, known) }
+}
+
+private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, doc: ULong?, known: Boolean) {
     val name = displayName(context, uri)
+    // the document it was asked for is written, whichever is shown by now; it isn't known when the system
+    // stopped the app while the place was picked: what is open now may be another
+    if (doc == null) {
+        vm.session.tell("$name wasn't saved: the app was stopped meanwhile. Save it again.")
+        vm.changed()
+        return
+    }
     // the document's own file, changed by another program since: the core asks, nothing is written
     val own = known && (asked == FileKind.PROJECT || asked == FileKind.CLIP)
-    if (own && withContext(Dispatchers.IO) { changedOutside(context, vm, uri, "") }) {
+    if (own && withContext(Dispatchers.IO) { changedOutside(context, vm, uri, "", doc) }) {
         vm.changed()
         return
     }
@@ -936,9 +974,15 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
         name.endsWith(".$clip", ignoreCase = true) -> FileKind.CLIP
         else -> FileKind.PROJECT
     }
+    // a name typed as a .clip's, which would lose something: the core asks first
+    if (!known && kind == FileKind.CLIP && !vm.session.placeChosen(name, uri.toString(), kind)) {
+        vm.changed()
+        return
+    }
+    var gone = false
     val error = withContext(Dispatchers.IO) {
         try {
-            val kept = vm.session.keepFile(keptFolder(context), uri.toString(), name, kind)
+            val kept = vm.session.keepFile(keptFolder(context), uri.toString(), name, kind, doc)
             // kept readable and writable from before the write: a save cut short is finished at
             // the next start, File > Recent and saving back need it after
             runCatching {
@@ -951,16 +995,19 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {
-            e.message
-        } catch (e: SecurityException) {
-            e.message
+            gone = known && e is java.io.FileNotFoundException
+            e.message ?: "no file"
+        } catch (e: RuntimeException) {
+            // renamed, moved or deleted elsewhere: the leave to write it is gone too
+            gone = known
+            e.message ?: "no file"
         }
     }
     if (error == null) {
         withContext(Dispatchers.IO) { tellTime(context, vm, uri) }
         vm.session.savedAt(name, uri.toString(), kind)
     } else {
-        vm.session.tell("$name couldn't be saved ($error).")
+        vm.session.saveFailed(doc, name, uri.toString(), error, gone)
     }
     vm.changed()
 }
@@ -975,7 +1022,7 @@ private suspend fun exportToolGroup(context: Context, vm: CanvasViewModel, uri: 
             e.message
         } catch (e: java.io.IOException) {
             e.message
-        } catch (e: SecurityException) {
+        } catch (e: RuntimeException) {
             e.message
         }
     }
@@ -1002,9 +1049,7 @@ private suspend fun saveInFolder(context: Context, vm: CanvasViewModel, tree: Ur
             e.message
         } catch (e: java.io.IOException) {
             e.message
-        } catch (e: SecurityException) {
-            e.message
-        } catch (e: IllegalArgumentException) {
+        } catch (e: RuntimeException) {
             e.message
         }
     }
@@ -1073,9 +1118,7 @@ private suspend fun writeInFolder(context: Context, vm: CanvasViewModel, tree: U
             e.message
         } catch (e: java.io.IOException) {
             e.message
-        } catch (e: SecurityException) {
-            e.message
-        } catch (e: IllegalArgumentException) {
+        } catch (e: RuntimeException) {
             e.message
         }
     }
@@ -1132,9 +1175,7 @@ private suspend fun exportSubTools(context: Context, vm: CanvasViewModel, tree: 
             e.message
         } catch (e: java.io.IOException) {
             e.message
-        } catch (e: SecurityException) {
-            e.message
-        } catch (e: IllegalArgumentException) {
+        } catch (e: RuntimeException) {
             e.message
         }
     }

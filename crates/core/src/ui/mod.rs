@@ -65,6 +65,7 @@ pub use icons::{Icon, icon_mask};
 pub use images::UiImage;
 pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Scaling, Side, Workspace};
 pub use layouts::{DeviceClass, DeviceFacts, LayoutChoice};
+pub(crate) use outside::Writing;
 pub use outside::{FileCheck, Seen};
 pub use theme::ThemeKind;
 
@@ -644,6 +645,11 @@ pub struct Ui {
     writing: Option<outside::Writing>,
     file_time: Option<i64>,
     overwrite: bool,
+    /// The document the last save asked for is of; the losses in a `.clip` its document's person was told
+    /// of and took; the place picked for one being asked about (`save_over`).
+    asked_doc: Option<u64>,
+    clip_told: Option<(u64, Vec<crate::clip::losses::Loss>)>,
+    clip_place: Option<(String, String)>,
     /// File › Revert under way: the file at this location, once read, takes the shown document's place.
     reverting: Option<String>,
     /// The dialog a notice was shown over ([`Ui::tell_over`]): it comes back when the notice closes.
@@ -909,6 +915,9 @@ impl Ui {
             writing: None,
             file_time: None,
             overwrite: false,
+            asked_doc: None,
+            clip_told: None,
+            clip_place: None,
             reverting: None,
             told_over: None,
             duplicating: None,
@@ -3642,13 +3651,8 @@ impl Ui {
             }
             Action::SaveAs if self.save_page_as(e) => {}
             Action::SaveAs => {
-                self.saving_over = false;
-                self.requests.push(UiRequest::Save {
-                    name: self.file_name(self.format),
-                    kind: self.format,
-                    ask: true,
-                    location: None,
-                });
+                self.duplicating = None;
+                self.save_somewhere(e, self.format);
             }
             // an export: where it goes first, then its settings (measured)
             Action::ExportPng => {
@@ -3816,6 +3820,8 @@ impl Ui {
             Action::About => self.dialog = Some(Dialog::about()),
             Action::Licences => self.dialog = Some(Dialog::Licences),
             Action::ShareLog => self.requests.push(UiRequest::ShareLog),
+            // (where the system closes the apps, a keyboard's Ctrl+Q leaves this one open)
+            Action::Quit if !self.desktop => {}
             Action::Quit => self.quit(e),
             Action::Clear => {
                 // the object tool with a perspective ruler's point or guide picked and nothing
@@ -3841,8 +3847,7 @@ impl Ui {
             Action::Export(kind) => {
                 // File › Save Duplicate: a copy elsewhere, the document's own file unchanged
                 self.duplicating = Some(kind);
-                self.saving_over = false;
-                self.requests.push(UiRequest::Save { name: self.file_name(kind), kind, ask: true, location: None })
+                self.save_somewhere(e, kind);
             }
             Action::Cut => {
                 if e.cut() && self.system_clipboard {
@@ -5189,9 +5194,9 @@ impl Ui {
                 });
                 e.mark_changed();
             }
-            Dialog::SaveElsewhere { kind, .. } => self.save_elsewhere(kind),
+            Dialog::SaveElsewhere { kind, .. } => self.save_elsewhere(e, kind),
             Dialog::WorkAsk { then, .. } => self.work_asked(e, then),
-            Dialog::ChangedOutside { work, .. } => self.save_changed_elsewhere(work),
+            Dialog::ChangedOutside { work, .. } => self.save_changed_elsewhere(e, work),
             Dialog::RevertAsk => {
                 if let Some(location) = self.location.clone() {
                     self.reverting = Some(location.clone());
@@ -5582,6 +5587,7 @@ impl Ui {
     /// A file was saved as `name` (the app wrote it): the document is clean, and what waited on
     /// the save goes on.
     pub fn saved(&mut self, e: &mut Editor, name: &str, kind: FileKind, location: Option<String>) {
+        self.overwrite = false;
         if kind.is_document() && self.duplicating.take().is_some() {
             // a duplicate: listed in File › Recent, the document's own file unchanged
             self.writing = None;
@@ -5672,12 +5678,15 @@ impl Ui {
                     self.requests.push(UiRequest::SaveInFolder { folder, name, kind: x.kind });
                 }
             },
-            None => self.requests.push(UiRequest::Save {
-                name: x.name,
-                kind: x.kind,
-                ask: false,
-                location: Some(x.location),
-            }),
+            None => {
+                self.asked_doc = Some(self.doc_id);
+                self.requests.push(UiRequest::Save {
+                    name: x.name,
+                    kind: x.kind,
+                    ask: false,
+                    location: Some(x.location),
+                });
+            }
         }
     }
 
@@ -5761,6 +5770,8 @@ impl Ui {
     pub fn save_cancelled(&mut self) {
         self.saving_over = false;
         self.overwrite = false;
+        self.clip_told = None;
+        self.clip_place = None;
         self.pending = None;
         self.duplicating = None;
         self.story.placing = None;
@@ -5843,6 +5854,18 @@ impl Ui {
         e.fit();
     }
 
+    /// The open dialog called off before another document shows: what it does is the shown one's (a
+    /// notice stays: it may not be read yet).
+    pub(super) fn leave_dialog(&mut self, e: &mut Editor) {
+        for _ in 0..8 {
+            match &self.dialog {
+                None => return,
+                Some(Dialog::Message(_)) if self.told_over.is_none() => return,
+                Some(_) => self.close_dialog(e),
+            }
+        }
+    }
+
     /// A file was read: its document opens beside the others and shows (measured: a new tab),
     /// with layer `chosen` chosen. Saving goes back to `location` when the file is our own.
     pub fn open_document(
@@ -5855,6 +5878,7 @@ impl Ui {
         format: FileKind,
         location: Option<String>,
     ) {
+        self.leave_dialog(e);
         let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file).to_owned();
         if let Some(l) = &location {
             self.remember_file(file, l);

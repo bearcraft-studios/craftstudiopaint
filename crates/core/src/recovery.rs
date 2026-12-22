@@ -29,6 +29,12 @@ use crate::{clip, files};
 const FOLDER: &str = "recovery";
 const LOCK: &str = "lock";
 const RECORD: &str = "json";
+/// Holds how many starts in a row opened what was left and didn't last ([`Recovery::settled`]).
+const OPENING: &str = "opening";
+/// After this many, the next one leaves it where it is.
+const MOST_OPENINGS: u32 = 2;
+/// The data isn't written more often than this many times as long as writing it last took.
+const REST: f64 = 20.0;
 
 /// A document not saved, as it is handed over to be kept.
 pub struct Unsaved {
@@ -64,6 +70,11 @@ pub struct Found {
 struct State {
     kept: HashMap<u64, u64>,
     writing: bool,
+    /// What is being written (a document, its edits then), and what is to be written after it.
+    on_way: HashMap<u64, u64>,
+    next: Option<Vec<Unsaved>>,
+    /// The seconds the last writing took.
+    took: f64,
     /// Let go while it was written: gone once that is done.
     gone: Vec<u64>,
 }
@@ -79,6 +90,35 @@ pub struct Recovery {
     thread: Option<std::thread::JoinHandle<()>>,
     /// The app is closing as it should: nothing more is kept.
     closed: bool,
+    /// What was left is being opened, and the app hasn't lasted since.
+    opening: bool,
+}
+
+/// What an earlier run left, still to be read ([`Recovery::begin`]).
+#[derive(Default)]
+pub struct Left {
+    records: Vec<PathBuf>,
+    /// How many documents weren't taken, the app having stopped each time they were opened: they stay
+    /// where they are for the next start.
+    pub passed_over: usize,
+}
+
+impl Left {
+    /// The documents left, read (it takes a while: not where the interface waits).
+    pub fn read(self) -> Vec<Found> {
+        let mut found = Vec::new();
+        for r in self.records {
+            match read(&r) {
+                Some(f) => found.push(f),
+                // left where it is, and not tried again
+                None => {
+                    log::warn!("recovery data that couldn't be read");
+                    let _ = std::fs::rename(&r, r.with_extension("unread"));
+                }
+            }
+        }
+        found
+    }
 }
 
 fn record_path(folder: &Path, run: &str, doc: u64) -> PathBuf {
@@ -150,8 +190,9 @@ fn read(record: &Path) -> Option<Found> {
 
 impl Recovery {
     /// Keeps its data in the settings folder `settings` from now on; gives what runs that stopped left
-    /// there (one still open keeps its own).
-    pub fn start(&mut self, settings: &Path) -> Vec<Found> {
+    /// there (one still open keeps its own). Documents that stop the app each time they are opened don't
+    /// keep it from starting: they are passed over once after two such starts.
+    pub fn begin(&mut self, settings: &Path) -> Left {
         let folder = settings.join(FOLDER);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         self.run = format!("{now:x}-{:x}", std::process::id());
@@ -170,22 +211,36 @@ impl Recovery {
             }
         }
         records.sort();
-        let mut found = Vec::new();
-        for r in records {
-            match read(&r) {
-                Some(f) => found.push(f),
-                // left where it is, and not tried again
-                None => {
-                    log::warn!("recovery data that couldn't be read");
-                    let _ = std::fs::rename(&r, r.with_extension("unread"));
-                }
-            }
-        }
         for (run, _) in open.iter().filter(|(_, open)| !**open) {
             let _ = std::fs::remove_file(folder.join(format!("{run}.{LOCK}")));
         }
+        let marker = folder.join(OPENING);
         self.folder = Some(folder);
-        found
+        if records.is_empty() {
+            return Left::default();
+        }
+        let before = std::fs::read_to_string(&marker).ok().and_then(|n| n.trim().parse::<u32>().ok()).unwrap_or(0);
+        if before >= MOST_OPENINGS {
+            log::warn!("{} documents not opened: the app stopped {before} times as they were", records.len());
+            let _ = std::fs::remove_file(&marker);
+            return Left { records: Vec::new(), passed_over: records.len() };
+        }
+        self.opening = std::fs::write(&marker, (before + 1).to_string()).is_ok();
+        Left { records, passed_over: 0 }
+    }
+
+    /// The app lasted with what was left open again: the next start opens what it finds.
+    pub fn settled(&mut self) {
+        if std::mem::take(&mut self.opening)
+            && let Some(folder) = &self.folder
+        {
+            let _ = std::fs::remove_file(folder.join(OPENING));
+        }
+    }
+
+    /// The seconds between two keepings, `minutes` asked: more where writing the data takes long.
+    pub fn every(&self, minutes: u32) -> f64 {
+        (f64::from(minutes) * 60.0).max(self.state.lock().took * REST)
     }
 
     /// Document `doc`, as it is after `edits` edits, is what `found` held: its files are this run's now.
@@ -226,38 +281,59 @@ impl Recovery {
         self.folder.is_some() && !self.closed
     }
 
-    /// Whether document `doc` after `edits` edits isn't kept yet, and nothing is being written.
-    pub fn wants(&self, doc: u64, edits: u64) -> bool {
+    /// Whether document `doc` after `edits` edits isn't kept yet: once nothing is being written, or
+    /// `at_once` (it is written next then).
+    pub fn wants(&self, doc: u64, edits: u64, at_once: bool) -> bool {
         let st = self.state.lock();
-        !st.writing && st.kept.get(&doc) != Some(&edits)
+        (at_once || !st.writing) && st.kept.get(&doc) != Some(&edits) && st.on_way.get(&doc) != Some(&edits)
     }
 
-    /// Keeps `unsaved`, on a thread of its own.
+    /// Keeps `unsaved`, on a thread of its own; after what is being written, where something is.
     pub fn keep(&mut self, unsaved: Vec<Unsaved>) {
-        if unsaved.is_empty() || !self.on() || !self.hold() || std::mem::replace(&mut self.state.lock().writing, true) {
+        if unsaved.is_empty() || !self.on() || !self.hold() {
             return;
+        }
+        {
+            let mut st = self.state.lock();
+            if st.writing {
+                st.next = Some(unsaved);
+                return;
+            }
+            st.writing = true;
+            st.on_way = unsaved.iter().map(|u| (u.doc, u.edits)).collect();
         }
         let Some(folder) = self.folder.clone() else { return };
         let (run, state) = (self.run.clone(), self.state.clone());
         let work = move || {
-            for u in &unsaved {
-                let written = write(&folder, &run, u);
-                let mut st = state.lock();
-                if st.gone.contains(&u.doc) {
-                    drop(st);
-                    remove(&folder, &run, u.doc);
-                    continue;
-                }
-                match written {
-                    Ok(()) => {
-                        st.kept.insert(u.doc, u.edits);
+            let mut now = unsaved;
+            loop {
+                let began = std::time::Instant::now();
+                for u in &now {
+                    let written = write(&folder, &run, u);
+                    let mut st = state.lock();
+                    if st.gone.contains(&u.doc) {
+                        drop(st);
+                        remove(&folder, &run, u.doc);
+                        continue;
                     }
-                    Err(e) => log::warn!("keeping recovery data: {e}"),
+                    match written {
+                        Ok(()) => {
+                            st.kept.insert(u.doc, u.edits);
+                        }
+                        Err(e) => log::warn!("keeping recovery data: {e}"),
+                    }
                 }
+                let mut st = state.lock();
+                st.took = began.elapsed().as_secs_f64();
+                st.gone.clear();
+                let Some(next) = st.next.take() else {
+                    st.on_way.clear();
+                    st.writing = false;
+                    return;
+                };
+                st.on_way = next.iter().map(|u| (u.doc, u.edits)).collect();
+                now = next;
             }
-            let mut st = state.lock();
-            st.writing = false;
-            st.gone.clear();
         };
         match std::thread::Builder::new().name("recovery".into()).spawn(work) {
             Ok(t) => self.thread = Some(t),
@@ -285,6 +361,7 @@ impl Recovery {
     /// The app closes as it should, what isn't saved let go by the user: nothing of this run stays.
     pub fn close(&mut self) {
         self.wait();
+        self.settled();
         self.let_go(|_| false);
         self.closed = true;
         if let Some(folder) = self.folder.as_ref().filter(|_| self.lock.take().is_some()) {
@@ -333,7 +410,7 @@ mod tests {
             .flatten()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.ends_with(".lock"))
+            .filter(|n| !n.ends_with(".lock") && n != super::OPENING)
             .collect();
         names.sort();
         names
@@ -426,17 +503,17 @@ mod tests {
             kept(&dir).len()
         };
         step(&s);
-        assert_eq!(settle(&s), 0, "fifteen minutes first");
+        assert_eq!(settle(&s), 0, "two minutes first");
         let wake = s.ui_wake_after();
-        assert!((0.0..=900.0).contains(&wake) && wake > 800.0, "{wake}");
-        s.look_at_recovery(899.0);
+        assert!((0.0..=120.0).contains(&wake) && wake > 100.0, "{wake}");
+        s.look_at_recovery(110.0);
         assert_eq!(settle(&s), 0);
-        s.look_at_recovery(901.0);
+        s.look_at_recovery(121.0);
         assert_eq!(settle(&s), 2);
         // nothing new: nothing to wait for; a step, and the minutes start again
         assert!(s.ui_wake_after() < 0.0);
         step(&s);
-        assert!(s.ui_wake_after() > 800.0);
+        assert!(s.ui_wake_after() > 100.0);
         // after each step
         let set = |s: &Session, change: &dyn Fn(&mut crate::prefs_more::More)| {
             s.with_editor(|e| {

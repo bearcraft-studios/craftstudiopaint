@@ -27,6 +27,8 @@ pub enum Then {
     Combine { drop_empty: bool },
     /// The chosen spread cut in two all the same.
     Split,
+    /// The document written as a `.clip` all the same (`save_over`).
+    Clip,
 }
 
 /// A work on its way into a folder: a new one, or an open one saved as another (its number).
@@ -312,6 +314,7 @@ impl Ui {
                 self.write_page(e);
             }
             (Then::NewWork, _) => self.work_elsewhere(),
+            (Then::Clip, _) => self.save_clip_anyway(e),
             (Then::Combine { drop_empty }, Some((id, i))) => self.combine_pages(e, id, i, drop_empty, true),
             (Then::Split, Some((id, i))) => self.split_page(e, id, i, true),
             _ => {}

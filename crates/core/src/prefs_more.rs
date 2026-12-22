@@ -39,6 +39,9 @@ pub const UNDO_GAP_RANGE: (u32, u32) = (0, 10_000);
 /// The held stroke's time's range, milliseconds (typed in seconds), and the minutes between recovery
 /// data (GUESSES too).
 pub const SHAPE_TIME_RANGE: (u32, u32) = (200, 5000);
+/// The minutes between two keepings to begin with (ours; the reference's 15 is long: what is kept is a
+/// copy that costs little to take, written on a thread of its own).
+pub const RECOVERY_MINUTES_FIRST: u32 = 2;
 pub const RECOVERY_RANGE: (u32, u32) = (1, 120);
 /// The handles' sizes as listed (read), and how large each is drawn and taken beside the middle one,
 /// which is measured (GUESSES).
@@ -92,7 +95,7 @@ impl Default for More {
             hold_shape: true,
             shape_ms: 700,
             recovery: true,
-            recovery_minutes: 15,
+            recovery_minutes: RECOVERY_MINUTES_FIRST,
             recovery_each: false,
             save_page_left: false,
             page_tabs: true,

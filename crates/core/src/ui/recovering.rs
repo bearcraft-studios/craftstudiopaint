@@ -70,11 +70,20 @@ impl Ui {
         let format = if f.whole { f.format } else { FileKind::Project };
         let name = if f.name.trim().is_empty() { "Illustration" } else { &f.name };
         let place = f.location.clone().filter(|_| back);
+        self.leave_dialog(e);
         self.add_doc(e, f.document.clone(), name, back, place, format);
         e.select_layer(f.chosen);
         self.saved = Some(u64::MAX);
         self.seen = if back { f.seen.clone() } else { None };
         self.doc_id
+    }
+
+    /// Told when `n` documents an earlier run left weren't opened: the app stopped each time they were.
+    pub(crate) fn tell_passed_over(&mut self, n: usize) {
+        let what = if n == 1 { "A document that wasn't".to_owned() } else { format!("{n} documents that weren't") };
+        self.tell(format!(
+            "{what} saved can't be opened now: the app stopped twice while opening it. It is kept, and tried again at the next start."
+        ));
     }
 
     /// Told once they are open: `names`, the documents that came back.

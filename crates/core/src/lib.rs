@@ -20,6 +20,8 @@ pub mod colours;
 pub mod commands;
 pub mod detail;
 pub mod editor;
+#[cfg(test)]
+mod file_tests;
 pub mod files;
 pub mod gpu_start;
 pub mod icc;
@@ -125,6 +127,9 @@ impl std::fmt::Display for SessionError {
     }
 }
 
+/// A start that opened what an earlier run left has lasted after this many seconds.
+const LASTED: f64 = 20.0;
+
 pub(crate) struct State {
     pub(crate) editor: Editor,
     pub(crate) ui: Ui,
@@ -146,6 +151,8 @@ pub(crate) struct State {
     /// kept yet.
     recovery: recovery::Recovery,
     recovery_since: Option<f64>,
+    /// When what an earlier run left was opened, until the app has lasted [`LASTED`] seconds more.
+    recovery_opened: Option<f64>,
     /// The sub tool files brought in, by their keys (kept in the settings folder too).
     pub(crate) sub_tool_files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     #[cfg(test)]
@@ -229,10 +236,14 @@ impl State {
         }
         let more = &self.editor.prefs().more;
         let (on, each) = (more.recovery, more.recovery_each);
-        let wait = f64::from(more.recovery_minutes) * 60.0;
+        let wait = self.recovery.every(more.recovery_minutes);
+        if at_once || self.recovery_opened.is_some_and(|t| now - t >= LASTED) {
+            self.recovery_opened = None;
+            self.recovery.settled();
+        }
         let unsaved = self.ui.unsaved_docs(&self.editor);
         self.recovery.let_go(|d| on && unsaved.iter().any(|u| u.0 == d));
-        let new: Vec<u64> = unsaved.iter().filter(|(d, n)| self.recovery.wants(*d, *n)).map(|u| u.0).collect();
+        let new: Vec<u64> = unsaved.iter().filter(|(d, n)| self.recovery.wants(*d, *n, at_once)).map(|u| u.0).collect();
         if !on || new.is_empty() {
             self.recovery_since = None;
             return;
@@ -246,7 +257,7 @@ impl State {
 
     /// Seconds until the recovery data is kept (none: nothing waits).
     fn recovery_wake(&self, now: f64) -> Option<f64> {
-        let wait = f64::from(self.editor.prefs().more.recovery_minutes) * 60.0;
+        let wait = self.recovery.every(self.editor.prefs().more.recovery_minutes);
         self.recovery_since.map(|s| (s + wait - now).max(0.01))
     }
 
@@ -400,6 +411,73 @@ pub struct Session {
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session").finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Document `doc` (none: the shown one) as a file of `kind`. It is taken as it stands and made into
+    /// a file without holding up the canvas or the interface: a large one takes seconds.
+    fn file_of(&self, kind: FileKind, doc: Option<u64>) -> Result<Vec<u8>, SessionError> {
+        struct Taken {
+            doc: u64,
+            edits: u64,
+            document: Document,
+            chosen: craftstudiopaint_engine::document::LayerId,
+            quick_mask: Option<craftstudiopaint_engine::document::LayerId>,
+            /// A `.clip` that may go over the file it was opened from.
+            over: bool,
+            options: files::ExportOptions,
+        }
+        let failed = |reason: String| SessionError::File { reason };
+        let taken = self.with(|st| {
+            let shown = doc.is_none_or(|d| d == st.ui.shown_document());
+            if shown {
+                st.editor.flush();
+                // an animation's export: its file, or the image sequence's next picture
+                if let Some(made) = st.ui.anim_file(&st.editor, kind) {
+                    return Err(made.map_err(failed));
+                }
+            }
+            let parked = doc.filter(|_| !shown);
+            let e = match parked {
+                None => &st.editor,
+                Some(d) => match st.ui.parked_editor(d) {
+                    Some(e) => e,
+                    None => return Err(Err(failed("its canvas was closed".to_owned()))),
+                },
+            };
+            Ok(Taken {
+                doc: doc.unwrap_or_else(|| st.ui.shown_document()),
+                edits: e.edits(),
+                document: e.document().clone(),
+                chosen: e.layer(),
+                quick_mask: e.quick_mask_layer(),
+                over: st.ui.saving_over() || !shown,
+                options: files::ExportOptions { png_level: e.prefs().png_level, ..st.ui.export_options.clone() },
+            })
+        });
+        let t = match taken {
+            Ok(t) => t,
+            Err(made) => return made,
+        };
+        let bytes = match kind {
+            FileKind::Project => files::project_bytes(&t.document, t.chosen),
+            FileKind::Clip => {
+                let bytes = clip::write_with(&t.document, t.chosen, t.quick_mask);
+                // over the file opened only what comes out whole: else it stays as it was
+                if t.over && !clip::sound(&t.document, &bytes) {
+                    log::error!("a .clip written over its file wouldn't come out whole: not written");
+                    let reason = "The file wouldn't come out whole, so it was left as it was. Use Save as.";
+                    return Err(failed(reason.to_owned()));
+                }
+                bytes
+            }
+            // the exports, with the settings last asked and the PNG compression level preferred
+            _ => return files::export_bytes(&t.document, kind, &t.options).map_err(failed),
+        };
+        let writing = ui::Writing::of(t.doc, t.edits, &t.document, kind, &bytes);
+        self.with(|st| st.ui.writing(writing));
+        Ok(bytes)
     }
 }
 
@@ -632,6 +710,7 @@ impl Session {
             kept_key: 0,
             recovery: recovery::Recovery::default(),
             recovery_since: None,
+            recovery_opened: None,
             sub_tool_files: std::collections::HashMap::new(),
             #[cfg(test)]
             counts: Counts::default(),
@@ -963,6 +1042,13 @@ impl Session {
     /// keeps them there from now on. Call it once, after `set_touch_screen` (a kept choice of the
     /// interface's sizes beats the touch screen's rule).
     pub fn set_settings_folder(&self, path: String) {
+        self.use_settings_folder(path);
+        self.open_left();
+    }
+
+    /// `set_settings_folder` without the documents an earlier run left: `open_left` opens those, off the
+    /// thread the interface is on.
+    pub fn use_settings_folder(&self, path: String) {
         let dir = std::path::PathBuf::from(path);
         let kept = settings::load(&dir);
         let files = settings::load_sub_tool_files(&dir);
@@ -974,16 +1060,29 @@ impl Session {
                 settings::apply_watermark(&mut st.ui, v, &dir);
                 crate::ui::materials::put_back(&mut st.ui, v, &dir);
             }
-            // what an earlier run left unsaved when it stopped is open again
-            let found = st.recovery.start(&dir);
+            st.settings_dir = Some(dir);
+            st.kept = kept;
+            st.kept_key = st.settings_key().wrapping_add(1);
+        });
+    }
+
+    /// What an earlier run left unsaved when it stopped is open again, and is kept from now on. Once,
+    /// after the settings' folder is known. The files are read without holding anything up.
+    pub fn open_left(&self) {
+        let Some(left) = self.with(|st| st.settings_dir.clone().map(|dir| st.recovery.begin(&dir))) else { return };
+        let passed_over = left.passed_over;
+        let found = left.read();
+        let now = self.shared.now();
+        self.with(|st| {
             for f in &found {
                 let doc = st.ui.recovered(&mut st.editor, f);
                 st.recovery.take_over(f, doc, st.editor.edits());
             }
+            st.recovery_opened = Some(now);
             st.ui.tell_recovered(&found.into_iter().map(|f| f.name).collect::<Vec<_>>());
-            st.settings_dir = Some(dir);
-            st.kept = kept;
-            st.kept_key = st.settings_key().wrapping_add(1);
+            if passed_over > 0 {
+                st.ui.tell_passed_over(passed_over);
+            }
         });
     }
 
@@ -1065,15 +1164,17 @@ impl Session {
     /// `file_bytes` kept whole in `folder` (the app's own) before it is written to the document at
     /// `location` (`name`: its file's name), as `keep_save` keeps bytes: the copy's number, to be copied
     /// over from `kept_save_path` and dropped by `save_done`. The file never passes through the app: a
-    /// very large one needn't fit its memory.
+    /// very large one needn't fit its memory. `doc`: the document the save was asked for
+    /// (`asked_document`), whichever is shown by now.
     pub fn keep_file(
         &self,
         folder: String,
         location: String,
         name: String,
         kind: FileKind,
+        doc: u64,
     ) -> Result<u64, SessionError> {
-        saving::keep_save(folder, location, name, kind.is_document(), self.file_bytes(kind)?)
+        saving::keep_save(folder, location, name, kind.is_document(), self.file_of(kind, Some(doc))?)
     }
 
     /// `folder_bytes(file)` kept in `folder` the same way before it is written to the document at
@@ -1090,38 +1191,50 @@ impl Session {
 
     /// The document as a file of `kind`.
     pub fn file_bytes(&self, kind: FileKind) -> Result<Vec<u8>, SessionError> {
+        self.file_of(kind, None)
+    }
+
+    /// The document the last save asked for (`UiRequest::Save`) is of: told with it, another may be
+    /// shown by the time it is written.
+    pub fn asked_document(&self) -> u64 {
+        self.with(|st| st.ui.asked_document())
+    }
+
+    /// A place was picked for a document asked for by `UiRequest::Save` (`ask`), to be written as `kind`:
+    /// false when a `.clip` file there would lose something: the user is asked first, and the save is
+    /// asked for again when it is to go on.
+    pub fn place_chosen(&self, name: String, location: String, kind: FileKind) -> bool {
+        self.with(|st| st.ui.place_chosen(&mut st.editor, &name, &location, kind))
+    }
+
+    /// Document `doc` couldn't be written as `name` at `location` (`reason`): the user is told. `gone`:
+    /// its file isn't there any more, or this app may no longer write it: its next save asks where.
+    pub fn save_failed(&self, doc: u64, name: String, location: String, reason: String, gone: bool) {
+        self.with(|st| st.ui.save_failed(doc, &name, &location, &reason, gone));
+    }
+
+    /// `changed_outside` of document `doc`'s own file, whichever is shown.
+    pub fn document_changed_outside(&self, doc: u64, size: Option<u64>, time: Option<i64>) -> ui::FileCheck {
+        self.with(|st| st.ui.document_changed_outside(doc, size, time))
+    }
+
+    /// `looked_at` of document `doc`'s own file, whichever is shown.
+    pub fn document_looked_at(&self, doc: u64, bytes: Vec<u8>) -> bool {
+        self.with(|st| st.ui.document_looked_at(doc, &bytes))
+    }
+
+    /// Opens the whole copy of a save cut short, its document not written: as `open_file`, the document
+    /// not saved.
+    pub fn open_kept(&self, name: String, bytes: Vec<u8>) -> bool {
+        if !self.open_file(name, bytes) {
+            return false;
+        }
+        let now = self.shared.now();
         self.with(|st| {
-            st.editor.flush();
-            // an animation's export: its file, or the image sequence's next picture
-            if let Some(made) = st.ui.anim_file(&st.editor, kind) {
-                return made.map_err(|reason| SessionError::File { reason });
-            }
-            let doc = st.editor.document();
-            match kind {
-                FileKind::Project => {
-                    let bytes = files::project_bytes(doc, st.editor.layer());
-                    st.ui.writing(&st.editor, kind, &bytes);
-                    Ok(bytes)
-                }
-                FileKind::Clip => {
-                    let bytes = clip::write_with(doc, st.editor.layer(), st.editor.quick_mask_layer());
-                    // over the file opened only what comes out whole: else it stays as it was
-                    if st.ui.saving_over() && !clip::sound(doc, &bytes) {
-                        log::error!("a .clip written over its file wouldn't come out whole: not written");
-                        let reason = "The file wouldn't come out whole, so it was left as it was. Use Save as.";
-                        return Err(SessionError::File { reason: reason.to_owned() });
-                    }
-                    st.ui.writing(&st.editor, kind, &bytes);
-                    Ok(bytes)
-                }
-                // the exports, with the settings last asked and the PNG compression level preferred
-                _ => {
-                    let o =
-                        files::ExportOptions { png_level: st.editor.prefs().png_level, ..st.ui.export_options.clone() };
-                    files::export_bytes(doc, kind, &o).map_err(|reason| SessionError::File { reason })
-                }
-            }
-        })
+            st.ui.not_saved();
+            st.mind_recovery(now, true);
+        });
+        true
     }
 
     /// Where the export of `kind` asked by `UiRequest::ChooseExport` goes (`location`: a path,
@@ -1256,6 +1369,8 @@ impl Session {
         let location = Some(location).filter(|l| !l.is_empty());
         let seen = ui::Seen::of(&bytes, None);
         let bytes = std::sync::Arc::new(bytes);
+        // a project file not all of which could be read isn't written over
+        let mut damaged = false;
         // what the file is, and whether saving goes back to it in its own format (a .clip's parts
         // this app doesn't read are kept with the document and go back with it)
         let read = match imports::format_of(&bytes) {
@@ -1266,13 +1381,25 @@ impl Session {
             Some(imports::Format::Png) => imports::read_png(&name, &bytes).map(|d| (d, false, FileKind::Project)),
             Some(imports::Format::Psd) => imports::read_psd(&name, &bytes).map(|d| (d, false, FileKind::Project)),
             Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes).map(|d| (d, false, FileKind::Project)),
-            _ => files::read_project(&bytes).map(|d| (d, true, FileKind::Project)).map_err(|e| e.to_string()),
+            _ => files::read_project_told(&bytes)
+                .map(|(d, chosen, whole)| {
+                    damaged = !whole;
+                    ((d, chosen), whole, FileKind::Project)
+                })
+                .map_err(|e| e.to_string()),
         };
         self.with(|st| match read {
             Ok(((doc, chosen), ours, format)) => {
                 st.ui.open_document(&mut st.editor, doc, chosen, &name, ours, format, location);
                 if ours {
                     st.ui.saw(seen);
+                }
+                if damaged {
+                    log::warn!("a project file opened that isn't whole");
+                    let name: String = name.chars().take(60).collect();
+                    st.ui.tell(format!(
+                        "\u{201C}{name}\u{201D} is damaged. What could be read of it is open; saving it makes a new file."
+                    ));
                 }
                 true
             }

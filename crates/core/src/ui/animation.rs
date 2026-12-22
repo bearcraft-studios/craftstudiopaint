@@ -936,6 +936,7 @@ impl Ui {
         match d {
             AnimDialog::Export { settings, kind, name, location, .. } => {
                 self.anim_export = Some(settings);
+                self.asked_doc = Some(self.doc_id);
                 self.requests.push(super::UiRequest::Save { name, kind, ask: false, location: Some(location) });
             }
             AnimDialog::Sequence { settings, kind, folder, fps, shown } => {

@@ -9,6 +9,8 @@
 
 use std::hash::Hasher;
 
+use craftstudiopaint_engine::document::Document;
+
 use crate::clip::losses::{Loss, losses};
 use crate::editor::Editor;
 
@@ -83,11 +85,19 @@ impl Seen {
 /// A document's file as it was handed to the app to write: whose it is, the count of edits in it, what
 /// it was saved without, and what it is.
 #[derive(Clone, Debug)]
-pub(super) struct Writing {
+pub(crate) struct Writing {
     doc: u64,
     pub edits: u64,
     pub lost: Vec<Loss>,
     pub seen: Seen,
+}
+
+impl Writing {
+    /// Document `doc` as it was after `edits` edits, made into `bytes`, a file of `kind`.
+    pub(crate) fn of(doc: u64, edits: u64, document: &Document, kind: FileKind, bytes: &[u8]) -> Writing {
+        let lost = if kind == FileKind::Clip { losses(document) } else { Vec::new() };
+        Writing { doc, edits, lost, seen: Seen::of(bytes, None) }
+    }
 }
 
 /// Whose file the app wrote last.
@@ -125,11 +135,10 @@ impl Ui {
         self.seen = Some(Seen { time, ..seen });
     }
 
-    /// The document shown is handed to the app as `bytes`, a file of `kind`: kept in mind until the app
-    /// says it is written ([`Ui::saved`]).
-    pub(crate) fn writing(&mut self, e: &Editor, kind: FileKind, bytes: &[u8]) {
-        let lost = if kind == FileKind::Clip { losses(e.document()) } else { Vec::new() };
-        self.writing = Some(Writing { doc: self.doc_id, edits: e.edits(), lost, seen: Seen::of(bytes, None) });
+    /// A document is handed to the app as a file: kept in mind until the app says it is written
+    /// ([`Ui::saved`]).
+    pub(crate) fn writing(&mut self, w: Writing) {
+        self.writing = Some(w);
     }
 
     /// The file handed to the app last was written as `name` at `location`.
@@ -185,6 +194,40 @@ impl Ui {
         !same
     }
 
+    /// [`Ui::changed_outside`] of document `doc`'s own file. One put aside isn't asked about, it has no
+    /// question to show: the user is told, and nothing is written.
+    pub fn document_changed_outside(&mut self, doc: u64, size: Option<u64>, time: Option<i64>) -> FileCheck {
+        if doc == self.doc_id {
+            return self.changed_outside("", size, time);
+        }
+        let seen = self.tabs.iter().find(|t| t.doc_id == doc).and_then(|t| t.seen.as_ref());
+        let check = seen.map_or(FileCheck::Same, |s| s.check(size, time));
+        if check == FileCheck::Changed {
+            self.tell_changed(doc);
+        }
+        check
+    }
+
+    /// [`Ui::looked_at`] of document `doc`'s own file.
+    pub fn document_looked_at(&mut self, doc: u64, bytes: &[u8]) -> bool {
+        if doc == self.doc_id {
+            return self.looked_at("", bytes);
+        }
+        let same = self.tabs.iter().find(|t| t.doc_id == doc).and_then(|t| t.seen.as_ref()).is_none_or(|s| s.is(bytes));
+        if !same {
+            self.tell_changed(doc);
+        }
+        !same
+    }
+
+    fn tell_changed(&mut self, doc: u64) {
+        let name = self.tabs.iter().find(|t| t.doc_id == doc).map(|t| t.name.chars().take(60).collect::<String>());
+        self.tell(format!(
+            "\u{201C}{}\u{201D} was changed by another program since it was opened. It wasn't saved: show it and save it again.",
+            name.unwrap_or_default()
+        ));
+    }
+
     /// The question: a work's file waits for the answer.
     fn ask_changed(&mut self, name: &str) {
         self.saving_over = false;
@@ -218,12 +261,12 @@ impl Ui {
     }
 
     /// The question's Save as: the document as a new file, or the whole work as a new one.
-    pub(super) fn save_changed_elsewhere(&mut self, work: bool) {
+    pub(super) fn save_changed_elsewhere(&mut self, e: &Editor, work: bool) {
         if work {
             self.story.drop_held();
             self.work_elsewhere();
         } else {
-            self.save_elsewhere(self.format);
+            self.save_elsewhere(e, self.format);
         }
     }
 

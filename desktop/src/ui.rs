@@ -1110,6 +1110,7 @@ fn requests(session: &Session, state: &mut UiState) {
                 {
                     continue;
                 }
+                let (doc, place) = (session.asked_document(), |p: &Path| p.to_string_lossy().into_owned());
                 let path = match known {
                     Some(p) => p,
                     None => {
@@ -1149,10 +1150,14 @@ fn requests(session: &Session, state: &mut UiState) {
                 };
                 // the document saved as either of its formats: the name chosen says which
                 let kind = if kind.is_document() { FileKind::document_of(&file_name(&path)) } else { kind };
+                // a name typed as a .clip's, which would lose something: asked first
+                if ask && kind.is_document() && !session.place_chosen(file_name(&path), place(&path), kind) {
+                    continue;
+                }
                 let bytes = match session.file_bytes(kind) {
                     Ok(b) => b,
                     Err(e) => {
-                        session.tell(e.to_string());
+                        session.save_failed(doc, file_name(&path), place(&path), e.to_string(), false);
                         continue;
                     }
                 };
@@ -1160,7 +1165,11 @@ fn requests(session: &Session, state: &mut UiState) {
                     Ok(()) => {
                         session.saved_at(file_name(&path), path.to_string_lossy().into_owned(), kind);
                     }
-                    Err(e) => session.tell(format!("{} couldn't be saved: {e}", file_name(&path))),
+                    Err(e) => {
+                        // (its folder gone: the next save asks where)
+                        let gone = e.kind() == std::io::ErrorKind::NotFound;
+                        session.save_failed(doc, file_name(&path), place(&path), e.to_string(), gone);
+                    }
                 }
             }
         }

@@ -255,6 +255,10 @@ impl ApplicationHandler for App {
             // the window losing the focus: as the app going to the background, for the log
             WindowEvent::Focused(false) => {
                 craftstudiopaint_core::applog::log_app_in_background();
+                // what isn't saved kept for a start after the app stops, as the settings are
+                if let Some(session) = &self.session {
+                    session.keep_settings();
+                }
                 if response.repaint {
                     screen.window.request_redraw();
                 }
