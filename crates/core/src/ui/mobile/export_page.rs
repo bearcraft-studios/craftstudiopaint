@@ -220,7 +220,7 @@ impl Ui {
     /// Where the watermark page's preview stands, over the settings dialog at `dialog` or on the phone's
     /// page.
     pub(crate) fn watermark_view(&self, dialog: R) -> R {
-        if !self.mobile_shown() {
+        if !self.on_phone() {
             return wm::preview_rect(wm::page_rect(dialog));
         }
         let a = self.area;

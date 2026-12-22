@@ -28,7 +28,7 @@ const PICTURE: f32 = px(44.0);
 
 /// Whether dialog `d` shows as a phone page (in the phone layout).
 pub fn shows(ui: &Ui, d: &Dialog) -> bool {
-    ui.mobile_shown() && built(d)
+    ui.on_phone() && built(d)
 }
 
 /// The dialogs with a phone page of their own.

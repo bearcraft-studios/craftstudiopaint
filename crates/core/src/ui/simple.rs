@@ -11,7 +11,10 @@ use super::menus::Item;
 use super::{Editor, Ui, images, palettes};
 use crate::commands::Command;
 use crate::layers::{self, LayerAction};
+use crate::touch::ToolMode;
 use craftstudiopaint_engine::colour::Rgba;
+
+pub mod phone;
 
 /// The top row's round buttons: their size, their top, the outer ones' distance from the
 /// window's sides and the distance between neighbours' middles.
@@ -62,6 +65,8 @@ const CHEVRON_H: f32 = 29.6;
 const THUMB_FRAME: f32 = 2.4;
 const CORNER: (f32, f32) = (13.6, 3.0);
 const GRABBER: (f32, f32, f32) = (4.8, 54.8, 5.2);
+/// The room the strip leaves under it when there are more layers than fit (ours: they scroll then).
+const LAYERS_BELOW: f32 = 8.0;
 /// A folder's thumbnail and its open or close mark (a box at its foot's left), the lines down the
 /// strip's edge beside a folder's layers (one per folder, this far apart), a hidden layer's veil.
 const FOLDER_FILL: u32 = 0x3A3A3A;
@@ -111,7 +116,7 @@ const SUB_FOOT: f32 = 10.0;
 const CARD_SIDE: f32 = 8.0;
 /// The colour card (from its top left): the hex's left and middle; the ring's middle, outer radius
 /// and band; the square; the markers' radius and their white rim; the tabs' labels' middle line,
-/// their line, its first left and each tab's width, the blue's length; the colour set's header
+/// their line, its first left and each tab's width, how much shorter the blue is; the colour set's header
 /// (top, height, list mark's and name's left) and its tiles (top, bottom of what shows, size).
 const HEX: (f32, f32) = (12.0, 30.0);
 pub const RING_MID: (f32, f32) = (184.0, 145.4);
@@ -124,7 +129,7 @@ const TABS_MID: f32 = 287.0;
 const TABS_LINE: f32 = 305.5;
 const TABS_LEFT: f32 = 9.0;
 pub const TAB_W: f32 = 175.0;
-const TAB_BLUE: f32 = 172.0;
+const TAB_BLUE_LESS: f32 = 3.0;
 const SET_HEAD: (f32, f32, f32, f32) = (322.4, 38.0, 24.0, 62.0);
 const TILES_TOP: f32 = 362.4;
 const TILES_BOTTOM: f32 = 552.0;
@@ -160,36 +165,59 @@ const CARD_ROW: u32 = 0x3A3A3A;
 /// The tool bar, top to bottom: its icon and the tool palette slot it takes (none: the filters'
 /// list). The brush button takes the brush category chosen last.
 pub const TOOLS: [(Icon, Option<u8>); 9] = [
-    (Icon::ToolPen, Some(1)),
-    (Icon::ToolEraser, Some(4)),
-    (Icon::ToolOperation, Some(13)),
+    (Icon::ToolPen, Some(slot_of("Pen"))),
+    (Icon::ToolEraser, Some(ERASER)),
+    (Icon::ToolOperation, Some(slot_of("Operation"))),
     (Icon::ToolSelection, Some(SELECTION)),
-    (Icon::ToolFill, Some(11)),
-    (Icon::ToolRuler, Some(17)),
-    (Icon::ToolFigure, Some(14)),
-    (Icon::ToolEyedropper, Some(20)),
+    (Icon::ToolFill, Some(slot_of("Fill"))),
+    (Icon::ToolRuler, Some(slot_of("Ruler"))),
+    (Icon::ToolFigure, Some(slot_of("Figure"))),
+    (Icon::ToolEyedropper, Some(slot_of("Eyedropper"))),
     (Icon::Tone, None),
 ];
 
-/// The tool palette's slot of the selection tools.
-pub const SELECTION: u8 = 9;
+/// The tool palette's slots of the selection tools and of the erasers.
+pub const SELECTION: u8 = slot_of("Selection area");
+pub const ERASER: u8 = slot_of("Eraser");
+
+/// The menu bar's Filter menu, which the filters' button opens.
+pub(crate) const FILTER_MENU: u8 = 7;
+
+/// The tool palette's slot of the tool named `name`, looked up as the app is built: a name the palette
+/// hasn't got stops the build, so a slot put in or moved there can't give a button another tool.
+#[allow(clippy::panic, clippy::indexing_slicing)]
+pub(crate) const fn slot_of(name: &str) -> u8 {
+    let mut i = 0;
+    while i < palettes::SLOTS.len() {
+        let (a, b) = (palettes::SLOTS[i].name.as_bytes(), name.as_bytes());
+        let mut k = 0;
+        while k < a.len() && k < b.len() && a[k] == b[k] {
+            k += 1;
+        }
+        if k == a.len() && k == b.len() {
+            return i as u8;
+        }
+        i += 1;
+    }
+    panic!("the tool palette has no such tool")
+}
 
 /// The brush list's categories, top to bottom: the name and the tool palette slot (the first,
 /// downloads, isn't built: greyed).
 pub const CATEGORIES: [(&str, u8); 8] = [
-    ("Download", 0),
-    ("Pen", 1),
-    ("Sketch", 2),
-    ("Brush", 3),
-    ("Spray", 5),
-    ("Blend", 7),
-    ("Decoration", 6),
-    ("Eraser", 4),
+    ("Download", slot_of("Downloads")),
+    ("Pen", slot_of("Pen")),
+    ("Sketch", slot_of("Sketch")),
+    ("Brush", slot_of("Brush")),
+    ("Spray", slot_of("Airbrush")),
+    ("Blend", slot_of("Blend")),
+    ("Decoration", slot_of("Decoration")),
+    ("Eraser", ERASER),
 ];
 
 /// Whether the tool palette's slot `slot` is one the brush button takes: a category's but the eraser's.
 pub fn is_brush(slot: u8) -> bool {
-    Some(slot) != TOOLS[1].1 && slot != CATEGORIES[0].1 && CATEGORIES.iter().any(|(_, s)| *s == slot)
+    slot != ERASER && slot != CATEGORIES[0].1 && CATEGORIES.iter().any(|(_, s)| *s == slot)
 }
 
 /// The tool bar's button for the tool in hand, the tool palette's `slot`: none for a tool only Studio
@@ -280,6 +308,8 @@ pub enum Card {
     None,
     /// The brush (or eraser) list of the tool bar's button pressed again.
     Brushes,
+    /// The phone's tools.
+    Tools,
     /// The colour card of the main or sub colour pressed again.
     Colour,
     /// The chosen layer's settings (its thumbnail pressed twice, or swiped to the left).
@@ -384,10 +414,31 @@ pub fn layers_rect(area: R, rows: usize) -> R {
     R::new(area.right() - LAYERS_W, area.y + LAYERS_TOP, LAYERS_W, h)
 }
 
+/// The layer strip as it stands: down to where it has to stop (then its thumbnails scroll).
+fn strip_rect(ui: &Ui, a: R, rows: usize) -> R {
+    if ui.simple_phone() {
+        return phone::strip_rect(a, rows);
+    }
+    let r = layers_rect(a, rows);
+    R::new(r.x, r.y, r.w, r.h.min(a.bottom() - LAYERS_BELOW - r.y))
+}
+
+/// The strip's part its thumbnails stand in.
+fn thumbs_view(ui: &Ui, strip: R) -> R {
+    let under = PAPER_H + if ui.simple_phone() { phone::STRIP_FOOT } else { CHEVRON_H };
+    R::new(strip.x, strip.y + THUMBS_TOP, strip.w, (strip.h - THUMBS_TOP - under).max(0.0))
+}
+
+/// How far the strip's thumbnails are scrolled, `rows` of them in `view`.
+fn thumbs_scrolled(ui: &Ui, view: R, rows: usize) -> f32 {
+    let most = (THUMB_STEP * rows as f32 - view.h).max(0.0);
+    ui.scroll.get(&ScrollId::SimpleThumbs).copied().unwrap_or(0.0).clamp(0.0, most)
+}
+
 /// Where the layer list button's menu hangs: its right edge and top (left of the strip, level
 /// with the button; not measured).
-pub fn layer_menu_anchor(area: R) -> R {
-    let strip = layers_rect(area, 0);
+pub(crate) fn layer_menu_anchor(ui: &Ui) -> R {
+    let strip = strip_rect(ui, ui.area, 0);
     R::new(strip.x - 8.0, strip.y + DOTS_TOP, 1.0, 1.0)
 }
 
@@ -442,6 +493,10 @@ fn bulb(out: &mut Out, r: R, rgb: u32) {
 
 /// Draws Simple Mode's controls (the canvas shows through everywhere else).
 pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
+    if ui.simple_phone() {
+        phone::draw(out, ui, e);
+        return;
+    }
     let a = ui.area;
     // the top row: logo, save (greyed while there is nothing to save), tips; undo and redo;
     // materials (not built: greyed), menu
@@ -475,12 +530,12 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
 
     tool_bar(out, ui, e, a);
     layer_strip(out, ui, e, a);
-    sliders(out, e, a, 1.0 / ui.density.max(0.1));
+    sliders(out, e, [0, 1].map(|i| (track(a, i), value_box(a, i))), KNOB, 1.0 / ui.density.max(0.1));
 
     switch_button(out, switch_rect(a), Action::SimpleSwitch);
 
     match ui.card {
-        Card::None => {}
+        Card::None | Card::Tools => {}
         Card::Brushes => brush_card(out, ui, e, a),
         Card::Colour => colour_card(out, ui, e, a),
         Card::Layer => layer_card(out, ui, e, a),
@@ -512,7 +567,8 @@ fn tool_bar(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
     // the sub colour under the main one, then the clear one: each disc in a rim, blue round the
     // one drawn with
     let r = DISC / 2.0;
-    for (i, rgb) in [(1, e.sub_colour()), (0, e.colour())] {
+    let (main, sub) = ui.shown_colours(e);
+    for (i, rgb) in [(1, sub), (0, main)] {
         let (cx, cy) = colour_mid(a, i);
         out.disc(cx, cy, r + RING, if lit == i { BLUE } else { RIM });
         out.disc(cx, cy, r, rgb.rgb_hex());
@@ -551,7 +607,7 @@ fn round_checker(out: &mut Out, cx: f32, cy: f32, r: f32) {
 fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let panel = layers::layer_panel(e);
     let rows: Vec<_> = if ui.simple_layers_folded { Vec::new() } else { panel.rows.iter().collect() };
-    let strip = layers_rect(a, rows.len());
+    let strip = strip_rect(ui, a, rows.len());
     out.rect_a(R::new(strip.x, strip.y, strip.w + 20.0, strip.h), BAR_FILL, 12.0);
     out.hit(strip, Hit::Block);
     // the grabber beside it, at its middle height
@@ -570,9 +626,20 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.outline(dots, DOTS_RIM, 2.0, 8.0);
     out.icon(dots, Icon::Menu, 18.0, ICON);
     out.hit(dots, Hit::Act(Action::SimpleLayerMenu));
-    let mut y = strip.y + THUMBS_TOP;
-    for row in rows {
-        let thumb = R::new(x, y, LAYER_BOX, LAYER_BOX);
+    let view = thumbs_view(ui, strip);
+    let off = thumbs_scrolled(ui, view, rows.len());
+    ui.scroll.insert(ScrollId::SimpleThumbs, off);
+    ui.extents.insert(ScrollId::SimpleThumbs, (THUMB_STEP * rows.len() as f32, view.h));
+    out.hit(view, Hit::Scroll(ScrollId::SimpleThumbs));
+    let scrolls = THUMB_STEP * rows.len() as f32 > view.h + 0.01;
+    if scrolls {
+        out.clip(view);
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        let thumb = R::new(x, view.y + THUMB_STEP * i as f32 - off, LAYER_BOX, LAYER_BOX);
+        if thumb.bottom() <= view.y || thumb.y >= view.bottom() {
+            continue;
+        }
         // a folder's layers: a line down the strip's edge for each folder they are in
         for d in 0..row.depth {
             out.vline(strip.x + 2.0 + NEST_STEP * d as f32, thumb.y, thumb.bottom(), NEST_LINE);
@@ -602,10 +669,12 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
             out.icon(mark, if row.open { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0, ICON);
             out.hit(mark, Hit::LayerFolder(row.id));
         }
-        y += THUMB_STEP;
+    }
+    if scrolls {
+        out.unclip();
     }
     // the paper: a white sheet in a rim, cut at 45 degrees from its foot's left, a page mark in the cut
-    let paper = R::new(x, y, LAYER_BOX, PAPER_H);
+    let paper = R::new(x, view.bottom(), LAYER_BOX, PAPER_H);
     out.round(paper, PAPER_RIM, 6.0);
     out.round(paper.inset(2.0), 0x000000, 4.8);
     out.round(paper.inset(2.8), 0xFFFFFF, 4.0);
@@ -616,6 +685,10 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.line(inner.x - 4.0, c - inner.x + 4.0, inner.right() + 4.0, c - inner.right() - 4.0, 0x000000, 0.8);
     out.unclip();
     out.icon(R::new(paper.x + 4.0, paper.y + 4.0, 7.2, 7.2), Icon::Paper, 7.0, 0xD6D6D6);
+    if ui.simple_phone() {
+        // (measured: the phone's doesn't fold, the bar's button puts it away)
+        return;
+    }
     let chevron = R::new(x, paper.bottom(), LAYER_BOX, CHEVRON_H);
     out.icon(chevron, if ui.simple_layers_folded { Icon::ChevronDown } else { Icon::ChevronUp }, 16.0, 0x757575);
     out.hit(chevron, Hit::Act(Action::SimpleFoldLayers));
@@ -632,14 +705,14 @@ fn half_square(out: &mut Out, r: R, c: f32, upper: bool, rgb: u32) {
     out.unclip();
 }
 
-fn sliders(out: &mut Out, e: &Editor, a: R, px: f32) {
+/// The two sliders, each on its track and with its value box; `reach` is how tall a press finds them.
+fn sliders(out: &mut Out, e: &Editor, at: [(R, R); 2], reach: f32, px: f32) {
     let size = e.settings().size_px();
     let opacity = e.settings().ink.opacity / 100.0;
-    for (i, id, at, text) in [
-        (0, SliderId::SimpleSize, size_position(size), format!("{size:.1}")),
-        (1, SliderId::SimpleOpacity, opacity, format!("{}", (opacity * 100.0).round())),
-    ] {
-        let t = track(a, i);
+    for ((t, b), (id, at, text)) in at.into_iter().zip([
+        (SliderId::SimpleSize, size_position(size), format!("{size:.1}")),
+        (SliderId::SimpleOpacity, opacity, format!("{}", (opacity * 100.0).round())),
+    ]) {
         let cy = t.y + t.h / 2.0;
         if id == SliderId::SimpleSize {
             size_wedge(out, t, cy, px);
@@ -655,8 +728,7 @@ fn sliders(out: &mut Out, e: &Editor, a: R, px: f32) {
         let kx = t.x + t.w * at.clamp(0.0, 1.0);
         out.disc(kx, cy, KNOB / 2.0, 0xFFFFFF);
         out.shapes.push(Shape::Ring { x: kx, y: cy, r: (KNOB + RIM_W) / 2.0, colour: LIGHT_RIM, width: RIM_W });
-        out.hit(t, Hit::Slider(id));
-        let b = value_box(a, i);
+        out.hit(R::new(t.x, cy - reach / 2.0, t.w, reach), Hit::Slider(id));
         out.round(b, BOX, b.h / 2.0);
         out.text(b, text, 11.0, 0xFFFFFF, Align::Centre);
     }
@@ -718,11 +790,11 @@ pub fn brush_card_rect(a: R) -> R {
     R::new(a.x + CARD.0, a.y + CARD.2, w, CARD_H.min(a.h - CARD.2 - CARD_BELOW).max(SUB_STEP))
 }
 
-/// The brush list's category `i` in `card`: the measured places, closer together where the card is
+/// The brush list's category `i` in `card`: the measured places from `first` down, closer together where the card is
 /// too short for them.
-fn category_rect(card: R, i: usize) -> R {
-    let (first, step) = if card.h >= CATEGORY_FIRST - 37.0 + CATEGORY_STEP * CATEGORIES.len() as f32 {
-        (CATEGORY_FIRST - 37.0, CATEGORY_STEP)
+fn category_rect(card: R, i: usize, first: f32) -> R {
+    let (first, step) = if card.h >= first + CATEGORY_STEP * CATEGORIES.len() as f32 {
+        (first, CATEGORY_STEP)
     } else {
         (6.0, (card.h - 12.0) / CATEGORIES.len() as f32)
     };
@@ -735,8 +807,14 @@ fn brush_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let card = brush_card_rect(a);
     out.rect_a(card, CARD_FILL, 12.0);
     out.hit(card, Hit::Block);
+    categories(out, ui, card, CATEGORY_FIRST - 37.0);
+    sub_list(out, ui, e, card, CATEGORY_W, 10.0);
+}
+
+/// The brush list's categories down the left of `card`, the first's top `first` under the card's.
+fn categories(out: &mut Out, ui: &Ui, card: R, first: f32) {
     for (i, (name, slot)) in CATEGORIES.iter().enumerate() {
-        let r = category_rect(card, i);
+        let r = category_rect(card, i, first);
         let mid = r.y + r.h / 2.0;
         let s = palettes::SLOTS.get(usize::from(*slot));
         let built = s.is_some_and(|s| s.tool.is_some());
@@ -755,19 +833,71 @@ fn brush_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
             out.hit(r, Hit::Act(Action::SimpleCategory(*slot)));
         }
     }
-    let Some(group) = e.tools().group() else { return };
-    let x = card.x + CATEGORY_W;
-    let w = card.right() - 10.0 - x;
+}
+
+/// One of the sub tools the brush list shows: its name, its stroke's picture or (a tool that lays no
+/// strokes) its icon, what a press on it does, whether it is the one in hand.
+pub(crate) struct SubRow {
+    pub name: String,
+    pub picture: Option<u64>,
+    pub icon: Icon,
+    pub hit: Hit,
+    pub chosen: bool,
+}
+
+/// The sub tools of the tool in hand, those of all its groups one after the other: a group has no
+/// name or button in Simple Mode (seen on the phone: the sketch tools' one list holds what Studio Mode
+/// keeps in two groups).
+pub(crate) fn sub_rows(ui: &Ui, e: &Editor) -> Vec<SubRow> {
+    let mode = palettes::slot_mode(ui.slot);
+    if mode != ToolMode::Draw {
+        let row = |(i, (name, icon)): (usize, (String, Icon))| {
+            let chosen = i == usize::from(ui.mode_sub);
+            SubRow { name, picture: None, icon, hit: Hit::SubTool(i as u8), chosen }
+        };
+        return palettes::mode_subs(ui, mode).into_iter().enumerate().map(row).collect();
+    }
+    let icon = palettes::SLOTS.get(usize::from(ui.slot)).map_or(Icon::ToolBrush, |s| s.icon);
+    let Some(tool) = e.tools().tool() else { return Vec::new() };
+    let mut rows = Vec::new();
+    for (g, group) in tool.groups.iter().enumerate() {
+        let own = g == tool.selected;
+        for (i, sub) in group.sub_tools.iter().enumerate() {
+            rows.push(SubRow {
+                name: sub.name.clone(),
+                picture: palettes::stroke_picture_in(e, g, i),
+                icon: palettes::sub_tool_icon(sub.op.as_ref(), icon),
+                // (the group in hand's as in Studio Mode: held they are dragged to another place in it)
+                hit: if own { Hit::SubTool(i as u8) } else { Hit::Act(Action::SimpleSub(g as u8, i as u8)) },
+                chosen: own && i == group.selected,
+            });
+        }
+    }
+    rows
+}
+
+/// Where the brush list opens: at its top, or with the sub tool in hand under two others when it is
+/// further down.
+pub(crate) fn scroll_to_chosen(ui: &Ui, e: &Editor) -> f32 {
+    let at = sub_rows(ui, e).iter().position(|r| r.chosen).unwrap_or(0);
+    SUB_STEP * at.saturating_sub(2) as f32
+}
+
+/// The sub tools' boxes right of the categories in `card`, `left` from its left and `side` from its right.
+fn sub_list(out: &mut Out, ui: &mut Ui, e: &Editor, card: R, left: f32, side: f32) {
+    let rows = sub_rows(ui, e);
+    let x = card.x + left;
+    let w = card.right() - side - x;
     // the boxes scroll under the card's edges when they don't all fit
     let id = ScrollId::SimpleBrushes;
-    let content = SUB_FIRST + SUB_STEP * group.sub_tools.len() as f32 + SUB_FOOT - (SUB_STEP - SUB_H);
+    let content = SUB_FIRST + SUB_STEP * rows.len() as f32 + SUB_FOOT - (SUB_STEP - SUB_H);
     ui.extents.insert(id, (content, card.h));
     let off = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, (content - card.h).max(0.0));
     ui.scroll.insert(id, off);
     let list = R::new(x, card.y, card.right() - x, card.h);
     out.hit(list, Hit::Scroll(id));
     out.clip(list);
-    for (i, sub) in group.sub_tools.iter().enumerate() {
+    for (i, row) in rows.into_iter().enumerate() {
         let r = R::new(x, card.y - off + SUB_FIRST + SUB_STEP * i as f32, w, SUB_H);
         let shown = R::new(r.x, r.y.max(list.y), r.w, r.bottom().min(list.bottom()) - r.y.max(list.y));
         if shown.h <= 0.0 {
@@ -775,18 +905,20 @@ fn brush_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
         }
         out.round(r, CARD_ROW, 8.0);
         // the stroke it draws, under its name
-        if let Some(picture) = palettes::stroke_picture(e, i) {
+        if let Some(picture) = row.picture {
             let area = images::ROW_AREA;
             let k = ((r.w - 4.0) / area.0).min(SUB_STROKE.1 / area.1);
             let p = R::new(r.x + (r.w - area.0 * k) / 2.0, r.y + SUB_STROKE.0, area.0 * k, area.1 * k);
             let v = ui.images.want(picture, p.w, p.h, ui.density, 1, ui.density * k);
             out.image(p, picture, v);
+        } else {
+            out.icon(R::new(r.x, r.y + SUB_STROKE.0, r.w, SUB_STROKE.1), row.icon, 24.0, ICON);
         }
-        if i == group.selected {
+        if row.chosen {
             out.outline(r, BLUE, 2.0, 8.0);
         }
-        out.text(R::new(r.x + 8.0, r.y + 4.0, r.w - 16.0, 16.0), sub.name.clone(), 11.0, ICON, Align::Left);
-        out.hit(shown, Hit::SubTool(i as u8));
+        out.text(R::new(r.x + 8.0, r.y + 4.0, r.w - 16.0, 16.0), row.name, 11.0, ICON, Align::Left);
+        out.hit(shown, row.hit);
     }
     out.unclip();
 }
@@ -794,7 +926,11 @@ fn brush_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
 /// Where the selection launcher and the other small bars over the canvas `w` units wide may stand
 /// in Simple Mode: between the tool bar and the layer strip, the top row and the sliders; where that
 /// is too narrow for them, between the tool bar's foot and the sliders (ours).
-pub fn launcher_room(a: R, w: f32, h: f32) -> R {
+pub(crate) fn launcher_room(ui: &Ui, w: f32, h: f32) -> R {
+    let a = ui.area;
+    if ui.simple_phone() {
+        return phone::launcher_room(ui, w, h);
+    }
     let foot = a.bottom() - sliders_up(a) - KNOB;
     let (left, right) = (a.x + BAR_X + BAR_W + CARD_SIDE, a.right() - LAYERS_W - CARD_SIDE);
     if right - left >= w {
@@ -855,6 +991,16 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.text(hex, format!("#{now:06X}"), 13.0, ICON, Align::Left);
     let pencil = R::new(hex.right(), hex.y, 20.0, 20.0);
     out.icon(pencil, Icon::PenEdit, 14.0, ICON);
+    colour_parts(out, ui, e, card, (card.x + TABS_LEFT, TAB_W * 2.0));
+}
+
+/// The colour card's ring and square, and under them its tabs, colour set and sliders, `wide` (their
+/// left and width; the measured ones on a tablet) across.
+fn colour_parts(out: &mut Out, ui: &mut Ui, e: &Editor, card: R, wide: (f32, f32)) {
+    let (left, across) = wide;
+    let tab_w = across / 2.0;
+    let c = e.colour();
+    let now = c.rgb_hex();
     // the ring round the square (the hue rising clockwise, red at the upper left)
     let ring = ring_rect(card);
     let v = ui.images.want(images::RING, ring.w, ring.h, ui.density, 1, RING_BAND / RING_OUTER);
@@ -870,41 +1016,52 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     marker(out, colour_marker(card, sat, val), now);
     // the tabs: the colour set, or the sliders
     let line = card.y + TABS_LINE;
-    out.hline(card.x + TABS_LEFT, card.x + TABS_LEFT + TAB_W * 2.0, line, RIM);
+    out.hline(left, left + across, line, RIM);
     for (i, name) in COLOUR_TABS.iter().enumerate() {
-        let x = card.x + TABS_LEFT + TAB_W * i as f32;
+        let x = left + tab_w * i as f32;
         let on = usize::from(ui.simple_colour_tab) == i;
-        let label = R::new(x, card.y + TABS_MID - 10.0, TAB_W, 20.0);
+        let label = R::new(x, card.y + TABS_MID - 10.0, tab_w, 20.0);
         out.text(label, *name, 12.0, if on { BLUE } else { ICON }, Align::Centre);
         if on {
-            out.rect(R::new(x, line - 1.0, TAB_BLUE, 2.0), BLUE);
+            out.rect(R::new(x, line - 1.0, tab_w - TAB_BLUE_LESS, 2.0), BLUE);
         }
-        out.hit(R::new(x, label.y - 8.0, TAB_W, line - label.y + 8.0), Hit::Act(Action::SimpleColourTab(i as u8)));
+        out.hit(R::new(x, label.y - 8.0, tab_w, line - label.y + 8.0), Hit::Act(Action::SimpleColourTab(i as u8)));
     }
     if ui.simple_colour_tab == 1 {
-        colour_sliders(out, ui, e, card);
+        colour_sliders(out, ui, e, card, wide);
         return;
     }
     let foot = TILES_BOTTOM.min(card.h - TILES_TO_FOOT);
-    let body = R::new(card.x + TABS_LEFT, card.y + SET_HEAD.0, TAB_W * 2.0, foot + 2.0 - SET_HEAD.0);
+    let body = R::new(left, card.y + SET_HEAD.0, across, foot + 2.0 - SET_HEAD.0);
     // the colour set: its header, then its tiles eight to a row (they scroll under the header)
     let colours = e.colours();
     let Some(set) = colours.sets.get(colours.current) else { return };
     out.round(body, SET_FILL, 8.0);
     out.outline(body, RIM, 1.0, 8.0);
     let head = R::new(body.x, body.y, body.w, SET_HEAD.1);
-    out.icon(R::new(card.x + SET_HEAD.2 - 10.0, head.y, 20.0, head.h), Icon::Menu, 16.0, ICON);
-    out.text(R::new(card.x + SET_HEAD.3, head.y, 200.0, head.h), set.name.clone(), 12.0, ICON, Align::Left);
-    let (top, bottom) = (card.y + TILES_TOP, card.y + TILES_BOTTOM.min(card.h - TILES_TO_FOOT));
-    out.clip(R::new(card.x + 10.0, top, TILE.0 * 8.0, bottom - top));
+    out.icon(R::new(left + SET_HEAD.2 - TABS_LEFT - 10.0, head.y, 20.0, head.h), Icon::Menu, 16.0, ICON);
+    let words = left + SET_HEAD.3 - TABS_LEFT;
+    out.text(R::new(words, head.y, 200.0, head.h), set.name.clone(), 12.0, ICON, Align::Left);
+    let tile = (across - 2.0) / 8.0;
+    let view = R::new(left + 1.0, card.y + TILES_TOP, tile * 8.0, (foot - TILES_TOP).max(0.0));
+    let id = ScrollId::SimpleTiles;
+    let content = TILE.1 * set.colours.len().div_ceil(8) as f32;
+    ui.extents.insert(id, (content, view.h));
+    let off = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, (content - view.h).max(0.0));
+    ui.scroll.insert(id, off);
+    out.hit(view, Hit::Scroll(id));
+    out.clip(view);
     for (i, c) in set.colours.iter().enumerate() {
         let (col, row) = ((i % 8) as f32, (i / 8) as f32);
-        let r = R::new(card.x + 10.0 + col * TILE.0, top + row * TILE.1, TILE.0, TILE.1);
-        if r.y >= bottom {
+        let r = R::new(view.x + col * tile, view.y + row * TILE.1 - off, tile, TILE.1);
+        if r.bottom() <= view.y {
+            continue;
+        }
+        if r.y >= view.bottom() {
             break;
         }
         out.rect(r, *c);
-        out.hit(r.intersect(&R::new(r.x, top, r.w, bottom - top)), Hit::Swatch(i as u16));
+        out.hit(r.intersect(&view), Hit::Swatch(i as u16));
     }
     out.unclip();
 }
@@ -963,7 +1120,10 @@ pub fn sliders_view(card: R) -> (R, f32) {
 }
 
 /// The colour card's slider tab: the HSV / RGB toggle, then a row for each slider.
-fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
+fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, card: R, (left, across): (f32, f32)) {
+    // the measured places count from the card's left; what stands at their right moves with the width
+    let from = left - TABS_LEFT;
+    let wider = across - TAB_W * 2.0;
     let (view, content) = sliders_view(card);
     let id = ScrollId::SimpleSliders;
     ui.extents.insert(id, (content, view.h));
@@ -975,7 +1135,8 @@ fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
     // the toggle: the chosen kind outlined in blue, the other grey
     let (x0, ty, tw, th, gap) = TOGGLE;
     for (i, (name, rgb)) in [("HSV", false), ("RGB", true)].into_iter().enumerate() {
-        let r = R::new(card.x + x0 + (tw + gap) * i as f32, top + ty, tw, th);
+        let tw = tw + wider / 2.0;
+        let r = R::new(from + x0 + (tw + gap) * i as f32, top + ty, tw, th);
         let on = ui.simple_rgb == rgb;
         if on {
             out.round(r, TOGGLE_ON_FILL, th / 2.0);
@@ -994,9 +1155,9 @@ fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
     let (bx, bw, bh, bm) = ROW_BOX;
     for (i, (name, picture, slider, at, fill, shown)) in slider_rows(ui.simple_rgb, c, ui.hue).into_iter().enumerate() {
         let y = top + ROW_STEP * i as f32;
-        out.text(R::new(card.x + ROW_NAME.0, y + ROW_NAME.1 - 10.0, 200.0, 20.0), name, 14.0, 0xFFFFFF, Align::Left);
+        out.text(R::new(from + ROW_NAME.0, y + ROW_NAME.1 - 10.0, 200.0, 20.0), name, 14.0, 0xFFFFFF, Align::Left);
         let cy = y + tm;
-        let track = R::new(card.x + tl, cy - ROW_TRACK_H / 2.0, tr - tl, ROW_TRACK_H);
+        let track = R::new(from + tl, cy - ROW_TRACK_H / 2.0, tr + wider - tl, ROW_TRACK_H);
         out.round(track, TRACK_RIM, ROW_TRACK_H / 2.0);
         let inner = track.inset(ROW_TRACK_RIM);
         let v = ui.images.want(picture, inner.w, inner.h, ui.density, key, 0.0);
@@ -1006,7 +1167,7 @@ fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
         out.disc(kx, cy, knob / 2.0, TRACK_RIM);
         out.disc(kx, cy, knob / 2.0 - 1.0, fill);
         out.hit(span, Hit::Slider(slider));
-        let b = R::new(card.x + bx, y + bm - bh / 2.0, bw, bh);
+        let b = R::new(from + bx + wider, y + bm - bh / 2.0, bw, bh);
         out.round(b, TOGGLE_OFF, bh / 2.0);
         out.text(b, format!("{shown:.0}"), 15.0, 0xFFFFFF, Align::Centre);
     }
@@ -1237,10 +1398,12 @@ pub fn layer_rows(e: &Editor) -> Vec<CardRow> {
 /// window lets it be up to the measured height.
 pub fn layer_card_rect(a: R, thumb: R) -> R {
     let h = LAYER_CARD_H.min(a.h - LAYER_CARD_MARGIN * 2.0).max(0.0);
-    let x = a.right() - LAYERS_W - LAYER_CARD_GAP - LAYER_CARD_W;
+    // (narrower on a phone: ours)
+    let w = LAYER_CARD_W.min(a.w - LAYERS_W - LAYER_CARD_GAP - LAYER_CARD_MARGIN);
+    let x = a.right() - LAYERS_W - LAYER_CARD_GAP - w;
     let mid = thumb.y + thumb.h / 2.0;
     let y = (mid - h / 2.0).min(a.bottom() - LAYER_CARD_MARGIN - h).max(a.y + LAYER_CARD_MARGIN);
-    R::new(x, y, LAYER_CARD_W, h)
+    R::new(x, y, w, h)
 }
 
 /// How tall the layer settings card's content is with `rows` action rows (it scrolls past the
@@ -1250,18 +1413,27 @@ pub fn layer_card_content(rows: usize) -> f32 {
 }
 
 /// Where the layer settings card's opacity knob's middle sits for an opacity of `t` (0 to 1), from
-/// the card's left.
-pub fn layer_knob(t: f32) -> f32 {
+/// the card's left, the card `narrower` than the measured one by that much.
+pub fn layer_knob(t: f32, narrower: f32) -> f32 {
     let (l, r, h) = LAYER_TRACK;
+    let r = r - narrower;
     l + h / 2.0 + (r - l - h) * t.clamp(0.0, 1.0)
 }
 
 /// Layer `id`'s thumbnail in the strip (the strip's top while it is folded or the layer is in a
 /// closed folder).
 pub fn thumb_rect(ui: &Ui, e: &Editor, a: R, id: u64) -> R {
-    let strip = layers_rect(a, 0);
-    let at = if ui.simple_layers_folded { None } else { layers::layer_panel(e).rows.iter().position(|r| r.id == id) };
-    let y = strip.y + at.map_or(PLUS_TOP, |i| THUMBS_TOP + THUMB_STEP * i as f32);
+    let rows = if ui.simple_layers_folded { Vec::new() } else { layers::layer_panel(e).rows };
+    let strip = strip_rect(ui, a, rows.len());
+    let view = thumbs_view(ui, strip);
+    let off = thumbs_scrolled(ui, view, rows.len());
+    let y = match rows.iter().position(|r| r.id == id) {
+        Some(i) => {
+            let y = view.y + THUMB_STEP * i as f32 - off;
+            y.min(view.bottom() - LAYER_BOX).max(view.y)
+        }
+        None => strip.y + PLUS_TOP,
+    };
     R::new(strip.x + LAYERS_PAD, y, LAYER_BOX, LAYER_BOX)
 }
 
@@ -1304,7 +1476,9 @@ fn layer_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.hit(R::new(card.x, top + mid - 18.0, card.w, 36.0), Hit::Act(Action::LayerName));
     // the blending mode: its list
     let panel = layers::layer_panel(e);
+    let narrower = LAYER_CARD_W - card.w;
     let (px, py, pw, ph) = LAYER_PILL;
+    let pw = pw - narrower;
     let pill = R::new(card.x + px, top + py, pw, ph);
     out.round(pill, LAYER_GREY, LAYER_PILL_RADIUS);
     let mode = panel.modes.get(panel.mode as usize).cloned().unwrap_or_default();
@@ -1313,13 +1487,14 @@ fn layer_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     // the opacity: a checker fading into grey, the knob, the number
     let cy = top + LAYER_SLIDER;
     let (tl, tr, th) = LAYER_TRACK;
+    let tr = tr - narrower;
     let track = R::new(card.x + tl, cy - th / 2.0, tr - tl, th);
     fade_track(out, track);
     let t = (panel.opacity / 100.0).clamp(0.0, 1.0);
-    out.disc(card.x + layer_knob(t), cy, KNOB / 2.0, 0xFFFFFF);
+    out.disc(card.x + layer_knob(t, narrower), cy, KNOB / 2.0, 0xFFFFFF);
     out.hit(R::new(track.x + th / 2.0, cy - KNOB / 2.0, track.w - th, KNOB), Hit::Slider(SliderId::LayerOpacity));
     let (vx, vw, vh) = LAYER_VALUE;
-    let b = R::new(card.x + vx, cy - vh / 2.0, vw, vh);
+    let b = R::new(card.x + vx - narrower, cy - vh / 2.0, vw, vh);
     out.round(b, LAYER_GREY, vh / 2.0);
     out.text(b, format!("{:.0}", panel.opacity), 15.0, 0xFFFFFF, Align::Centre);
     // the action rows: an icon, then words
@@ -1423,7 +1598,7 @@ fn switch_ask(out: &mut Out, ui: &Ui, a: R) {
     // the screen dims; a press outside leaves the question up
     out.rect_a(a, ASK_DIM, 0.0);
     out.hit(a, Hit::Block);
-    let r = ask_rect(a);
+    let r = if ui.simple_phone() { phone::ask_rect(a) } else { ask_rect(a) };
     out.round(r, ASK_FILL, ASK_RADIUS);
     let (first, step, size) = ASK_TITLE;
     for (i, line) in ASK_TITLE_LINES.iter().enumerate() {
@@ -1446,6 +1621,7 @@ fn switch_ask(out: &mut Out, ui: &Ui, a: R) {
         out.text(R::new(r.x + ASK_LEFT, y - 10.0, r.w - ASK_LEFT * 2.0, 20.0), *line, size, 0xFFFFFF, Align::Left);
     }
     let (switch_top, close_top, bw, bh) = ASK_BUTTONS;
+    let bw = bw.min(r.w - ASK_LEFT * 2.0);
     for (top, fill, words, act) in [
         (switch_top, BLUE, "Switch to Studio Mode", Action::SimpleMode(false)),
         (close_top, ASK_BUTTON_GREY, "Close", Action::SimpleCloseCard),

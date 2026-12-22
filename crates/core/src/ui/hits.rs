@@ -33,6 +33,13 @@ pub enum Action {
     SimpleStartTab(u8),
     SimpleTile(u8),
     SimpleFoldLayers,
+    /// The phone's Simple Mode: its bar's button `n` (pen and eraser changed, the tools, the sub tools,
+    /// the colour, the layers), a tool of its tools' card (the tool palette's slot), its filters.
+    SimpleFoot(u8),
+    SimpleSlot(u8),
+    SimpleFilters,
+    /// Simple Mode's brush list's sub tool of another group than the one in hand: the group, the sub tool.
+    SimpleSub(u8, u8),
     /// The new canvas dialog.
     New,
     Open,
@@ -557,6 +564,10 @@ pub enum ScrollId {
     /// Simple Mode's brush list's sub tools.
     SimpleBrushes,
     SimpleSliders,
+    /// Simple Mode's colour set's tiles, its layer strip's thumbnails and the phone's New canvas page.
+    SimpleTiles,
+    SimpleThumbs,
+    SimpleStart,
     BrushSizes,
     ColourSet,
     ColourHistory,

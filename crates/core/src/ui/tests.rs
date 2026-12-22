@@ -5858,7 +5858,7 @@ fn simple_modes_layer_settings_card_is_laid_out_as_measured() {
     assert!(close((pill.x, pill.y), (623.6, 161.6)) && close((pill.w, pill.h), (275.8, 25.0)), "{pill:?}");
     let o = r.rect(Hit::Slider(SliderId::LayerOpacity));
     assert!(close((o.x, o.right()), (637.4, 827.4)) && (middle(o).1 - 212.6).abs() < 0.1, "{o:?}");
-    assert!((card.x + simple::layer_knob(1.0) - 827.4).abs() < 0.1);
+    assert!((card.x + simple::layer_knob(1.0, 0.0) - 827.4).abs() < 0.1);
     // the action rows: their middles 36.3 apart from y 262.6, across the card; Delete lit (the
     // paper counts as a layer, as Studio Mode's, measured there)
     let hide = r.rect(Hit::LayerEye(chosen));

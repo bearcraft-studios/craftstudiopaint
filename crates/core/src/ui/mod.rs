@@ -534,6 +534,8 @@ pub struct Ui {
     pub(crate) card: simple::Card,
     pub(crate) simple_brush: u8,
     pub(crate) simple_layers_folded: bool,
+    /// The phone's Simple Mode shows its layer strip.
+    pub(crate) simple_layers: bool,
     /// Simple Mode's colour card's tab (the set, or the sliders), its sliders' kind (red, green
     /// and blue, else hue, saturation and value) and its start sheet's tab.
     pub(crate) simple_colour_tab: u8,
@@ -816,6 +818,7 @@ impl Ui {
             card: simple::Card::None,
             simple_brush: palettes::slot_of_tool("Sketch"),
             simple_layers_folded: false,
+            simple_layers: false,
             simple_colour_tab: 0,
             simple_rgb: false,
             simple_start_tab: 0,
@@ -1302,28 +1305,35 @@ impl Ui {
         if self.mobile_shown() { 1.0 / (mobile::UNIT_DP * self.dialog_k) } else { 1.0 }
     }
 
+    /// The pixels of one of the interface's units with no dialog fitted.
+    pub(crate) fn app_unit(&self) -> f32 {
+        self.app_density * self.zoom()
+    }
+
     /// Pixels a unit: the app's times Interface Scaling (and the phone layout's larger unit), times the
     /// phone dialog's fitting ([`Ui::dialog_k`]).
     fn unit_px(&self) -> f32 {
-        self.app_density * self.zoom() * self.dialog_k
+        self.app_unit() * self.dialog_k
     }
 
     /// How much smaller the phone layout draws the dialog shown, so that the tablet's dialog fits the
     /// screen (ours, until a dialog has its full-page form): 1 without one, or where it fits.
     fn dialog_scale(&self) -> f32 {
-        if !self.mobile_shown() {
+        if !self.on_phone() {
             return 1.0;
         }
         let Some(d) = &self.dialog else { return 1.0 };
+        // (over the phone's Simple Mode, laid out in dp, a dialog is as large as in Studio Mode)
+        let most = if self.simple { mobile::UNIT_DP } else { 1.0 };
         if mobile::page::built(d) {
-            return 1.0;
+            return most;
         }
         let (w, h) = d.size_on(true);
         let base = self.app_density * self.zoom();
         let a = self.whole_area_at(base);
-        let cell = if self.edge.open { edge::CELL / mobile::UNIT_DP } else { 0.0 };
+        let cell = if self.edge.open && !self.simple { edge::CELL / mobile::UNIT_DP } else { 0.0 };
         let k = ((a.w - cell).max(1.0) / w.max(1.0)).min(a.h / h.max(1.0));
-        if k.is_finite() { k.clamp(0.25, 1.0) } else { 1.0 }
+        if k.is_finite() { k.clamp(0.25, most) } else { 1.0 }
     }
 
     /// The phone dialog's fitting worked out again for the dialog shown now (a frame and every input
@@ -1360,6 +1370,8 @@ impl Ui {
         let (w, h) = self.window;
         let c = if self.dialog_k == 1.0 {
             self.canvas_rect()
+        } else if self.simple {
+            self.whole_area_at(d)
         } else {
             let a = self.whole_area_at(d);
             let cell = if self.edge.open { edge::CELL / mobile::UNIT_DP } else { 0.0 };
@@ -1416,20 +1428,14 @@ impl Ui {
             // the filters' list: the Filter menu's
             let r = simple::tool_rect(self.area, usize::from(i));
             self.card = simple::Card::None;
-            self.toggle_menu(7, R::new(r.right(), r.y, 1.0, 1.0));
+            self.toggle_menu(simple::FILTER_MENU, R::new(r.right(), r.y, 1.0, 1.0));
             return;
         };
         if simple::tool_of_slot(self.slot) == Some(i) && i < 2 {
-            self.card = if self.card == simple::Card::Brushes { simple::Card::None } else { simple::Card::Brushes };
+            self.simple_card(e, simple::Card::Brushes);
             return;
         }
-        self.card = simple::Card::None;
-        let slot = if i == 0 { self.simple_brush } else { slot };
-        // the object tool is Simple Mode's move and transform (measured): what is drawn on a raster
-        // layer comes up in the transform box at once (GUESS), pressed again while it is up it is done
-        let object = palettes::slot_mode(slot) == ToolMode::Operation(0);
-        let under_way = e.transforming();
-        self.select_slot(e, t, slot);
+        self.simple_take(e, t, if i == 0 { self.simple_brush } else { slot });
         // the selection button is the lasso (measured): the shape Studio Mode left chosen has nothing
         // here to change it by
         if slot == simple::SELECTION
@@ -1437,6 +1443,47 @@ impl Ui {
         {
             e.tools_mut().select_sub_tool(k);
         }
+    }
+
+    /// Simple Mode's card `card` opened, or put away when it shows; the brush list at the sub tool in hand.
+    fn simple_card(&mut self, e: &Editor, card: simple::Card) {
+        self.menu = None;
+        self.card = if self.card == card { simple::Card::None } else { card };
+        if self.card == simple::Card::Brushes {
+            self.scroll.insert(ScrollId::SimpleBrushes, simple::scroll_to_chosen(self, e));
+        }
+    }
+
+    /// The bar's button `i` of the phone's Simple Mode.
+    fn simple_foot(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        match i {
+            // from a brush to the eraser, from anything else to the brush last in hand
+            0 => {
+                let slot = if simple::is_brush(self.slot) { simple::ERASER } else { self.simple_brush };
+                self.simple_take(e, t, slot);
+            }
+            1 => self.simple_card(e, simple::Card::Tools),
+            2 => self.simple_card(e, simple::Card::Brushes),
+            3 => self.simple_card(e, simple::Card::Colour),
+            _ => {
+                // over a card, which hides the strip, the layers come up whatever they were
+                let over = matches!(self.card, simple::Card::Tools | simple::Card::Brushes | simple::Card::Colour);
+                self.simple_layers = over || !self.simple_layers;
+                self.menu = None;
+                self.card = simple::Card::None;
+            }
+        }
+    }
+
+    /// Simple Mode takes the tool palette's slot `slot`, any card put away.
+    fn simple_take(&mut self, e: &mut Editor, t: &mut Touches, slot: u8) {
+        self.menu = None;
+        self.card = simple::Card::None;
+        // the object tool is Simple Mode's move and transform (measured): what is drawn on a raster
+        // layer comes up in the transform box at once (GUESS), pressed again while it is up it is done
+        let object = palettes::slot_mode(slot) == ToolMode::Operation(0);
+        let under_way = e.transforming();
+        self.select_slot(e, t, slot);
         let raster = |l: &craftstudiopaint_engine::document::Layer| {
             l.kind == craftstudiopaint_engine::document::LayerKind::Raster && !l.keyed
         };
@@ -1472,7 +1519,7 @@ impl Ui {
         if let Dialog::NewCanvas(n) = &mut d {
             n.screen = [self.window.0, self.window.1].map(|v| v.round().max(1.0) as u32);
             // the phone's own stock presets, the first at first: a canvas of the screen's size (measured)
-            n.phone = self.mobile_shown();
+            n.phone = self.on_phone();
             if n.phone && self.last_new.is_none() {
                 n.set_preset(0);
             }
@@ -3883,10 +3930,15 @@ impl Ui {
             Action::SimpleNeverAsk => self.simple_never_ask = !self.simple_never_ask,
             Action::SimpleMenu => {
                 self.card = simple::Card::None;
-                self.toggle_menu(SIMPLE_MENU, simple::top_right(self.area, 0));
+                let at = if self.simple_phone() {
+                    simple::phone::menu_button(self.area)
+                } else {
+                    simple::top_right(self.area, 0)
+                };
+                self.toggle_menu(SIMPLE_MENU, at);
             }
             Action::SimpleLayerMenu => {
-                self.toggle_menu(SIMPLE_LAYER_MENU, simple::layer_menu_anchor(self.area));
+                self.toggle_menu(SIMPLE_LAYER_MENU, simple::layer_menu_anchor(self));
             }
             Action::SimpleTool(i) => self.simple_tool(e, t, i),
             Action::SimpleColour(i) => {
@@ -3904,7 +3956,19 @@ impl Ui {
             }
             Action::SimpleCategory(slot) => {
                 self.select_slot(e, t, slot);
-                self.scroll.remove(&ScrollId::SimpleBrushes);
+                self.scroll.insert(ScrollId::SimpleBrushes, simple::scroll_to_chosen(self, e));
+            }
+            Action::SimpleSub(group, i) => {
+                self.activate(e, t, Hit::Group(group));
+                self.activate(e, t, Hit::SubTool(i));
+            }
+            Action::SimpleFoot(i) => self.simple_foot(e, t, i),
+            Action::SimpleSlot(slot) => self.simple_take(e, t, slot),
+            Action::SimpleFilters => {
+                self.card = simple::Card::None;
+                let foot = simple::phone::foot_rect(self.area);
+                // (at the foot of the screen, by the thumb: ours)
+                self.toggle_menu(simple::FILTER_MENU, R::new(foot.x, self.area.bottom(), 1.0, 1.0));
             }
             Action::SimpleCloseCard => {
                 self.keep_never_ask();
@@ -3914,6 +3978,7 @@ impl Ui {
             Action::SimpleRgb(on) => self.simple_rgb = on,
             Action::SimpleStart => {
                 self.menu = None;
+                self.scroll.remove(&ScrollId::SimpleStart);
                 self.card = simple::Card::Start;
             }
             Action::SimpleStartTab(i) => self.simple_start_tab = i.min(simple::START_TABS.len() as u8 - 1),

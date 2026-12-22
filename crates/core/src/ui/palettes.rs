@@ -887,22 +887,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                     .collect()
             })
         }
-        ToolMode::Eyedropper => EYEDROPPER_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
-        ToolMode::Ruler(_) => {
-            crate::editor::rulers::RULER_KINDS.iter().map(|n| ((*n).to_owned(), None, Icon::ToolRuler)).collect()
-        }
-        ToolMode::Figure(_) => {
-            crate::editor::figures::FIGURE_SUBS.iter().map(|n| ((*n).to_owned(), None, Icon::ToolFigure)).collect()
-        }
-        ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
-        ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
-        ToolMode::Liquify => vec![("Liquify".to_owned(), None, Icon::ToolLiquify)],
-        _ if comic => crate::editor::comic::group_subs(ui.comic_group)
-            .iter()
-            .enumerate()
-            .map(|(k, n)| ((*n).to_owned(), None, comic_icon(ui.comic_group, k)))
-            .collect(),
-        _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
+        _ => mode_subs(ui, mode).into_iter().map(|(name, icon)| (name, None, icon)).collect(),
     };
     let chosen = match mode {
         ToolMode::Draw => e.tools().group().map_or(0, |g| g.selected),
@@ -1092,12 +1077,40 @@ fn lock_mark(out: &mut Out, x: f32, y: f32, th: &Theme) {
     out.icon(b, Icon::LockMark, size / (super::draw::GLYPH_SCALE * LOCK_MARK_INK), th.icon);
 }
 
+/// The sub tools (their names and icons) of a tool that isn't kept with the drawing tools: what the
+/// pointer does in `mode`.
+pub(crate) fn mode_subs(ui: &Ui, mode: ToolMode) -> Vec<(String, Icon)> {
+    match mode {
+        ToolMode::Eyedropper => EYEDROPPER_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), *i)).collect(),
+        ToolMode::Ruler(_) => {
+            crate::editor::rulers::RULER_KINDS.iter().map(|n| ((*n).to_owned(), Icon::ToolRuler)).collect()
+        }
+        ToolMode::Figure(_) => {
+            crate::editor::figures::FIGURE_SUBS.iter().map(|n| ((*n).to_owned(), Icon::ToolFigure)).collect()
+        }
+        ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), *i)).collect(),
+        ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), *i)).collect(),
+        ToolMode::Liquify => vec![("Liquify".to_owned(), Icon::ToolLiquify)],
+        _ if is_comic(mode) => crate::editor::comic::group_subs(ui.comic_group)
+            .iter()
+            .enumerate()
+            .map(|(k, n)| ((*n).to_owned(), comic_icon(ui.comic_group, k)))
+            .collect(),
+        _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), *i)).collect(),
+    }
+}
+
 /// The picture of the stroke sub tool `s` of the group in hand draws; none for a tool that lays no
 /// strokes, which shows its icon (the selection pens their stroke, as measured).
 pub(crate) fn stroke_picture(e: &Editor, s: usize) -> Option<u64> {
+    stroke_picture_in(e, e.tools().tool()?.selected, s)
+}
+
+/// The same for sub tool `s` of the tool in hand's group `g`.
+pub(crate) fn stroke_picture_in(e: &Editor, g: usize, s: usize) -> Option<u64> {
     let set = e.tools();
-    let (t, g) = (set.current(), set.tool()?.selected);
-    let sub = set.group()?.sub_tools.get(s)?;
+    let t = set.current();
+    let sub = set.tool()?.groups.get(g)?.sub_tools.get(s)?;
     let pen = matches!(&sub.op, Some(OpSettings::Select(st)) if st.shape == SelectShape::Pen);
     (sub.op.is_none() || pen).then_some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64)
 }
@@ -1108,7 +1121,7 @@ pub(crate) fn is_lasso(sub: &craftstudiopaint_engine::tools::SubTool) -> bool {
 }
 
 /// The icon a sub tool's row shows (a tool that lays no strokes), else `tool`'s.
-fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
+pub(crate) fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
     match op {
         Some(OpSettings::Select(s)) => match s.shape {
             SelectShape::Lasso => Icon::LassoSingle,

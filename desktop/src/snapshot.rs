@@ -829,6 +829,38 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             return;
         }
+        // the phone's Simple Mode (app-mobile-simple-phone-), its bar's button pressed (4 the layers) or its
+        // menu, its New canvas page, its question before Studio Mode or its colour sliders; -main nothing
+        s if s.starts_with("simple-phone-") => {
+            act(Action::SimpleMode(true));
+            match s.trim_start_matches("simple-phone-") {
+                "menu" => act(Action::SimpleMenu),
+                "start" => act(Action::SimpleStart),
+                "ask" => act(Action::SimpleSwitch),
+                "sliders" => {
+                    act(Action::SimpleFoot(3));
+                    act(Action::SimpleColourTab(1));
+                }
+                "filters" => act(Action::SimpleFilters),
+                "card" => {
+                    act(Action::SimpleFoot(4));
+                    let layer = session.with_editor(|e| e.layer());
+                    let at = session.with_ui(|ui, e, t| {
+                        ui.frame(e, t);
+                        ui.hit_centre(craftstudiopaint_core::ui::Hit::LayerRow(layer))
+                    });
+                    if let Some((x, y)) = at {
+                        mouse(x, y, x, y);
+                    }
+                }
+                n => {
+                    if let Ok(i) = n.parse::<u8>() {
+                        act(Action::SimpleFoot(i));
+                    }
+                }
+            }
+            return;
+        }
         "selection-pen" => {
             tool("M", 1, 4);
             show(Palette::ToolSettings);

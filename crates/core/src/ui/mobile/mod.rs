@@ -591,6 +591,17 @@ fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, b: BarButton, r: R
 }
 
 impl Ui {
+    /// The app is laid out for a phone, in Studio Mode or in Simple Mode.
+    pub(crate) fn on_phone(&self) -> bool {
+        self.work.kind == super::layout::LayoutKind::Mobile
+    }
+
+    /// Simple Mode shows in its phone form: in the phone layout, on a screen tall enough for it (one
+    /// turned on its side takes the tablet's, ours).
+    pub(crate) fn simple_phone(&self) -> bool {
+        self.simple && self.on_phone() && self.area.h * self.density >= super::simple::phone::LEAST_H * self.app_unit()
+    }
+
     /// The phone layout shows (Studio Mode).
     pub(crate) fn mobile_shown(&self) -> bool {
         self.work.kind == super::layout::LayoutKind::Mobile && !self.simple

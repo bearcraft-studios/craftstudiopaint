@@ -180,6 +180,10 @@ const TABLET_MENU: MenuLook = MenuLook {
     keys: false,
 };
 
+/// The same menus over the phone's Simple Mode, laid out in dp: lines a finger finds, as tall as those of
+/// its own menu (ours).
+const PHONE_MENU: MenuLook = MenuLook { item: 36.0, separator: 5.0, pad: 4.0, foot: 4.0, text: 14.0, ..TABLET_MENU };
+
 pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
     if ui.desktop {
         MenuLook {
@@ -194,6 +198,8 @@ pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
             title_lit: TITLE_LIT,
             keys: true,
         }
+    } else if ui.simple_phone() {
+        PHONE_MENU
     } else {
         TABLET_MENU
     }
@@ -345,7 +351,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         // shows it)
         let page = super::mobile::page::shows(ui, &d);
         let picking = matches!(&d, super::Dialog::ColourPick(c) if c.dropper);
-        if ui.mobile_shown() && !matches!(d, super::Dialog::Adjust(_)) && !picking {
+        if ui.on_phone() && !matches!(d, super::Dialog::Adjust(_)) && !picking {
             out.rect(ui.area, th.bar);
         }
         let field = ui.field.as_ref().map(|f| f.0);
@@ -772,6 +778,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
             })
             .chain(simple_items(vec![("Switch to Simple Mode", Some(Action::SimpleMode(true)), true)]))
             .collect(),
+        super::SIMPLE_MENU if ui.simple_phone() => simple_items(super::simple::phone::menu()),
         super::SIMPLE_MENU => simple_items(super::simple::menu()),
         super::SIMPLE_LAYER_MENU => simple_items(super::simple::layer_menu()),
         i => menus::items(i as usize, e, ui.work.kind, ui.desktop, &file_info(ui)),
@@ -3539,7 +3546,7 @@ pub(crate) fn launcher_rect(ui: &Ui, e: &Editor, canvas: R) -> Option<R> {
     let w = launcher_width(groups.iter().map(Vec::len).sum(), groups.len()).min(canvas.w);
     let full = launcher_width(groups.iter().map(Vec::len).sum(), groups.len());
     // Simple Mode's controls float over the canvas: the launcher keeps clear of them
-    let canvas = if ui.simple { super::simple::launcher_room(ui.area, w, LAUNCHER_H + 12.0) } else { canvas };
+    let canvas = if ui.simple { super::simple::launcher_room(ui, w, LAUNCHER_H + 12.0) } else { canvas };
     let (mid, bottom) = match e.selection() {
         Some(sel) => {
             let d = ui.density.max(1e-3);
