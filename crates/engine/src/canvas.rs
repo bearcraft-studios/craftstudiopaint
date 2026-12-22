@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::document::{Document, Layer, LayerId, LayerKind};
 use crate::geom::{IRect, Vec2};
 use crate::raster::Raster;
+use crate::text::{CIRCLE_MAX, CIRCLE_MIN, TextBox};
 use crate::transform::{Interp, Placement};
 
 /// A quarter turn or a mirror of the whole canvas (Edit › Rotate/Flip canvas, measured order).
@@ -93,7 +94,6 @@ pub fn turn_raster(r: &Raster, turn: Turn) -> Raster {
             }
         }
     }
-    out
     // what is kept off the edges goes round with it
     let side = crate::raster::TILE as i32;
     for ((tx, ty), tile) in r.off_tiles() {
@@ -106,6 +106,7 @@ pub fn turn_raster(r: &Raster, turn: Turn) -> Raster {
             }
         }
     }
+    out
 }
 
 /// A picture resampled to `w` × `h` (its whole area stretched onto the new one).
@@ -141,13 +142,16 @@ pub fn map_shapes(list: &mut [Layer], f: &dyn Fn(Vec2) -> Vec2, scale: f32) {
             g.start = (a.x, a.y);
             g.end = (b.x, b.y);
         }
-        if let Some(t) = l.text.as_mut() {
+        for t in l.text.iter_mut().chain(&mut l.texts) {
             let q = f(Vec2::new(t.x, t.y));
             t.x = q.x;
             t.y = q.y;
-            t.size *= scale;
-            for c in &mut t.styles {
-                c.size *= scale;
+            if (scale - 1.0).abs() > 1e-6 {
+                scale_points(t, scale);
+                t.frame = t.frame.map(|(w, h)| (w * scale, h * scale));
+                for c in t.circle.iter_mut().chain(&mut t.circle_kept) {
+                    c.radius = (c.radius * scale).clamp(CIRCLE_MIN, CIRCLE_MAX);
+                }
             }
         }
         for r in &mut l.rulers {
@@ -185,6 +189,29 @@ pub fn map_shapes(list: &mut [Layer], f: &dyn Fn(Vec2) -> Vec2, scale: f32) {
             s.settings.size = (s.settings.size * scale).max(0.1);
         }
         map_shapes(&mut l.children, f, scale);
+    }
+}
+
+/// What `t` measures in points, times `k`.
+fn scale_points(t: &mut TextBox, k: f32) {
+    t.size *= k;
+    for c in &mut t.styles {
+        c.size *= k;
+    }
+    for r in &mut t.readings {
+        r.space *= k;
+        r.adjust *= k;
+        r.distance *= k;
+    }
+}
+
+/// The texts' sizes in points for a resolution `k` times lower: as many pixels as before.
+fn text_points(list: &mut [Layer], k: f32) {
+    for l in list {
+        for t in l.text.iter_mut().chain(&mut l.texts) {
+            scale_points(t, k);
+        }
+        text_points(&mut l.children, k);
     }
 }
 
@@ -245,6 +272,8 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
     let mut layers = doc.layers.clone();
     pictures(&mut layers, width, height, interp);
     map_shapes(&mut layers, &|p| Vec2::new(p.x * sx, p.y * sy), (sx * sy).sqrt());
+    // (a point is more pixels at a higher resolution: the text grows with the canvas alone)
+    text_points(&mut layers, doc.dpi.max(1) as f32 / dpi.max(1) as f32);
     let mut out = Document::from_parts(width, height, dpi, doc.paper, layers);
     out.basic = doc.basic;
     out.kept = doc.kept.as_ref().map(crate::document::Kept::reshaped);
