@@ -45,6 +45,9 @@ pub enum Loss {
     Ours(LayerId, &'static str),
 }
 
+/// What was moved past the canvas's edges: told beside whatever else is lost.
+const OFF_CANVAS: &str = "paint moved off the canvas";
+
 /// What saving `doc` over the `.clip` file it belongs to would lose (empty: nothing).
 pub fn losses(doc: &Document) -> Vec<Loss> {
     let mut out = Vec::new();
@@ -71,6 +74,9 @@ pub fn losses(doc: &Document) -> Vec<Loss> {
         }
         if let Some(what) = ours(l, kept) {
             out.push(Loss::Ours(l.id, what));
+        }
+        if !kept && l.kind == LayerKind::Raster && l.pixels.off_tiles().any(|(_, t)| !t.is_clear()) {
+            out.push(Loss::Ours(l.id, OFF_CANVAS));
         }
     }
     out
@@ -114,9 +120,16 @@ pub fn remade_reason(doc: &Document, losses: &[Loss]) -> String {
     }
 }
 
-/// What would be lost, the first of `losses`, in one sentence (empty for none).
+/// What would be lost, the first of `losses`, in one sentence (empty for none), and in one more that
+/// paint moved off the canvas is lost too.
 pub fn what(doc: &Document, losses: &[Loss]) -> String {
     let name = |id: LayerId| doc.layer(id).map_or_else(String::new, |l| l.name.chars().take(40).collect());
+    let off = losses.iter().find(|l| matches!(l, Loss::Ours(_, OFF_CANVAS)));
+    let first = losses.iter().find(|l| !matches!(l, Loss::Ours(_, OFF_CANVAS)));
+    if let (Some(first), Some(Loss::Ours(id, _))) = (first, off) {
+        let first = what(doc, &[*first]);
+        return format!("{first} Paint moved off the canvas (layer \u{201C}{}\u{201D}) isn't kept either.", name(*id));
+    }
     match losses.first() {
         Some(Loss::Damaged) => "Parts of this file couldn't be read.".to_owned(),
         Some(Loss::Reshaped) => "The canvas was resized, and parts of this file wouldn't fit it.".to_owned(),

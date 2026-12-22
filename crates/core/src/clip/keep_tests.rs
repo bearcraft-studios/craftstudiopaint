@@ -617,6 +617,34 @@ fn a_text_with_settings_this_app_doesnt_read_is_told_when_edited() {
 }
 
 #[test]
+fn paint_moved_off_the_canvas_is_told_beside_what_else_is_lost() {
+    let mut d = Document::new(100, 80, 72);
+    let id = d.layers[0].id;
+    d.layer_mut(id).unwrap().name = "Ink".into();
+    d.layer_mut(id).unwrap().pixels.set_pixel(5, 5, [255, 0, 0, 255]);
+    assert_eq!(losses(&d), vec![]);
+    let l = d.layer_mut(id).unwrap();
+    l.pixels = l.pixels.shifted(-20, 0);
+    let off = losses(&d);
+    assert_eq!(off.len(), 1);
+    assert!(project_keeps(&off), "a project keeps it");
+    assert_eq!(
+        super::losses::what(&d, &off),
+        "A .clip file can't keep paint moved off the canvas (layer \u{201C}Ink\u{201D})."
+    );
+    // beside something else: both are said
+    let ruler = craftstudiopaint_engine::rulers::Ruler::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(9.0, 0.0) };
+    d.layer_mut(id).unwrap().rulers.push(ruler);
+    let both = super::losses::what(&d, &losses(&d));
+    assert!(both.contains("rulers") && both.contains("Paint moved off the canvas"), "{both}");
+    // back on the canvas: nothing to tell of it
+    let l = d.layer_mut(id).unwrap();
+    l.pixels = l.pixels.shifted(20, 0);
+    l.rulers.clear();
+    assert_eq!(losses(&d), vec![]);
+}
+
+#[test]
 fn what_this_app_holds_that_a_clip_doesnt_keep_is_told_and_offered_a_project() {
     let (_, doc, _) = opened();
     let id = id_of(&doc, "Painted");
