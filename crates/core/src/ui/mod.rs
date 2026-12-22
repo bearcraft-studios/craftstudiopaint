@@ -2014,6 +2014,11 @@ impl Ui {
     /// Quitting: at once when every document is saved; with one open, its save prompt; with
     /// several and some not saved, the question (measured).
     fn quit(&mut self, e: &mut Editor) {
+        // the tablet app has no Quit, but a keyboard's Ctrl+Q still asks for one: the app stays, and so
+        // must what it keeps for recovery
+        if !self.desktop {
+            return;
+        }
         let count = self.unsaved_count(e);
         if count == 0 {
             self.requests.push(UiRequest::Quit);

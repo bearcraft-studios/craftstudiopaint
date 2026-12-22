@@ -248,3 +248,14 @@ fn a_ruler_called_off_stays_where_it_was_dragged() {
     let Some(craftstudiopaint_engine::rulers::Ruler::Line { b, .. }) = rulers.first() else { panic!("{rulers:?}") };
     assert!(b.distance(end) < 1.0, "{b:?} {end:?}");
 }
+
+#[test]
+fn ctrl_q_on_a_tablets_keyboard_asks_for_no_quit() {
+    let quits = |desktop: bool| {
+        let s = Session::for_app(LayoutKind::Tablet, desktop);
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.key("Q".to_owned(), true, false, false);
+        s.take_requests().iter().any(|r| matches!(r, UiRequest::Quit))
+    };
+    assert!(quits(true) && !quits(false));
+}
