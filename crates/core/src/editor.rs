@@ -577,11 +577,38 @@ impl Editor {
     /// Ends what is under way before the document is put aside: a stroke, a selection or shape
     /// being drawn, a text being typed (kept).
     pub fn settle(&mut self) {
+        self.call_off_preview();
+        self.end_work();
+        self.cancel_job();
+    }
+
+    /// Whether a dialog's change is shown on the canvas without being made yet.
+    pub fn previewing(&self) -> bool {
+        self.preview.is_some() || self.line_tone_before.is_some()
+    }
+
+    /// A change a dialog shows but that wasn't kept is taken back.
+    fn call_off_preview(&mut self) {
+        self.adjust_cancel();
+        if self.line_tone_before.is_some() {
+            self.lines_and_tones_show(None);
+        }
+    }
+
+    /// Ends what is under way before the document is changed another way: a stroke, and a transform
+    /// or a text being typed, kept as the step it is. So the change after it is a step of its own,
+    /// from the document as it is then.
+    fn end_work(&mut self) {
         self.end_stroke();
-        if self.editing_text().is_some() {
+        // (the name asked for is the change's to come)
+        let name = self.step_name.take();
+        if self.transforming() {
+            self.transform_commit();
+        }
+        if self.text_edit.is_some() {
             self.text_commit();
         }
-        self.cancel_job();
+        self.step_name = name;
     }
 
     /// The document counts as changed since it was saved (a document made from a picture).
@@ -714,7 +741,7 @@ impl Editor {
     /// A change to the document: what it was goes on the undo list (unless `run` continues the
     /// last edit of the same kind), then `f` changes it. False when `f` changes nothing.
     fn edit_document(&mut self, run: Option<Edit>, f: impl FnOnce(&mut Editor) -> bool) -> bool {
-        self.end_stroke();
+        self.end_work();
         let name = self.take_step_name();
         let continues = run.is_some() && self.last_edit == run;
         let before = self.snapshot();
@@ -1410,7 +1437,7 @@ impl Editor {
         if self.transforming() {
             return self.transform_undo();
         }
-        self.end_stroke();
+        self.end_work();
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
             self.restore(current);
@@ -1425,7 +1452,7 @@ impl Editor {
         if self.transforming() {
             return self.transform_redo();
         }
-        self.end_stroke();
+        self.end_work();
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
             self.restore(current);

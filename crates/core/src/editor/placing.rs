@@ -24,7 +24,7 @@ impl Editor {
         if picture.width() == 0 || picture.height() == 0 || !(centre.x.is_finite() && centre.y.is_finite()) {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         let name = layer_name(name);
         let x = centre.x - picture.width() as f32 / 2.0;
         let y = centre.y - picture.height() as f32 / 2.0;
@@ -55,7 +55,7 @@ impl Editor {
         if !density.is_finite() {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         let name = layer_name(name);
         let grey = 1.0 - density.clamp(0.0, 1.0);
         self.name_step("Paste Material");

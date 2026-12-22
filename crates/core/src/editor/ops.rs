@@ -321,7 +321,7 @@ impl Editor {
         if new == self.selection {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         let before = self.snapshot();
         if self.selection.is_some() {
             self.last_selection.clone_from(&self.selection);
@@ -408,7 +408,7 @@ impl Editor {
         if b.is_empty() || (b.x0, b.y0, b.x1, b.y1) == (0, 0, self.document.width as i32, self.document.height as i32) {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         self.name_step("Crop");
         let before = self.snapshot();
         let doc = self.document.cropped(b);
@@ -441,7 +441,7 @@ impl Editor {
     /// nothing is selected meanwhile; off: the layer's pixels become the selection again and the
     /// layer goes (measured). Each an undo step.
     pub fn toggle_quick_mask(&mut self) -> bool {
-        self.end_stroke();
+        self.end_work();
         let before = self.snapshot();
         self.name_step("Quick Mask");
         let (w, h) = self.canvas_size();
@@ -539,7 +539,7 @@ impl Editor {
     /// free), its selected area shown in [`SELECTION_LAYER_COLOUR`] at the preferences' selection
     /// layer opacity, chosen; the selection stays. One step.
     pub fn to_selection_layer(&mut self) -> bool {
-        self.end_stroke();
+        self.end_work();
         let Some(sel) = self.selection.clone() else { return false };
         self.name_step("Convert to Selection Layer");
         let (w, h) = self.canvas_size();
@@ -1211,6 +1211,7 @@ impl Editor {
     /// colour, their opacity kept (inside the selection when there is one); a vector layer's
     /// lines take it, those crossing the selection's edge cut there.
     pub fn to_drawing_colour(&mut self) -> bool {
+        self.end_work();
         self.name_step("Convert to drawing color");
         let colour = self.colour();
         let sel = self.selection.clone();
@@ -1246,6 +1247,7 @@ impl Editor {
     /// Edit › Convert brightness to opacity: the chosen raster layer's drawn pixels turn black,
     /// as opaque as they were dark (inside the selection when there is one).
     pub fn brightness_to_opacity(&mut self) -> bool {
+        self.end_work();
         self.name_step("Convert brightness to opacity");
         let Some(id) = self.paintable_raster() else { return false };
         let sel = self.selection.clone();
@@ -1260,6 +1262,7 @@ impl Editor {
 
     /// Deletes the chosen layer's pixels inside the selection (outside it with `outside`).
     pub fn clear_selected(&mut self, outside: bool) -> bool {
+        self.end_work();
         self.name_step(if outside { "Delete Outside Selection" } else { "Delete" });
         let Some(sel) = self.selection.clone() else { return false };
         let Some(id) = self.paintable_raster() else { return false };
@@ -1277,6 +1280,7 @@ impl Editor {
 
     /// Fills the selection on the chosen layer with `colour`.
     pub fn fill_selected(&mut self, colour: Rgba) -> bool {
+        self.end_work();
         self.name_step("Fill");
         let Some(sel) = self.selection.clone() else { return false };
         let Some(id) = self.paintable_raster() else { return false };
@@ -1297,6 +1301,7 @@ impl Editor {
     /// main colour, on the chosen raster layer (not kept inside the selection); on a vector layer
     /// vector lines of that width, square cornered, round each selected area.
     pub fn outline_selection(&mut self, o: &Outline) -> bool {
+        self.end_work();
         self.name_step("Outline Selection");
         // read: the width in whole pixels, half away from zero, at least one
         let o = &Outline { width: if o.width.is_finite() { o.width.round().max(1.0) } else { 1.0 }, ..*o };

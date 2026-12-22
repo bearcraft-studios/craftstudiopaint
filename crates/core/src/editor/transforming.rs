@@ -419,7 +419,7 @@ impl Editor {
         if !ok || self.on_mask {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         self.job = None;
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(pixels) = self.document.layer(self.layer).map(|l| l.pixels.clone()) else { return false };

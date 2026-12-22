@@ -1880,7 +1880,7 @@ impl Ui {
             return false;
         }
         let Some(mut other) = self.tabs.get_mut(i).and_then(|t| t.editor.take()) else { return false };
-        e.settle();
+        self.end_work(e);
         self.field = None;
         self.let_go = None;
         std::mem::swap(e, &mut *other);
@@ -1918,7 +1918,7 @@ impl Ui {
         location: Option<String>,
         format: FileKind,
     ) -> bool {
-        e.settle();
+        self.end_work(e);
         self.field = None;
         let replace = self.simple && (!self.unsaved(e) || self.let_go == Some(e.edits()));
         self.let_go = None;
@@ -2020,6 +2020,23 @@ impl Ui {
         self.bump();
     }
 
+    /// Before the document shown is closed or put aside: a dialog showing its change on the canvas
+    /// called off (its preview isn't the picture), a text being typed and a transform kept, so that
+    /// they count as changes to save.
+    fn end_work(&mut self, e: &mut Editor) {
+        // (a dialog over it closes first)
+        for _ in 0..8 {
+            if !e.previewing() || self.dialog.is_none() {
+                break;
+            }
+            self.close_dialog(e);
+        }
+        if self.field.as_ref().is_some_and(|f| f.0 == FieldId::CanvasText) {
+            self.field_done(e, true);
+        }
+        e.settle();
+    }
+
     /// Quitting: at once when every document is saved; with one open, its save prompt; with
     /// several and some not saved, the question (measured).
     fn quit(&mut self, e: &mut Editor) {
@@ -2028,6 +2045,7 @@ impl Ui {
         if !self.desktop {
             return;
         }
+        self.end_work(e);
         let count = self.unsaved_count(e);
         if count == 0 {
             self.requests.push(UiRequest::Quit);
@@ -5793,6 +5811,7 @@ impl Ui {
     /// last saved (measured: an unchanged one closes at once).
     pub fn close_then(&mut self, e: &mut Editor, then: Pending) {
         self.menu = None;
+        self.end_work(e);
         self.popup = None;
         if self.unsaved(e) {
             self.dialog = Some(Dialog::save_prompt(&self.name, then));

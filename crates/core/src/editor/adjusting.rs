@@ -63,7 +63,7 @@ impl Editor {
         if !self.can_adjust() {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         let Some(original) = self.document.layer(self.layer).map(|l| l.pixels.clone()) else { return false };
         self.preview = Some(Preview {
             before: self.snapshot(),
@@ -79,7 +79,7 @@ impl Editor {
     /// picture: measured); its correction as it is.
     pub fn correction_edit_begin(&mut self, id: LayerId) -> Option<Correction> {
         let c = self.document.layer(id).filter(|l| l.kind == LayerKind::Correction && !l.locked)?.correction.clone()?;
-        self.end_stroke();
+        self.end_work();
         if id != self.layer {
             self.select_layer(id);
         }
@@ -96,7 +96,7 @@ impl Editor {
         if self.on_mask || self.document.layer(self.layer).is_none() {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         let before = self.snapshot();
         let was = self.layer;
         let id = self.document.add_correction(Some(was), correction);

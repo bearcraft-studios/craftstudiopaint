@@ -339,6 +339,7 @@ impl Editor {
     /// part its own frame folder holding copies of the folder's layers ("Duplicate Layer", the
     /// first), 1 its own empty frame folder, 2 keeps them all in the folder. One step.
     pub fn divide_frames_equally(&mut self, cols: u32, rows: u32, mode: u8) -> bool {
+        self.end_work();
         let Some(folder) = self.document.frame_folder_of(self.layer) else { return false };
         let Some(border) = self.document.layer(folder).and_then(|l| l.frame.clone()) else { return false };
         let s = self.frame_settings;
@@ -411,6 +412,7 @@ impl Editor {
     /// whole canvas (its line inside the edge), its border drawn or not at `width` (measured), at
     /// the top of the chosen layer's level (outside any frame folder). One step.
     pub fn new_frame_folder(&mut self, name: &str, draw: bool, width: f32) -> LayerId {
+        self.end_work();
         let before = self.snapshot();
         let (w, h) = self.document.size();
         let mut border = FrameBorder::whole_canvas(w, h, width);
@@ -438,6 +440,7 @@ impl Editor {
 
     /// Changes the chosen frame folder's border (its line drawn or not, width, colour) as one step.
     pub fn edit_chosen_frame(&mut self, f: impl FnOnce(&mut FrameBorder)) -> bool {
+        self.end_work();
         let Some(mut border) = self.chosen_frame().cloned() else { return false };
         let was = border.clone();
         f(&mut border);

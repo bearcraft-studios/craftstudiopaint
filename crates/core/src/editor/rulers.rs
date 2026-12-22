@@ -522,6 +522,7 @@ impl Editor {
     /// perspective ruler, else onto a new layer "Perspective ruler n" right above the paper,
     /// chosen (measured). One step.
     pub fn perspective_add(&mut self, ruler: Ruler, on_layer: bool) -> bool {
+        self.end_work();
         let before = self.snapshot();
         let has = self
             .document

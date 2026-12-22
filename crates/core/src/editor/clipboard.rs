@@ -147,7 +147,7 @@ impl Editor {
         if width == 0 || height == 0 || rgba.len() < width as usize * height as usize * 4 {
             return false;
         }
-        self.end_stroke();
+        self.end_work();
         self.name_step("Paste");
         let below = self.layer;
         self.add_with(
