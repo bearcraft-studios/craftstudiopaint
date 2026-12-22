@@ -16,10 +16,10 @@ pub fn percent(part: u64, whole: u64) -> u8 {
 }
 
 /// The system's memory in use and this app's (its working set against the system's physical
-/// memory), each a percent; none when the system doesn't say.
+/// memory), each a percent, and the physical memory in bytes; none when the system doesn't say.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-pub fn in_use() -> Option<(u8, u8)> {
+pub fn in_use() -> Option<(u8, u8, u64)> {
     use std::ffi::c_void;
     // MEMORYSTATUSEX (laid out whole, though only some of it is read)
     #[repr(C)]
@@ -70,13 +70,15 @@ pub fn in_use() -> Option<(u8, u8)> {
         return None;
     }
     let mine = if app { percent(counters.working_set as u64, status.total_physical) } else { 0 };
-    Some((status.load.min(100) as u8, mine))
+    Some((status.load.min(100) as u8, mine, status.total_physical))
 }
 
-/// Elsewhere the numbers aren't asked (the palette leaves them blank).
+/// Elsewhere from the system's files, where it has them (Linux; else the palette leaves them blank).
 #[cfg(not(windows))]
-pub fn in_use() -> Option<(u8, u8)> {
-    None
+pub fn in_use() -> Option<(u8, u8, u64)> {
+    let m = craftstudiopaint_core::memory::Memory::now()?;
+    let (system, app) = m.percents();
+    Some((system, app, m.total))
 }
 
 #[cfg(test)]
@@ -95,7 +97,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_system_reports_its_memory_and_ours() {
-        let (system, app) = in_use().expect("the system reports its memory");
+        let (system, app, total) = in_use().expect("the system reports its memory");
+        assert!(total > 1 << 30, "{total}");
         // a running system has some memory in use, and this test some of it
         assert!((1..=100).contains(&system), "{system}");
         assert!(app <= system, "{app} of {system}");

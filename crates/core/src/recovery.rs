@@ -534,4 +534,36 @@ mod tests {
         assert_eq!(settle(&s), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_device_short_of_memory_or_a_lost_gpu_has_what_isnt_saved_kept_at_once() {
+        let dir = folder("memory");
+        let s = session(&dir);
+        let files = |s: &Session| {
+            s.finish_recovery();
+            kept(&dir).len()
+        };
+        s.with_editor(|e| e.add_layer());
+        s.mind_memory(false);
+        assert_eq!(files(&s), 0, "in some minutes");
+        s.mind_memory(true);
+        assert_eq!(files(&s), 2);
+        let written =
+            || std::fs::read_dir(dir.join(super::FOLDER)).unwrap().flatten().map(|e| e.metadata().unwrap().len()).max();
+        let was = written();
+        // told again at once: not written over and over
+        s.with_editor(|e| {
+            (0..40).for_each(|_| {
+                e.add_layer();
+            })
+        });
+        s.mind_memory(true);
+        s.finish_recovery();
+        assert_eq!(written(), was);
+        s.keep_recovery();
+        s.finish_recovery();
+        assert!(written() > was);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

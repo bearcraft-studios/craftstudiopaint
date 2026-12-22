@@ -30,6 +30,7 @@ pub mod layers;
 pub mod licences;
 mod local_time;
 pub mod matlib;
+pub mod memory;
 pub mod modkeys;
 pub mod panels;
 pub mod pdf;
@@ -153,6 +154,10 @@ pub(crate) struct State {
     recovery_since: Option<f64>,
     /// When what an earlier run left was opened, until the app has lasted [`LASTED`] seconds more.
     recovery_opened: Option<f64>,
+    /// The edits and open documents the undo steps were last weighed at, and when (the session's clock)
+    /// all that isn't saved was last kept for want of memory.
+    weighed: Option<(u64, usize)>,
+    kept_for_memory: Option<f64>,
     /// The sub tool files brought in, by their keys (kept in the settings folder too).
     pub(crate) sub_tool_files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     #[cfg(test)]
@@ -252,6 +257,30 @@ impl State {
         if at_once || each || now - since >= wait {
             self.recovery_since = None;
             self.recovery.keep(self.ui.unsaved_to_keep(&self.editor, &new));
+        }
+    }
+
+    /// Holds the undo steps of all open documents to their part of the memory, once a step was taken.
+    fn mind_undo(&mut self) {
+        let now = (self.editor.edits(), self.ui.tabs_open());
+        if self.weighed == Some(now) || self.editor.stroking() {
+            return;
+        }
+        self.weighed = Some(now);
+        let share = self.editor.prefs().more.memory_share;
+        self.ui.hold_undo_to(&mut self.editor, memory::undo_most(self.ui.device_memory, share, self.ui.desktop));
+    }
+
+    /// The system is short of memory and may end the app: half of what the undo steps hold goes, and
+    /// what isn't saved is kept for the next start now, not in some minutes (once a minute at most).
+    fn memory_low(&mut self, now: f64) {
+        if !self.editor.stroking() {
+            let held = self.ui.undo_bytes(&mut self.editor);
+            self.ui.hold_undo_to(&mut self.editor, (held / 2).max(memory::UNDO_LEAST));
+        }
+        if self.kept_for_memory.is_none_or(|t| now - t >= 60.0) && !self.ui.pressing() && !self.editor.stroking() {
+            self.kept_for_memory = Some(now);
+            self.mind_recovery(now, true);
         }
     }
 
@@ -534,6 +563,7 @@ impl Session {
             let name = tools.tool().map_or("", |t| t.name.as_str());
             applog::actions::remember(&format!("tool: {name} \u{203a} {}", tools.sub_tool().name));
         }
+        st.mind_undo();
         st.keep_if_changed(false);
         st.mind_recovery(self.shared.now(), false);
         self.shared.wake.notify_all();
@@ -711,6 +741,8 @@ impl Session {
             recovery: recovery::Recovery::default(),
             recovery_since: None,
             recovery_opened: None,
+            weighed: None,
+            kept_for_memory: None,
             sub_tool_files: std::collections::HashMap::new(),
             #[cfg(test)]
             counts: Counts::default(),
@@ -1013,6 +1045,36 @@ impl Session {
             st.editor.mind_memory(application);
             st.ui.set_memory(Some((system, application)));
         });
+    }
+
+    /// The device's memory, bytes: what the undo steps may hold and how large a canvas is made follow it.
+    pub fn set_device_memory(&self, total: u64) {
+        self.with(|st| {
+            st.ui.device_memory = (total > 0).then_some(total);
+            st.weighed = None;
+        });
+    }
+
+    /// Looks at the memory in use (Android, every few seconds and when the system says it runs short):
+    /// `low` when the system says so, and may then end the app.
+    pub fn mind_memory(&self, low: bool) {
+        if let Some(m) = memory::Memory::now() {
+            if self.shared.state.lock().ui.device_memory != Some(m.total) {
+                self.set_device_memory(m.total);
+            }
+            let (system, ours) = m.percents();
+            self.set_memory_use(system, ours);
+        }
+        if low {
+            let now = self.shared.now();
+            self.with(|st| st.memory_low(now));
+        }
+    }
+
+    /// Keeps what isn't saved for the next start at once (the desktop app, its GPU's device lost).
+    pub fn keep_recovery(&self) {
+        let now = self.shared.now();
+        self.with(|st| st.mind_recovery(now, true));
     }
 
     /// The Information palette's work time counts from this many seconds ago (the headless

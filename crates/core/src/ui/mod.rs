@@ -616,6 +616,8 @@ pub struct Ui {
     /// The memory in use as the app's shell reads it, percent of the system's: the whole system's and
     /// this app's (none: the shell can't tell, the numbers left blank).
     pub(crate) memory: Option<(u8, u8)>,
+    /// The device's memory, bytes (none: not told).
+    pub(crate) device_memory: Option<u64>,
     /// The session's clock when the shown document opened (its work time counts from it).
     pub(crate) work_from: f64,
     /// The window draws its own title bar and frame (the desktop on Windows), and is maximised.
@@ -897,6 +899,7 @@ impl Ui {
             approx_cells: (11, 11),
             info_shows: [true; 4],
             memory: None,
+            device_memory: None,
             work_from: 0.0,
             own_title_bar: false,
             window_maximised: false,
@@ -1214,6 +1217,53 @@ impl Ui {
     /// Whether the Information palette shows, with its work time.
     fn work_time_shows(&self) -> bool {
         self.info_shows[3] && self.work.shows(layout::Palette::Information)
+    }
+
+    /// How many documents are open beside the shown one's place.
+    pub(crate) fn tabs_open(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// The bytes the undo steps of all open documents hold.
+    pub(crate) fn undo_bytes(&mut self, e: &mut Editor) -> u64 {
+        self.tabs.iter_mut().filter_map(|t| t.editor.as_mut()).map(|e| e.undo_bytes()).sum::<u64>() + e.undo_bytes()
+    }
+
+    /// Lets the oldest undo steps go while those of all open documents hold more than `most` bytes: of
+    /// the documents not shown first.
+    pub(crate) fn hold_undo_to(&mut self, e: &mut Editor, most: u64) {
+        let mut over = self.undo_bytes(e).saturating_sub(most);
+        let parked = self.tabs.iter_mut().filter_map(|t| t.editor.as_deref_mut());
+        for e in parked.chain([e]) {
+            if over == 0 {
+                break;
+            }
+            over = over.saturating_sub(e.let_go_of_undo(over));
+        }
+    }
+
+    /// The canvas the open dialog's OK would make is too large for this device: told over the dialog.
+    /// One smaller than the canvas already is goes through.
+    fn canvas_too_large(&mut self, e: &Editor) -> bool {
+        let now = e.document().size();
+        let (size, made) = match &self.dialog {
+            Some(Dialog::NewCanvas(n)) if n.properties => ((n.width, n.height), false),
+            Some(Dialog::NewCanvas(n)) => {
+                (n.animation.as_ref().map_or((n.width, n.height), |w| w.document().size()), true)
+            }
+            Some(Dialog::Resolution(r)) => (r.applied(), false),
+            Some(Dialog::CanvasSize(c)) => ((c.width, c.height), false),
+            _ => return false,
+        };
+        let pixels = |s: (u32, u32)| u64::from(s.0) * u64::from(s.1);
+        if !made && pixels(size) <= pixels(now) {
+            return false;
+        }
+        let Some(why) = crate::memory::too_large(self.device_memory, self.desktop, size.0, size.1) else {
+            return false;
+        };
+        self.tell_over(why);
+        true
     }
 
     /// The memory in use, percent of the system's: the whole system's and this app's, as the shell
@@ -4935,6 +4985,9 @@ impl Ui {
             && let Some(done) = n.preset_ok()
         {
             self.new_preset_done(done);
+            return;
+        }
+        if self.canvas_too_large(e) {
             return;
         }
         // a preset page open over the export settings: its OK; the watermark's: its OK

@@ -211,7 +211,8 @@ impl ApplicationHandler for App {
                     // the memory in use, asked again each minute at most
                     if self.memory_read.is_none_or(|at| at.elapsed() >= memory::EVERY) {
                         self.memory_read = Some(std::time::Instant::now());
-                        if let Some((system, app)) = memory::in_use() {
+                        if let Some((system, app, total)) = memory::in_use() {
+                            session.set_device_memory(total);
                             session.set_memory_use(system, app);
                         }
                     }

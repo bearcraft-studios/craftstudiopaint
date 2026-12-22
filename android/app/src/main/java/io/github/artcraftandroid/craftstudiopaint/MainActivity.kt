@@ -1,6 +1,7 @@
 package io.github.artcraftandroid.craftstudiopaint
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +17,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
 import io.github.artcraftandroid.craftstudiopaint.canvas.Input
 import io.github.artcraftandroid.craftstudiopaint.core.HeldKeys
@@ -24,6 +28,8 @@ import io.github.artcraftandroid.craftstudiopaint.core.logAppInBackground
 import io.github.artcraftandroid.craftstudiopaint.core.setLogFolder
 import io.github.artcraftandroid.craftstudiopaint.ui.EditorScreen
 import io.github.artcraftandroid.craftstudiopaint.ui.openSharedFiles
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The app's one screen, the editor: a thin Compose shell over the core's session (crates/core,
@@ -54,6 +60,7 @@ class MainActivity : ComponentActivity() {
             val widthMm = screen.widthPixels / screen.xdpi * 25.4f
             model.session.setScreen(screen.widthPixels.toFloat(), widthMm, screen.density)
         }
+        mindMemory()
         // laid out left to right in every language, as the core lays it out
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -144,6 +151,34 @@ class MainActivity : ComponentActivity() {
         if (!hasFocus) hold(HeldKeys(space = false, shift = false, ctrl = false, alt = false))
     }
 
+    /**
+     * The memory looked at every few seconds while the app shows: an app in front isn't told it runs short from
+     * Android 14 on. The undo steps are held to their part of it, and where the system is short of it they shrink
+     * and what isn't saved is kept at once.
+     */
+    private fun mindMemory() {
+        val manager = getSystemService(ActivityManager::class.java)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    val memory = ActivityManager.MemoryInfo()
+                    manager?.getMemoryInfo(memory)
+                    vm.session.mindMemory(memory.lowMemory)
+                    vm.changedIfInterface()
+                    delay(MEMORY_EVERY_MS)
+                }
+            }
+        }
+    }
+
+    /** The system short of memory (before Android 14 also told to an app in front). */
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // (20: only the interface hidden)
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) vm.session.mindMemory(true)
+    }
+
     /** Leaving the app (or turning the screen off) keeps the settings as they stand. */
     override fun onStop() {
         vm.session.keepSettings()
@@ -160,6 +195,9 @@ class MainActivity : ComponentActivity() {
 
     private fun hideSystemBars() = systemBars(this, navigation = false)
 }
+
+/** How often the memory is looked at. */
+private const val MEMORY_EVERY_MS = 5_000L
 
 /**
  * The system's status bar stays shown over the app (as measured, in both modes and both ways up);

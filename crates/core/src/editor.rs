@@ -1761,6 +1761,27 @@ impl Editor {
         }
     }
 
+    /// The bytes the undo steps hold beside the document (the pictures no newer one shares).
+    pub fn undo_bytes(&mut self) -> u64 {
+        let now = self.snapshot();
+        self.history.weigh(&now, |a, b| {
+            let selected = |s: &Snapshot| s.selection.as_ref().map(|s| s.selection.clone());
+            a.document.bytes_not_in(&b.document) + selected(a).map_or(0, |s| s.bytes_not_in(selected(b).as_ref()))
+        })
+    }
+
+    /// Lets the oldest undo steps go until at least `bytes` of memory are free of them, never the last
+    /// one: the bytes let go.
+    pub fn let_go_of_undo(&mut self, bytes: u64) -> u64 {
+        self.undo_bytes();
+        let gone = self.history.let_go(bytes);
+        if gone > 0 {
+            log::info!("{} MB of undo steps let go: {} are left", gone >> 20, self.history.done());
+            self.mark_changed();
+        }
+        gone
+    }
+
     /// The zoom: screen pixels per canvas pixel.
     pub fn zoom(&self) -> f32 {
         self.view.zoom()

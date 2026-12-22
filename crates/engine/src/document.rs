@@ -454,6 +454,38 @@ impl PartialEq for Kept {
 }
 
 impl Document {
+    /// The bytes of the pictures (layers', masks' and image materials') this document holds and
+    /// `other` doesn't share, each layer against the same one there.
+    pub fn bytes_not_in(&self, other: &Document) -> u64 {
+        fn each<'a>(layers: &'a [Layer], f: &mut impl FnMut(&'a Layer)) {
+            for l in layers {
+                f(l);
+                each(&l.children, f);
+            }
+        }
+        fn own(a: &Raster, b: Option<&Raster>) -> u64 {
+            b.map_or_else(|| a.bytes_not_in(&Raster::new(1, 1)), |b| a.bytes_not_in(b))
+        }
+        let mut there = std::collections::HashMap::new();
+        each(&other.layers, &mut |l| {
+            there.insert(l.id, l);
+        });
+        let mut total = 0;
+        each(&self.layers, &mut |l| {
+            let o = there.get(&l.id).copied();
+            total += own(&l.pixels, o.map(|o| &o.pixels));
+            if let Some(m) = &l.mask {
+                total += own(&m.hidden, o.and_then(|o| o.mask.as_ref()).map(|m| &m.hidden));
+            }
+            if let Some(m) = &l.material {
+                total += own(&m.picture, o.and_then(|o| o.material.as_ref()).map(|m| &m.picture));
+            }
+        });
+        total
+    }
+}
+
+impl Document {
     /// The palette colour laid over the canvas: the uppermost shown layer's set to show its colour
     /// there (the official help: only the uppermost one's shows).
     pub fn canvas_palette(&self) -> Option<u32> {

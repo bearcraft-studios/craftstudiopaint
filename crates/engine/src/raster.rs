@@ -149,6 +149,31 @@ impl Raster {
         }
     }
 
+    /// The bytes of the tiles this picture holds and `other` doesn't share at the same places (one tile
+    /// standing at many, as in an even fill, counts once a run of them).
+    pub fn bytes_not_in(&self, other: &Raster) -> u64 {
+        // what lies off the edges, kept to come back
+        let off = self.off_tiles().filter(|(at, t)| {
+            let there = other.off.as_deref().and_then(|o| o.get(at));
+            !there.is_some_and(|o| Arc::ptr_eq(o, t))
+        });
+        let off = off.count() as u64 * TILE_BYTES as u64;
+        if Arc::ptr_eq(&self.tiles, &other.tiles) {
+            return off;
+        }
+        let same_grid = (self.cols, self.rows) == (other.cols, other.rows);
+        let mut last: Option<&Arc<Tile>> = None;
+        let own = self.tiles.iter().enumerate().filter(|(i, t)| {
+            let Some(t) = t else { return false };
+            if last.replace(t).is_some_and(|l| Arc::ptr_eq(l, t)) {
+                return false;
+            }
+            let there = other.tiles.get(*i).filter(|_| same_grid).and_then(Option::as_ref);
+            !there.is_some_and(|o| Arc::ptr_eq(o, t))
+        });
+        off + own.count() as u64 * TILE_BYTES as u64
+    }
+
     /// The pixel at `x`, `y` (premultiplied), clear outside the picture.
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let Some(tile) = self.tile(x / TILE, y / TILE) else { return [0; 4] };
@@ -535,6 +560,32 @@ mod tests {
         far.set_pixel_at(i32::MIN, 3, [1; 4]);
         far.set_pixel_at(-3, 9, [1; 4]);
         assert_eq!((far.pixel_at(i32::MIN, 3), far.pixel_at(-3, 9)), ([0; 4], [1; 4]));
+    }
+
+    #[test]
+    fn a_picture_holds_the_tiles_a_copy_no_longer_shares() {
+        let mut r = Raster::new(200, 200);
+        for at in [0, 70, 140] {
+            r.set_pixel(at, at, [255; 4]);
+        }
+        let blank = Raster::new(1, 1);
+        assert_eq!(r.bytes_not_in(&blank), 3 * TILE_BYTES as u64);
+        let mut next = r.clone();
+        assert_eq!(r.bytes_not_in(&next), 0);
+        next.set_pixel(70, 71, [255; 4]);
+        assert_eq!((r.bytes_not_in(&next), next.bytes_not_in(&r)), (TILE_BYTES as u64, TILE_BYTES as u64));
+        next.clear();
+        assert_eq!((r.bytes_not_in(&next), next.bytes_not_in(&r)), (3 * TILE_BYTES as u64, 0));
+        // what lies off its edges counts too, once a copy has it no more
+        let mut off = r.clone();
+        off.set_off_tile(-1, 0, Tile { px: vec![255; TILE_BYTES].into_boxed_slice(), version: 1 });
+        assert_eq!((off.bytes_not_in(&r), off.bytes_not_in(&off.clone())), (TILE_BYTES as u64, 0));
+        // one tile at every place
+        let one = r.tile(0, 0).cloned();
+        for i in 0..16 {
+            next.set_tile(i % 4, i / 4, one.clone());
+        }
+        assert_eq!(next.bytes_not_in(&blank), TILE_BYTES as u64);
     }
 
     #[test]

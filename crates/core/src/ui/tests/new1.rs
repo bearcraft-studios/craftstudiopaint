@@ -274,3 +274,44 @@ fn the_new_dialogs_preset_box_names_the_preset_the_values_match_and_its_list_set
         assert_eq!(words_in(&r.frame().shapes, preset, "FHD (1920 x 1080px)"), Some(text), "kept ({tablet})");
     }
 }
+
+/// A canvas the device's memory can't hold isn't made: New, Change Canvas Size and Change Image
+/// Resolution say so and stay as they were typed.
+#[test]
+fn a_canvas_too_large_for_the_device_is_told_and_not_made() {
+    let told = |r: &Rig| matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m.contains("20000 x 20000"));
+    let mut r = Rig::tablet(1200.0, 800.0);
+    r.ui.device_memory = Some(3 << 30);
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    let set = |r: &mut Rig, w: u32, h: u32| match r.ui.dialog.as_mut() {
+        Some(Dialog::NewCanvas(n)) => (n.width, n.height) = (w, h),
+        Some(Dialog::CanvasSize(c)) => (c.width, c.height) = (w, h),
+        d => panic!("{d:?}"),
+    };
+    let ok = |r: &mut Rig| r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    set(&mut r, 20_000, 20_000);
+    ok(&mut r);
+    assert!(told(&r), "{:?}", r.ui.dialog);
+    assert_eq!(r.e.document().size(), (1600, 1200));
+    // its OK gives New back as it was; a size the device holds is made
+    ok(&mut r);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if (n.width, n.height) == (20_000, 20_000)));
+    set(&mut r, 6071, 8598);
+    ok(&mut r);
+    assert_eq!((r.ui.dialog.is_none(), r.e.document().size()), (true, (6071, 8598)));
+    r.ui.act(&mut r.e, &mut r.t, Action::CanvasSize);
+    set(&mut r, 20_000, 20_000);
+    ok(&mut r);
+    assert!(told(&r), "{:?}", r.ui.dialog);
+    ok(&mut r);
+    // on a device with less memory yet a canvas may always be made smaller
+    r.ui.device_memory = Some(1 << 30);
+    set(&mut r, 6000, 8500);
+    ok(&mut r);
+    assert_eq!(r.e.document().size(), (6000, 8500));
+    r.ui.act(&mut r.e, &mut r.t, Action::ImageResolution);
+    let Some(Dialog::Resolution(d)) = r.ui.dialog.as_mut() else { panic!("{:?}", r.ui.dialog) };
+    d.height = 17_000;
+    ok(&mut r);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m.contains("12000 x 17000")), "{:?}", r.ui.dialog);
+}

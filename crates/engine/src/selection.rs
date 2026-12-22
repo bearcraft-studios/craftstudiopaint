@@ -90,6 +90,11 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// The bytes this selection holds, none when `other` is a copy sharing them.
+    pub fn bytes_not_in(&self, other: Option<&Selection>) -> u64 {
+        if other.is_some_and(|o| Arc::ptr_eq(&self.cover, &o.cover)) { 0 } else { self.cover.len() as u64 }
+    }
+
     fn filled(width: u32, height: u32, v: u8) -> Selection {
         let n = width as usize * height as usize;
         Selection { width, height, cover: Arc::new(vec![v; n]) }

@@ -3,11 +3,20 @@
 
 use std::time::{Duration, Instant};
 
+/// A step: the snapshot it goes to, its name, and the bytes the snapshot alone holds, once they are
+/// counted (see [`History::weigh`]).
+#[derive(Clone, Debug)]
+struct Step<T> {
+    state: T,
+    name: String,
+    bytes: Option<u64>,
+}
+
 /// The steps that can be undone and redone, oldest first, each with its name.
 #[derive(Clone, Debug)]
 pub struct History<T> {
-    undo: Vec<(T, String)>,
-    redo: Vec<(T, String)>,
+    undo: Vec<Step<T>>,
+    redo: Vec<Step<T>>,
     limit: usize,
     /// Steps taken within this long of the one before are one with it, and when that one was taken
     /// (none: the next is a step of its own).
@@ -39,6 +48,48 @@ impl<T> History<T> {
         self.undo.drain(..n);
     }
 
+    /// The bytes the steps hold beside `current`: each step's snapshot against the one next to it
+    /// (towards `current`), as `own` counts what the first of two holds and the second doesn't. Only
+    /// the steps next to `current` are counted anew each time.
+    pub fn weigh(&mut self, current: &T, own: impl Fn(&T, &T) -> u64) -> u64 {
+        let mut total = 0u64;
+        for steps in [&mut self.undo, &mut self.redo] {
+            let last = steps.len().saturating_sub(1);
+            for i in 0..steps.len() {
+                let beside = steps.get(i + 1).map_or(current, |s| &s.state);
+                let bytes = match steps.get(i) {
+                    Some(Step { bytes: Some(b), .. }) if i < last => *b,
+                    Some(s) => own(&s.state, beside),
+                    None => 0,
+                };
+                // (what is next to `current` may go on changing)
+                if let Some(s) = steps.get_mut(i) {
+                    s.bytes = (i < last).then_some(bytes);
+                }
+                total = total.saturating_add(bytes);
+            }
+        }
+        total
+    }
+
+    /// Drops the oldest steps until at least `bytes` of what they alone held (as last weighed) are let
+    /// go, never the last one: the bytes let go.
+    pub fn let_go(&mut self, bytes: u64) -> u64 {
+        let (mut n, mut gone) = (0, 0u64);
+        for s in self.undo.iter().take(self.undo.len().saturating_sub(1)) {
+            if gone >= bytes {
+                break;
+            }
+            gone = gone.saturating_add(s.bytes.unwrap_or(0));
+            n += 1;
+        }
+        // dropping them lets nothing go: they stay
+        if gone > 0 {
+            self.undo.drain(..n);
+        }
+        gone
+    }
+
     /// How many steps are kept at most.
     pub fn limit(&self) -> usize {
         self.limit
@@ -58,7 +109,7 @@ impl<T> History<T> {
             self.redo.clear();
             return;
         }
-        self.undo.push((before, name.into()));
+        self.undo.push(Step { state: before, name: name.into(), bytes: None });
         if self.undo.len() > self.limit {
             self.undo.remove(0);
         }
@@ -68,16 +119,16 @@ impl<T> History<T> {
     /// Puts `current` back as it was before the last step; false when there is nothing to undo.
     pub fn undo(&mut self, current: &mut T) -> bool {
         self.last = None;
-        let Some((before, name)) = self.undo.pop() else { return false };
-        self.redo.push((std::mem::replace(current, before), name));
+        let Some(Step { state, name, .. }) = self.undo.pop() else { return false };
+        self.redo.push(Step { state: std::mem::replace(current, state), name, bytes: None });
         true
     }
 
     /// Takes the last undone step again; false when there is nothing to redo.
     pub fn redo(&mut self, current: &mut T) -> bool {
         self.last = None;
-        let Some((after, name)) = self.redo.pop() else { return false };
-        self.undo.push((std::mem::replace(current, after), name));
+        let Some(Step { state, name, .. }) = self.redo.pop() else { return false };
+        self.undo.push(Step { state: std::mem::replace(current, state), name, bytes: None });
         true
     }
 
@@ -97,16 +148,16 @@ impl<T> History<T> {
     /// The steps' names in the order they were taken: those taken, then those undone (the next
     /// to redo first).
     pub fn names(&self) -> (Vec<&str>, Vec<&str>) {
-        let done = self.undo.iter().map(|(_, n)| n.as_str()).collect();
-        let undone = self.redo.iter().rev().map(|(_, n)| n.as_str()).collect();
+        let done = self.undo.iter().map(|s| s.name.as_str()).collect();
+        let undone = self.redo.iter().rev().map(|s| s.name.as_str()).collect();
         (done, undone)
     }
 
     /// Changes every step's snapshot (both ways) with `f`: for what isn't undone (a layer shown
     /// or hidden), which then stays as it is now whichever step is gone to.
     pub fn each_snapshot(&mut self, mut f: impl FnMut(&mut T)) {
-        for (s, _) in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            f(s);
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            f(&mut s.state);
         }
     }
 
@@ -142,6 +193,34 @@ mod tests {
         assert!(h.undo(&mut now) && now == 1);
         h.record_at(1, "f", at(281));
         assert_eq!(h.names(), (vec!["a", "f"], vec![]));
+    }
+
+    #[test]
+    fn steps_are_weighed_against_their_neighbours_and_the_oldest_let_go() {
+        // a snapshot is the pictures it holds, each a megabyte
+        let own = |a: &Vec<u32>, b: &Vec<u32>| a.iter().filter(|p| !b.contains(p)).count() as u64;
+        let mut h = History::new(9);
+        let mut doc = vec![0, 100];
+        for i in 1..=4 {
+            h.record(doc.clone(), format!("step {i}"));
+            doc = vec![i, 100];
+        }
+        assert_eq!(h.weigh(&doc, own), 4, "one picture a step; the one they all share is the document's");
+        // undone: what was undone is held by the steps to redo
+        assert!(h.undo(&mut doc) && h.undo(&mut doc));
+        assert_eq!((h.weigh(&doc, own), doc.clone()), (4, vec![2, 100]));
+        assert!(h.redo(&mut doc) && h.redo(&mut doc));
+        assert_eq!(h.weigh(&doc, own), 4);
+        assert_eq!(h.let_go(2), 2);
+        assert_eq!(h.names().0, vec!["step 3", "step 4"]);
+        assert_eq!(h.weigh(&doc, own), 2);
+        assert_eq!(h.let_go(99), 1, "never the last one");
+        assert_eq!(h.names().0, vec!["step 4"]);
+        // steps holding nothing of their own aren't dropped for nothing
+        let mut light = History::new(9);
+        light.record(vec![1], "a");
+        light.record(vec![1], "b");
+        assert_eq!((light.weigh(&vec![1], own), light.let_go(5), light.done()), (0, 0, 2));
     }
 
     #[test]
