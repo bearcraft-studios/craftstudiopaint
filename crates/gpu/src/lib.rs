@@ -7,10 +7,15 @@
 //! paper into a canvas texture (with smaller copies for zooming out) only when what the frame describes
 //! changes (all of it again) or a tile was sent (only round the tiles sent); and every time draws that
 //! canvas into the target through the view. A frame that only moves the view draws the canvas once.
+//!
+//! A canvas the device's textures or its memory can't hold at its size is kept at a half, a quarter
+//! and so on of it (each kept pixel the average of those it stands for): it shows less sharp close
+//! up, and the picture itself, which the core holds, loses nothing.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES};
 
@@ -22,6 +27,9 @@ pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The most bytes of layer textures kept on the GPU at once (the least recently drawn go first).
 pub const LAYER_BUDGET: u64 = 256 << 20;
 
+/// The most bytes of tiles sent before the device is waited for: each is copied on its way.
+const SENT_AT_ONCE: usize = 64 << 20;
+
 /// A device to draw with.
 #[derive(Clone, Debug)]
 pub struct Gpu {
@@ -29,21 +37,39 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    lost: Arc<AtomicBool>,
 }
 
 impl Gpu {
     /// A device with no window (tests, exports). `WGPU_BACKEND` (e.g. `gl`) names its backends by
     /// hand, so the GPU tests can run on each backend a device has.
     pub fn headless() -> Result<Gpu, String> {
-        Gpu::create(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None)
+        Gpu::create(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, None)
+    }
+
+    /// [`Gpu::headless`] held to `limits` (or this device's own where those are less): as a lesser
+    /// device would be, for the tests.
+    pub fn headless_within(limits: wgpu::Limits) -> Result<Gpu, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        Gpu::create(instance, None, Some(limits))
+    }
+
+    /// Whether the device is lost (its driver reset it, or ran out of memory): nothing it held is
+    /// there any more and nothing it is asked for is done, so what draws makes another.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
     }
 
     /// A device that can draw into `surface`, made from `instance`.
     pub fn for_surface(instance: wgpu::Instance, surface: &wgpu::Surface<'_>) -> Result<Gpu, String> {
-        Gpu::create(instance, Some(surface))
+        Gpu::create(instance, Some(surface), None)
     }
 
-    fn create(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu, String> {
+    fn create(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        within: Option<wgpu::Limits>,
+    ) -> Result<Gpu, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
@@ -55,14 +81,54 @@ impl Gpu {
         log::info!("GPU: {} ({:?}), driver {} {}", info.name, info.backend, info.driver, info.driver_info);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("craftstudiopaint"),
-            required_limits: adapter.limits(),
+            // the adapter's own, so that large canvases show whole where the GPU allows them
+            required_limits: within.map_or_else(|| adapter.limits(), |l| l.or_worse_values_from(&adapter.limits())),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| format!("the GPU's device: {e}"))?;
         // a validation error must never take the app down: log it instead
         device.on_uncaptured_error(std::sync::Arc::new(|e| log::error!("GPU error: {e}")));
-        Ok(Gpu { instance, adapter, device, queue })
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&lost);
+        device.set_device_lost_callback(move |reason, message| {
+            flag.store(true, Ordering::Release);
+            log::error!("GPU lost ({reason:?}): {message}");
+        });
+        Ok(Gpu { instance, adapter, device, queue, lost })
+    }
+}
+
+/// The devices lost while drawing into one window: how soon the next is made, and what it may hold.
+/// Most losses are one-offs; one soon after another means the GPU can't do what it is asked, so the
+/// canvas takes less of its memory from then on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Losses {
+    /// Those lost each within a minute of the one before.
+    row: u32,
+    last: Option<f64>,
+}
+
+impl Losses {
+    /// A device was lost (or couldn't be made) at `now`, seconds on any one clock: the seconds to
+    /// wait before making the next.
+    pub fn lost(&mut self, now: f64) -> f64 {
+        self.row = if self.last.is_some_and(|t| now - t < 60.0) { self.row.saturating_add(1) } else { 1 };
+        self.last = Some(now);
+        if self.row < 2 { 0.0 } else { 0.25 * f64::from(1u32 << (self.row - 2).min(4)) }
+    }
+
+    /// How many were lost in a row.
+    pub fn in_a_row(&self) -> u32 {
+        self.row
+    }
+
+    /// What the canvas may take of the next device's memory, of `most` bytes.
+    pub fn budget(&self, most: u64) -> u64 {
+        match self.row {
+            0 | 1 => most,
+            n => most.min(1 << 30) >> (2 * (n - 1).min(4)),
+        }
     }
 }
 
@@ -123,8 +189,11 @@ pub struct Work {
     pub shown: u64,
 }
 
-/// Part of the canvas in pixels: left, top, right, bottom (the last two past its end).
+/// Part of the canvas, in the pixels of its texture: left, top, right, bottom (the last two past its end).
 type Part = [u32; 4];
+
+/// The device made no texture it was asked for: it has no memory left for it, or makes none so large.
+struct Refused;
 
 fn joined(a: Option<Part>, b: Option<Part>) -> Option<Part> {
     match (a, b) {
@@ -158,6 +227,8 @@ struct DisplayParams {
     m: [f32; 4],
     t: [f32; 4],
     screen: [f32; 4],
+    /// x, y: the part of the canvas's texture the canvas fills.
+    fit: [f32; 4],
 }
 
 /// Each layer's parameters sit this far apart in their buffer (the dynamic offset's alignment).
@@ -175,7 +246,11 @@ struct LayerTex {
 
 struct CanvasTex {
     texture: wgpu::Texture,
+    /// The canvas's pixels, the texture's, and how many of the first one of the second stands for
+    /// each way.
+    pixels: (u32, u32),
     size: (u32, u32),
+    shrink: u32,
     /// One view per mip level, and one of them all.
     levels: Vec<wgpu::TextureView>,
     all: wgpu::TextureView,
@@ -196,6 +271,14 @@ pub struct Renderer {
     display_bgl: wgpu::BindGroupLayout,
     display_params: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    /// The same for a canvas kept smaller than it is: smooth when large too.
+    smooth: wgpu::Sampler,
+    /// The most bytes the canvas's textures may take.
+    budget: u64,
+    /// The longest side of a texture the device makes.
+    side_most: u32,
+    /// The canvas the device had no memory for, and the least it is shrunk by for that.
+    refused: Option<((u32, u32), u32)>,
     canvas: Option<CanvasTex>,
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
@@ -389,13 +472,15 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("canvas"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = |mag_filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("canvas"),
+                mag_filter,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            })
+        };
         Renderer {
             format,
             layer_pipeline,
@@ -408,7 +493,11 @@ impl Renderer {
             display_pipeline,
             display_bgl,
             display_params,
-            sampler,
+            sampler: sampler(wgpu::FilterMode::Nearest),
+            smooth: sampler(wgpu::FilterMode::Linear),
+            budget: u64::MAX,
+            side_most: device.limits().max_texture_dimension_2d,
+            refused: None,
             canvas: None,
             composed: None,
             layers: HashMap::new(),
@@ -423,6 +512,32 @@ impl Renderer {
     /// (the one at the canvas's corner) and the others'.
     pub fn set_checker(&mut self, checker: [u32; 2]) {
         self.checker = checker.map(|c| c & 0xFF_FFFF);
+    }
+
+    /// The canvas's textures may take `bytes` of the device's memory: a canvas that would take more is
+    /// kept smaller.
+    pub fn set_budget(&mut self, bytes: u64) {
+        self.budget = bytes;
+    }
+
+    /// How many of the canvas's pixels one kept stands for, each way (1: the canvas is kept whole; 0:
+    /// not at all).
+    pub fn shrink(&self) -> u32 {
+        self.canvas.as_ref().map_or(0, |c| c.shrink)
+    }
+
+    /// What a canvas of `pixels` is shrunk by: 1, 2, 4 and so on up to a tile's side.
+    fn shrink_for(&self, pixels: (u32, u32)) -> u32 {
+        let mut shrink = self.refused.filter(|r| r.0 == pixels).map_or(1, |r| r.1);
+        let fits = |shrink: u32| {
+            let (w, h) = shrunk_size(pixels, shrink);
+            // the picture's texture, and the canvas's with its smaller copies: 4 + 4 + 4/3 bytes a pixel
+            w.max(h) <= self.side_most && u64::from(w) * u64::from(h) * 28 / 3 <= self.budget
+        };
+        while shrink < TILE && !fits(shrink) {
+            shrink *= 2;
+        }
+        shrink
     }
 
     /// The format of the targets it draws into.
@@ -466,19 +581,27 @@ impl Renderer {
     ) -> wgpu::CommandBuffer {
         self.renders += 1;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
-        let max_side = device.limits().max_texture_dimension_2d;
-        let size = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
-        if self.canvas.as_ref().is_none_or(|c| c.size != size) {
-            self.canvas = Some(canvas_texture(device, size));
-            self.composed = None;
-        }
+        let pixels = (frame.canvas.0.max(1), frame.canvas.1.max(1));
         self.work = Work::default();
-        let mut sent = None;
-        for layer in &frame.layers {
-            sent = joined(sent, self.sync_layer(device, queue, layer.id, layer.pixels));
-        }
+        let sent = loop {
+            let shrink = self.shrink_for(pixels);
+            if let Ok(sent) = self.fit(device, queue, frame, pixels, shrink) {
+                break sent;
+            }
+            // the device has no memory for it: what was made of it goes, and it is kept smaller
+            self.canvas = None;
+            self.composed = None;
+            self.layers.clear();
+            if shrink >= TILE {
+                log::error!("the GPU holds no canvas of {} x {} pixels at any size", pixels.0, pixels.1);
+                break None;
+            }
+            log::warn!("the GPU has no memory for a canvas of {} x {} pixels at 1/{shrink}", pixels.0, pixels.1);
+            self.refused = Some((pixels, shrink * 2));
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        };
         self.evict();
-        let described = frame.described(size);
+        let described = frame.described(pixels);
         if self.whole || self.composed != Some(described) {
             // other layers, opacities or colours: all of it again
             self.compose(device, queue, &mut encoder, frame, None);
@@ -493,9 +616,46 @@ impl Renderer {
         encoder.finish()
     }
 
-    /// Brings the texture of picture `id` up to date with `pixels`; the part of the canvas the tiles
-    /// sent lie in (all of it for a texture made anew), none when nothing was sent.
-    fn sync_layer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u64, pixels: &Raster) -> Option<Part> {
+    /// The textures of the frame's canvas and layers made, shrunk by `shrink`, and brought up to date:
+    /// the part of the canvas's texture the tiles sent lie in, if any were.
+    fn fit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &Frame<'_>,
+        pixels: (u32, u32),
+        shrink: u32,
+    ) -> Result<Option<Part>, Refused> {
+        if self.canvas.as_ref().is_none_or(|c| (c.pixels, c.shrink) != (pixels, shrink)) {
+            if self.canvas.as_ref().is_some_and(|c| c.shrink != shrink) {
+                self.layers.clear();
+            }
+            // the one before goes first: the two may not fit side by side
+            self.canvas = None;
+            self.composed = None;
+            self.canvas = Some(canvas_texture(device, pixels, shrink).ok_or(Refused)?);
+            if shrink > 1 {
+                log::info!("the canvas of {} x {} pixels is kept at 1/{shrink} on the GPU", pixels.0, pixels.1);
+            }
+        }
+        let mut sent = None;
+        for layer in &frame.layers {
+            sent = joined(sent, self.sync_layer(device, queue, layer.id, layer.pixels, shrink)?);
+        }
+        Ok(sent)
+    }
+
+    /// Brings the texture of picture `id` up to date with `pixels`, shrunk by `shrink`; the part of the
+    /// canvas's texture the tiles sent lie in (all of it for a texture made anew), none when nothing
+    /// was sent.
+    fn sync_layer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: u64,
+        pixels: &Raster,
+        shrink: u32,
+    ) -> Result<Option<Part>, Refused> {
         let size = (pixels.width(), pixels.height());
         let (cols, rows) = pixels.grid();
         let renders = self.renders;
@@ -503,24 +663,31 @@ impl Renderer {
         let tex = match self.layers.get_mut(&id) {
             Some(t) if t.size == size => t,
             _ => {
+                let (w, h) = shrunk_size(size, shrink);
                 // what its last texture showed anywhere is gone
-                sent = Some([0, 0, size.0, size.1]);
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("layer"),
-                    size: extent(size.0, size.1),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: CANVAS_FORMAT,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
+                sent = Some([0, 0, w, h]);
+                self.layers.remove(&id);
+                let texture = make_texture(
+                    device,
+                    &wgpu::TextureDescriptor {
+                        label: Some("layer"),
+                        size: extent(w, h),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: CANVAS_FORMAT,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    },
+                )
+                .ok_or(Refused)?;
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let versions = vec![0; (cols * rows) as usize];
                 self.layers.entry(id).insert_entry(LayerTex { texture, view, size, versions, used: renders }).into_mut()
             }
         };
         tex.used = renders;
+        let mut waiting = 0;
         for ty in 0..rows {
             for tx in 0..cols {
                 let Some(kept) = tex.versions.get_mut((ty * cols + tx) as usize) else { continue };
@@ -532,32 +699,49 @@ impl Renderer {
                 let data = pixels.tile(tx, ty).map_or(&ZEROS[..], |t| &t.px[..]);
                 let (x, y) = (tx * TILE, ty * TILE);
                 let (w, h) = (TILE.min(size.0 - x), TILE.min(size.1 - y));
-                sent = joined(sent, Some([x, y, x + w, y + h]));
+                let small;
+                let data = if shrink > 1 {
+                    small = shrunk_tile(data, (w, h), shrink);
+                    &small[..]
+                } else {
+                    data
+                };
+                let side = TILE / shrink;
+                let (left, top) = (x / shrink, y / shrink);
+                let (w, h) = (w.div_ceil(shrink), h.div_ceil(shrink));
+                sent = joined(sent, Some([left, top, left + w, top + h]));
                 self.work.tiles_sent += 1;
                 self.work.bytes_sent += u64::from(w) * u64::from(h) * 4;
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &tex.texture,
                         mip_level: 0,
-                        origin: wgpu::Origin3d { x, y, z: 0 },
+                        origin: wgpu::Origin3d { x: left, y: top, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     },
                     data,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(TILE * 4),
-                        rows_per_image: Some(TILE),
+                        bytes_per_row: Some(side * 4),
+                        rows_per_image: Some(side),
                     },
                     extent(w, h),
                 );
+                // a whole large picture goes in parts, or its copies on the way take as much again
+                waiting += data.len();
+                if waiting >= SENT_AT_ONCE {
+                    waiting = 0;
+                    queue.submit([]);
+                    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                }
             }
         }
-        sent
+        Ok(sent)
     }
 
     /// Lets go of the least recently drawn layer textures past the budget (never this render's).
     fn evict(&mut self) {
-        let bytes = |t: &LayerTex| u64::from(t.size.0) * u64::from(t.size.1) * 4;
+        let bytes = |t: &LayerTex| u64::from(t.texture.width()) * u64::from(t.texture.height()) * 4;
         let mut total: u64 = self.layers.values().map(bytes).sum();
         while total > LAYER_BUDGET {
             let oldest = self.layers.iter().filter(|(_, t)| t.used < self.renders).min_by_key(|(_, t)| t.used);
@@ -696,17 +880,25 @@ impl Renderer {
         let [light, other] = self.checker;
         let p = DisplayParams {
             m: [va, vb, vc, vd],
-            t: [ve, vf, canvas.size.0 as f32, canvas.size.1 as f32],
+            t: [ve, vf, canvas.pixels.0 as f32, canvas.pixels.1 as f32],
             // the checker's colours as whole numbers (24 bits: exact in a float)
             screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, light as f32, other as f32],
+            // (a shrunk canvas's last row and column may stand for less than the others)
+            fit: [
+                canvas.pixels.0 as f32 / (canvas.size.0 * canvas.shrink) as f32,
+                canvas.pixels.1 as f32 / (canvas.size.1 * canvas.shrink) as f32,
+                0.0,
+                0.0,
+            ],
         };
+        let sampler = if canvas.shrink > 1 { &self.smooth } else { &self.sampler };
         queue.write_buffer(&self.display_params, 0, bytemuck::bytes_of(&p));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("display"),
             layout: &self.display_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&canvas.all) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                 wgpu::BindGroupEntry { binding: 2, resource: self.display_params.as_entire_binding() },
             ],
         });
@@ -715,7 +907,8 @@ impl Renderer {
         pass.draw(0..4, 0..1);
     }
 
-    /// The composite's pixels (premultiplied, row by row), as the last render made it.
+    /// The composite's pixels (premultiplied, row by row), as the last render made it (a shrunk
+    /// canvas's as it is kept).
     pub fn read_canvas(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
         let canvas = self.canvas.as_ref().ok_or("nothing rendered yet")?;
         read_texture(gpu, &canvas.texture, canvas.size.0, canvas.size.1)
@@ -731,20 +924,69 @@ fn params_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
-fn canvas_texture(device: &wgpu::Device, size: (u32, u32)) -> CanvasTex {
+/// The size `pixels` is kept at, shrunk by `shrink`.
+fn shrunk_size(pixels: (u32, u32), shrink: u32) -> (u32, u32) {
+    (pixels.0.div_ceil(shrink), pixels.1.div_ceil(shrink))
+}
+
+/// A tile's pixels, `within` of them the picture's, shrunk by `shrink`: each the average of those it
+/// stands for that are the picture's.
+fn shrunk_tile(px: &[u8], within: (u32, u32), shrink: u32) -> Vec<u8> {
+    let side = TILE / shrink;
+    let mut out = vec![0; (side * side * 4) as usize];
+    for (i, to) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x0, y0) = (i as u32 % side * shrink, i as u32 / side * shrink);
+        let (x1, y1) = ((x0 + shrink).min(within.0), (y0 + shrink).min(within.1));
+        let mut sum = [0u32; 4];
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let Some(p) = px.as_chunks::<4>().0.get((y * TILE + x) as usize) else { continue };
+                n += 1;
+                for (s, v) in sum.iter_mut().zip(p) {
+                    *s += u32::from(*v);
+                }
+            }
+        }
+        if n > 0 {
+            *to = sum.map(|s| ((s + n / 2) / n) as u8);
+        }
+    }
+    out
+}
+
+/// A texture, or none when the device refuses it (no memory left for it, or a size it can't make).
+fn make_texture(device: &wgpu::Device, about: &wgpu::TextureDescriptor<'_>) -> Option<wgpu::Texture> {
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let valid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let texture = device.create_texture(about);
+    let invalid = pollster::block_on(valid.pop());
+    let refused = pollster::block_on(memory.pop()).or(invalid);
+    if let Some(e) = refused {
+        log::warn!("the GPU refused a texture: {e}");
+        return None;
+    }
+    Some(texture)
+}
+
+fn canvas_texture(device: &wgpu::Device, pixels: (u32, u32), shrink: u32) -> Option<CanvasTex> {
+    let size = shrunk_size(pixels, shrink);
     let mips = size.0.max(size.1).max(1).ilog2() + 1;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("canvas"),
-        size: extent(size.0, size.1),
-        mip_level_count: mips,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: CANVAS_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
+    let texture = make_texture(
+        device,
+        &wgpu::TextureDescriptor {
+            label: Some("canvas"),
+            size: extent(size.0, size.1),
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: CANVAS_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        },
+    )?;
     let levels = (0..mips)
         .map(|level| {
             texture.create_view(&wgpu::TextureViewDescriptor {
@@ -756,7 +998,7 @@ fn canvas_texture(device: &wgpu::Device, size: (u32, u32)) -> CanvasTex {
         })
         .collect();
     let all = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    CanvasTex { texture, size, levels, all }
+    Some(CanvasTex { texture, pixels, size, shrink, levels, all })
 }
 
 fn extent(width: u32, height: u32) -> wgpu::Extent3d {
@@ -807,4 +1049,87 @@ pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32)
     drop(view);
     buffer.unmap();
     Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tile_shrinks_to_the_average_of_the_pictures_own_pixels() {
+        let mut px = vec![0u8; TILE_BYTES];
+        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // white in the first column, black in the others; what is past the picture red
+            let x = i as u32 % TILE;
+            *p = if x == 0 {
+                [255; 4]
+            } else if x < 3 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 0, 0, 255]
+            };
+        }
+        let small = shrunk_tile(&px, (3, TILE), 2);
+        assert_eq!(small.len(), 32 * 32 * 4);
+        assert_eq!(small[..12], [128, 128, 128, 255, 0, 0, 0, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn devices_lost_in_a_row_are_waited_for_and_hold_less() {
+        let mut l = Losses::default();
+        assert_eq!((l.lost(10.0), l.budget(u64::MAX)), (0.0, u64::MAX), "one lost: at once, and as before");
+        assert_eq!((l.lost(20.0), l.budget(u64::MAX)), (0.25, 256 << 20));
+        assert_eq!((l.lost(30.0), l.budget(400 << 20)), (0.5, 25 << 20));
+        for t in 4..99 {
+            assert!(l.lost(f64::from(t) * 10.0) <= 4.0 && l.budget(u64::MAX) >= 4 << 20);
+        }
+        assert_eq!((l.lost(9000.0), l.budget(7)), (0.0, 7), "long after: a one-off again");
+    }
+
+    /// The device refusing a canvas (here for its size, as it would for want of memory) isn't an
+    /// error nobody takes: the canvas is kept smaller.
+    #[test]
+    fn a_canvas_the_device_refuses_is_kept_smaller() {
+        let limits = wgpu::Limits { max_texture_dimension_2d: 2048, ..Default::default() };
+        let Ok(gpu) = Gpu::headless_within(limits) else { return };
+        let stray = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&stray);
+        gpu.device.on_uncaptured_error(Arc::new(move |_| seen.store(true, Ordering::Release)));
+        let mut r = Renderer::new(&gpu.device, CANVAS_FORMAT);
+        // as though the device had said it could make any
+        r.side_most = u32::MAX;
+        let mut picture = Raster::new(5000, 100);
+        picture.set_pixel(4999, 99, [0, 0, 0, 255]);
+        let frame = Frame {
+            canvas: (5000, 100),
+            paper: Some([1.0; 3]),
+            layers: vec![FrameLayer { id: 1, pixels: &picture, opacity: 1.0, tint: None }],
+        };
+        let target = make_texture(
+            &gpu.device,
+            &wgpu::TextureDescriptor {
+                label: None,
+                size: extent(64, 64),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: CANVAS_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            },
+        )
+        .unwrap();
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        for _ in 0..2 {
+            let map = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            let commands = r.render(&gpu.device, &gpu.queue, &frame, &view, (64, 64), map, [0.0; 4]);
+            gpu.queue.submit([commands]);
+            assert_eq!(r.shrink(), 4);
+        }
+        let px = r.read_canvas(&gpu).unwrap();
+        assert_eq!(px.len(), 1250 * 25 * 4);
+        assert_eq!(px[px.len() - 4..], [239, 239, 239, 255], "a sixteenth of the last pixel's black");
+        assert!(!stray.load(Ordering::Acquire));
+    }
 }

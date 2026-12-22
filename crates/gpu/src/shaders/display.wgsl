@@ -10,6 +10,8 @@ struct Display {
     t: vec4<f32>,
     // the screen's width and height; the checker's light and other colours, 0xRRGGBB as whole numbers
     screen: vec4<f32>,
+    // x, y: the part of the canvas's texture the canvas fills
+    fit: vec4<f32>,
 };
 
 @group(0) @binding(0) var canvas: texture_2d<f32>;
@@ -41,7 +43,7 @@ fn unpack(v: f32) -> vec3<f32> {
 
 @fragment
 fn fs_display(in: Out) -> @location(0) vec4<f32> {
-    let c = textureSample(canvas, canvas_sampler, in.uv);
+    let c = textureSample(canvas, canvas_sampler, in.uv * d.fit.xy);
     // screen pixels from the canvas's corner along its edges
     let zoom = length(d.m.xy);
     let cell = floor(in.uv * d.t.zw * zoom / 8.0);

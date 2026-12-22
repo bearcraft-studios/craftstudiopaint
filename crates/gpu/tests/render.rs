@@ -410,3 +410,97 @@ fn a_part_laid_again_matches_the_whole_under_paper_opacity_colour_and_a_cleared_
     };
     assert!(again.composed >= u64::from(w) * u64::from(h));
 }
+
+/// A canvas with a side past the device's textures (8192 px on the PC once) shows whole, smaller, and
+/// no error is left for nobody to take: that error closed the app.
+#[test]
+fn a_canvas_past_the_devices_textures_shows_whole() {
+    let limits = wgpu::Limits { max_texture_dimension_2d: 512, ..Default::default() };
+    let Ok(gpu) = Gpu::headless_within(limits) else { return };
+    gpu.device.on_uncaptured_error(std::sync::Arc::new(|e| panic!("GPU error: {e}")));
+    // a side of 1001: its last kept row stands for one of the canvas's
+    let (w, h) = (300, 1001);
+    let mut ink = Raster::new(w, h);
+    fill(&mut ink, 0, 900, 300, 1001, [0, 0, 255, 255]);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, w, 500);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    // the canvas moved up by 501: its foot is the target's
+    let map = [1.0, 0.0, 0.0, 1.0, 0.0, -501.0];
+    let mut show = |ink: &Raster| {
+        let layers = vec![FrameLayer { id: 1, pixels: ink, opacity: 1.0, tint: None }];
+        let frame = Frame { canvas: (w, h), paper: Some([1.0; 3]), layers };
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, 500), map, [1.0, 0.0, 0.0, 1.0])]);
+        assert_eq!(r.shrink(), 2);
+        read_texture(&gpu, &out, w, 500).unwrap()
+    };
+    let px = show(&ink);
+    assert!(close(at(&px, w, 150, 300), [255; 4]), "{:?}", at(&px, w, 150, 300));
+    for y in [410, 498, 499] {
+        assert!(close(at(&px, w, 299, y), [0, 0, 255, 255]), "{y}: {:?}", at(&px, w, 299, y));
+    }
+    // drawn on: the tile changed shows
+    fill(&mut ink, 100, 600, 140, 640, [0, 0, 0, 255]);
+    let px = show(&ink);
+    assert!(close(at(&px, w, 120, 119), [0, 0, 0, 255]), "{:?}", at(&px, w, 120, 119));
+    assert!(close(at(&px, w, 160, 119), [255; 4]));
+}
+
+#[test]
+fn a_canvas_takes_no_more_of_the_memory_than_it_may() {
+    let Some(gpu) = gpu() else { return };
+    let ink = Raster::new(1000, 1000);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, 10, 10);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let frame = Frame {
+        canvas: (1000, 1000),
+        paper: None,
+        layers: vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None }],
+    };
+    // (about 9.3 bytes a pixel kept)
+    for (budget, shrink) in [(u64::MAX, 1), (9_400_000, 1), (9_000_000, 2), (600_000, 4), (u64::MAX, 1)] {
+        r.set_budget(budget);
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (10, 10), IDENTITY, [0.0; 4])]);
+        assert_eq!(r.shrink(), shrink, "{budget}");
+    }
+}
+
+/// The device lost while drawing says so, takes the frames after it without closing the app, and the
+/// next one shows the same picture.
+#[test]
+fn a_lost_device_says_so_and_another_draws_on() {
+    let Ok(gpu) = Gpu::headless() else { return };
+    assert!(!gpu.lost());
+    let mut ink = Raster::new(80, 80);
+    fill(&mut ink, 0, 0, 80, 80, [0, 128, 0, 255]);
+    let show = |gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture| {
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        let layers = vec![FrameLayer { id: 1, pixels: &ink, opacity: 1.0, tint: None }];
+        let frame = Frame { canvas: (80, 80), paper: None, layers };
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (80, 80), IDENTITY, [0.0; 4])]);
+    };
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, 80, 80);
+    show(&gpu, &mut r, &out);
+    // (a device taken away tells once its queue is empty)
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    gpu.device.destroy();
+    let _ = gpu.device.poll(wgpu::PollType::Poll);
+    assert!(gpu.lost());
+    show(&gpu, &mut r, &out);
+    let next = Gpu::headless().unwrap();
+    let mut r = Renderer::new(&next.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&next, 80, 80);
+    show(&next, &mut r, &out);
+    assert!(!next.lost());
+    assert!(close(at(&read_texture(&next, &out, 80, 80).unwrap(), 80, 40, 40), [0, 128, 0, 255]));
+}
+
+/// The one way both apps make their device: with all the GPU can do.
+#[test]
+fn a_device_is_made_with_the_gpus_own_limits() {
+    let Some(gpu) = gpu() else { return };
+    let (made, own) = (gpu.device.limits(), gpu.adapter.limits());
+    assert_eq!(made.max_texture_dimension_2d, own.max_texture_dimension_2d);
+}
