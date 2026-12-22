@@ -470,6 +470,12 @@ impl Touches {
         }
     }
 
+    /// The pen's last lift is long over (for tests: [`AFTER_PEN`] not waited for).
+    #[cfg(test)]
+    pub(crate) fn pen_long_gone(&mut self) {
+        self.pen_lifted = None;
+    }
+
     /// Whether a finger landing at `time` is the hand beside a pen that is down, or just lifted.
     fn beside_pen(&self, time: f64) -> bool {
         self.pen_down.is_some() || self.pen_lifted.is_some_and(|t| (0.0..AFTER_PEN).contains(&(time - t)))

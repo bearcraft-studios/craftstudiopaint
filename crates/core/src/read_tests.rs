@@ -104,6 +104,8 @@ impl App {
     }
 
     fn two_fingers(&mut self, what: &str) {
+        // (straight after a pen they are the hand beside it, and move nothing)
+        self.s.look(|st| st.touches.pen_long_gone());
         let (one, two) = (format!("{what} first finger"), format!("{what} second finger"));
         let finger = |app: &App, id: u64, phase: Phase, dx: f32| app.at(id, phase, PointerKind::Touch, dx, 0.0);
         self.report(&one, vec![finger(self, 1, Phase::Down, -80.0)]);

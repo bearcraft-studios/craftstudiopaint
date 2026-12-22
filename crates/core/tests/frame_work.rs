@@ -83,6 +83,8 @@ fn run(whole: bool) -> Option<(Work, Work, u32, f32)> {
     pen(Phase::Up, mid.x + 200.0, mid.y);
     s.ui_revision();
     frame(&s, &mut show);
+    // (fingers down straight after a pen's lift are the hand beside it, and move nothing)
+    std::thread::sleep(std::time::Duration::from_millis(300));
     let finger = |id: u64, phase: Phase, x: f32, y: f32| {
         s.pointer_now(id, phase, PointerKind::Touch, x, y, 1.0, 20.0);
     };
