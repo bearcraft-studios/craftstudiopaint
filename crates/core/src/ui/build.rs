@@ -625,6 +625,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         let corner = if ui.work.kind == layout::LayoutKind::Desktop { f.canvas } else { ui.area };
         super::simple::switch_button(&mut out, super::simple::switch_rect(corner), Action::SimpleMode(true));
     }
+    if let Some(words) = ui.filing_words() {
+        super::filing::draw(&mut out, f.canvas, words, th);
+    }
     // the tooltip over everything
     if ui.tip_shown
         && let Some(t) = ui.tip

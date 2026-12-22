@@ -2383,6 +2383,38 @@ fn the_export_settings_scroll_on_a_screen_lower_than_they_are() {
 }
 
 #[test]
+fn a_file_on_its_way_is_told_and_a_second_tap_does_nothing() {
+    for phone in [false, true] {
+        let mut r = if phone { Rig::tablet(400.0, 860.0) } else { Rig::new(LayoutKind::Desktop) };
+        let told = |r: &mut Rig| {
+            let shapes = r.frame().shapes;
+            let mut said = shapes.into_iter().filter_map(|s| match s {
+                Shape::Text { text, .. } if text.starts_with("Opening") || text.starts_with("Saving") => Some(text),
+                _ => None,
+            });
+            said.next()
+        };
+        assert_eq!(told(&mut r), None);
+        let was = r.ui.revision();
+        assert!(r.ui.file_begins(false, "a", 5));
+        assert_ne!(r.ui.revision(), was, "the frame is read again");
+        assert_eq!(told(&mut r).as_deref(), Some("Opening\u{2026}"));
+        assert!(!r.ui.file_begins(false, "a", 6), "the same file twice");
+        assert!(r.ui.file_begins(false, "b", 5) && r.ui.file_begins(true, "a", 5));
+        r.ui.file_ends(false, "a");
+        r.ui.file_ends(false, "b");
+        assert_eq!(told(&mut r).as_deref(), Some("Saving\u{2026}"));
+        // the same again: nothing; drawn on meanwhile: saved again after it
+        assert!(!r.ui.file_begins(true, "a", 5));
+        assert!(r.ui.file_begins(true, "a", 6));
+        r.ui.file_ends(true, "a");
+        r.ui.file_ends(true, "a");
+        assert_eq!(told(&mut r), None);
+        assert!(r.ui.file_begins(true, "a", 6), "done: it may be saved again");
+    }
+}
+
+#[test]
 fn a_canvas_size_typed_with_its_thousands_parted_is_that_size() {
     for (typed, side) in [("1,200", 1200), ("１２００", 1200), ("1 200", 1200), ("1.234.567", 30_000)] {
         let mut r = Rig::new(LayoutKind::Desktop);

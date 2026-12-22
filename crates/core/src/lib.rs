@@ -1270,6 +1270,26 @@ impl Session {
         self.with(|st| st.ui.place_chosen(&mut st.editor, &name, &location, kind))
     }
 
+    /// The file at `location` is about to be read to be opened, or (`saving`) the document asked for to be
+    /// written there: the interface says so until `file_ends`. False when just that is under way already
+    /// (a second tap): nothing is to be done then.
+    pub fn file_begins(&self, saving: bool, location: String) -> bool {
+        self.with(|st| {
+            let doc = st.ui.asked_document();
+            let edits = if doc == st.ui.shown_document() {
+                st.editor.edits()
+            } else {
+                st.ui.parked_editor(doc).map_or(0, Editor::edits)
+            };
+            st.ui.file_begins(saving, &location, edits)
+        })
+    }
+
+    /// What `file_begins` said is done, or failed.
+    pub fn file_ends(&self, saving: bool, location: String) {
+        self.with(|st| st.ui.file_ends(saving, &location));
+    }
+
     /// Document `doc` couldn't be written as `name` at `location` (`reason`): the user is told. `gone`:
     /// its file isn't there any more, or this app may no longer write it: its next save asks where.
     pub fn save_failed(&self, doc: u64, name: String, location: String, reason: String, gone: bool) {

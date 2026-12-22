@@ -21,6 +21,7 @@ pub(crate) mod export_popup;
 pub(crate) mod export_presets;
 pub(crate) mod export_size;
 pub(crate) mod export_watermark;
+mod filing;
 pub mod hits;
 mod icon_data;
 pub mod icons;
@@ -805,6 +806,8 @@ pub struct Ui {
     /// File › Export animation's settings last OK'd, and the image sequence's frames still to write.
     /// The export preview's picture, written off the interface's thread.
     export_look: export_look::ExportLook,
+    /// The files being opened and saved off the interface's thread.
+    filing: Vec<filing::Filing>,
     pub(crate) anim_export: Option<crate::animexport::AnimExport>,
     pub(crate) anim_queue: std::collections::VecDeque<u32>,
     /// A palette, a booth or a floating window being dragged (`docking`).
@@ -878,6 +881,7 @@ impl Ui {
             timeline: timeline::TimelineView::default(),
             animated: false,
             export_look: Default::default(),
+            filing: Vec::new(),
             anim_export: None,
             anim_queue: std::collections::VecDeque::new(),
             dock_drag: None,

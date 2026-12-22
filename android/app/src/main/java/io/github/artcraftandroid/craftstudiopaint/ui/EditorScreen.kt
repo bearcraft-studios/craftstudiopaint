@@ -148,7 +148,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
 
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) inTurn(vm) { openFile(context, vm, uri) }
+        if (uri != null) openInTurn(context, vm, uri)
     }
     val openPicture = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { addPicture(context, vm, uri) }
@@ -248,7 +248,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                         "image/vnd.adobe.photoshop", "application/octet-stream",
                     ),
                 )
-                is UiRequest.OpenLocation -> inTurn(vm) { openFile(context, vm, r.location.toUri()) }
+                is UiRequest.OpenLocation -> openInTurn(context, vm, r.location.toUri())
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
                 is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))
                 is UiRequest.ImportPages -> importPages.launch(arrayOf("*/*"))
@@ -560,6 +560,11 @@ private fun displayName(context: Context, uri: Uri): String {
     return told ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
 }
 
+/** Opens the file at [uri], in turn. */
+private fun openInTurn(context: Context, vm: CanvasViewModel, uri: Uri) {
+    fileInTurn(vm, false, uri) { openFile(context, vm, uri) }
+}
+
 private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
     val name = displayName(context, uri)
     val bytes = withContext(Dispatchers.IO) {
@@ -643,6 +648,24 @@ private val filing = Mutex()
  */
 private fun inTurn(vm: CanvasViewModel, work: suspend () -> Unit) {
     vm.viewModelScope.launch { filing.withLock { work() } }
+}
+
+/**
+ * [inTurn] for the file at [uri] being opened or, [saving], written: the core says so on the canvas until
+ * it is done, and a second tap meanwhile does nothing.
+ */
+private fun fileInTurn(vm: CanvasViewModel, saving: Boolean, uri: Uri, work: suspend () -> Unit) {
+    val place = uri.toString()
+    if (!vm.session.fileBegins(saving, place)) return
+    vm.changed()
+    inTurn(vm) {
+        try {
+            work()
+        } finally {
+            vm.session.fileEnds(saving, place)
+            vm.changed()
+        }
+    }
 }
 
 /** What the system says of a document now: its size and when it last changed, where it tells them. */
@@ -868,7 +891,7 @@ internal fun openSharedFiles(context: Context, vm: CanvasViewModel, uris: List<U
     if (uris.isEmpty()) return
     val (tools, documents) = uris.partition { isToolFile(context, it) }
     if (tools.isNotEmpty()) inTurn(vm) { importToolFiles(context, vm, tools) }
-    for (uri in documents) inTurn(vm) { openFile(context, vm, uri) }
+    for (uri in documents) openInTurn(context, vm, uri)
 }
 
 /** Files the user picked made pages of the work shown (Story > Import Page(s)), in their order. */
@@ -949,7 +972,7 @@ private suspend fun addPicture(context: Context, vm: CanvasViewModel, uri: Uri) 
 /** Writes the document the core asked to have saved last to [uri], in turn. */
 private fun save(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, known: Boolean = false) {
     val doc = vm.saving
-    inTurn(vm) { saveFile(context, vm, uri, asked, doc, known) }
+    fileInTurn(vm, true, uri) { saveFile(context, vm, uri, asked, doc, known) }
 }
 
 private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, doc: ULong?, known: Boolean) {
