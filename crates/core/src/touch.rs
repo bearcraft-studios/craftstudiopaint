@@ -773,7 +773,10 @@ impl Touches {
             }
             return true;
         }
-        if let ToolMode::Operation(sub) = self.mode {
+        // (a transform under way takes the object tool's presses for its box, as every other tool's)
+        if let ToolMode::Operation(sub) = self.mode
+            && !self.boxed(e)
+        {
             match (sub, ev.phase) {
                 (0, Phase::Down) if self.operating.is_none() => {
                     self.operating = e.object_press(at).then_some(ev.id);
@@ -1133,10 +1136,15 @@ impl Touches {
     }
 
     /// A lone finger's part in what the tool in hand does.
+    /// Whether the object tool is in hand with a transform under way: its presses are the box's.
+    fn boxed(&self, e: &Editor) -> bool {
+        self.mode == ToolMode::Operation(0) && e.transforming() && self.operating.is_none()
+    }
+
     fn finger_job(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) {
         let draws = self.drawing == Some(ev.id);
         match ev.phase {
-            Phase::Down if self.mode == ToolMode::Draw => {
+            Phase::Down if self.mode == ToolMode::Draw || self.boxed(e) => {
                 self.drawing = e.stroke_begin(at, ev.pen_state(1.0)).then_some(ev.id);
                 self.refused = (self.drawing.is_none() && e.refuses_strokes()).then_some((ev.id, at));
             }
