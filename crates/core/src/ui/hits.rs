@@ -554,6 +554,8 @@ pub enum ScrollId {
     Settings,
     /// Simple Mode's layer settings card and its colour card's slider tab.
     SimpleLayer,
+    /// Simple Mode's brush list's sub tools.
+    SimpleBrushes,
     SimpleSliders,
     BrushSizes,
     ColourSet,

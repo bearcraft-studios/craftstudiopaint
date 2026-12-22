@@ -213,6 +213,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         if let Some(bar) = ui.simple_title() {
             title_bar(&mut out, ui, e, bar, th);
         }
+        // what the tools show over the canvas, under the floating controls: a selection being dragged
+        // out and its launcher, a ruler or figure being made, the object tool's and transform's boxes
+        // (its canvas is the whole window, not what Studio Mode's palettes leave of it)
+        canvas_overlay(&mut out, ui, e, ui.canvas_rect(), th);
         super::simple::draw(&mut out, ui, e);
     } else if ui.mobile_shown() {
         super::mobile::draw(&mut out, ui, e, t, th);
@@ -3534,6 +3538,8 @@ pub(crate) fn launcher_rect(ui: &Ui, e: &Editor, canvas: R) -> Option<R> {
     let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
     let w = launcher_width(groups.iter().map(Vec::len).sum(), groups.len()).min(canvas.w);
     let full = launcher_width(groups.iter().map(Vec::len).sum(), groups.len());
+    // Simple Mode's controls float over the canvas: the launcher keeps clear of them
+    let canvas = if ui.simple { super::simple::launcher_room(ui.area, w, LAUNCHER_H + 12.0) } else { canvas };
     let (mid, bottom) = match e.selection() {
         Some(sel) => {
             let d = ui.density.max(1e-3);

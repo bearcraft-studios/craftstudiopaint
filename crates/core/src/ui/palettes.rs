@@ -872,7 +872,6 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let names: Vec<(String, Option<u64>, Icon)> = match mode {
         ToolMode::Draw => {
             let set = e.tools();
-            let (t, g) = (set.current(), set.tool().map_or(0, |tool| tool.selected));
             set.group().map_or(Vec::new(), |grp| {
                 grp.sub_tools
                     .iter()
@@ -883,12 +882,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                             _ => None,
                         });
                         locks.push(sub.is_locked());
-                        // a tool that lays no strokes shows its icon, not a stroke (the selection
-                        // pens their stroke, as measured)
-                        let pen = matches!(&sub.op, Some(OpSettings::Select(st)) if st.shape == SelectShape::Pen);
-                        let preview = (sub.op.is_none() || pen)
-                            .then_some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64);
-                        (sub.name.clone(), preview, sub_tool_icon(sub.op.as_ref(), icon))
+                        (sub.name.clone(), stroke_picture(e, s), sub_tool_icon(sub.op.as_ref(), icon))
                     })
                     .collect()
             })
@@ -1096,6 +1090,21 @@ fn lock_mark(out: &mut Out, x: f32, y: f32, th: &Theme) {
     let (size, gap) = SUB_LOCK_MARK;
     let b = R::new(x - gap - size, y - size / 2.0, size, size);
     out.icon(b, Icon::LockMark, size / (super::draw::GLYPH_SCALE * LOCK_MARK_INK), th.icon);
+}
+
+/// The picture of the stroke sub tool `s` of the group in hand draws; none for a tool that lays no
+/// strokes, which shows its icon (the selection pens their stroke, as measured).
+pub(crate) fn stroke_picture(e: &Editor, s: usize) -> Option<u64> {
+    let set = e.tools();
+    let (t, g) = (set.current(), set.tool()?.selected);
+    let sub = set.group()?.sub_tools.get(s)?;
+    let pen = matches!(&sub.op, Some(OpSettings::Select(st)) if st.shape == SelectShape::Pen);
+    (sub.op.is_none() || pen).then_some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64)
+}
+
+/// Whether `sub` is the plain lasso.
+pub(crate) fn is_lasso(sub: &craftstudiopaint_engine::tools::SubTool) -> bool {
+    matches!(&sub.op, Some(OpSettings::Select(s)) if s.shape == SelectShape::Lasso && !s.magnetic)
 }
 
 /// The icon a sub tool's row shows (a tool that lays no strokes), else `tool`'s.

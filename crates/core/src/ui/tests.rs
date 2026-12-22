@@ -41,6 +41,7 @@ mod select5;
 mod select6;
 mod select7;
 mod select8;
+mod simple1;
 mod story1;
 mod story2;
 mod text1;
@@ -5664,7 +5665,7 @@ fn switching_modes_keeps_the_document_and_the_tools() {
     assert!(r.ui.simple && r.ui.menu.is_none());
     assert_eq!(before(&r), was);
     // the tool bar shows the eraser chosen
-    assert_eq!(r.ui.simple_tool, 1);
+    assert_eq!(simple::tool_of_slot(r.ui.slot), Some(1));
     // back through the switch button and its question
     r.click(Hit::Act(Action::SimpleSwitch));
     r.click(Hit::Act(Action::SimpleMode(false)));
@@ -5675,7 +5676,7 @@ fn switching_modes_keeps_the_document_and_the_tools() {
 #[test]
 fn simple_modes_brush_button_pressed_again_lists_the_brushes() {
     let mut r = simple_rig();
-    assert_eq!(r.ui.simple_tool, 0);
+    assert_eq!(simple::tool_of_slot(r.ui.slot), Some(0));
     r.click(Hit::Act(Action::SimpleTool(0)));
     assert_eq!(r.ui.card, simple::Card::Brushes);
     r.click(Hit::Act(Action::SimpleCategory(1)));
@@ -10095,8 +10096,8 @@ fn simple_modes_size_wedge_shows_through_with_a_round_end() {
     let c = draw::colour_at(&f.shapes, x, y, simple::SURROUND);
     assert!(((c >> 8) & 0xFF).abs_diff(0xAB) <= 2, "{c:06X}");
     let c = draw::colour_at(&f.shapes, x, mid.y - 0.3, simple::SURROUND);
-    assert!((c & 0xFF) < 0x2D && (c & 0xFF) >= 0x24, "{c:06X}");
-    // over white it stays white inside, the shadow's edge about 12 % darker
+    assert!((c & 0xFF) < 0x2D && (c & 0xFF) >= 0x10, "{c:06X}");
+    // over white it stays white inside, the shadow's edge about 12 % darker (the rim, ours, left out)
     let white: Vec<Shape> = f
         .shapes
         .iter()

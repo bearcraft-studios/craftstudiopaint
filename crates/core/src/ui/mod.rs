@@ -532,7 +532,6 @@ pub struct Ui {
     /// Simple Mode's card open over the canvas, its tool bar's chosen button, the brush category
     /// its brush button takes, and its layer strip folded.
     pub(crate) card: simple::Card,
-    pub(crate) simple_tool: u8,
     pub(crate) simple_brush: u8,
     pub(crate) simple_layers_folded: bool,
     /// Simple Mode's colour card's tab (the set, or the sliders), its sliders' kind (red, green
@@ -815,7 +814,6 @@ impl Ui {
             slot: palettes::slot_of_tool("Sketch"),
             simple: false,
             card: simple::Card::None,
-            simple_tool: 0,
             simple_brush: palettes::slot_of_tool("Sketch"),
             simple_layers_folded: false,
             simple_colour_tab: 0,
@@ -1386,16 +1384,17 @@ impl Ui {
         self.card = simple::Card::None;
         if on && !self.simple {
             self.theme = ThemeKind::Dark;
-            // the tool bar's button for the tool in hand (the brush button for any brush)
+            // the tool in hand, whose button on the bar is lit (the brush button for any brush)
             let held = e.tools().tool().map(|tool| tool.name.as_str());
-            let slot = palettes::SLOTS
-                .iter()
-                .position(|s| s.mode == ToolMode::Draw && s.tool.is_some() && s.tool == held)
-                .map_or(self.slot, |i| i as u8);
-            self.simple_tool = simple::TOOLS.iter().position(|(_, s)| *s == Some(slot)).map_or(0, |i| i as u8);
-            if simple::CATEGORIES.iter().any(|(_, s)| *s == slot && *s != 4) {
-                self.simple_brush = slot;
-                self.simple_tool = 0;
+            let slot =
+                palettes::SLOTS.iter().position(|s| s.mode == ToolMode::Draw && s.tool.is_some() && s.tool == held);
+            if let Some(slot) = slot
+                && palettes::slot_mode(self.slot) == ToolMode::Draw
+            {
+                self.slot = slot as u8;
+            }
+            if simple::is_brush(self.slot) {
+                self.simple_brush = self.slot;
             }
         }
         self.simple = on;
@@ -1420,14 +1419,30 @@ impl Ui {
             self.toggle_menu(7, R::new(r.right(), r.y, 1.0, 1.0));
             return;
         };
-        if self.simple_tool == i && i < 2 {
+        if simple::tool_of_slot(self.slot) == Some(i) && i < 2 {
             self.card = if self.card == simple::Card::Brushes { simple::Card::None } else { simple::Card::Brushes };
             return;
         }
         self.card = simple::Card::None;
         let slot = if i == 0 { self.simple_brush } else { slot };
+        // the object tool is Simple Mode's move and transform (measured): what is drawn on a raster
+        // layer comes up in the transform box at once (GUESS), pressed again while it is up it is done
+        let object = palettes::slot_mode(slot) == ToolMode::Operation(0);
+        let under_way = e.transforming();
         self.select_slot(e, t, slot);
-        self.simple_tool = i;
+        // the selection button is the lasso (measured): the shape Studio Mode left chosen has nothing
+        // here to change it by
+        if slot == simple::SELECTION
+            && let Some(k) = e.tools().group().and_then(|g| g.sub_tools.iter().position(palettes::is_lasso))
+        {
+            e.tools_mut().select_sub_tool(k);
+        }
+        let raster = |l: &craftstudiopaint_engine::document::Layer| {
+            l.kind == craftstudiopaint_engine::document::LayerKind::Raster && !l.keyed
+        };
+        if object && !under_way && e.document().layer(e.layer()).is_some_and(raster) {
+            e.transform_begin((false, false));
+        }
     }
 
     /// Simple Mode's layer settings card opened for the chosen layer, scrolled to its top.
@@ -2237,6 +2252,10 @@ impl Ui {
                     // a material dragged towards the canvas, a Quick Access item along its set
                 } else if let Hit::SubTool(i) = p.hit
                     && ev.kind != PointerKind::Touch
+                    // (Simple Mode's list has no scroll bar: a pen scrolls it too, unless it held first)
+                    && (!self.simple
+                        || self.reorder.is_some()
+                        || simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP))
                     && palettes::slot_mode(self.slot) == ToolMode::Draw
                     && (self.reorder.is_some()
                         || (y - p.start.1).abs() > SCROLL_SLOP
@@ -3885,12 +3904,7 @@ impl Ui {
             }
             Action::SimpleCategory(slot) => {
                 self.select_slot(e, t, slot);
-                if slot == simple::TOOLS[1].1.unwrap_or(4) {
-                    self.simple_tool = 1;
-                } else {
-                    self.simple_brush = slot;
-                    self.simple_tool = 0;
-                }
+                self.scroll.remove(&ScrollId::SimpleBrushes);
             }
             Action::SimpleCloseCard => {
                 self.keep_never_ask();
@@ -5706,6 +5720,9 @@ impl Ui {
                 }
             }
             None => {}
+        }
+        if simple::is_brush(self.slot) {
+            self.simple_brush = self.slot;
         }
         e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
     }

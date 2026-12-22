@@ -73,6 +73,8 @@ const HIDDEN_VEIL: u32 = 0x99202020;
 /// track, a gap and its value box; the two are as long as the window allows between the margins
 /// (within the longest and shortest), the gap between them, and centred.
 pub const SLIDERS_UP: f32 = 57.6;
+/// A window narrower than this is a phone's (the system's usual line between the two).
+const NARROW: f32 = 600.0;
 const SLIDER_LONGEST: f32 = 370.0;
 const SLIDER_SHORTEST: f32 = 150.0;
 const SLIDER_MARGIN: f32 = 30.0;
@@ -101,6 +103,12 @@ const CATEGORY_STEP: f32 = 75.0;
 const SUB_FIRST: f32 = 50.0;
 const SUB_H: f32 = 60.0;
 const SUB_STEP: f32 = 69.0;
+/// A sub tool's box: its stroke's picture under its name (its top and its most height; the picture's
+/// shape is the sub tool list's, as large as fits) and the room under the last box.
+const SUB_STROKE: (f32, f32) = (19.0, 38.0);
+const SUB_FOOT: f32 = 10.0;
+/// The room a card leaves at the window's right on a screen narrower than the measured one.
+const CARD_SIDE: f32 = 8.0;
 /// The colour card (from its top left): the hex's left and middle; the ring's middle, outer radius
 /// and band; the square; the markers' radius and their white rim; the tabs' labels' middle line,
 /// their line, its first left and each tab's width, the blue's length; the colour set's header
@@ -155,13 +163,16 @@ pub const TOOLS: [(Icon, Option<u8>); 9] = [
     (Icon::ToolPen, Some(1)),
     (Icon::ToolEraser, Some(4)),
     (Icon::ToolOperation, Some(13)),
-    (Icon::ToolSelection, Some(9)),
+    (Icon::ToolSelection, Some(SELECTION)),
     (Icon::ToolFill, Some(11)),
-    (Icon::ToolRuler, Some(16)),
+    (Icon::ToolRuler, Some(17)),
     (Icon::ToolFigure, Some(14)),
     (Icon::ToolEyedropper, Some(20)),
     (Icon::Tone, None),
 ];
+
+/// The tool palette's slot of the selection tools.
+pub const SELECTION: u8 = 9;
 
 /// The brush list's categories, top to bottom: the name and the tool palette slot (the first,
 /// downloads, isn't built: greyed).
@@ -175,6 +186,20 @@ pub const CATEGORIES: [(&str, u8); 8] = [
     ("Decoration", 6),
     ("Eraser", 4),
 ];
+
+/// Whether the tool palette's slot `slot` is one the brush button takes: a category's but the eraser's.
+pub fn is_brush(slot: u8) -> bool {
+    Some(slot) != TOOLS[1].1 && slot != CATEGORIES[0].1 && CATEGORIES.iter().any(|(_, s)| *s == slot)
+}
+
+/// The tool bar's button for the tool in hand, the tool palette's `slot`: none for a tool only Studio
+/// Mode has, whose place any button then takes.
+pub fn tool_of_slot(slot: u8) -> Option<u8> {
+    if is_brush(slot) {
+        return Some(0);
+    }
+    TOOLS.iter().position(|(_, s)| *s == Some(slot)).map(|i| i as u8)
+}
 
 /// The menu's lines, in the measured order and groups (a separator before each group's first).
 pub fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
@@ -268,7 +293,7 @@ pub enum Card {
 /// The tool bar: as tall as the window leaves room for under the top row, within the measured
 /// tallest and the shortest that keeps its icons apart.
 pub fn bar_rect(area: R) -> R {
-    let h = (area.h - BAR_TOP - BAR_BELOW).clamp(BAR_MIN, BAR_TALL.0);
+    let h = (area.h - BAR_TOP - BAR_BELOW - (sliders_up(area) - SLIDERS_UP)).clamp(BAR_MIN, BAR_TALL.0);
     R::new(area.x + BAR_X, area.y + BAR_TOP, BAR_W, h)
 }
 
@@ -327,6 +352,12 @@ pub fn switch_rect(area: R) -> R {
     R::new(area.x + SWITCH_IN - SWITCH / 2.0, area.bottom() - SWITCH_IN - SWITCH / 2.0, SWITCH, SWITCH)
 }
 
+/// How far the sliders' middle line stands from the window's bottom: as measured, or on a phone's narrow
+/// window over the mode switch button, which would lie on the size slider's start (ours).
+pub fn sliders_up(area: R) -> f32 {
+    if area.w < NARROW { SWITCH_IN + SWITCH / 2.0 + KNOB / 2.0 + 5.0 } else { SLIDERS_UP }
+}
+
 /// The size (0) or opacity (1) slider's track, left and right from the window's left: each
 /// slider as long as half the window between the margins allows, within the longest and the
 /// shortest, the two centred with their gap.
@@ -339,12 +370,12 @@ pub fn track_span(area: R, i: usize) -> (f32, f32) {
 /// A slider's track (taking the pointer a knob's height tall) and its value box.
 pub fn track(area: R, i: usize) -> R {
     let (l, r) = track_span(area, i);
-    let y = area.bottom() - SLIDERS_UP;
+    let y = area.bottom() - sliders_up(area);
     R::new(area.x + l, y - KNOB / 2.0, r - l, KNOB)
 }
 pub fn value_box(area: R, i: usize) -> R {
     let x = area.x + track_span(area, i).1 + TRACK_TO_BOX;
-    R::new(x, area.bottom() - SLIDERS_UP - VALUE_BOX.1 / 2.0, VALUE_BOX.0, VALUE_BOX.1)
+    R::new(x, area.bottom() - sliders_up(area) - VALUE_BOX.1 / 2.0, VALUE_BOX.0, VALUE_BOX.1)
 }
 
 /// The layer strip, as tall as its rows.
@@ -420,10 +451,13 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     let save = top_left(a, 1);
     round_button(out, save, Icon::DownloadTray, if ui.unsaved(e) { ICON } else { SAVE_GREYED });
     out.hit(save, Hit::Act(Action::Save));
-    let tips = top_left(a, 2);
-    out.rect_a(tips, BUTTON_FILL, tips.h / 2.0);
-    bulb(out, tips, 0x6A6A6A);
     let p = pill(a);
+    // (the tips aren't built: left out where a phone's top row has no room for them)
+    let tips = top_left(a, 2);
+    if tips.right() < p.x {
+        out.rect_a(tips, BUTTON_FILL, tips.h / 2.0);
+        bulb(out, tips, 0x6A6A6A);
+    }
     out.rect_a(p, BUTTON_FILL, p.h / 2.0);
     let mid = p.x + p.w / 2.0;
     for (i, (icon, cmd, can)) in
@@ -461,7 +495,7 @@ fn tool_bar(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
     out.hit(bar, Hit::Block);
     for (i, (icon, slot)) in TOOLS.iter().enumerate() {
         let r = tool_rect(a, i);
-        let chosen = slot.is_some() && ui.simple_tool == i as u8;
+        let chosen = slot.is_some() && tool_of_slot(ui.slot) == Some(i as u8);
         out.icon(r, *icon, 22.0, if chosen { BLUE } else { ICON });
         out.hit(r, Hit::Act(Action::SimpleTool(i as u8)));
     }
@@ -611,12 +645,16 @@ fn sliders(out: &mut Out, e: &Editor, a: R, px: f32) {
             size_wedge(out, t, cy, px);
         } else {
             let bar = R::new(t.x, cy - 5.0, t.w, 10.0);
+            let r = bar.inset(-RIM_W);
+            let (width, colour) = (RIM_W, LIGHT_RIM);
+            out.shapes.push(Shape::Outline { x: r.x, y: r.y, w: r.w, h: r.h, colour, width, radius: 0.0 });
             out.clip(bar);
             out.checker(bar, 5.0, 0x969696, 0x737373);
             out.unclip();
         }
         let kx = t.x + t.w * at.clamp(0.0, 1.0);
         out.disc(kx, cy, KNOB / 2.0, 0xFFFFFF);
+        out.shapes.push(Shape::Ring { x: kx, y: cy, r: (KNOB + RIM_W) / 2.0, colour: LIGHT_RIM, width: RIM_W });
         out.hit(t, Hit::Slider(id));
         let b = value_box(a, i);
         out.round(b, BOX, b.h / 2.0);
@@ -626,8 +664,8 @@ fn sliders(out: &mut Out, e: &Editor, a: R, px: f32) {
 
 /// The size slider's wedge (measured on the tablet, 2.5 px a unit): from 5 to 25 px tall, round at
 /// its right end, white at 60 % (it reads `#ABABAB` over the surround and white over a white canvas),
-/// with a soft shadow round it outside (about 12 % black at its edge, gone 7 px out). Its steps meet
-/// on whole pixels (`px` units), so no seam shows between them.
+/// with a soft shadow round it outside (about 12 % black at its edge, gone 7 px out) and, ours, a
+/// thin rim ([`LIGHT_RIM`]). Its steps meet on whole pixels (`px` units), so no seam shows between them.
 fn size_wedge(out: &mut Out, t: R, cy: f32, px: f32) {
     let (h0, h1) = WEDGE;
     let end = t.right() - h1 / 2.0;
@@ -646,8 +684,8 @@ fn size_wedge(out: &mut Out, t: R, cy: f32, px: f32) {
     out.clip(cap);
     out.rect_a(R::new(x0 - h1 / 2.0, cy - h1 / 2.0, h1, h1), WEDGE_FILL, h1 / 2.0);
     out.unclip();
-    // the shadow, outside the wedge only: bands along its top and foot and round its end
-    for (off, w, argb) in WEDGE_SHADOW {
+    // the shadow and the rim, outside the wedge only: bands along its top and foot and round its end
+    for (off, w, argb) in WEDGE_SHADOW.into_iter().chain([(RIM_W / 2.0, RIM_W, LIGHT_RIM)]) {
         for s in [-1.0f32, 1.0] {
             out.line_a(t.x, cy + s * (h0 / 2.0 + off), x0, cy + s * (h1 / 2.0 + off), argb, w);
         }
@@ -661,20 +699,45 @@ fn size_wedge(out: &mut Out, t: R, cy: f32, px: f32) {
 /// to the band's middle, the band's width, its colour).
 pub(crate) const WEDGE: (f32, f32) = (2.0, 10.0);
 pub(crate) const WEDGE_FILL: u32 = 0x99FF_FFFF;
+/// The rim round the sliders' tracks and knobs (ours: white on white they can't be made out over a
+/// white canvas; half black it stands out there and is hardly seen over the dark surround).
+pub(crate) const LIGHT_RIM: u32 = 0x8000_0000;
+pub(crate) const RIM_W: f32 = 1.0;
 const WEDGE_SHADOW: [(f32, f32, u32); 3] = [(0.4, 0.8, 0x1C00_0000), (1.2, 0.8, 0x0E00_0000), (2.2, 1.2, 0x0400_0000)];
 
 fn card_rect(a: R, h: f32) -> R {
-    R::new(a.x + CARD.0, a.y + CARD.2, CARD.1 - CARD.0, h)
+    let w = CARD.1 - CARD.0;
+    // on a screen too narrow for it beside the tool bar it moves over the bar (ours)
+    let x = (a.x + CARD.0).min(a.right() - w).max(a.x);
+    R::new(x, a.y + CARD.2, w, h)
 }
 
-fn brush_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
+/// The brush list's card: as measured, or as narrow and as short as a smaller window asks for.
+pub fn brush_card_rect(a: R) -> R {
+    let w = (CARD.1 - CARD.0).min(a.w - CARD.0 - CARD_SIDE).max(CATEGORY_W * 2.0);
+    R::new(a.x + CARD.0, a.y + CARD.2, w, CARD_H.min(a.h - CARD.2 - CARD_BELOW).max(SUB_STEP))
+}
+
+/// The brush list's category `i` in `card`: the measured places, closer together where the card is
+/// too short for them.
+fn category_rect(card: R, i: usize) -> R {
+    let (first, step) = if card.h >= CATEGORY_FIRST - 37.0 + CATEGORY_STEP * CATEGORIES.len() as f32 {
+        (CATEGORY_FIRST - 37.0, CATEGORY_STEP)
+    } else {
+        (6.0, (card.h - 12.0) / CATEGORIES.len() as f32)
+    };
+    R::new(card.x, card.y + first + step * i as f32, CATEGORY_W, step)
+}
+
+fn brush_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     // a press on the canvas closes it
     out.hit(a, Hit::Act(Action::SimpleCloseCard));
-    let card = card_rect(a, CARD_H);
+    let card = brush_card_rect(a);
     out.rect_a(card, CARD_FILL, 12.0);
     out.hit(card, Hit::Block);
     for (i, (name, slot)) in CATEGORIES.iter().enumerate() {
-        let r = R::new(card.x, card.y + CATEGORY_FIRST + CATEGORY_STEP * i as f32 - 37.0, CATEGORY_W, CATEGORY_STEP);
+        let r = category_rect(card, i);
+        let mid = r.y + r.h / 2.0;
         let s = palettes::SLOTS.get(usize::from(*slot));
         let built = s.is_some_and(|s| s.tool.is_some());
         let rgb = if ui.slot == *slot {
@@ -685,9 +748,9 @@ fn brush_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
             0x6A6A6A
         };
         if let Some(s) = s {
-            out.icon(R::new(r.x, r.y + 8.0, r.w, 36.0), s.icon, 24.0, rgb);
+            out.icon(R::new(r.x, mid - 29.5, r.w, 36.0), s.icon, 24.0, rgb);
         }
-        out.text(R::new(r.x, r.y + 44.0, r.w, 16.0), *name, 10.0, rgb, Align::Centre);
+        out.text(R::new(r.x, mid + 6.5, r.w, 16.0), *name, 10.0, rgb, Align::Centre);
         if built {
             out.hit(r, Hit::Act(Action::SimpleCategory(*slot)));
         }
@@ -695,18 +758,51 @@ fn brush_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
     let Some(group) = e.tools().group() else { return };
     let x = card.x + CATEGORY_W;
     let w = card.right() - 10.0 - x;
+    // the boxes scroll under the card's edges when they don't all fit
+    let id = ScrollId::SimpleBrushes;
+    let content = SUB_FIRST + SUB_STEP * group.sub_tools.len() as f32 + SUB_FOOT - (SUB_STEP - SUB_H);
+    ui.extents.insert(id, (content, card.h));
+    let off = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, (content - card.h).max(0.0));
+    ui.scroll.insert(id, off);
+    let list = R::new(x, card.y, card.right() - x, card.h);
+    out.hit(list, Hit::Scroll(id));
+    out.clip(list);
     for (i, sub) in group.sub_tools.iter().enumerate() {
-        let r = R::new(x, card.y + SUB_FIRST + SUB_STEP * i as f32, w, SUB_H);
-        if r.bottom() > card.bottom() {
-            break;
+        let r = R::new(x, card.y - off + SUB_FIRST + SUB_STEP * i as f32, w, SUB_H);
+        let shown = R::new(r.x, r.y.max(list.y), r.w, r.bottom().min(list.bottom()) - r.y.max(list.y));
+        if shown.h <= 0.0 {
+            continue;
         }
         out.round(r, CARD_ROW, 8.0);
+        // the stroke it draws, under its name
+        if let Some(picture) = palettes::stroke_picture(e, i) {
+            let area = images::ROW_AREA;
+            let k = ((r.w - 4.0) / area.0).min(SUB_STROKE.1 / area.1);
+            let p = R::new(r.x + (r.w - area.0 * k) / 2.0, r.y + SUB_STROKE.0, area.0 * k, area.1 * k);
+            let v = ui.images.want(picture, p.w, p.h, ui.density, 1, ui.density * k);
+            out.image(p, picture, v);
+        }
         if i == group.selected {
             out.outline(r, BLUE, 2.0, 8.0);
         }
         out.text(R::new(r.x + 8.0, r.y + 4.0, r.w - 16.0, 16.0), sub.name.clone(), 11.0, ICON, Align::Left);
-        out.hit(r, Hit::SubTool(i as u8));
+        out.hit(shown, Hit::SubTool(i as u8));
     }
+    out.unclip();
+}
+
+/// Where the selection launcher and the other small bars over the canvas `w` units wide may stand
+/// in Simple Mode: between the tool bar and the layer strip, the top row and the sliders; where that
+/// is too narrow for them, between the tool bar's foot and the sliders (ours).
+pub fn launcher_room(a: R, w: f32, h: f32) -> R {
+    let foot = a.bottom() - sliders_up(a) - KNOB;
+    let (left, right) = (a.x + BAR_X + BAR_W + CARD_SIDE, a.right() - LAYERS_W - CARD_SIDE);
+    if right - left >= w {
+        let top = a.y + TOP + BUTTON + CARD_SIDE;
+        return R::new(left, top, right - left, (foot - top).max(h));
+    }
+    let top = (bar_rect(a).bottom() + 4.0).min(foot - h).max(a.y);
+    R::new(a.x, top, a.w, h)
 }
 
 /// The colour card's place: under the top row, beside the tool bar.

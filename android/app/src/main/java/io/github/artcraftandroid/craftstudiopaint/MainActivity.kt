@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity() {
  * the two) and is hidden in the others, coming back with a swipe from the edge.
  */
 fun systemBars(activity: android.app.Activity, navigation: Boolean) {
+    // swiped in it lies over the canvas, its light signs unseen on a white one: the system's own shade then
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activity.window.isNavigationBarContrastEnforced = !navigation
     WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
         systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         show(WindowInsetsCompat.Type.statusBars())
