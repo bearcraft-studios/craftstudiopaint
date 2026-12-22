@@ -52,6 +52,16 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// The window has a new screen (its GPU's device was lost): the fonts and the pictures sent to the
+    /// one before are sent again.
+    pub fn screen_made_again(&mut self) {
+        self.fonts = false;
+        self.icons.clear();
+        self.images.clear();
+        self.viewport = None;
+        self.field_open = false;
+    }
+
     /// The system took the mouse's press over (moving or resizing the window): its release won't
     /// come.
     pub fn release_mouse(&mut self) {

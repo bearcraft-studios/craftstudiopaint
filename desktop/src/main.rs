@@ -62,6 +62,8 @@ fn main() {
         framed: false,
         snap_over: false,
         memory_read: None,
+        losses: craftstudiopaint_core::gpu::Losses::default(),
+        screen_due: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("the window's event loop stopped: {e}");
@@ -83,11 +85,66 @@ struct App {
     snap_over: bool,
     /// When the system's memory in use was last asked (the Information palette shows it).
     memory_read: Option<std::time::Instant>,
+    /// The GPU devices lost since the start.
+    losses: craftstudiopaint_core::gpu::Losses,
+    /// When the window's next screen is made (its GPU's device lost again so soon that it waits).
+    screen_due: Option<(Arc<Window>, std::time::Instant)>,
 }
+
+impl App {
+    /// The GPU's device was lost (its driver reset, updated or out of memory): the documents are the
+    /// core's, so the window gets a new screen and shows them again; what isn't saved is kept first.
+    fn screen_again(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(screen) = self.screen.take() else { return };
+        if let Some(session) = &self.session {
+            session.keep_recovery();
+        }
+        let wait = self.losses.lost(self.started.elapsed().as_secs_f64());
+        log::warn!("the window's GPU device is made again in {wait} s ({} in a row)", self.losses.in_a_row());
+        let window = Arc::clone(&screen.window);
+        // the window takes one surface at a time
+        drop(screen);
+        self.screen_due = Some((window, std::time::Instant::now() + std::time::Duration::from_secs_f64(wait)));
+        self.screen_if_due(event_loop);
+    }
+
+    /// Makes the window's next screen once it is due; one that can't be made is tried again a few
+    /// times, then the app ends (what isn't saved opens again at the next start).
+    fn screen_if_due(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((window, at)) = self.screen_due.take() else { return };
+        if at > std::time::Instant::now() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+            self.screen_due = Some((window, at));
+            return;
+        }
+        match screen::Screen::new(Arc::clone(&window), &event_loop.owned_display_handle()) {
+            Ok(mut screen) => {
+                screen.set_canvas_budget(self.losses.budget(u64::MAX));
+                self.ui.screen_made_again();
+                screen.window.request_redraw();
+                self.screen = Some(screen);
+            }
+            Err(e) if self.losses.in_a_row() < GPU_TRIES => {
+                log::error!("no GPU for the window: {e}");
+                let wait = self.losses.lost(self.started.elapsed().as_secs_f64());
+                let at = std::time::Instant::now() + std::time::Duration::from_secs_f64(wait);
+                event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+                self.screen_due = Some((window, at));
+            }
+            Err(e) => {
+                log::error!("no GPU for the window, tried {GPU_TRIES} times: the app ends: {e}");
+                event_loop.exit();
+            }
+        }
+    }
+}
+
+/// How often in a row the window's GPU device is made before the app gives up.
+const GPU_TRIES: u32 = 8;
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.screen.is_some() {
+        if self.screen.is_some() || self.screen_due.is_some() {
             return;
         }
         // on Windows the interface draws the window's own title bar (as the app we match does)
@@ -161,6 +218,7 @@ impl ApplicationHandler for App {
 
     // a frame the interface asked for after a while (a tooltip coming up): the loop wakes for it
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.screen_if_due(event_loop);
         let Some(screen) = self.screen.as_mut() else { return };
         match screen.next_frame {
             Some(at) if at <= std::time::Instant::now() => {
@@ -218,6 +276,10 @@ impl ApplicationHandler for App {
                     }
                     let before = session.revision();
                     screen.frame(session, &mut self.ui);
+                    if screen.lost() {
+                        self.screen_again(event_loop);
+                        return;
+                    }
                     if !self.framed {
                         self.framed = true;
                         log::info!("the first frame shown after {} ms", self.started.elapsed().as_millis());

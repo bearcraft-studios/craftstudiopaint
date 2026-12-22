@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use craftstudiopaint_core::Session;
-use craftstudiopaint_core::gpu::Renderer;
+use craftstudiopaint_core::gpu::{Gpu, Renderer};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
@@ -16,14 +16,16 @@ pub struct Screen {
     surface: wgpu::Surface<'static>,
     /// None while the window has no size (minimised) or the GPU refused it.
     config: Option<wgpu::SurfaceConfiguration>,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    gpu: Gpu,
     pub egui: egui_winit::State,
     /// Made for the surface's format.
     renderer: egui_wgpu::Renderer,
     /// The canvas's, made for the surface's format.
     canvas: Renderer,
+    /// What the canvas's may take of the GPU's memory.
+    budget: u64,
+    /// The frames the surface refused in a row.
+    refused: u32,
     format: wgpu::TextureFormat,
     /// When the interface asked for its next frame (a tooltip coming up); none: when something
     /// happens.
@@ -43,24 +45,13 @@ impl Screen {
         instance.backends = backends;
         let instance = wgpu::Instance::new(instance);
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: Some(&surface),
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| format!("no GPU: {e}"))?;
-        let info = adapter.get_info();
-        log::info!("GPU: {} ({:?}), driver {} {}", info.name, info.backend, info.driver, info.driver_info);
-        let (device, queue) = pollster::block_on(
-            adapter.request_device(&wgpu::DeviceDescriptor { label: Some("craftstudiopaint"), ..Default::default() }),
-        )
-        .map_err(|e| format!("the GPU's device: {e}"))?;
+        let gpu = Gpu::for_surface(instance, &surface)?;
+        let (adapter, device) = (&gpu.adapter, &gpu.device);
         let size = window.inner_size();
-        let config = configure(&adapter, &device, &surface, size.width, size.height);
+        let config = configure(adapter, device, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
-        let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
-        let canvas = Renderer::new(&device, format);
+        let renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
+        let canvas = Renderer::new(device, format);
         let ctx = egui::Context::default();
         keys_to_the_canvas(&ctx);
         let egui = egui_winit::State::new(
@@ -71,15 +62,39 @@ impl Screen {
             window.theme(),
             usize::try_from(device.limits().max_texture_dimension_2d).ok(),
         );
-        Ok(Screen { window, surface, config, adapter, device, queue, egui, renderer, canvas, format, next_frame: None })
+        Ok(Screen {
+            window,
+            surface,
+            config,
+            gpu,
+            egui,
+            renderer,
+            canvas,
+            budget: u64::MAX,
+            refused: 0,
+            format,
+            next_frame: None,
+        })
+    }
+
+    /// Whether the GPU's device is lost: the window shows nothing new until it has another screen.
+    pub fn lost(&self) -> bool {
+        self.gpu.lost() || self.refused >= REFUSED_MOST
+    }
+
+    /// The canvas may take `bytes` of the GPU's memory.
+    pub fn set_canvas_budget(&mut self, bytes: u64) {
+        self.budget = bytes;
+        self.canvas.set_budget(bytes);
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.config = configure(&self.adapter, &self.device, &self.surface, width, height);
+        self.config = configure(&self.gpu.adapter, &self.gpu.device, &self.surface, width, height);
         if let Some(format) = self.config.as_ref().map(|c| c.format).filter(|f| *f != self.format) {
             self.format = format;
-            self.renderer = egui_wgpu::Renderer::new(&self.device, format, egui_wgpu::RendererOptions::default());
-            self.canvas = Renderer::new(&self.device, format);
+            self.renderer = egui_wgpu::Renderer::new(&self.gpu.device, format, egui_wgpu::RendererOptions::default());
+            self.canvas = Renderer::new(&self.gpu.device, format);
+            self.canvas.set_budget(self.budget);
         }
     }
 
@@ -102,7 +117,7 @@ impl Screen {
         }
         self.next_frame = later;
         self.egui.handle_platform_output(&self.window, platform_output);
-        let (device, queue) = (&self.device, &self.queue);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         for (id, deltas) in std::mem::take(&mut textures_delta.set) {
             for delta in &deltas {
                 self.renderer.update_texture(device, queue, id, delta);
@@ -114,7 +129,10 @@ impl Screen {
         let Some(config) = self.config.as_ref() else { return };
         let size = (config.width, config.height);
         let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                self.refused = 0;
+                f
+            }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.resize(size.0, size.1);
                 self.window.request_redraw();
@@ -128,12 +146,14 @@ impl Screen {
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 log::warn!("the window's surface refused a frame");
+                self.refused += 1;
+                self.window.request_redraw();
                 return;
             }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let canvas = session.render(&mut self.canvas, &self.device, &self.queue, &view, size);
-        let (device, queue) = (&self.device, &self.queue);
+        let canvas = session.render(&mut self.canvas, &self.gpu.device, &self.gpu.queue, &view, size);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         let jobs = self.egui.egui_ctx().tessellate(shapes, pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.0, size.1], pixels_per_point };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("interface") });
@@ -162,6 +182,9 @@ impl Screen {
         session.frame_shown();
     }
 }
+
+/// The frames a surface refuses in a row before its device is taken as lost.
+const REFUSED_MOST: u32 = 10;
 
 /// When the next frame is due for the interface's repaint delay at `now`: at once (true), at a
 /// time, or not until something happens (no delay, or one too long to count).
