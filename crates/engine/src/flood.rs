@@ -3,9 +3,10 @@
 //! grown or shrunk (square, round, or onto the darkest pixels of the lines round it); its edge
 //! smoothed. Then laid onto a layer in a colour.
 
+use crate::area::{Cover, Source};
 use crate::colour::Rgba;
 use crate::geom::IRect;
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE, TILE_BYTES};
 use crate::selection::{Selection, distance_to};
 
 /// How the area is grown.
@@ -76,9 +77,17 @@ pub fn tolerance_margin(tolerance: f32) -> u8 {
     ((tolerance.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8).min(254)
 }
 
-/// The area a fill pressed at (`x`, `y`) on `reference` (the picture it looks at) covers, 0..255 a
-/// pixel, row by row; none when the point is off the picture or on the colour not to start on.
-pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Vec<u8>> {
+/// The area a fill pressed at (`x`, `y`) on `reference` (the picture it looks at) covers;
+/// none when the point is off the picture or on the colour not to start on. Only the tiles it reaches
+/// are looked at.
+pub fn region(reference: &impl Source, x: u32, y: u32, s: &FillSettings) -> Option<Cover> {
+    crate::area::region(reference, x, y, s)
+}
+
+/// [`region`] worked out over the whole picture, a pixel at a time, row by row: what it is checked
+/// against.
+#[cfg(test)]
+fn region_whole(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Vec<u8>> {
     let (w, h) = (reference.width(), reference.height());
     if x >= w || y >= h || w == 0 || h == 0 {
         return None;
@@ -125,14 +134,14 @@ pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Ve
             None => similar.clone(),
         };
         let start_open = open.get(seed_i).copied().unwrap_or(false);
-        let core = flood(if start_open { &open } else { &similar }, wu, hu, seed_i);
+        let core = spread(if start_open { &open } else { &similar }, wu, hu, vec![seed_i]);
         match (&thick, start_open) {
             (Some((_, r)), true) => {
                 // back out to the lines again, as far as they were thickened
                 let d = distance_to(&core, w, h, true, false);
                 let grown: Vec<bool> = similar.iter().zip(d).map(|(s, dist)| *s && dist <= *r + 0.5).collect();
                 // only what joins the area
-                let mut area = flood(&grown, wu, hu, seed_i);
+                let mut area = spread(&grown, wu, hu, vec![seed_i]);
                 if s.narrow {
                     add_slivers(&mut area, &similar, &open, wu, hu);
                 }
@@ -292,11 +301,6 @@ fn add_slivers(area: &mut [bool], similar: &[bool], open: &[bool], w: usize, h: 
     }
 }
 
-/// The pixels joined (across and down) to `seed` among `open`.
-fn flood(open: &[bool], w: usize, h: usize, seed: usize) -> Vec<bool> {
-    spread(open, w, h, vec![seed])
-}
-
 /// The pixels joined (across and down) to any of `seeds` among `open`.
 fn spread(open: &[bool], w: usize, h: usize, seeds: Vec<usize>) -> Vec<bool> {
     let mut out = vec![false; w * h];
@@ -339,7 +343,7 @@ fn spread(open: &[bool], w: usize, h: usize, seeds: Vec<usize>) -> Vec<bool> {
 
 /// A premultiplied pixel's straight colour's [`crate::fills::LUMA`] brightness, 0..1 (a clear pixel
 /// counts as the lightest).
-fn brightness(p: [u8; 4]) -> f32 {
+pub(crate) fn brightness(p: [u8; 4]) -> f32 {
     let a = f32::from(p[3]) / 255.0;
     if a <= 0.0 {
         return 1.0;
@@ -416,35 +420,25 @@ fn scale(area: &[bool], bytes: &[u8], w: u32, h: u32, by: f32, mode: ScaleMode) 
     }
 }
 
-/// Lays `colour` at `opacity` (0..1) onto `target` where `cover` says (0..255 a pixel, row by
-/// row), only inside `selection` when there is one; each pixel keeps its opacity when
-/// `keep_alpha`. Returns the pixels changed.
+/// Lays `colour` at `opacity` (0..1) onto `target` where `cover` says, only inside `selection` when
+/// there is one; each pixel keeps its opacity when `keep_alpha`. Returns the pixels changed.
 pub fn apply_cover(
     target: &mut Raster,
-    cover: &[u8],
+    cover: &Cover,
     colour: Rgba,
     opacity: f32,
     keep_alpha: bool,
     selection: Option<&Selection>,
 ) -> IRect {
-    let (w, h) = (target.width(), target.height());
-    if cover.len() != w as usize * h as usize {
-        return IRect::EMPTY;
-    }
     let c = colour.clamped();
     let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
-    let mut changed = IRect::EMPTY;
-    for (i, v) in cover.iter().enumerate() {
-        if *v == 0 {
-            continue;
+    lay(target, cover, selection, |was, v, sel| {
+        let a = f32::from(v) / 255.0 * opacity * c.a * sel;
+        if a <= 0.0 {
+            return was;
         }
-        let (x, y) = ((i % w as usize) as u32, (i / w as usize) as u32);
-        let sel = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
-        if lay_pixel(target, x, y, c, f32::from(*v) / 255.0 * opacity * c.a * sel, keep_alpha) {
-            changed = changed.union(IRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1));
-        }
-    }
-    changed
+        laid_on(was, c, a, keep_alpha)
+    })
 }
 
 /// Lays `colour` onto all of `target` inside `selection`: what [`apply_cover`] does with a cover of
@@ -464,14 +458,9 @@ pub fn fill_selection(target: &mut Raster, colour: Rgba, keep_alpha: bool, selec
     changed
 }
 
-/// Lays `c` (within its bounds) at `a` onto one pixel, which keeps its opacity when `keep_alpha`;
-/// whether that changed it.
-fn lay_pixel(target: &mut Raster, x: u32, y: u32, c: Rgba, a: f32, keep_alpha: bool) -> bool {
-    if a <= 0.0 {
-        return false;
-    }
-    let before = target.pixel(x, y);
-    let was = before.map(|b| f32::from(b) / 255.0);
+/// Pixel `was` with `c` (within its bounds) laid on it at `a`; it keeps its opacity when `keep_alpha`.
+fn laid_on(was: [u8; 4], c: Rgba, a: f32, keep_alpha: bool) -> [u8; 4] {
+    let was = was.map(|b| f32::from(b) / 255.0);
     let mut out = [
         c.r * a + was[0] * (1.0 - a),
         c.g * a + was[1] * (1.0 - a),
@@ -482,7 +471,17 @@ fn lay_pixel(target: &mut Raster, x: u32, y: u32, c: Rgba, a: f32, keep_alpha: b
         let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
         out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
     }
-    let bytes = out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// Lays `c` (within its bounds) at `a` onto one pixel, which keeps its opacity when `keep_alpha`;
+/// whether that changed it.
+fn lay_pixel(target: &mut Raster, x: u32, y: u32, c: Rgba, a: f32, keep_alpha: bool) -> bool {
+    if a <= 0.0 {
+        return false;
+    }
+    let before = target.pixel(x, y);
+    let bytes = laid_on(before, c, a, keep_alpha);
     if bytes == before {
         return false;
     }
@@ -495,33 +494,64 @@ fn lay_pixel(target: &mut Raster, x: u32, y: u32, c: Rgba, a: f32, keep_alpha: b
 /// holds the pixels' opacity. The changed area.
 pub fn clear_cover(
     target: &mut Raster,
-    cover: &[u8],
+    cover: &Cover,
     opacity: f32,
     keep_alpha: bool,
     selection: Option<&Selection>,
 ) -> IRect {
-    let (w, h) = (target.width(), target.height());
-    if keep_alpha || cover.len() != w as usize * h as usize {
+    if keep_alpha {
         return IRect::EMPTY;
     }
     let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
-    let mut changed = IRect::EMPTY;
-    for (i, v) in cover.iter().enumerate() {
-        if *v == 0 {
-            continue;
-        }
-        let (x, y) = ((i % w as usize) as u32, (i / w as usize) as u32);
-        let sel = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
-        let a = f32::from(*v) / 255.0 * opacity * sel;
-        let was = target.pixel(x, y);
+    lay(target, cover, selection, |was, v, sel| {
+        let a = f32::from(v) / 255.0 * opacity * sel;
         if a <= 0.0 || was[3] == 0 {
-            continue;
+            return was;
         }
         // premultiplied: every channel keeps (1 - a) of itself
-        let bytes = was.map(|b| (f32::from(b) * (1.0 - a)).round() as u8);
-        if bytes != was {
-            target.set_pixel(x, y, bytes);
-            changed = changed.union(IRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1));
+        was.map(|b| (f32::from(b) * (1.0 - a)).round() as u8)
+    })
+}
+
+/// Makes each of `target`'s pixels `cover` reaches what `one` says of it, the cover there and the
+/// selection's amount (0..1), a tile at a time. The changed area.
+fn lay(
+    target: &mut Raster,
+    cover: &Cover,
+    selection: Option<&Selection>,
+    one: impl Fn([u8; 4], u8, f32) -> [u8; 4],
+) -> IRect {
+    if cover.size() != (target.width(), target.height()) {
+        return IRect::EMPTY;
+    }
+    let mut changed = IRect::EMPTY;
+    for ((tx, ty), covered) in cover.tiles() {
+        let mut px = target.tile(tx, ty).map_or_else(|| vec![0u8; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
+        let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let mut here = IRect::EMPTY;
+        // (most pixels are like the one before them)
+        let mut last = None;
+        for (i, (p, v)) in px.as_chunks_mut::<4>().0.iter_mut().zip(covered).enumerate() {
+            if *v == 0 {
+                continue;
+            }
+            let (x, y) = (left + (i as u32 % TILE) as i32, top + (i as u32 / TILE) as i32);
+            let key = (*p, *v, selection.map_or(255, |s| s.at(x, y)));
+            let new = match last {
+                Some((k, new)) if k == key => new,
+                _ => one(key.0, key.1, f32::from(key.2) / 255.0),
+            };
+            last = Some((key, new));
+            if new != *p {
+                *p = new;
+                here = here.union(IRect::new(x, y, x + 1, y + 1));
+            }
+        }
+        if !here.is_empty()
+            && let Some(tile) = target.tile_mut(tx, ty)
+        {
+            tile.px = px;
+            changed = changed.union(here);
         }
     }
     changed
@@ -530,6 +560,136 @@ pub fn clear_cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The area by the tile, which must be the one worked out over the whole picture.
+    fn region(r: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Vec<u8>> {
+        let by_tile = super::region(r, x, y, s).map(|c| c.to_rows());
+        let whole = region_whole(r, x, y, s);
+        let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).position(|(a, b)| a != b).map(|i| i as u32);
+        let at = by_tile.as_ref().zip(whole.as_ref()).and_then(|(a, b)| differ(a, b));
+        let at = at.map(|i| (i % r.width(), i / r.width()));
+        assert!(by_tile == whole, "from {x} {y} on {} x {} by {s:?}: not alike at {at:?}", r.width(), r.height());
+        by_tile
+    }
+
+    fn rows(r: &Raster, c: &[u8]) -> Cover {
+        Cover::from_rows(r.width(), r.height(), c).unwrap()
+    }
+
+    /// Numbers that look random, the same every time.
+    struct Dice(u64);
+
+    impl Dice {
+        fn to(&mut self, n: u32) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            ((self.0 >> 20) % u64::from(n.max(1))) as u32
+        }
+    }
+
+    /// Lines, blocks and specks of a few colours and opacities, some soft-edged.
+    fn drawn(d: &mut Dice) -> Raster {
+        let (w, h) = (20 + d.to(230), 20 + d.to(230));
+        let mut r = Raster::new(w, h);
+        let ink = [[0, 0, 0, 255], [0, 0, 0, 255], [40, 40, 40, 255], [90, 0, 0, 128], [255, 255, 255, 255], [0; 4]];
+        for _ in 0..3 + d.to(14) {
+            let c = ink[d.to(ink.len() as u32) as usize];
+            let (mut x, mut y) = (d.to(w) as f32, d.to(h) as f32);
+            let a = d.to(628) as f32 / 100.0;
+            let (wide, long) = (1 + d.to(5), d.to(260));
+            let gap = (d.to(260), d.to(16));
+            for step in 0..long {
+                (x, y) = (x + a.cos(), y + (a + step as f32 / 90.0).sin());
+                if step >= gap.0 && step < gap.0 + gap.1 {
+                    continue;
+                }
+                for (dx, dy) in (0..wide * wide).map(|i| (i % wide, i / wide)) {
+                    if x >= 0.0 && y >= 0.0 {
+                        r.set_pixel(x as u32 + dx, y as u32 + dy, c);
+                        let soft = c.map(|v| v / 2);
+                        if r.pixel(x as u32 + wide, y as u32 + dy)[3] == 0 {
+                            r.set_pixel(x as u32 + wide, y as u32 + dy, soft);
+                        }
+                    }
+                }
+            }
+        }
+        for _ in 0..d.to(60) {
+            r.set_pixel(d.to(w), d.to(h), ink[d.to(ink.len() as u32) as usize]);
+        }
+        r
+    }
+
+    #[test]
+    fn an_area_found_by_the_tile_is_the_whole_picture_s_to_the_pixel() {
+        let mut d = Dice(0x9e37_79b9_7f4a_7c15);
+        let (mut found, mut narrow, mut past_one) = (0, 0, 0);
+        for _ in 0..260 {
+            let r = drawn(&mut d);
+            for _ in 0..4 {
+                let by = [0.4, 1.0, 1.5, 2.0, 3.0, 7.0, 12.5, 20.0, 70.0][d.to(9) as usize];
+                let s = FillSettings {
+                    connected: d.to(8) > 0,
+                    close_gap: (d.to(3) > 0).then(|| [0.1, 1.0, 2.0, 3.0, 5.5, 10.0, 20.0, 50.0][d.to(8) as usize]),
+                    narrow: d.to(2) == 0,
+                    skip: (d.to(8) == 0).then_some([0, 0, 0]),
+                    tolerance: [0.0, 1.0, 10.0, 40.0, 100.0][d.to(5) as usize],
+                    scaling: (d.to(3) > 0)
+                        .then(|| (if d.to(3) == 0 { -by } else { by }, ScaleMode::ALL[d.to(3) as usize])),
+                    smooth: d.to(2) == 0,
+                };
+                let (x, y) = (d.to(r.width()), d.to(r.height()));
+                let Some(c) = region(&r, x, y, &s) else { continue };
+                found += 1;
+                past_one += usize::from(rows(&r, &c).tiles().count() > 1);
+                if s.narrow && s.close_gap.is_some() {
+                    let without = region(&r, x, y, &FillSettings { narrow: false, ..s });
+                    narrow += usize::from(without.as_ref() != Some(&c));
+                }
+            }
+        }
+        // the pictures do try what they are for
+        assert!(found > 900 && narrow > 20 && past_one > 500, "{found} {narrow} {past_one}");
+    }
+
+    /// A picture that counts the tiles asked of it.
+    struct Counted(Raster, AtomicUsize);
+
+    impl Source for Counted {
+        fn size(&self) -> (u32, u32) {
+            self.0.size()
+        }
+
+        fn tiles(&self, at: &[(u32, u32)]) -> Vec<Option<std::sync::Arc<crate::raster::Tile>>> {
+            self.1.fetch_add(at.len(), Ordering::Relaxed);
+            self.0.tiles(at)
+        }
+    }
+
+    #[test]
+    fn a_small_area_on_a_big_canvas_looks_only_round_itself() {
+        let r = Counted(boxed(4000, 4000, (2000, 2000, 2100, 2100), 3, 4), AtomicUsize::new(0));
+        let s = FillSettings {
+            close_gap: Some(20.0),
+            narrow: true,
+            scaling: Some((3.0, ScaleMode::Darkest)),
+            smooth: true,
+            ..settings()
+        };
+        let c = super::region(&r, 2050, 2050, &s).unwrap();
+        let looked = r.1.load(Ordering::Relaxed);
+        assert!(looked <= 36, "{looked} of the canvas's 3969 tiles looked at");
+        assert!((4..=9).contains(&c.tiles().count()), "{} tiles kept", c.tiles().count());
+        // and only those are laid
+        let mut target = Raster::new(4000, 4000);
+        let changed = apply_cover(&mut target, &c, Rgba::WHITE, 1.0, false, None);
+        assert!(changed.x0 >= 1999 && changed.x1 <= 2110 && changed.width() > 94, "{changed:?}");
+        let (cols, all) = target.grid();
+        let made = (0..cols * all).filter(|i| target.tile(i % cols, i / cols).is_some()).count();
+        assert_eq!(made, c.tiles().count());
+    }
 
     #[test]
     fn the_clear_colour_takes_away_what_it_covers() {
@@ -538,7 +698,8 @@ mod tests {
             r.set_pixel(x, 0, [200, 100, 50, 200]);
         }
         let cover = [255, 128, 0, 255];
-        let changed = clear_cover(&mut r, &cover, 1.0, false, None);
+        let reached = rows(&r, &cover);
+        let changed = clear_cover(&mut r, &reached, 1.0, false, None);
         assert_eq!(changed, IRect::new(0, 0, 4, 1));
         assert_eq!(r.pixel(0, 0), [0, 0, 0, 0], "a full cover clears the pixel");
         let half = r.pixel(1, 0);
@@ -547,12 +708,14 @@ mod tests {
         // at 50 % opacity a full cover takes half
         let mut r2 = Raster::new(1, 1);
         r2.set_pixel(0, 0, [255, 255, 255, 255]);
-        clear_cover(&mut r2, &[255], 0.5, false, None);
+        let reached = rows(&r2, &[255]);
+        clear_cover(&mut r2, &reached, 0.5, false, None);
         assert_eq!(r2.pixel(0, 0), [128, 128, 128, 128]);
         // the pixels' opacity locked: nothing changes
         let mut r3 = Raster::new(1, 1);
         r3.set_pixel(0, 0, [10, 20, 30, 255]);
-        assert_eq!(clear_cover(&mut r3, &[255], 1.0, true, None), IRect::EMPTY);
+        let reached = rows(&r3, &[255]);
+        assert_eq!(clear_cover(&mut r3, &reached, 1.0, true, None), IRect::EMPTY);
         assert_eq!(r3.pixel(0, 0), [10, 20, 30, 255]);
     }
 
@@ -756,16 +919,19 @@ mod tests {
         let mut t = Raster::new(4, 1);
         let cover = vec![255, 255, 255, 0];
         let sel = Selection::rectangle(4, 1, crate::geom::Vec2::new(1.0, 0.0), crate::geom::Vec2::new(4.0, 1.0), false);
-        let changed = apply_cover(&mut t, &cover, Rgba::new(1.0, 0.0, 0.0, 1.0), 1.0, false, Some(&sel));
+        let reached = rows(&t, &cover);
+        let changed = apply_cover(&mut t, &reached, Rgba::new(1.0, 0.0, 0.0, 1.0), 1.0, false, Some(&sel));
         assert_eq!(changed, IRect::new(1, 0, 3, 1));
         assert_eq!((t.pixel(0, 0), t.pixel(1, 0), t.pixel(3, 0)), ([0; 4], [255, 0, 0, 255], [0; 4]));
         // half opacity over it, keeping the layer's opacity where locked
         let mut half = Raster::new(1, 1);
         half.set_pixel(0, 0, [0, 0, 255, 255]);
-        apply_cover(&mut half, &[255], Rgba::new(1.0, 0.0, 0.0, 1.0), 0.5, true, None);
+        let reached = rows(&half, &[255]);
+        apply_cover(&mut half, &reached, Rgba::new(1.0, 0.0, 0.0, 1.0), 0.5, true, None);
         assert_eq!(half.pixel(0, 0), [128, 0, 128, 255]);
         let mut clear = Raster::new(1, 1);
-        apply_cover(&mut clear, &[255], Rgba::WHITE, 1.0, true, None);
+        let reached = rows(&clear, &[255]);
+        apply_cover(&mut clear, &reached, Rgba::WHITE, 1.0, true, None);
         assert_eq!(clear.pixel(0, 0), [0; 4]);
         for m in ScaleMode::ALL {
             assert_eq!(ScaleMode::from_code(m.code()), m);
@@ -784,7 +950,7 @@ mod tests {
         let v = |x, y| crate::geom::Vec2::new(x, y);
         let soft = Selection::ellipse(w, h, v(190.3, 100.7), v(330.2, 290.1), true);
         assert!(soft.cover().iter().any(|c| (1..255).contains(c)));
-        let cover = vec![255u8; w as usize * h as usize];
+        let cover = rows(&painted, &vec![255u8; w as usize * h as usize]);
         for sel in [soft, Selection::all(w, h), Selection::none(w, h)] {
             for colour in [Rgba::new(0.9, 0.2, 0.1, 1.0), Rgba::new(0.1, 0.6, 0.3, 0.4)] {
                 for keep in [false, true] {

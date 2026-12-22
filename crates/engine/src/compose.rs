@@ -182,6 +182,42 @@ impl Composite {
     }
 }
 
+/// A document's picture handed out by the tile, each worked out only when asked for: what a tool that
+/// refers to other layers looks at.
+pub struct ByTile {
+    doc: Document,
+    /// With the selection layers laid over it.
+    overlay: bool,
+    paper: Option<Arc<Tile>>,
+}
+
+impl ByTile {
+    pub fn new(doc: Document, overlay: bool) -> ByTile {
+        // (the tile nothing is painted on, kept by a picture of its own)
+        let paper = Composite::new(1, 1).paper_tile(&doc);
+        ByTile { doc, overlay, paper }
+    }
+}
+
+impl crate::area::Source for ByTile {
+    fn size(&self) -> (u32, u32) {
+        self.doc.size()
+    }
+
+    fn tiles(&self, at: &[(u32, u32)]) -> Vec<Option<Arc<Tile>>> {
+        let props = properties_key(&self.doc, &mut CorrectionKeys::default());
+        let painted: Vec<(u32, u32)> =
+            at.iter().copied().filter(|(tx, ty)| tile_key(&self.doc, props, *tx, *ty).1).collect();
+        let mut made = painted.iter().zip(tile_pairs_of(&self.doc, &painted)).peekable();
+        at.iter()
+            .map(|t| match made.next_if(|(m, _)| *m == t) {
+                Some((_, (tile, plain))) => Some(Arc::new(plain.filter(|_| !self.overlay).unwrap_or(tile))),
+                None => self.paper.clone(),
+            })
+            .collect()
+    }
+}
+
 /// One tile of the document worked out, as the picture keeps it.
 #[cfg(test)]
 fn tile_of(doc: &Document, tx: u32, ty: u32) -> Tile {

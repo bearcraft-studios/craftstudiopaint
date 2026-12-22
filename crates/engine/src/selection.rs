@@ -146,6 +146,10 @@ impl Selection {
         let w = self.width as usize;
         let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for (y, row) in self.cover.chunks(w.max(1)).enumerate() {
+            // (many at once: most of a big canvas isn't selected)
+            if row.chunks(256).all(|part| part.iter().fold(0, |a, v| a | v) == 0) {
+                continue;
+            }
             let Some(first) = row.iter().position(|v| *v > 0) else { continue };
             let last = row.iter().rposition(|v| *v > 0).unwrap_or(first);
             x0 = x0.min(first as i32);
@@ -443,11 +447,13 @@ impl Selection {
     pub fn outline(&self) -> Vec<[f32; 4]> {
         let (w, h) = (self.width as i32, self.height as i32);
         let on = |x: i32, y: i32| self.at(x, y) >= 128;
+        // (no edge lies further out)
+        let b = self.bounds();
         let mut out = Vec::new();
         // across: the edge above each row
-        for y in 0..=h {
+        for y in b.y0..=b.y1 {
             let mut start: Option<i32> = None;
-            for x in 0..=w {
+            for x in b.x0..=b.x1 {
                 let edge = x < w && on(x, y) != on(x, y - 1);
                 match (edge, start) {
                     (true, None) => start = Some(x),
@@ -460,9 +466,9 @@ impl Selection {
             }
         }
         // down: the edge left of each column
-        for x in 0..=w {
+        for x in b.x0..=b.x1 {
             let mut start: Option<i32> = None;
-            for y in 0..=h {
+            for y in b.y0..=b.y1 {
                 let edge = y < h && on(x, y) != on(x - 1, y);
                 match (edge, start) {
                     (true, None) => start = Some(y),
@@ -483,11 +489,13 @@ impl Selection {
     pub fn border(&self) -> Vec<[f32; 6]> {
         let (w, h) = (self.width as i32, self.height as i32);
         let on = |x: i32, y: i32| self.at(x, y) >= 128;
+        // (no edge lies further out)
+        let b = self.bounds();
         let mut out = Vec::new();
         // across: the edge above each row, its selected side below (+1) or above (-1)
-        for y in 0..=h {
+        for y in b.y0..=b.y1 {
             let mut start: Option<(i32, f32)> = None;
-            for x in 0..=w {
+            for x in b.x0..=b.x1 {
                 let side = (x < w && on(x, y) != on(x, y - 1)).then(|| if on(x, y) { 1.0 } else { -1.0 });
                 if let Some((s, n)) = start
                     && side != Some(n)
@@ -501,9 +509,9 @@ impl Selection {
             }
         }
         // down: the edge left of each column, its selected side right (+1) or left (-1)
-        for x in 0..=w {
+        for x in b.x0..=b.x1 {
             let mut start: Option<(i32, f32)> = None;
-            for y in 0..=h {
+            for y in b.y0..=b.y1 {
                 let side = (y < h && on(x, y) != on(x - 1, y)).then(|| if on(x, y) { 1.0 } else { -1.0 });
                 if let Some((s, n)) = start
                     && side != Some(n)

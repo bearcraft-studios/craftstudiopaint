@@ -6,9 +6,10 @@
 
 use std::sync::Arc;
 
+use craftstudiopaint_engine::area::Cover;
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::compose::Composite;
-use craftstudiopaint_engine::document::{Layer, LayerBlend, LayerId, LayerKind};
+use craftstudiopaint_engine::compose::{ByTile, Composite};
+use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind};
 use craftstudiopaint_engine::fills::Gradient;
 use craftstudiopaint_engine::flood;
 use craftstudiopaint_engine::geom::{IRect, Vec2};
@@ -1047,6 +1048,7 @@ impl Editor {
         let (w, h) = self.canvas_size();
         let steady = steadied(points, usize::from(t.stabilization));
         let shape = Selection::polygon(w, h, &steady, t.anti_aliasing != AntiAliasing::None);
+        let Some(cover) = Cover::from_rows(w, h, shape.cover()) else { return false };
         let before = self.snapshot();
         let (colour, white) = (self.colour, self.prefs.transparent_white);
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
@@ -1056,7 +1058,7 @@ impl Editor {
             self.clear_colour,
             white,
             &mut l.pixels,
-            shape.cover(),
+            &cover,
             colour,
             t.opacity / 100.0,
             keep,
@@ -1093,6 +1095,7 @@ impl Editor {
         };
         let (kept, _) = flood::closed_areas(&reference, &within, &f.fill_settings());
         let cover: Vec<u8> = kept.iter().map(|k| if *k { 255 } else { 0 }).collect();
+        let Some(cover) = Cover::from_rows(w, h, &cover) else { return false };
         let before = self.snapshot();
         let (colour, white) = (self.colour, self.prefs.transparent_white);
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
@@ -1312,6 +1315,8 @@ impl Editor {
         if cover.iter().all(|c| *c == 0) {
             return false;
         }
+        let (w, h) = self.canvas_size();
+        let Some(cover) = Cover::from_rows(w, h, &cover) else { return false };
         let before = self.snapshot();
         let colour = self.colour();
         let clear = self.clear_colour;
@@ -1449,6 +1454,14 @@ impl Editor {
     /// the kinds `exclude` leaves out (only the reference layers, when that is asked and there
     /// are some).
     fn reference_picture(&self, refer: Refer, exclude: ReferExclude) -> Raster {
+        let (doc, named) = self.reference_document(refer, exclude);
+        let mut c = Composite::new(doc.width, doc.height);
+        c.update(&doc);
+        if named { c.picture().clone() } else { c.plain().clone() }
+    }
+
+    /// The document [`Editor::reference_picture`] works out, and whether its selection layers show.
+    fn reference_document(&self, refer: Refer, exclude: ReferExclude) -> (Document, bool) {
         let mut doc = self.document.clone();
         if exclude.paper {
             doc.paper.visible = false;
@@ -1492,12 +1505,28 @@ impl Editor {
             }
             Refer::All | Refer::Reference => {}
         }
-        let mut c = Composite::new(doc.width, doc.height);
-        c.update(&doc);
         // the selection layers laid over the picture aren't in it (GUESS from the read render: it
         // leaves them out unless it names them, as referring to the chosen selection layer alone)
         let named = refer == Refer::Selected && self.document.layer(self.layer).is_some_and(|l| l.selection);
-        if named { c.picture().clone() } else { c.plain().clone() }
+        (doc, named)
+    }
+
+    /// The area `s` finds pressed at canvas point `p` on what `refer` names (none: on layer `own`).
+    fn area_at(
+        &self,
+        p: Vec2,
+        refer: Option<(Refer, ReferExclude)>,
+        own: LayerId,
+        s: &flood::FillSettings,
+    ) -> Option<Cover> {
+        let (x, y) = (p.x as u32, p.y as u32);
+        match refer {
+            Some((refer, exclude)) => {
+                let (doc, named) = self.reference_document(refer, exclude);
+                flood::region(&ByTile::new(doc, named), x, y, s)
+            }
+            None => flood::region(&self.document.layer(own)?.pixels, x, y, s),
+        }
     }
 
     /// Fills from canvas point `p` with the fill tool's settings in the main colour.
@@ -1507,15 +1536,8 @@ impl Editor {
             return false;
         }
         let Some(id) = self.paintable_raster() else { return false };
-        let reference = if self.refers_multiple(f.refer_multiple) {
-            self.reference_picture(f.refer, f.exclude)
-        } else {
-            match self.document.layer(id) {
-                Some(l) => l.pixels.clone(),
-                None => return false,
-            }
-        };
-        let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &f.fill_settings()) else { return false };
+        let refer = self.refers_multiple(f.refer_multiple).then_some((f.refer, f.exclude));
+        let Some(cover) = self.area_at(p, refer, id, &f.fill_settings()) else { return false };
         let before = self.snapshot();
         let (colour, white) = (self.colour, self.prefs.transparent_white);
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
@@ -1540,17 +1562,9 @@ impl Editor {
             return false;
         }
         let Some(id) = self.paintable_raster() else { return false };
-        let reference = if self.refers_multiple(f.refer_multiple) {
-            self.reference_picture(f.refer, f.exclude)
-        } else {
-            match self.document.layer(id) {
-                Some(l) => l.pixels.clone(),
-                None => return false,
-            }
-        };
-        let Some(mut mask) = flood::region(&reference, p.x as u32, p.y as u32, &f.fill_settings()) else {
-            return false;
-        };
+        let refer = self.refers_multiple(f.refer_multiple).then_some((f.refer, f.exclude));
+        let Some(cover) = self.area_at(p, refer, id, &f.fill_settings()) else { return false };
+        let mut mask = cover.to_rows();
         // any covered pixel counts whole; a selection keeps the area within it (ours)
         if let Some(sel) = self.selection.as_ref() {
             for (i, v) in mask.iter_mut().enumerate() {
@@ -1588,16 +1602,9 @@ impl Editor {
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
             return false;
         }
-        let reference = if self.refers_multiple(f.refer_multiple) {
-            self.reference_picture(f.refer, f.exclude)
-        } else {
-            match self.document.layer(self.layer) {
-                Some(l) => l.pixels.clone(),
-                None => return false,
-            }
-        };
-        let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &f.fill_settings()) else { return false };
-        let Some(new) = Selection::from_cover(w, h, cover) else { return false };
+        let refer = self.refers_multiple(f.refer_multiple).then_some((f.refer, f.exclude));
+        let Some(cover) = self.area_at(p, refer, self.layer, &f.fill_settings()) else { return false };
+        let Some(new) = Selection::from_cover(w, h, cover.to_rows()) else { return false };
         let mode = self.held_mode(f.mode);
         self.apply_shape(new, mode)
     }
@@ -1611,13 +1618,6 @@ impl Editor {
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
             return false;
         }
-        let reference = match refer {
-            Some(r) => self.reference_picture(r, ReferExclude::STORED),
-            None => match self.document.layer(self.layer) {
-                Some(l) => l.pixels.clone(),
-                None => return false,
-            },
-        };
         let s = flood::FillSettings {
             connected: false,
             close_gap: None,
@@ -1627,8 +1627,9 @@ impl Editor {
             scaling: None,
             smooth: false,
         };
-        let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &s) else { return false };
-        let Some(new) = Selection::from_cover(w, h, cover) else { return false };
+        let refer = refer.map(|r| (r, ReferExclude::STORED));
+        let Some(cover) = self.area_at(p, refer, self.layer, &s) else { return false };
+        let Some(new) = Selection::from_cover(w, h, cover.to_rows()) else { return false };
         self.apply_shape(new, mode)
     }
 
@@ -2429,7 +2430,7 @@ fn lay_cover(
     clear: bool,
     white: bool,
     pixels: &mut Raster,
-    cover: &[u8],
+    cover: &Cover,
     colour: Rgba,
     opacity: f32,
     keep: bool,
