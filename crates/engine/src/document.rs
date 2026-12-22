@@ -1029,7 +1029,7 @@ impl Document {
             visit(&l.children, 0, &mut |_, c| n += usize::from(c.kind == LayerKind::Raster));
             n
         };
-        if rasters_in >= self.raster_count() {
+        if rasters_in > 0 && rasters_in >= self.raster_count() {
             return None;
         }
         let list = self.list_mut(place.parent)?;
@@ -1400,10 +1400,12 @@ impl Document {
         if !order.contains(&keep) || order.len() + usize::from(paper && self.paper.shows()) < 2 {
             return false;
         }
-        let mut list: Vec<Layer> = order.iter().filter_map(|id| self.layer(*id).cloned()).collect();
-        // a layer clipped to one left out shows on its own
-        if let Some(first) = list.first_mut() {
-            first.clip = false;
+        let mut list: Vec<Layer> = Vec::new();
+        for id in &order {
+            let Some(mut l) = self.layer(*id).cloned() else { continue };
+            // a layer clipped to one left out shows on its own, not cut to another of the merged
+            l.clip = l.clip && base(id).is_none() && !list.is_empty();
+            list.push(l);
         }
         // the paper goes under them as a fill of its colour, and its row goes (measured)
         if paper && self.paper.shows() {
@@ -1420,6 +1422,12 @@ impl Document {
         let name = std::mem::take(&mut l.name);
         let mut merged = Layer::new(l.id, name, LayerKind::Raster, w, h);
         merged.pixels = pixels;
+        // layers all clipped to one layer that isn't merged: what they make stays clipped to it
+        let base = |id: &LayerId| {
+            let base = self.layer(*id).filter(|l| l.clip).and_then(|_| self.clip_base(*id)).map(|b| b.id);
+            base.filter(|b| !order.contains(b))
+        };
+        let clipped_to = order.first().and_then(base).filter(|b| order.iter().all(|id| base(id) == Some(*b)));
         merged.visible = true;
         merged.locked = l.locked;
         merged.reference = l.reference;
@@ -1447,6 +1455,8 @@ impl Document {
             l.pixels = from.pixels.shifted(dx, dy);
             // a tone's dots go with the drawing
             if let (Some(t), Some(was)) = (l.tone.as_mut(), from.tone.as_ref()) {
+        // (with the paper under them they aren't cut to a layer's paint any more)
+        merged.clip = clipped_to.is_some() && !paper;
                 t.origin = (was.origin.0.saturating_add(dx), was.origin.1.saturating_add(dy));
             }
         }
@@ -1480,7 +1490,7 @@ impl Document {
             return false;
         }
         let (w, h, dpi) = (self.width, self.height, self.dpi);
-        let (Some(upper), Some(lower)) = (self.layer(id).cloned(), self.below(id).cloned()) else { return false };
+        let (Some(mut upper), Some(lower)) = (self.layer(id).cloned(), self.below(id).cloned()) else { return false };
         let lower_id = lower.id;
         if upper.kind == LayerKind::Vector {
             let Some(b) = self.layer_mut(lower_id) else { return false };
@@ -1492,7 +1502,9 @@ impl Document {
             self.redraw(id);
             return true;
         }
-        // the lower's own picture, then the upper as it shows over it
+        // the lower's own picture, then the upper as it shows over it; both clipped to a layer under
+        // them, the upper isn't cut to the lower (which stays clipped)
+        upper.clip &= !lower.clip;
         let mut base = Layer::new(0, String::new(), LayerKind::Raster, w, h);
         base.pixels = lower.pixels.clone();
         let pixels = crate::compose::compose_layers(&[base, upper], w, h, dpi);

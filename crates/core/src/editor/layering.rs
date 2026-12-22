@@ -387,11 +387,15 @@ impl Editor {
             return false;
         }
         self.name_step("Ungroup Layer Folder");
+        let under = self.document.below(self.layer).map(|l| l.id);
         self.edit_document(None, |e| match e.document.ungroup(e.layer) {
             Some(ids) => {
-                if let Some(first) = ids.first() {
-                    e.layer = *first;
-                }
+                // (an empty one leaves nothing to choose: the layer that stood under it, else the top)
+                let next = ids.first().copied().or(under).filter(|id| e.document.layer(*id).is_some());
+                e.layer = next
+                    .or_else(|| e.document.layers.last().map(|l| l.id))
+                    .unwrap_or(craftstudiopaint_engine::document::PAPER);
+                e.others.retain(|id| e.document.layer(*id).is_some());
                 e.on_mask = false;
                 true
             }
