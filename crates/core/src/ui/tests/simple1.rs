@@ -753,7 +753,7 @@ fn the_phones_menu_pages_and_dialogs_fit_its_screen() {
         h.tap(HEAD[3]);
         let lines: Vec<R> =
             h.r.ui.hits.iter().filter(|(_, x)| matches!(x, Hit::MenuItem(..))).map(|(r, _)| *r).collect();
-        assert_eq!(lines.len(), 11);
+        assert_eq!(lines.len(), 12);
         assert!(lines.iter().all(|r| r.x >= area.x && r.y >= area.y && r.bottom() <= area.bottom()));
         // Preferences fills the screen as in Studio Mode, and the canvas stays where it was
         let view = h.r.e.viewport();

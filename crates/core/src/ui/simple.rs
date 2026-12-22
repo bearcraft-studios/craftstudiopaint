@@ -244,6 +244,8 @@ pub fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
         ("Preferences", Some(Action::Preferences), false),
         ("Switch to Studio Mode", Some(Action::SimpleSwitch), false),
         ("Help", None, true),
+        // (ours: what the testers send)
+        ("Share Log...", Some(Action::ShareLog), false),
     ]
 }
 
@@ -265,7 +267,10 @@ const MENU_GREYED: u32 = 0x8A8A8A;
 /// lines pressed as the menu's own.
 pub fn menu_panel(out: &mut Out, area: R, items: &[Item], right: f32, top: f32) -> R {
     let lines: f32 = items.iter().map(|i| if i.separator { MENU_SEP } else { MENU_ROW }).sum();
-    let h = MENU_PAD * 2.0 + lines;
+    // (a window lower than the menu, a phone on its side: its lines draw together, the last in reach)
+    let k = ((area.h - MENU_PAD * 2.0) / lines.max(1.0)).clamp(0.1, 1.0);
+    let (row, sep) = (MENU_ROW * k, MENU_SEP * k);
+    let h = MENU_PAD * 2.0 + lines * k;
     let x = (right - MENU_W).max(area.x);
     let y = top.min(area.bottom() - h).max(area.y);
     let panel = R::new(x, y, MENU_W, h);
@@ -279,14 +284,14 @@ pub fn menu_panel(out: &mut Out, area: R, items: &[Item], right: f32, top: f32) 
     let mut top = y + MENU_PAD;
     for (i, it) in items.iter().enumerate() {
         if it.separator {
-            out.rect(R::new(x + MENU_RULE.0, top + MENU_RULE.1, MENU_W - MENU_RULE.0 * 2.0, 0.8), MENU_RULE_RGB);
-            top += MENU_SEP;
+            out.rect(R::new(x + MENU_RULE.0, top + MENU_RULE.1 * k, MENU_W - MENU_RULE.0 * 2.0, 0.8), MENU_RULE_RGB);
+            top += sep;
             continue;
         }
-        let words = R::new(x + MENU_TEXT.0, top, MENU_W - MENU_TEXT.0 - 8.0, MENU_ROW);
+        let words = R::new(x + MENU_TEXT.0, top, MENU_W - MENU_TEXT.0 - 8.0, row);
         out.text(words, it.label.clone(), MENU_TEXT.1, if it.enabled { 0xFFFFFF } else { MENU_GREYED }, Align::Left);
-        out.hit(R::new(x, top, MENU_W, MENU_ROW), Hit::MenuItem(i as u8, None));
-        top += MENU_ROW;
+        out.hit(R::new(x, top, MENU_W, row), Hit::MenuItem(i as u8, None));
+        top += row;
     }
     panel
 }

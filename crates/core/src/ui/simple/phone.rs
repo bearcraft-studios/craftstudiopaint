@@ -125,6 +125,8 @@ pub(crate) fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
         ("Preferences", Some(Action::Preferences), false),
         ("Switch to Studio Mode", Some(Action::SimpleSwitch), false),
         ("Help", None, true),
+        // (ours: what the testers send)
+        ("Share Log...", Some(Action::ShareLog), false),
     ]
 }
 
