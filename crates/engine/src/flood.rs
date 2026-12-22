@@ -440,28 +440,54 @@ pub fn apply_cover(
         }
         let (x, y) = ((i % w as usize) as u32, (i / w as usize) as u32);
         let sel = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
-        let a = f32::from(*v) / 255.0 * opacity * c.a * sel;
-        if a <= 0.0 {
-            continue;
-        }
-        let was = target.pixel(x, y).map(|b| f32::from(b) / 255.0);
-        let mut out = [
-            c.r * a + was[0] * (1.0 - a),
-            c.g * a + was[1] * (1.0 - a),
-            c.b * a + was[2] * (1.0 - a),
-            a + was[3] * (1.0 - a),
-        ];
-        if keep_alpha {
-            let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
-            out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
-        }
-        let bytes = out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-        if bytes != target.pixel(x, y) {
-            target.set_pixel(x, y, bytes);
+        if lay_pixel(target, x, y, c, f32::from(*v) / 255.0 * opacity * c.a * sel, keep_alpha) {
             changed = changed.union(IRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1));
         }
     }
     changed
+}
+
+/// Lays `colour` onto all of `target` inside `selection`: what [`apply_cover`] does with a cover of
+/// the whole canvas, without one (a large canvas's takes hundreds of megabytes). Returns the pixels
+/// changed.
+pub fn fill_selection(target: &mut Raster, colour: Rgba, keep_alpha: bool, selection: &Selection) -> IRect {
+    let c = colour.clamped();
+    let mut changed = IRect::EMPTY;
+    let area = selection.bounds().intersect(target.bounds());
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            if lay_pixel(target, x as u32, y as u32, c, c.a * selection.amount(x, y), keep_alpha) {
+                changed = changed.union(IRect::new(x, y, x + 1, y + 1));
+            }
+        }
+    }
+    changed
+}
+
+/// Lays `c` (within its bounds) at `a` onto one pixel, which keeps its opacity when `keep_alpha`;
+/// whether that changed it.
+fn lay_pixel(target: &mut Raster, x: u32, y: u32, c: Rgba, a: f32, keep_alpha: bool) -> bool {
+    if a <= 0.0 {
+        return false;
+    }
+    let before = target.pixel(x, y);
+    let was = before.map(|b| f32::from(b) / 255.0);
+    let mut out = [
+        c.r * a + was[0] * (1.0 - a),
+        c.g * a + was[1] * (1.0 - a),
+        c.b * a + was[2] * (1.0 - a),
+        a + was[3] * (1.0 - a),
+    ];
+    if keep_alpha {
+        let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
+        out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
+    }
+    let bytes = out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    if bytes == before {
+        return false;
+    }
+    target.set_pixel(x, y, bytes);
+    true
 }
 
 /// Lays `cover` onto `target` in the clear colour: each pixel loses that much of itself (times
@@ -743,6 +769,32 @@ mod tests {
         assert_eq!(clear.pixel(0, 0), [0; 4]);
         for m in ScaleMode::ALL {
             assert_eq!(ScaleMode::from_code(m.code()), m);
+        }
+    }
+
+    #[test]
+    fn filling_a_selection_is_a_whole_cover_laid_inside_it() {
+        // a soft-edged selection reaching over a tile's edge, on a painted layer
+        let (w, h) = (600, 300);
+        let mut painted = Raster::new(w, h);
+        for (x, y) in (0..h).flat_map(|y| (200..w).map(move |x| (x, y))) {
+            let a = ((x * 7 + y * 3) % 256) as u8;
+            painted.set_pixel(x, y, [a / 2, a, a / 3, a]);
+        }
+        let v = |x, y| crate::geom::Vec2::new(x, y);
+        let soft = Selection::ellipse(w, h, v(190.3, 100.7), v(330.2, 290.1), true);
+        assert!(soft.cover().iter().any(|c| (1..255).contains(c)));
+        let cover = vec![255u8; w as usize * h as usize];
+        for sel in [soft, Selection::all(w, h), Selection::none(w, h)] {
+            for colour in [Rgba::new(0.9, 0.2, 0.1, 1.0), Rgba::new(0.1, 0.6, 0.3, 0.4)] {
+                for keep in [false, true] {
+                    let (mut one, mut two) = (painted.clone(), painted.clone());
+                    let changed = apply_cover(&mut one, &cover, colour, 1.0, keep, Some(&sel));
+                    assert_eq!(fill_selection(&mut two, colour, keep, &sel), changed);
+                    assert_eq!(changed.is_empty(), sel.is_empty());
+                    assert!(one == two);
+                }
+            }
         }
     }
 

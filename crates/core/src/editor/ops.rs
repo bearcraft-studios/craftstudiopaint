@@ -1285,11 +1285,9 @@ impl Editor {
         let Some(sel) = self.selection.clone() else { return false };
         let Some(id) = self.paintable_raster() else { return false };
         let before = self.snapshot();
-        let (w, h) = self.canvas_size();
-        let cover = vec![255u8; w as usize * h as usize];
         let Some(l) = self.document.layer_mut(id) else { return false };
         let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
-        let changed = flood::apply_cover(&mut l.pixels, &cover, colour, 1.0, keep, Some(&sel.selection));
+        let changed = flood::fill_selection(&mut l.pixels, colour, keep, &sel.selection);
         if changed.is_empty() {
             return false;
         }
