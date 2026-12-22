@@ -646,6 +646,8 @@ pub struct Ui {
     /// What the last picture handed to the system's clipboard hashes to (its PNG's bytes, or its
     /// size and pixels), to tell it from a picture another app copied.
     pub(crate) own_picture: Option<u64>,
+    /// What the Preferences' OK asked of the fingers (Touch gestures), until the touches take it.
+    pub(crate) fingers_asked: Option<bool>,
     /// The window's area for the interface (inside the system's bars) and units' size in pixels.
     pub(crate) area: R,
     pub(crate) density: f32,
@@ -890,6 +892,7 @@ impl Ui {
             recent: Vec::new(),
             system_clipboard: false,
             own_picture: None,
+            fingers_asked: None,
             area: R::new(0.0, 0.0, 1.0, 1.0),
             density: 1.0,
             window: NO_WINDOW,
@@ -2069,6 +2072,13 @@ impl Ui {
     }
 
     /// The hits of the interface as it stands (laid out again, without keeping the shapes).
+    /// What the Preferences asked of the fingers reaches the touch settings (kept with them).
+    pub(crate) fn fingers_sync(&mut self, t: &mut Touches) {
+        if let Some(on) = self.fingers_asked.take() {
+            t.settings.finger_drawing = on;
+        }
+    }
+
     fn relayout(&mut self, e: &Editor, t: &Touches) {
         self.hits = build::build(self, e, t).hits;
     }
@@ -2088,6 +2098,7 @@ impl Ui {
     /// A pointer event (screen pixels); true when the interface took it.
     pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
         let taken = self.pointer_event(e, t, ev);
+        self.fingers_sync(t);
         self.line_tone_sync(e);
         self.export_preset_sync();
         // (a dialog opened or closed: the phone's unit follows at once)
@@ -3646,6 +3657,7 @@ impl Ui {
                 self.dialog = Some(
                     Dialog::preferences(self.theme, self.work.kind, Some(self.size), Some(self.scaling))
                         .with_prefs(e.prefs().clone())
+                        .with_fingers(t.settings.finger_drawing)
                         .with_layout(self.layout_pick()),
                 )
             }
@@ -4892,6 +4904,8 @@ impl Ui {
             Dialog::Preferences { theme, size, scaling, live, .. } => {
                 self.theme = theme;
                 let pick = live.layout;
+                // (the touches take it at their next event: see `Ui::pointer`)
+                self.fingers_asked = live.fingers.or(self.fingers_asked);
                 e.set_prefs(live.prefs);
                 e.mark_changed();
                 self.choose_interface(e, pick, size.unwrap_or(self.size), scaling.unwrap_or(self.scaling));
@@ -6817,6 +6831,7 @@ impl Ui {
             | ToggleId::TabletLayout
             | ToggleId::Pref(_)
             | ToggleId::TouchSize
+            | ToggleId::FingerTools
             | ToggleId::DialogEdge
             | ToggleId::DialogRound(_)
             | ToggleId::DialogSmooth

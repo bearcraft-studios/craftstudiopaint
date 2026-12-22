@@ -619,6 +619,9 @@ pub struct PrefsEdit {
     pub drag_popup: Option<SliderPopup>,
     /// The layout chosen (Interface).
     pub layout: super::layouts::LayoutPick,
+    /// Whether fingers use the tools (Touch gestures; off, they only move the canvas and tap), as the
+    /// dialog was told it and changed it (none: not told, and OK leaves it alone).
+    pub fingers: Option<bool>,
 }
 
 /// Minimum drag distance's pop-up slider's big and small steps (read: its button's record holds
@@ -1643,6 +1646,14 @@ impl Dialog {
     }
 
     /// The Preferences dialog showing preferences `p`.
+    /// The Preferences with the fingers' use of the tools as it stands.
+    pub fn with_fingers(mut self, on: bool) -> Dialog {
+        if let Dialog::Preferences { live, .. } = &mut self {
+            live.fingers = Some(on);
+        }
+        self
+    }
+
     pub fn with_prefs(mut self, p: crate::prefs::Prefs) -> Dialog {
         if let Dialog::Preferences { live, .. } = &mut self {
             live.prefs = p;
@@ -2264,6 +2275,9 @@ impl Dialog {
         match (self, id) {
             (Dialog::NewCanvas(n), ToggleId::DialogPaper) => n.paper = !n.paper,
             (Dialog::DeleteLayerAsk { never }, ToggleId::DoNotAsk) => *never = !*never,
+            (Dialog::Preferences { live, .. }, ToggleId::FingerTools) => {
+                live.fingers = Some(!live.fingers.unwrap_or(true))
+            }
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_FOLDERS_THROUGH)) => {
                 live.prefs.folders_through = !live.prefs.folders_through;
             }
@@ -5062,6 +5076,8 @@ pub const PREF_DOUBLE_PRESS_FINISH: u8 = 1;
 pub const PREF_MASK_SHOWN: u8 = 2;
 /// The page of the Preferences list that holds the tools' settings.
 pub const TOOLS_PAGE: u8 = 0;
+/// Touch gestures: whether fingers use the tools.
+pub const TOUCH_PAGE: u8 = 2;
 /// The Preferences' checks: Tools › Figure › a double click or tap finishes a shape.
 pub const PREF_DOUBLE_PRESS_SHAPE: u8 = 3;
 /// The Preferences' checks: Tools › the temporary tool switch.

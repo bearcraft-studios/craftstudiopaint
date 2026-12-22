@@ -724,6 +724,8 @@ pub enum ToggleId {
     Pref(u8),
     /// Preferences: the interface in the touch sizes.
     TouchSize,
+    /// Preferences › Touch gestures: whether fingers use the tools.
+    FingerTools,
     /// The Shrink dialog's "at the canvas's edge", and either dialog's corner shape.
     DialogEdge,
     DialogRound(bool),

@@ -207,3 +207,28 @@ fn the_tools_and_file_pages_rows_are_worked_on_their_pages() {
     assert_eq!((m.recovery, m.recovery_minutes, m.recovery_each), (true, 5, true));
     assert_eq!((m.save_page_left, m.page_tabs), (true, false));
 }
+
+/// Preferences › Touch gestures' "Let fingers use tools" works (it was a picture of a ticked box): in the
+/// tablet's workspace, where the command bar has the switch too, and in Simple Mode, which has no other.
+#[test]
+fn preferences_touch_gestures_turns_the_fingers_tools_off_and_on() {
+    use crate::ui::dialog::TOUCH_PAGE;
+    for mut r in [Rig::tablet(1280.0, 800.0), simple_rig()] {
+        assert!(r.t.settings.finger_drawing);
+        open(&mut r, TOUCH_PAGE);
+        r.click(Hit::Toggle(ToggleId::FingerTools));
+        // nothing until OK
+        assert!(r.t.settings.finger_drawing);
+        r.click(Hit::Act(Action::DialogOk));
+        assert!(!r.t.settings.finger_drawing);
+        // opened again it shows unticked: Cancel leaves it, a tick and OK turns them on again
+        open(&mut r, TOUCH_PAGE);
+        r.click(Hit::Toggle(ToggleId::FingerTools));
+        r.click(Hit::Act(Action::DialogCancel));
+        assert!(!r.t.settings.finger_drawing);
+        open(&mut r, TOUCH_PAGE);
+        r.click(Hit::Toggle(ToggleId::FingerTools));
+        r.click(Hit::Act(Action::DialogOk));
+        assert!(r.t.settings.finger_drawing);
+    }
+}

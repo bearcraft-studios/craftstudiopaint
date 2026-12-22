@@ -239,6 +239,14 @@ pub(super) fn live(n: u8, edit: &PrefsEdit, app: bool) -> Vec<L> {
         |x: f32, y: f32, w: f32, h: f32, text: &str, id: u8| L::Drop(x, y, w, h, text.to_owned(), ChoiceId::Pref(id));
     let handles = HANDLE_SIZES.get(usize::from(more.handle_size)).map_or("", |s| s.0);
     match n {
+        // whether a finger draws: the command bar's switch on tablets, the only one in Simple Mode and on phones
+        TOUCH_PAGE => vec![L::Check(
+            251.0,
+            110.0,
+            edit.fingers.unwrap_or(true),
+            "Let fingers use tools",
+            Some(ToggleId::FingerTools),
+        )],
         TOOLS_PAGE => vec![
             L::Check(
                 243.0,
@@ -521,7 +529,6 @@ pub(super) const TABLET_HEIGHT: f32 = 746.0;
 /// Touch gestures (scrolls 237 px).
 pub(super) const TOUCH: &[P] = &[
     P::Group(228.0, 71.0, 948.0, 468.0, "Canvas operation"),
-    P::Check(251.0, 110.0, true, "Let fingers use tools"),
     P::Label(505.0, 147.0, "One-finger swipe:"),
     P::Drop(513.0, 128.0, 345.0, 38.0, "Separate tools for finger and pen"),
     P::Note(261.0, 176.0),
