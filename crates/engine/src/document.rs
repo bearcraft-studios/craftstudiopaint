@@ -517,8 +517,9 @@ impl Document {
     }
 
     /// The canvas cut to `rect` (its size kept within the limits; a rect reaching past the
-    /// canvas grows it, clear there): every layer's pictures and mask cut alike, and what is kept
-    /// as shapes (vector strokes, gradients, text, rulers, frames) moved with it.
+    /// canvas grows it, showing there what the layers keep off its edges): every layer's pictures and
+    /// mask cut alike, and what is kept as shapes (vector strokes, gradients, text, rulers, frames)
+    /// moved with it.
     pub fn cropped(&self, rect: IRect) -> Document {
         fn cut(list: &[Layer], rect: IRect) -> Vec<Layer> {
             list.iter()
@@ -561,6 +562,28 @@ impl Document {
         for id in frames {
             out.refresh_frame(id);
         }
+        // grown: lines, text and balloons that ran off the old edges are drawn on into the new part
+        let old = IRect::new(-rect.x0, -rect.y0, self.width as i32 - rect.x0, self.height as i32 - rect.y0);
+        if old.intersect(IRect::from_size(w, h)) != IRect::from_size(w, h) {
+            let drawn: Vec<LayerId> =
+                out.all().into_iter().filter(|l| l.kind.drawn() && l.frame.is_none()).map(|l| l.id).collect();
+            for id in drawn {
+                let Some(was) = out.layer(id).map(|l| l.pixels.clone()) else { continue };
+                out.redraw(id);
+                let Some(l) = out.layer_mut(id) else { continue };
+                // (what already showed stays as it was drawn)
+                let kept = old.intersect(was.bounds());
+                for y in kept.y0..kept.y1 {
+                    for x in kept.x0..kept.x1 {
+                        let p = was.pixel_at(x, y);
+                        if l.pixels.pixel_at(x, y) != p {
+                            l.pixels.set_pixel_at(x, y, p);
+                        }
+                    }
+                }
+                l.pixels.drop_clear_tiles();
+            }
+        }
         // what the keys move stands by the new canvas
         out.show_frame();
         out
@@ -599,12 +622,12 @@ impl Document {
         }
         fn fit(l: &mut Layer, w: u32, h: u32) {
             if (l.pixels.width(), l.pixels.height()) != (w, h) {
-                l.pixels = l.pixels.cropped(IRect::from_size(w, h));
+                l.pixels = l.pixels.placed(w, h, 0, 0);
             }
             if let Some(m) = l.mask.as_mut()
                 && (m.hidden.width(), m.hidden.height()) != (w, h)
             {
-                m.hidden = m.hidden.cropped(IRect::from_size(w, h));
+                m.hidden = m.hidden.placed(w, h, 0, 0);
             }
             for c in &mut l.children {
                 fit(c, w, h);

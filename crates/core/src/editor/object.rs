@@ -491,9 +491,8 @@ impl Editor {
             return true;
         }
         let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
-        let own = self.document.layer(self.layer).is_some_and(|l| {
-            l.visible && !l.keyed && px >= 0 && py >= 0 && l.pixels.pixel(px as u32, py as u32)[3] > 0
-        });
+        let own =
+            self.document.layer(self.layer).is_some_and(|l| l.visible && !l.keyed && l.pixels.pixel_at(px, py)[3] > 0);
         // Select area by dragging on (measured): a drag from the chosen layer's clear part draws
         // a rectangle; the lines wholly inside are picked when it is let go
         if !lines_only && !own && self.object_area {

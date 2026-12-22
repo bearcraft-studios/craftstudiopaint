@@ -774,6 +774,11 @@ impl Editor {
 
     /// The layer shown as the transform stands.
     fn show_transform(&mut self) {
+        self.lay_transform(false);
+    }
+
+    /// The transform laid on its layer; `whole`: with what lands off the canvas, to be kept.
+    fn lay_transform(&mut self, whole: bool) {
         let Some(t) = &self.transform else { return };
         // Keep original image: laid over the layer as it was, not over what the drawing left
         let under = match t.before.document.layer(t.layer) {
@@ -781,9 +786,9 @@ impl Editor {
             _ => &t.rest,
         };
         let pixels = match (&t.puppet, &t.mesh) {
-            (Some(pp), _) => puppet::place_puppet(&t.taken, under, &pp.mesh, &pp.now, &pp.order()),
-            (None, Some(m)) => transform::place_mesh(&t.taken, under, t.placement.from, m, t.interp),
-            (None, None) => transform::place(&t.taken, under, &t.placement, t.interp),
+            (Some(pp), _) => puppet::place_puppet_in(&t.taken, under, &pp.mesh, &pp.now, &pp.order(), whole),
+            (None, Some(m)) => transform::place_mesh_in(&t.taken, under, t.placement.from, m, t.interp, whole),
+            (None, None) => transform::place_in(&t.taken, under, &t.placement, t.interp, whole),
         };
         let id = t.layer;
         if let Some(l) = self.document.layer_mut(id) {
@@ -904,12 +909,16 @@ impl Editor {
 
     /// Keeps the transform as one undo step.
     pub fn transform_commit(&mut self) -> bool {
-        let Some(t) = self.transform.take() else { return false };
+        let Some(t) = self.transform.as_ref() else { return false };
         let unchanged = match (&t.puppet, &t.mesh) {
             (Some(pp), _) => pp.now == pp.mesh.rest,
             (None, Some(m)) => m.is_identity(t.placement.from),
             (None, None) => t.placement.is_identity(),
         };
+        if !unchanged {
+            self.lay_transform(true);
+        }
+        let Some(t) = self.transform.take() else { return false };
         if unchanged {
             // nothing changed: the layer as it was
             let was = t.before.document.layer(t.layer).map(|b| b.pixels.clone());
@@ -1878,10 +1887,10 @@ fn kept_ratio((sx, sy): (f32, f32), (rx, ry): (f32, f32), (w, h): (f32, f32)) ->
 /// The drawn pixels' outline in `r` within `from`: each row's first and last drawn pixel's outer
 /// corners (enough for the smallest box at any angle round them).
 fn outline(r: &Raster, from: [f32; 4]) -> Vec<Vec2> {
-    let [x0, y0, x1, y1] = from.map(|v| v.max(0.0) as u32);
+    let [x0, y0, x1, y1] = from.map(|v| v as i32);
     let mut out = Vec::new();
     for y in y0..y1 {
-        let mut drawn = (x0..x1).filter(|x| r.pixel(*x, y)[3] > 0);
+        let mut drawn = (x0..x1).filter(|x| r.pixel_at(*x, y)[3] > 0);
         let Some(first) = drawn.next() else { continue };
         let last = drawn.next_back().unwrap_or(first);
         let (fy, a, b) = (y as f32, first as f32, last as f32 + 1.0);

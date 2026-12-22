@@ -94,6 +94,18 @@ pub fn turn_raster(r: &Raster, turn: Turn) -> Raster {
         }
     }
     out
+    // what is kept off the edges goes round with it
+    let side = crate::raster::TILE as i32;
+    for ((tx, ty), tile) in r.off_tiles() {
+        for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (tx * side + i as i32 % side, ty * side + i as i32 / side);
+            let on = x >= 0 && y >= 0 && x < w as i32 && y < h as i32;
+            if p[3] > 0 && !on {
+                let q = turn.point(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), w as f32, h as f32);
+                out.set_pixel_at(q.x.floor() as i32, q.y.floor() as i32, *p);
+            }
+        }
+    }
 }
 
 /// A picture resampled to `w` × `h` (its whole area stretched onto the new one).

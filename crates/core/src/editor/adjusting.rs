@@ -237,10 +237,17 @@ impl Editor {
         let out = match change {
             Change::Correction(c) => c.apply(pixels, selection),
             // the distortions keep the opacity their own way
-            Change::Filter(Filter::Distort(d)) => return d.apply_to(pixels, selection, locked),
+            Change::Filter(Filter::Distort(d)) => {
+                let mut out = d.apply_to(pixels, selection, locked);
+                out.keep_off_of(pixels);
+                return out;
+            }
             Change::Filter(f) => f.apply(pixels, selection),
         };
-        if locked { with_alpha_of(&out, pixels) } else { out }
+        let mut out = if locked { with_alpha_of(&out, pixels) } else { out };
+        // what lies off the canvas stays as it is
+        out.keep_off_of(pixels);
+        out
     }
 }
 

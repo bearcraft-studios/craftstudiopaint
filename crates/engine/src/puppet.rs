@@ -76,9 +76,9 @@ impl PuppetMesh {
         let empty = PuppetMesh { rest: Vec::new(), tris: Vec::new(), near: Vec::new() };
         let [x0, y0, x1, y1] = from;
         let expand = if expand.is_finite() { expand.max(0.0) } else { 0.0 };
-        let (w, h) = (i64::from(taken.width()), i64::from(taken.height()));
-        let (px0, py0) = ((x0.floor() as i64).max(0), (y0.floor() as i64).max(0));
-        let (px1, py1) = ((x1.ceil() as i64).min(w), (y1.ceil() as i64).min(h));
+        // (the box may reach off the canvas, as far as the drawing does)
+        let (px0, py0) = (i64::from(x0.floor() as i32), i64::from(y0.floor() as i32));
+        let (px1, py1) = (i64::from(x1.ceil() as i32), i64::from(y1.ceil() as i32));
         if px0 >= px1 || py0 >= py1 {
             return empty;
         }
@@ -91,7 +91,7 @@ impl PuppetMesh {
         let mut g = Blocks::new((span_x + b - 1) / b, (span_y + b - 1) / b, false);
         for y in py0..py1 {
             for x in px0..px1 {
-                if taken.pixel(x as u32, y as u32)[3] > 0 {
+                if taken.pixel_at(x as i32, y as i32)[3] > 0 {
                     g.set((x - ox) / b, (y - oy) / b, true);
                 }
             }
@@ -434,8 +434,20 @@ fn barycentric(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> Option<(f32, f32, f32)> {
 /// the first triangle over it giving it, in `order`: the triangles' indices, see
 /// `PuppetMesh::draw_order`; their own order when it doesn't name each once).
 pub fn place_puppet(taken: &Raster, rest: &Raster, mesh: &PuppetMesh, now: &[Vec2], order: &[usize]) -> Raster {
+    place_puppet_in(taken, rest, mesh, now, order, false)
+}
+
+/// As [`place_puppet`]; with `whole`, what lands off the canvas is kept there.
+pub fn place_puppet_in(
+    taken: &Raster,
+    rest: &Raster,
+    mesh: &PuppetMesh,
+    now: &[Vec2],
+    order: &[usize],
+    whole: bool,
+) -> Raster {
     let mut out = rest.clone();
-    let (w, h) = (rest.width() as i32, rest.height() as i32);
+    let (left, top, right, foot) = crate::transform::area(rest, whole);
     let g = |v: &[Vec2], i: usize| v.get(i).copied().unwrap_or(Vec2::ZERO);
     let mut done = std::collections::HashSet::new();
     let own: Vec<usize> = (0..mesh.tris.len()).collect();
@@ -448,8 +460,8 @@ pub fn place_puppet(taken: &Raster, rest: &Raster, mesh: &PuppetMesh, now: &[Vec
         if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
             continue;
         }
-        for y in (lo.y.floor() as i32).max(0)..((hi.y.ceil() as i32 + 1).min(h)) {
-            for x in (lo.x.floor() as i32).max(0)..((hi.x.ceil() as i32 + 1).min(w)) {
+        for y in (lo.y.floor() as i32).max(top)..((hi.y.ceil() as i32).saturating_add(1).min(foot)) {
+            for x in (lo.x.floor() as i32).max(left)..((hi.x.ceil() as i32).saturating_add(1).min(right)) {
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
                 let Some((u, v, k)) = barycentric(p, a, b, c) else { continue };
                 if !done.insert((x, y)) {
@@ -463,11 +475,11 @@ pub fn place_puppet(taken: &Raster, rest: &Raster, mesh: &PuppetMesh, now: &[Vec
                 }
                 let src = [px[0].clamp(0.0, alpha), px[1].clamp(0.0, alpha), px[2].clamp(0.0, alpha), alpha]
                     .map(|v| v / 255.0);
-                let was = out.pixel(x as u32, y as u32).map(|v| f32::from(v) / 255.0);
+                let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
                 let keep = 1.0 - src[3];
                 let over = [0, 1, 2, 3]
                     .map(|i| src.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * keep);
-                out.set_pixel(x as u32, y as u32, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+                out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
             }
         }
     }
@@ -477,12 +489,9 @@ pub fn place_puppet(taken: &Raster, rest: &Raster, mesh: &PuppetMesh, now: &[Vec
 
 /// `r` read between pixel centres at (x, y), premultiplied (off the picture clear).
 fn bilinear(r: &Raster, x: f32, y: f32) -> [f32; 4] {
-    let (w, h) = (r.width() as i32, r.height() as i32);
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
-    let at = |ix: i32, iy: i32| {
-        if ix < 0 || iy < 0 || ix >= w || iy >= h { [0.0; 4] } else { r.pixel(ix as u32, iy as u32).map(f32::from) }
-    };
+    let at = |ix: i32, iy: i32| r.pixel_at(ix, iy).map(f32::from);
     let (ix, iy) = (x0 as i32, y0 as i32);
     let (a, b, c, d) = (at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1));
     let mut out = [0.0; 4];

@@ -71,6 +71,11 @@ fn len32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// Added to the column and row of a tile off the canvas, so that no place on a canvas is one.
+const OFF_PLACE: i32 = 1 << 20;
+/// The most tiles off the canvas a picture's file holds (256 MB of them unpacked).
+const OFF_TILES: usize = 16_384;
+
 /// A raster's painted tiles, compressed.
 fn tiles_blob(r: &Raster) -> Vec<u8> {
     let (cols, rows) = r.grid();
@@ -85,6 +90,12 @@ fn tiles_blob(r: &Raster) -> Vec<u8> {
                 raw.extend_from_slice(&t.px);
             }
         }
+    }
+    // what lies off the canvas, its places written apart from the canvas's (older readers skip them)
+    for ((tx, ty), t) in r.off_tiles().filter(|(_, t)| !t.is_clear()).take(OFF_TILES) {
+        put32(&mut raw, (tx + OFF_PLACE) as u32);
+        put32(&mut raw, (ty + OFF_PLACE) as u32);
+        raw.extend_from_slice(&t.px);
     }
     miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)
 }
@@ -740,7 +751,7 @@ fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> (Raster, bool) {
     let mut r = Raster::new(width, height);
     let Some(blob) = blob else { return (r, false) };
     let (cols, rows) = r.grid();
-    let limit = (cols as usize * rows as usize).saturating_mul(TILE_BYTES + 8);
+    let limit = (cols as usize * rows as usize + OFF_TILES).saturating_mul(TILE_BYTES + 8);
     let (raw, mut whole) = match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(blob, limit) {
         Ok(raw) => (raw, true),
         Err(e) => (e.output, false),
@@ -748,11 +759,14 @@ fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> (Raster, bool) {
     let mut rd = Reader { b: &raw, at: 0 };
     let mut last = None;
     while let (Some(tx), Some(ty)) = (rd.u32(), rd.u32()) {
-        // (tiles are kept row by row: what is unpacked of a damaged picture ends in zeros, no tile's)
-        if !whole && last.is_some_and(|l| (ty, tx) <= l) {
+        // (a canvas's tiles are kept row by row and those off it after them, column by column: what is unpacked
+        // of a damaged picture ends in zeros, no tile's)
+        let on = tx < cols && ty < rows;
+        let place = if on { (false, ty, tx) } else { (true, tx, ty) };
+        if !whole && last.is_some_and(|l| place <= l) {
             break;
         }
-        last = Some((ty, tx));
+        last = Some(place);
         // (of a tile cut short, its rows that are there)
         let px = rd.bytes(TILE_BYTES).map(<[u8]>::to_vec).unwrap_or_else(|| {
             whole = false;
@@ -762,9 +776,13 @@ fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> (Raster, bool) {
             px.resize(TILE_BYTES, 0);
             px
         });
-        if tx < cols && ty < rows {
-            let tile = Tile { px: px.into_boxed_slice(), version: craftstudiopaint_engine::raster::next_version() };
+        let tile = Tile { px: px.into_boxed_slice(), version: craftstudiopaint_engine::raster::next_version() };
+        if on {
             r.set_tile(tx, ty, Some(Arc::new(tile)));
+        } else if let (Ok(tx), Ok(ty)) = (i32::try_from(tx), i32::try_from(ty))
+            && (tx.min(ty)) > OFF_PLACE / 2
+        {
+            r.set_off_tile(tx - OFF_PLACE, ty - OFF_PLACE, tile);
         }
     }
     (r, whole)

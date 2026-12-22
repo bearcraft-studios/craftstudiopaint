@@ -190,7 +190,8 @@ impl Homography {
 /// and what stays; and the box of what is taken (none when nothing is).
 pub fn split(src: &Raster, selection: Option<&Selection>) -> (Raster, Raster, Option<[f32; 4]>) {
     let Some(sel) = selection else {
-        let b = src.painted_bounds();
+        // all of it, what lies off the canvas too
+        let b = src.whole_bounds();
         let bounds = (!b.is_empty()).then_some([b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32]);
         return (src.clone(), Raster::new(src.width(), src.height()), bounds);
     };
@@ -220,11 +221,26 @@ pub fn split(src: &Raster, selection: Option<&Selection>) -> (Raster, Raster, Op
     (taken, rest, b)
 }
 
+/// Where a placed picture is worked out: (x0, y0, x1, y1).
+pub(crate) type Area = (i32, i32, i32, i32);
+
+/// The canvas `r` covers; or, for a transform kept (`whole`), its size on every side of it too, so
+/// that what is placed past the edges is kept there.
+pub(crate) fn area(r: &Raster, whole: bool) -> Area {
+    let (w, h) = (r.width() as i32, r.height() as i32);
+    if whole { (-w, -h, 2 * w, 2 * h) } else { (0, 0, w, h) }
+}
+
 /// `taken` placed by `p` and laid over `rest` (both the canvas's size).
 pub fn place(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp) -> Raster {
+    place_in(taken, rest, p, interp, false)
+}
+
+/// As [`place`]; with `whole`, what lands off the canvas is kept there.
+pub fn place_in(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp, whole: bool) -> Raster {
     let mut out = rest.clone();
     let Some(inv) = p.projective().and_then(|h| h.inverse()) else { return out };
-    let (w, h) = (rest.width() as i32, rest.height() as i32);
+    let (left, top, right, foot) = area(rest, whole);
     let corners = p.corners();
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for c in corners {
@@ -237,8 +253,8 @@ pub fn place(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp) -> Ra
         return out;
     }
     let src = Grid::of(taken, p.from);
-    for y in (y0.floor() as i32 - 2).max(0)..((y1.ceil() as i32 + 2).min(h)) {
-        for x in (x0.floor() as i32 - 2).max(0)..((x1.ceil() as i32 + 2).min(w)) {
+    for y in (y0.floor() as i32).saturating_sub(2).max(top)..((y1.ceil() as i32).saturating_add(2).min(foot)) {
+        for x in (x0.floor() as i32).saturating_sub(2).max(left)..((x1.ceil() as i32).saturating_add(2).min(right)) {
             let s = if interp == Interp::Average {
                 // the pixel's footprint on the picture: the box round its corners mapped back
                 let (mut u0, mut v0, mut u1, mut v1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -256,11 +272,11 @@ pub fn place(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp) -> Ra
                 continue;
             }
             let src_px = [s[0].clamp(0.0, a), s[1].clamp(0.0, a), s[2].clamp(0.0, a), a].map(|v| v / 255.0);
-            let was = out.pixel(x as u32, y as u32).map(|v| f32::from(v) / 255.0);
+            let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
             let k = 1.0 - src_px[3];
             let over =
                 [0, 1, 2, 3].map(|i| src_px.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
-            out.set_pixel(x as u32, y as u32, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+            out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
         }
     }
     out.drop_clear_tiles();
@@ -381,9 +397,21 @@ fn inside_bilinear(p: Vec2, q: [Vec2; 4]) -> Option<(f32, f32)> {
 /// `taken` (inside box `from`) bent by `mesh` and laid over `rest`: each cell cut into small quads
 /// followed one by one.
 pub fn place_mesh(taken: &Raster, rest: &Raster, from: [f32; 4], mesh: &Mesh, interp: Interp) -> Raster {
+    place_mesh_in(taken, rest, from, mesh, interp, false)
+}
+
+/// As [`place_mesh`]; with `whole`, what lands off the canvas is kept there.
+pub fn place_mesh_in(
+    taken: &Raster,
+    rest: &Raster,
+    from: [f32; 4],
+    mesh: &Mesh,
+    interp: Interp,
+    whole: bool,
+) -> Raster {
     const SPLIT: usize = 8;
     let mut out = rest.clone();
-    let (w, h) = (rest.width() as i32, rest.height() as i32);
+    let (left, top, right, foot) = area(rest, whole);
     let (nu, nv) = ((mesh.cols - 1) * SPLIT, (mesh.rows - 1) * SPLIT);
     let fine: Vec<Vec2> = (0..=nv)
         .flat_map(|b| (0..=nu).map(move |a| (a, b)))
@@ -407,8 +435,8 @@ pub fn place_mesh(taken: &Raster, rest: &Raster, from: [f32; 4], mesh: &Mesh, in
             if !(lx.is_finite() && ly.is_finite() && hx.is_finite() && hy.is_finite()) {
                 continue;
             }
-            for y in (ly.floor() as i32).max(0)..((hy.ceil() as i32 + 1).min(h)) {
-                for x in (lx.floor() as i32).max(0)..((hx.ceil() as i32 + 1).min(w)) {
+            for y in (ly.floor() as i32).max(top)..((hy.ceil() as i32).saturating_add(1).min(foot)) {
+                for x in (lx.floor() as i32).max(left)..((hx.ceil() as i32).saturating_add(1).min(right)) {
                     if done.contains(&(x, y)) {
                         continue;
                     }
@@ -424,11 +452,11 @@ pub fn place_mesh(taken: &Raster, rest: &Raster, from: [f32; 4], mesh: &Mesh, in
                     }
                     let src_px = [s[0].clamp(0.0, alpha), s[1].clamp(0.0, alpha), s[2].clamp(0.0, alpha), alpha]
                         .map(|v| v / 255.0);
-                    let was = out.pixel(x as u32, y as u32).map(|v| f32::from(v) / 255.0);
+                    let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
                     let k = 1.0 - src_px[3];
                     let over = [0, 1, 2, 3]
                         .map(|i| src_px.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
-                    out.set_pixel(x as u32, y as u32, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+                    out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
                 }
             }
         }
@@ -454,9 +482,7 @@ impl Grid {
         let mut px = Vec::with_capacity((w * h) as usize);
         for y in y0..y1 {
             for x in x0..x1 {
-                let inside = x >= 0 && y >= 0 && (x as u32) < r.width() && (y as u32) < r.height();
-                let p = if inside { r.pixel(x as u32, y as u32) } else { [0; 4] };
-                px.push(p.map(f32::from));
+                px.push(r.pixel_at(x, y).map(f32::from));
             }
         }
         Grid { x0, y0, w, h, px }

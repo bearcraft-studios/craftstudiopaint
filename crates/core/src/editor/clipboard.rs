@@ -278,7 +278,9 @@ fn clamp_size(width: u32, height: u32) -> (u32, u32) {
 
 /// Lays a straight-colour picture (rows from the top) on `pixels` from their top left corner.
 fn put_picture(pixels: &mut craftstudiopaint_engine::raster::Raster, width: u32, height: u32, rgba: &[u8]) {
-    let (w, h) = (width.min(pixels.width()), height.min(pixels.height()));
+    // (what is past the canvas's edges is kept off them)
+    let reach = craftstudiopaint_engine::raster::OFF_REACH as u32;
+    let (w, h) = (width.min(reach), height.min(reach));
     for y in 0..h {
         for x in 0..w {
             let i = (y as usize * width as usize + x as usize) * 4;
@@ -287,7 +289,7 @@ fn put_picture(pixels: &mut craftstudiopaint_engine::raster::Raster, width: u32,
                 continue;
             }
             let pre = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
-            pixels.set_pixel(x, y, [pre(r), pre(g), pre(b), a]);
+            pixels.set_pixel_at(x as i32, y as i32, [pre(r), pre(g), pre(b), a]);
         }
     }
 }

@@ -2364,6 +2364,10 @@ pub(super) fn masked(r: &Raster, sel: &Selection, outside: bool) -> Raster {
         for tx in 0..cols {
             if r.tile(tx, ty).is_none() {
                 continue;
+    if !outside {
+        // nothing is selected off the canvas
+        out.drop_off();
+    }
             }
             let Some(tile) = out.tile_mut(tx, ty) else { continue };
             for (i, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {

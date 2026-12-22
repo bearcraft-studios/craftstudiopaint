@@ -466,9 +466,7 @@ impl Editor {
                 .filter(|l| {
                     if empty {
                         let blank = match l.kind {
-                            craftstudiopaint_engine::document::LayerKind::Raster => {
-                                l.pixels.painted_bounds().is_empty()
-                            }
+                            craftstudiopaint_engine::document::LayerKind::Raster => l.pixels.whole_bounds().is_empty(),
                             craftstudiopaint_engine::document::LayerKind::Vector => l.strokes.is_empty(),
                             craftstudiopaint_engine::document::LayerKind::Text => {
                                 l.text.as_ref().is_none_or(|t| t.text.trim().is_empty())
