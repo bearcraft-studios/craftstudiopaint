@@ -1319,6 +1319,9 @@ pub struct ExportSettings {
     pub popup: Option<(u8, SliderPopup)>,
     /// The page preview's picture as the frame names it (id, version).
     pub watermark_image: Option<(u64, u64)>,
+    /// On a screen lower than the dialog, how far its body is scrolled and how tall it is (set as it
+    /// is drawn).
+    pub scroll: Option<(f32, f32)>,
     /// Asking whether to export without a watermark (it is on with no picture chosen).
     pub no_picture_ask: bool,
     /// Advanced color settings open over the settings: its rows as they were (Cancel puts them
@@ -5359,9 +5362,21 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     let close = R::new(title.right() - 22.0, title.y, 22.0, 21.0);
     out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
-    out.clip(r);
+    // on a low screen the body scrolls under the title, OK and Cancel staying beside it
+    let body = R::new(r.x, r.y + 21.0, r.w, r.h - 21.0);
+    out.clip(body);
+    if let Some((off, content)) = x.scroll {
+        let id = super::hits::ScrollId::Dialog;
+        out.hit(body, Hit::Scroll(id));
+        let bar = R::new(body.right() - 9.0, body.y, 8.0, body.h);
+        out.rect(bar, th.scroll_track);
+        let h = (body.h * body.h / content).max(16.0);
+        let y = bar.y + (bar.h - h) * (off / (content - body.h).max(1.0)).min(1.0);
+        out.round(R::new(bar.x + 1.0, y, 6.0, h), th.scroll_thumb, 2.0);
+        out.hit(bar, Hit::Slider(super::hits::SliderId::List(id)));
+    }
     let o = &x.options;
-    let (x0, top) = (r.x + 21.0, r.y);
+    let (x0, top) = (r.x + 21.0, r.y - x.scroll.map_or(0.0, |s| s.0));
     // a box or list from `cx`, `w` across, its middle `mid` down the dialog
     let ctl = |cx: f32, mid: f32, w: f32| R::new(cx, top + mid - EXPORT_CONTROL_H / 2.0, w, EXPORT_CONTROL_H);
     let button = |out: &mut Out, b: R, label: &str, action: Option<Action>, chosen: bool| {
@@ -5449,8 +5464,8 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
         out.icon(b, icon, 15.0, th.icon);
         out.hit(b, Hit::Toggle(ToggleId::Export(k)));
     }
-    button(out, R::new(r.x + 469.0, top + 39.0, 78.0, 21.0), "OK", Some(Action::DialogOk), true);
-    button(out, R::new(r.x + 469.0, top + 63.0, 78.0, 21.0), "Cancel", Some(Action::DialogCancel), false);
+    button(out, R::new(r.x + 469.0, r.y + 39.0, 78.0, 21.0), "OK", Some(Action::DialogOk), true);
+    button(out, R::new(r.x + 469.0, r.y + 63.0, 78.0, 21.0), "Cancel", Some(Action::DialogCancel), false);
     let pdf = x.kind == FileKind::Pdf;
     if !pdf {
         header(out, 81.0, "Preview");

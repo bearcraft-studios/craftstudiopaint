@@ -7,7 +7,7 @@ use craftstudiopaint_engine::geom::Vec2;
 use super::adjust::AdjustKind;
 use super::animation::AnimAction;
 use super::draw::{Align, Out, R};
-use super::hits::{Action, FieldId, Hit, SliderId};
+use super::hits::{Action, FieldId, Hit, ScrollId, SliderId};
 use super::icons::Icon;
 use super::layout::{self, Column, LayoutKind, Palette, Side};
 use super::menus::{self, Item};
@@ -357,6 +357,18 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         let field = ui.field.as_ref().map(|f| f.0);
         // the watermark page's preview shows the output with the watermark, made by the core
         let dr = d.rect_in(ui.area, ui.dialog_lift());
+        // the export settings on a screen lower than they are: their body scrolls under the title
+        let full = d.size_on(ui.work.app).1 - 21.0;
+        if let super::Dialog::ExportSettings(x) = &mut d {
+            let view = dr.h - 21.0;
+            x.scroll = (full > view + 0.5).then(|| {
+                let id = super::hits::ScrollId::Dialog;
+                ui.extents.insert(id, (full, view));
+                let off = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, full - view);
+                ui.scroll.insert(id, off);
+                (off, full)
+            });
+        }
         let marked = match &mut d {
             super::Dialog::ExportSettings(x) if x.watermark_before.is_some() => Some(x),
             _ => None,
@@ -2132,7 +2144,7 @@ fn text_list(out: &mut Out, ui: &mut Ui, e: &Editor, anchor: R, th: &Theme) {
 }
 
 /// An open dropdown's list under its field (above it when there's no room below).
-fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
+fn popup(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
     let mut width = p.items.iter().map(|s| text_width(s, layout::TEXT) + 30.0).fold(p.anchor.w, f32::max);
     // the colour slider's pages: 162 px wide at 150 %, the words 58 px in, lines 33 px apart (measured)
     let slider_pages = p.choice == super::hits::ChoiceId::SliderPage;
@@ -2141,8 +2153,10 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     }
     let item = if slider_pages { 22.0 } else { ui.work.metrics().menu_item };
     let indent = if slider_pages { 58.0 / 1.5 } else { 8.0 };
-    let height = p.items.len() as f32 * item + 2.0 * MENU_PAD;
+    let content = p.items.len() as f32 * item + 2.0 * MENU_PAD;
     let a = ui.area;
+    // no taller than the screen: a longer list (the blending modes on a phone) scrolls in it
+    let height = content.min(a.h);
     let below = p.anchor.bottom() + height <= a.bottom();
     let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
     let x = if p.choice == super::hits::ChoiceId::PickWays {
@@ -2158,14 +2172,35 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     out.rect(panel, th.bar);
     out.outline(panel, th.menu_rim, 1.0, 0.0);
     out.hit(panel, Hit::Block);
+    let id = ScrollId::Popup;
+    let most = content - height;
+    if most > 0.0 {
+        ui.extents.insert(id, (content, height));
+        // (just opened: the chosen row in the middle)
+        let chosen = (p.selected.unwrap_or(0) as f32 + 0.5) * item + MENU_PAD - height / 2.0;
+        let off = ui.scroll.get(&id).copied().unwrap_or(chosen).clamp(0.0, most);
+        ui.scroll.insert(id, off);
+        out.hit(panel, Hit::Scroll(id));
+    }
+    let off = if most > 0.0 { ui.scroll.get(&id).copied().unwrap_or(0.0) } else { 0.0 };
+    out.clip(panel);
     for (i, label) in p.items.iter().enumerate() {
-        let r = R::new(x + 1.0, y + MENU_PAD + i as f32 * item, width - 2.0, item);
+        let r = R::new(x + 1.0, y + MENU_PAD + i as f32 * item - off, width - 2.0, item);
+        if r.bottom() <= panel.y || r.y >= panel.bottom() {
+            continue;
+        }
         let hit = Hit::PopupItem(i as u16);
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(r, th.chosen_row);
         }
         out.text(R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h), label.clone(), layout::TEXT, th.text, Align::Left);
         out.hit(r, hit);
+    }
+    out.unclip();
+    if most > 0.0 {
+        let bar = R::new(panel.right() - 6.0, panel.y + 2.0, 4.0, panel.h - 4.0);
+        let h = (bar.h * height / content).max(16.0);
+        out.round(R::new(bar.x, bar.y + (bar.h - h) * off / most, bar.w, h), th.scroll_thumb, 2.0);
     }
 }
 

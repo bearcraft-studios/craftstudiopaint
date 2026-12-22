@@ -610,6 +610,9 @@ pub enum ScrollId {
     /// settings'), and its open list.
     Page(u8),
     PageList,
+    /// An open dropdown's list, and a dialog's body, taller than the screen.
+    Popup,
+    Dialog,
 }
 
 /// A dropdown that opens a list.

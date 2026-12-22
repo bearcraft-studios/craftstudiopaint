@@ -2318,6 +2318,71 @@ fn the_export_preview_is_written_once_for_what_is_set_and_not_while_its_slider_m
 }
 
 #[test]
+fn the_blending_modes_list_scrolls_by_drag_and_wheel_on_a_screen_lower_than_it() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.add_layer();
+    r.ui.set_window(&mut r.e, 1200.0, 420.0, 1.0, [0.0; 4]);
+    let open = |r: &mut Rig| {
+        r.ui.popup = None;
+        r.click(Hit::Choice(ChoiceId::LayerBlend));
+        r.frame();
+        r.ui.popup.as_ref().expect("the list").items.len() as u16
+    };
+    let last = open(&mut r) - 1;
+    assert!(last > 20, "every mode");
+    // at Normal, near its top: the first row shows, the last not yet
+    let view = r.rect(Hit::Scroll(ScrollId::Popup));
+    assert!(view.y >= 0.0 && view.bottom() <= 420.0, "{view:?}");
+    assert!(r.find(Hit::PopupItem(0)).is_some() && r.find(Hit::PopupItem(last)).is_none());
+    // the wheel to its foot, and up again
+    assert!(r.ui.wheel(view.x + 20.0, view.y + 100.0, -100.0));
+    let foot = r.rect(Hit::PopupItem(last));
+    assert!(foot.bottom() <= view.bottom() + 0.01, "{foot:?} {view:?}");
+    assert!(r.find(Hit::PopupItem(0)).is_none());
+    assert!(r.ui.wheel(view.x + 20.0, view.y + 100.0, 100.0));
+    assert!(r.find(Hit::PopupItem(0)).is_some());
+    // dragged from row to row: it moves with the pointer, and nothing is chosen
+    for _ in 0..12 {
+        r.drag((view.x + 20.0, view.bottom() - 20.0), (view.x + 20.0, view.y + 20.0));
+    }
+    assert!(r.ui.popup.is_some(), "a drag chooses nothing");
+    let normal = r.e.document().layer(r.e.layer()).unwrap().blend;
+    // the last mode is one press away
+    r.click(Hit::PopupItem(last));
+    let set = r.e.document().layer(r.e.layer()).unwrap().blend;
+    assert_ne!(set, normal);
+    // opened again, the chosen one is in sight
+    open(&mut r);
+    assert!(r.find(Hit::PopupItem(last)).is_some());
+}
+
+#[test]
+fn the_export_settings_scroll_on_a_screen_lower_than_they_are() {
+    use super::export_watermark::OPEN;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // 1080p at 150 %
+    r.ui.set_window(&mut r.e, 1280.0, 720.0, 1.0, [0.0; 4]);
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(FileKind::Jpeg));
+    r.ui.export_chosen(&r.e, "p.jpg", "/x/p.jpg", FileKind::Jpeg);
+    let foot = Hit::Toggle(ToggleId::Export(OPEN));
+    let shows = |r: &mut Rig| r.find(foot).is_some_and(|(_, y)| y < 720.0);
+    assert!(!shows(&mut r));
+    let view = r.rect(Hit::Scroll(ScrollId::Dialog));
+    let ok = r.rect(Hit::Act(Action::DialogOk));
+    assert!(r.ui.wheel(view.x + 20.0, view.y + 300.0, -100.0));
+    assert!(shows(&mut r), "the last row by the wheel");
+    assert_eq!(r.rect(Hit::Act(Action::DialogOk)), ok, "OK stays");
+    assert!(r.ui.wheel(view.x + 20.0, view.y + 300.0, 100.0));
+    assert!(!shows(&mut r));
+    let x = view.x + 500.0;
+    r.drag((x, view.bottom() - 40.0), (x, view.y + 100.0));
+    assert!(shows(&mut r), "and by a drag");
+    // where all of it fits nothing scrolls
+    r.ui.set_window(&mut r.e, 1600.0, 1200.0, 1.0, [0.0; 4]);
+    assert!(r.find(Hit::Scroll(ScrollId::Dialog)).is_none() && r.find(foot).is_some());
+}
+
+#[test]
 fn a_canvas_size_typed_with_its_thousands_parted_is_that_size() {
     for (typed, side) in [("1,200", 1200), ("１２００", 1200), ("1 200", 1200), ("1.234.567", 30_000)] {
         let mut r = Rig::new(LayoutKind::Desktop);

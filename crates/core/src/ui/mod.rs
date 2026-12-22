@@ -3364,6 +3364,8 @@ impl Ui {
                     self.font_search.clear();
                 }
                 self.scroll.remove(&ScrollId::PageList);
+                // (a list taller than the screen opens with the chosen row in sight: `build::popup`)
+                self.scroll.remove(&ScrollId::Popup);
                 self.popup = Some(Popup { choice: id, anchor, items, selected, fonts });
             }
             Hit::PopupItem(i) => {
@@ -5742,6 +5744,7 @@ impl Ui {
             strength_popup: false,
             popup: None,
             watermark_image: None,
+            scroll: None,
             no_picture_ask: false,
             colour_before: None,
             range,
@@ -5842,6 +5845,7 @@ impl Ui {
             strength_popup: false,
             popup: None,
             watermark_image: None,
+            scroll: None,
             no_picture_ask: false,
             colour_before: None,
             range: None,
