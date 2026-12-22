@@ -2364,15 +2364,15 @@ fn corners(a: Vec2, b: Vec2) -> Vec<Vec2> {
 /// `r` kept where `sel` selects it (where it doesn't, with `outside`), by how much.
 pub(super) fn masked(r: &Raster, sel: &Selection, outside: bool) -> Raster {
     let mut out = r.clone();
+    if !outside {
+        // nothing is selected off the canvas
+        out.drop_off();
+    }
     let (cols, rows) = r.grid();
     for ty in 0..rows {
         for tx in 0..cols {
             if r.tile(tx, ty).is_none() {
                 continue;
-    if !outside {
-        // nothing is selected off the canvas
-        out.drop_off();
-    }
             }
             let Some(tile) = out.tile_mut(tx, ty) else { continue };
             for (i, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {

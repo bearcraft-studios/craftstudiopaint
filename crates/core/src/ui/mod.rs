@@ -3639,6 +3639,7 @@ impl Ui {
             Action::SwitchDoc(i) => {
                 self.switch_doc(e, usize::from(i));
             }
+            Action::DocList if self.mobile_shown() => self.open_sheet(DOC_MENU),
             Action::DocList => {
                 let bar = self.layout_frame().tab_bar;
                 let anchor = R::new(bar.right() - 16.0, bar.y, 16.0, bar.h);
@@ -5810,8 +5811,8 @@ impl Ui {
     /// `then` closes the document: asked first whether to save it when it changed since it was
     /// last saved (measured: an unchanged one closes at once).
     pub fn close_then(&mut self, e: &mut Editor, then: Pending) {
-        self.menu = None;
         self.end_work(e);
+        self.menu = None;
         self.popup = None;
         if self.unsaved(e) {
             self.dialog = Some(Dialog::save_prompt(&self.name, then));

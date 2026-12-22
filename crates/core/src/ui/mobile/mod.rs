@@ -364,6 +364,14 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     out.rect_a(b, WORK_ONLY_FILL, 0.0);
     out.icon(b, Icon::WorkOnly, WORK_ONLY_ICON, th.icon);
     out.hit(b, Hit::Act(Action::WorkOnly));
+    // with several canvases open, their list's button at the top left (read: the phone has one, in a
+    // corner of the canvas; its corner and picture GUESS), as large as the work only button
+    if ui.doc_count() > 1 {
+        let b = R::new(f.canvas.x + right, b.y, w, h);
+        out.rect_a(b, WORK_ONLY_FILL, 0.0);
+        out.icon(b, Icon::ImageList, WORK_ONLY_ICON, th.icon);
+        out.hit(b, Hit::Act(Action::DocList));
+    }
     if let Some(i) = ui.mobile.open
         && let Some(b) = bar_button(e, i)
     {

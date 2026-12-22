@@ -75,8 +75,8 @@ impl Sheet {
 /// The menus that open as sheets in the phone layout: the palettes' and the canvas's.
 pub fn as_sheet(menu: u8) -> bool {
     use super::super::{
-        APPROX_MENU, BLEND_MENU, CANVAS_MENU, COLOUR_SET_MENU, GROUP_MENU, HISTORY_MENU, INFO_MENU, LAYER_MENU,
-        MATERIAL_MENU, QUICK_MENU, SETTINGS_MENU, SUB_MENU,
+        APPROX_MENU, BLEND_MENU, CANVAS_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, INFO_MENU,
+        LAYER_MENU, MATERIAL_MENU, QUICK_MENU, SETTINGS_MENU, SUB_MENU,
     };
     let materials = super::super::layout::MATERIAL_PALETTES.len() as u8;
     matches!(
@@ -91,6 +91,7 @@ pub fn as_sheet(menu: u8) -> bool {
             | APPROX_MENU
             | INFO_MENU
             | CANVAS_MENU
+            | DOC_MENU
             | QUICK_MENU
     ) || (MATERIAL_MENU..MATERIAL_MENU + materials).contains(&menu)
 }
@@ -156,7 +157,7 @@ pub fn shown(ui: &Ui, e: &Editor, sheet: &Sheet) -> (Vec<Item>, Option<Icon>, St
         None => top_items(ui, e),
         Some(m) => build::menu_items(ui, e, m),
     };
-    let mut title = "Menu".to_owned();
+    let mut title = if sheet.menu == Some(super::super::DOC_MENU) { "Canvases" } else { "Menu" }.to_owned();
     let mut parent = None;
     let mut icon = None;
     for (depth, i) in sheet.path.iter().enumerate() {
@@ -209,7 +210,7 @@ pub fn panel(ui: &Ui, sheet: &Sheet) -> (R, R) {
     let area = ui.area;
     let r = match sheet.menu {
         None => R::new(area.x, area.y + TOP.min(area.h), area.w, (area.h - TOP).max(0.0)),
-        Some(m) if m != super::super::CANVAS_MENU && ui.mobile.open.is_some() => {
+        Some(m) if ![super::super::CANVAS_MENU, super::super::DOC_MENU].contains(&m) && ui.mobile.open.is_some() => {
             let popup = super::frame_of(ui).popup;
             R::new(area.x, area.y, area.w, (popup.y - area.y).max(TITLE))
         }

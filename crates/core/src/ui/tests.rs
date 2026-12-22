@@ -9,6 +9,7 @@ mod anim1;
 mod anim2;
 mod clip1;
 mod colours1;
+mod edits1;
 mod export1;
 mod export2;
 mod export3;

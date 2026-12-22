@@ -1420,6 +1420,12 @@ impl Document {
             .filter(|id| ids.contains(id))
             .filter(|id| !ids.iter().any(|f| *f != *id && self.is_within(*id, *f)))
             .collect();
+        // layers all clipped to one layer that isn't merged: what they make stays clipped to it
+        let base = |id: &LayerId| {
+            let base = self.layer(*id).filter(|l| l.clip).and_then(|_| self.clip_base(*id)).map(|b| b.id);
+            base.filter(|b| !order.contains(b))
+        };
+        let clipped_to = order.first().and_then(base).filter(|b| order.iter().all(|id| base(id) == Some(*b)));
         if !order.contains(&keep) || order.len() + usize::from(paper && self.paper.shows()) < 2 {
             return false;
         }
@@ -1445,16 +1451,12 @@ impl Document {
         let name = std::mem::take(&mut l.name);
         let mut merged = Layer::new(l.id, name, LayerKind::Raster, w, h);
         merged.pixels = pixels;
-        // layers all clipped to one layer that isn't merged: what they make stays clipped to it
-        let base = |id: &LayerId| {
-            let base = self.layer(*id).filter(|l| l.clip).and_then(|_| self.clip_base(*id)).map(|b| b.id);
-            base.filter(|b| !order.contains(b))
-        };
-        let clipped_to = order.first().and_then(base).filter(|b| order.iter().all(|id| base(id) == Some(*b)));
         merged.visible = true;
         merged.locked = l.locked;
         merged.reference = l.reference;
         merged.draft = l.draft;
+        // (with the paper under them they aren't cut to a layer's paint any more)
+        merged.clip = clipped_to.is_some() && !paper;
         *l = merged;
         // what their keys did is in the picture now
         self.drop_keys(&order);
@@ -1478,8 +1480,6 @@ impl Document {
             l.pixels = from.pixels.shifted(dx, dy);
             // a tone's dots go with the drawing
             if let (Some(t), Some(was)) = (l.tone.as_mut(), from.tone.as_ref()) {
-        // (with the paper under them they aren't cut to a layer's paint any more)
-        merged.clip = clipped_to.is_some() && !paper;
                 t.origin = (was.origin.0.saturating_add(dx), was.origin.1.saturating_add(dy));
             }
         }
