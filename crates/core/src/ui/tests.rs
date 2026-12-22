@@ -94,6 +94,20 @@ impl Rig {
         self.ui.frame(&self.e, &self.t)
     }
 
+    /// The export preview's file written: the clock runs until none is on its way.
+    fn written(&mut self) {
+        for _ in 0..4000 {
+            self.clock += 0.05;
+            self.ui.set_clock(self.clock);
+            self.frame();
+            if !self.ui.export_look.working() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the export preview was never written");
+    }
+
     /// The middle of where `hit` shows now.
     fn find(&mut self, hit: Hit) -> Option<(f32, f32)> {
         self.frame();
@@ -2249,6 +2263,58 @@ fn an_export_asks_where_then_its_settings_then_writes_there() {
     // the tool group's export asks how first
     r.ui.act(&mut r.e, &mut r.t, Action::ExportToolGroup);
     assert!(matches!(r.ui.dialog, Some(Dialog::ExportTools { as_group: false })));
+}
+
+#[test]
+fn the_export_preview_is_written_once_for_what_is_set_and_not_while_its_slider_moves() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.fill_layer(craftstudiopaint_engine::colour::Rgba::new(0.2, 0.7, 0.4, 1.0));
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(FileKind::Jpeg));
+    r.ui.export_chosen(&r.e, "p.jpg", "/x/p.jpg", FileKind::Jpeg);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let id = super::images::EXPORT_PREVIEW;
+    let size = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::ExportPreview(p)) => p.size,
+        _ => panic!("no preview"),
+    };
+    let set = |r: &mut Rig, q: u8, held: bool| {
+        let Some(Dialog::ExportPreview(p)) = r.ui.dialog.as_mut() else { panic!("no preview") };
+        p.quality_popup = held;
+        p.set_quality(&q.to_string());
+        r.ui.bump();
+    };
+    // nothing is made on this thread: the frame shows before the picture is there, and asks for the next
+    assert!(!r.frame().shapes.iter().any(|s| matches!(s, Shape::Image { id: i, .. } if *i == id)));
+    assert!(r.ui.export_look.working() && r.ui.wake_after(&r.e, r.clock).is_some_and(|w| w <= 0.05));
+    assert_eq!(size(&r), None);
+    r.written();
+    assert_eq!(r.ui.export_look.written, 1);
+    let first = size(&r).expect("sized");
+    assert!(r.frame().shapes.iter().any(|s| matches!(s, Shape::Image { id: i, .. } if *i == id)));
+    let picture = r.ui.images.get(id, &r.e).expect("shown");
+    let mid = ((picture.height / 2 * picture.width + picture.width / 2) * 4) as usize;
+    assert!(picture.rgba[mid + 1].abs_diff(179) < 6, "{:?}", &picture.rgba[mid..mid + 4]);
+    // zoomed: scaled from the same file
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(2));
+    r.written();
+    assert_eq!(r.ui.export_look.written, 1, "zooming writes nothing");
+    // a drag through forty qualities writes nothing; let go, the last alone is written
+    for q in 1..=40 {
+        set(&mut r, q, true);
+        r.clock += 0.05;
+        r.ui.set_clock(r.clock);
+        r.frame();
+        assert!(!r.ui.export_look.working(), "written at {q} on the way");
+    }
+    assert_eq!(size(&r), None, "the size shown is never another quality's");
+    set(&mut r, 5, false);
+    r.written();
+    assert_eq!(r.ui.export_look.written, 2);
+    assert!(size(&r).is_some_and(|s| s < first), "{:?} {first}", size(&r));
+    // closed: let go of
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    r.ui.set_clock(r.clock);
+    assert!(r.ui.export_look.picture().is_none());
 }
 
 #[test]

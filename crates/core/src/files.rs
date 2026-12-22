@@ -1823,11 +1823,16 @@ pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions
 
 /// The picture a lossy export's file holds, read back (straight RGBA, its size): a JPEG's, a
 /// WebP's whose file's size comes first; none for the formats that keep every pixel.
-pub fn written_picture(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn written_picture(
+    doc: &Document,
+    kind: crate::ui::FileKind,
+    o: &ExportOptions,
+) -> Option<crate::ui::export_look::Written> {
     use crate::ui::FileKind;
     match kind {
         FileKind::Jpeg => {
             let bytes = export_bytes(doc, kind, o).ok()?;
+            let size = Some(bytes.len());
             let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
             let px = d.decode().ok()?;
             let info = d.info()?;
@@ -1838,20 +1843,22 @@ pub fn written_picture(doc: &Document, kind: crate::ui::FileKind, o: &ExportOpti
                 jpeg_decoder::PixelFormat::L8 => px.iter().flat_map(|v| [*v, *v, *v, 255]).collect(),
                 _ => return None,
             };
-            Some((u32::from(info.width), u32::from(info.height), rgba))
+            let (width, height) = (u32::from(info.width), u32::from(info.height));
+            Some(crate::ui::export_look::Written { size, width, height, rgba })
         }
         FileKind::Webp if o.small_webp => {
             let bytes = export_bytes(doc, kind, o).ok()?;
+            let size = Some(bytes.len());
             let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
             let mut buf = vec![0; d.output_buffer_size()?];
             d.read_image(&mut buf).ok()?;
-            let (w, h) = d.dimensions();
+            let (width, height) = d.dimensions();
             let rgba = if d.has_alpha() {
                 buf
             } else {
                 buf.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect()
             };
-            Some((w, h, rgba))
+            Some(crate::ui::export_look::Written { size, width, height, rgba })
         }
         _ => None,
     }

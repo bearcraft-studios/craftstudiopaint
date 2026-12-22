@@ -56,6 +56,7 @@ fn a_webp_whose_size_comes_first_takes_its_quality_and_its_preview_sizes_the_fil
     );
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     // the preview: its quality live at 60, the written file's size shown
+    r.written();
     let p = preview(&r);
     assert_eq!(p.quality(), Some(60));
     let o = crate::files::ExportOptions { png_level: r.e.prefs().png_level, ..p.settings.options.clone() };
@@ -64,6 +65,7 @@ fn a_webp_whose_size_comes_first_takes_its_quality_and_its_preview_sizes_the_fil
     assert_eq!(p.size_text(), format!("{:4.2} [KByte]", at60 as f64 / 1024.0));
     // a lower quality typed there makes a smaller file, which is what's written and kept
     typed(&mut r, FieldId::Adjust(0), "10");
+    r.written();
     let p = preview(&r);
     assert_eq!(p.quality(), Some(10));
     assert!(p.size.unwrap() < at60, "{:?} against {at60}", p.size);
@@ -83,15 +85,17 @@ fn a_pngs_preview_greys_its_quality_and_a_jpegs_sets_it() {
     r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
     settings(&mut r, FileKind::Jpeg);
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    r.written();
     assert_eq!(preview(&r).quality(), Some(100));
     let at100 = preview(&r).size.unwrap();
     typed(&mut r, FieldId::Adjust(0), "30");
+    r.written();
     let p = preview(&r);
     assert_eq!(p.settings.options.quality, 30);
     assert!(p.size.unwrap() < at100);
     // the picture shown is the file as written: a JPEG's, read back
     let shown = crate::files::written_picture(r.e.document(), FileKind::Jpeg, &p.settings.options).unwrap();
-    assert_eq!((shown.0, shown.1), (r.e.document().width, r.e.document().height));
+    assert_eq!((shown.width, shown.height), (r.e.document().width, r.e.document().height));
     assert!(crate::files::written_picture(r.e.document(), FileKind::Png, &p.settings.options).is_none());
 }
 

@@ -16,6 +16,7 @@ pub(crate) mod docking;
 pub mod draw;
 pub mod edge;
 pub(crate) mod export_colour;
+pub(crate) mod export_look;
 pub(crate) mod export_popup;
 pub(crate) mod export_presets;
 pub(crate) mod export_size;
@@ -802,6 +803,8 @@ pub struct Ui {
     /// The document shown is an animation work (as last drawn: the File menu lights its export).
     pub(crate) animated: bool,
     /// File › Export animation's settings last OK'd, and the image sequence's frames still to write.
+    /// The export preview's picture, written off the interface's thread.
+    export_look: export_look::ExportLook,
     pub(crate) anim_export: Option<crate::animexport::AnimExport>,
     pub(crate) anim_queue: std::collections::VecDeque<u32>,
     /// A palette, a booth or a floating window being dragged (`docking`).
@@ -874,6 +877,7 @@ impl Ui {
             dialog_k: 1.0,
             timeline: timeline::TimelineView::default(),
             animated: false,
+            export_look: Default::default(),
             anim_export: None,
             anim_queue: std::collections::VecDeque::new(),
             dock_drag: None,
@@ -1062,6 +1066,7 @@ impl Ui {
             self.spin_held(now);
             self.popup_held(now);
             self.fade_clock(now);
+            self.collect_export_look();
             self.refresh_tip();
         }
     }
@@ -1211,7 +1216,9 @@ impl Ui {
         // playback's next frame
         let play = e.play_wake(now);
         let fade = self.fade_wake();
-        [ants, tip, hold, self.popup_wake(now), work, play, fade].into_iter().flatten().reduce(f64::min)
+        // the export preview's file being written
+        let export = self.export_look.working().then_some(0.05);
+        [export, ants, tip, hold, self.popup_wake(now), work, play, fade].into_iter().flatten().reduce(f64::min)
     }
 
     /// Whether the Information palette shows, with its work time.
@@ -2664,7 +2671,7 @@ impl Ui {
                         _ => {}
                     }
                 } else if matches!(p.hit, Hit::Slider(_)) {
-                    self.drag_done(e);
+                    self.drag_done();
                 }
                 self.sync_viewport(e);
                 self.bump();
@@ -3023,7 +3030,6 @@ impl Ui {
                     d.set_field(id, &text);
                 }
                 self.adjust_preview(e);
-                self.preview_file_size(e);
             }
             FieldId::LayerProp(i) => {
                 if let Some(v) = number {
@@ -5200,7 +5206,6 @@ impl Ui {
                 let pages = x.batch.is_some() && self.story.batch.is_some();
                 if x.options.preview && x.kind != FileKind::Pdf && !pages {
                     self.dialog = Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog::new(*x))));
-                    self.preview_file_size(e);
                 } else {
                     self.finish_export(*x);
                 }
@@ -5634,14 +5639,21 @@ impl Ui {
         }
     }
 
-    /// The export preview's written file sized again (its quality changed, or it opened): only
-    /// for the formats whose quality it sets.
-    fn preview_file_size(&mut self, e: &Editor) {
-        if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
-            p.size = p.quality().and_then(|_| {
-                let o = crate::files::ExportOptions { png_level: e.prefs().png_level, ..p.settings.options.clone() };
-                crate::files::export_bytes(e.document(), p.settings.kind, &o).ok().map(|b| b.len())
-            });
+    /// Takes in the export preview's file once it is written, with its size; what no preview shows
+    /// any more is let go.
+    fn collect_export_look(&mut self) {
+        let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() else {
+            if self.export_look.picture().is_some() {
+                self.export_look = Default::default();
+                self.images.set_export(None);
+            }
+            return;
+        };
+        let new = self.export_look.collect();
+        let size = self.export_look.size();
+        if new || p.size != size {
+            p.size = size;
+            self.bump();
         }
     }
 
@@ -6890,14 +6902,13 @@ impl Ui {
         }
     }
 
-    fn drag_done(&mut self, e: &mut Editor) {
+    fn drag_done(&mut self) {
         self.bar_grab = None;
         // the quality's popup slider closes when let go, the file then sized again
         if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut()
             && p.quality_popup
         {
             p.quality_popup = false;
-            self.preview_file_size(e);
         }
         match self.dialog.as_mut() {
             Some(Dialog::ExportSettings(x)) => {

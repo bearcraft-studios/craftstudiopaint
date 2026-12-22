@@ -110,8 +110,8 @@ const MAX_SIDE: u32 = 2048;
 pub struct Images {
     wanted: HashMap<u64, Want>,
     made: HashMap<u64, UiImage>,
-    /// The settings the export preview's picture is made with.
-    export: Option<(super::FileKind, crate::files::ExportOptions)>,
+    /// The export preview's picture as written.
+    export: Option<std::sync::Arc<super::export_look::Written>>,
     /// The settings the watermark page's preview is made with.
     watermark: Option<crate::files::ExportOptions>,
     /// The output under the watermark page's preview as last made (what it was made from, its
@@ -163,12 +163,9 @@ impl Images {
         version
     }
 
-    /// The format and settings the export preview's picture is made with (none: no preview open).
-    pub fn set_export(&mut self, options: Option<(super::FileKind, crate::files::ExportOptions)>) {
-        if self.export != options {
-            self.made.remove(&EXPORT_PREVIEW);
-        }
-        self.export = options;
+    /// The export preview's picture as written (none: not yet, or no preview open).
+    pub(super) fn set_export(&mut self, written: Option<std::sync::Arc<super::export_look::Written>>) {
+        self.export = written;
     }
 
     /// The settings the watermark page's preview is made with (none: the page isn't open).
@@ -224,8 +221,7 @@ impl Images {
             let p = self.pages.get(&id)?;
             scaled(p, want.width.max(1), want.height.max(1))
         } else if id == EXPORT_PREVIEW {
-            let (kind, o) = self.export.as_ref()?;
-            export_preview(e, *kind, o, want.width, want.height)
+            export_preview(self.export.as_ref()?, want.width, want.height)
         } else if id == WATERMARK_PREVIEW {
             let o = self.watermark.clone()?;
             watermark_preview(e, &o, &mut self.watermark_base, want.width, want.height)
@@ -291,21 +287,11 @@ fn scaled(p: &crate::story::Preview, width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-/// The export as it will be written, scaled to `width` × `height` (straight RGBA, clear parts as
-/// a checker).
-/// The export preview's picture: the file as written for the formats that lose detail (ours:
-/// read back, so their loss shows), else the export's picture; over a checker where clear.
-fn export_preview(
-    e: &Editor,
-    kind: super::FileKind,
-    o: &crate::files::ExportOptions,
-    width: u32,
-    height: u32,
-) -> Vec<u8> {
-    let (pw, ph, rgba) = crate::files::written_picture(e.document(), kind, o).unwrap_or_else(|| {
-        let picture = crate::files::export_picture(e.document(), o);
-        (picture.width(), picture.height(), crate::files::straight(&picture))
-    });
+/// The export preview's picture: the file as written for the formats that lose detail (ours: read
+/// back, so their loss shows), else the export's picture, scaled to `width` × `height`; over a
+/// checker where clear.
+fn export_preview(written: &super::export_look::Written, width: u32, height: u32) -> Vec<u8> {
+    let (pw, ph, rgba) = (written.width, written.height, &written.rgba);
     let (pw, ph) = (pw.max(1), ph.max(1));
     let mut out = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height {

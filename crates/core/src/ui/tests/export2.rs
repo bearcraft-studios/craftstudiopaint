@@ -250,6 +250,7 @@ fn the_previews_quality_popup_slider_sets_it_and_the_title_shows_the_size_in_pix
     let track = r.rect(Hit::Slider(SliderId::PreviewQuality));
     let y = track.y + track.h / 2.0;
     r.drag((track.right() - 1.0, y), (track.x + track.w * 0.25, y));
+    r.written();
     match &r.ui.dialog {
         Some(Dialog::ExportPreview(p)) => {
             assert_eq!((p.quality(), p.quality_popup), (Some(26), false));
