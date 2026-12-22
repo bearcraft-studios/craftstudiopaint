@@ -1087,9 +1087,6 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.unclip();
 }
 
-/// The line where a dragged sub tool will land.
-const DROP_LINE: u32 = 0xDC5A5F;
-
 /// GUESS (not measured): a locked sub tool's padlock, its box's size and the room after it before
 /// the name's box.
 pub(crate) const SUB_LOCK_MARK: (f32, f32) = (12.0, 3.0);
@@ -3017,7 +3014,7 @@ fn swatches(
     out.unclip();
 }
 
-/// Where a dragged row or tile will land (ours, as the sub tools' measured red).
+/// Where a dragged sub tool will land (measured), and a dragged row or tile (ours, the same red).
 const DROP_LINE: u32 = 0xDC5A5F;
 
 /// The lines between colour tiles (measured `#7F7F7F`).
