@@ -254,7 +254,7 @@ impl Editor {
             && matches!(self.job, Some(Job::GradientTurn { .. }))
         {
             self.gradient_turn_to(p);
-            self.gradient_show();
+            self.gradient_follows();
             self.mark_changed();
             return true;
         }
@@ -879,13 +879,13 @@ impl Editor {
             }
             Some(Job::Gradient { to, .. }) => {
                 *to = p;
-                self.gradient_show();
+                self.gradient_follows();
             }
             Some(Job::TextBox { to, .. }) => *to = p,
             Some(Job::GradientTurn { .. }) => {
                 self.gradient_turn_to(p);
                 self.hover = Some(p);
-                self.gradient_show();
+                self.gradient_follows();
             }
             Some(Job::LassoFill { points, .. }) => {
                 if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
@@ -1054,16 +1054,8 @@ impl Editor {
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
         let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
-        let changed = lay_cover(
-            self.clear_colour,
-            white,
-            &mut l.pixels,
-            &cover,
-            colour,
-            t.opacity / 100.0,
-            keep,
-            sel.as_ref(),
-        );
+        let changed =
+            lay_cover(self.clear_colour, white, &mut l.pixels, &cover, colour, t.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
             return false;
         }
@@ -1663,10 +1655,20 @@ impl Editor {
         }
     }
 
+    /// The gradient follows the pointer: painted on its layer at the next frame; as a layer of its
+    /// own (nothing to paint) at once, the layer list showing it.
+    fn gradient_follows(&mut self) {
+        if matches!(self.tools.op(), Some(OpSettings::Gradient(g)) if g.new_layer) {
+            self.gradient_show();
+        } else {
+            self.waiting.gradient = true;
+        }
+    }
+
     /// The gradient being dragged (or an ellipse being turned) shown on the canvas as it would be
     /// laid now: painted on a copy of the chosen raster layer, or on a gradient layer of its own
     /// above it; nothing until the drag is a pixel long. Not a step of its own.
-    fn gradient_show(&mut self) {
+    pub(super) fn gradient_show(&mut self) {
         let Some(OpSettings::Gradient(g)) = self.tools.op().cloned() else { return };
         let (main, sub) = (self.colour, self.sub_colour);
         let grad = match self.job.as_ref() {
@@ -3227,6 +3229,76 @@ mod tests {
         assert!(e.can_undo());
     }
 
+    /// Dragged through ten places between two frames from `from` on, the layer waits for the frame and
+    /// then shows the last: what one move there shows.
+    fn laid_once_a_frame(mut e: Editor, mut to: impl FnMut(&mut Editor, f32)) {
+        let id = e.layer();
+        let stamp = |e: &Editor| e.document().layer(id).unwrap().pixels.stamp();
+        e.flush();
+        for frame in 0..3 {
+            let (was, shown) = (stamp(&e), e.revision());
+            for k in 0..10 {
+                to(&mut e, 3.0 + (frame * 10 + k) as f32);
+                assert_eq!(stamp(&e), was, "sample {k} laid the layer again");
+            }
+            assert_ne!(e.revision(), shown, "a frame is asked for");
+            e.flush();
+            assert_ne!(stamp(&e), was);
+            let laid = stamp(&e);
+            e.flush();
+            assert_eq!(stamp(&e), laid, "nothing moved: nothing laid");
+        }
+    }
+
+    #[test]
+    fn a_dragged_transform_gradient_and_layer_are_laid_once_a_frame() {
+        let filled = || {
+            let mut e = editor();
+            e.add_layer();
+            e.fill_layer(Rgba::new(1.0, 0.0, 0.0, 1.0));
+            e
+        };
+        let mut e = filled();
+        assert!(e.transform_begin((false, false)));
+        laid_once_a_frame(e, |e, x| e.transform_set(|p, _, _| p.offset = Vec2::new(x, 0.0)));
+        let mut e = filled();
+        take(&mut e, "Gradient", 0);
+        let at = |e: &Editor, x: f32| e.to_screen().apply(Vec2::new(x, 50.0));
+        let a = at(&e, 0.0);
+        assert!(e.stroke_begin(a, PenState::new(1.0, 0.0)));
+        laid_once_a_frame(e, |e, x| {
+            let p = at(e, x);
+            e.stroke_to(p, PenState::new(1.0, f64::from(x) / 100.0));
+        });
+        let mut e = filled();
+        let was = Box::new(e.document().layer(e.layer()).unwrap().clone());
+        let from = Vec2::new(0.0, 50.0);
+        let before = e.snapshot();
+        let kind = crate::editor::object::ObjDrag::Pixels { layer: e.layer(), from, was };
+        e.object_drag = Some(crate::editor::object::ObjectDrag { kind, originals: Vec::new(), before });
+        laid_once_a_frame(e, |e, x| {
+            let p = at(e, x);
+            e.object_to(p);
+        });
+    }
+
+    #[test]
+    fn a_layer_let_go_before_the_next_frame_stays_where_the_pointer_left_it() {
+        let mut e = editor();
+        let id = e.add_layer();
+        e.fill_layer(Rgba::new(1.0, 0.0, 0.0, 1.0));
+        let was = Box::new(e.document().layer(id).unwrap().clone());
+        let kind = crate::editor::object::ObjDrag::Pixels { layer: id, from: Vec2::new(0.0, 0.0), was };
+        let before = e.snapshot();
+        e.object_drag = Some(crate::editor::object::ObjectDrag { kind, originals: Vec::new(), before });
+        let p = e.to_screen().apply(Vec2::new(30.0, 0.0));
+        e.object_to(p);
+        e.object_release();
+        assert_eq!(e.document().layer(id).unwrap().pixels.painted_bounds().x0, 30);
+        assert!(e.undo());
+        assert_eq!(e.document().layer(id).unwrap().pixels.painted_bounds().x0, 0);
+    }
+
     #[test]
     fn a_gradient_shows_while_it_is_dragged_and_goes_if_called_off() {
         let mut e = editor();
@@ -3238,11 +3310,13 @@ mod tests {
         let (a, b) = (at(&e, (0.0, 50.0)), at(&e, (100.0, 50.0)));
         assert!(e.stroke_begin(a, PenState::new(1.0, 0.0)));
         e.stroke_to(b, PenState::new(1.0, 0.01));
+        e.flush();
         let shown = |e: &Editor| e.document().layer(id).unwrap().pixels.pixel(10, 20)[3];
         assert!(shown(&e) > 200, "{}", shown(&e));
         assert_eq!(e.history_done(), steps);
         // dragged on: it follows (now 20 px long, so past 20 px it is clear)
         e.stroke_to(at(&e, (20.0, 50.0)), PenState::new(1.0, 0.02));
+        e.flush();
         assert_eq!(e.document().layer(id).unwrap().pixels.pixel(60, 20)[3], 0);
         // called off: the layer as it was
         assert!(e.cancel_job());

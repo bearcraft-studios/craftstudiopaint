@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use crate::geom::Vec2;
 use crate::raster::Raster;
+use crate::transform::{Area, Done, area, lay, reached};
 
 /// The largest triangle's share of its part's area at Low, Standard and High density, and the
 /// least that largest area may be, px² (read).
@@ -446,45 +447,25 @@ pub fn place_puppet_in(
     order: &[usize],
     whole: bool,
 ) -> Raster {
-    let mut out = rest.clone();
-    let (left, top, right, foot) = crate::transform::area(rest, whole);
     let g = |v: &[Vec2], i: usize| v.get(i).copied().unwrap_or(Vec2::ZERO);
-    let mut done = std::collections::HashSet::new();
     let own: Vec<usize> = (0..mesh.tris.len()).collect();
     let order = if order.len() == mesh.tris.len() { order } else { &own };
-    for t in order.iter().filter_map(|k| mesh.tris.get(*k)) {
-        let (a, b, c) = (g(now, t[0]), g(now, t[1]), g(now, t[2]));
-        let (sa, sb, sc) = (g(&mesh.rest, t[0]), g(&mesh.rest, t[1]), g(&mesh.rest, t[2]));
-        let lo = Vec2::new(a.x.min(b.x).min(c.x), a.y.min(b.y).min(c.y));
-        let hi = Vec2::new(a.x.max(b.x).max(c.x), a.y.max(b.y).max(c.y));
-        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
-            continue;
-        }
-        for y in (lo.y.floor() as i32).max(top)..((hi.y.ceil() as i32).saturating_add(1).min(foot)) {
-            for x in (lo.x.floor() as i32).max(left)..((hi.x.ceil() as i32).saturating_add(1).min(right)) {
+    let tris: Vec<[usize; 3]> = order.iter().filter_map(|k| mesh.tris.get(*k)).copied().collect();
+    let boxes: Vec<Area> = tris.iter().map(|t| reached(&t.map(|i| g(now, i)))).collect();
+    lay(rest, area(rest, whole), &boxes, |part, here, put| {
+        let mut done = Done::new(part);
+        for i in here {
+            let Some(t) = tris.get(*i) else { continue };
+            let ([a, b, c], [sa, sb, sc]) = (t.map(|i| g(now, i)), t.map(|i| g(&mesh.rest, i)));
+            done.each_left(boxes.get(*i).copied().unwrap_or(part), |x, y| {
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let Some((u, v, k)) = barycentric(p, a, b, c) else { continue };
-                if !done.insert((x, y)) {
-                    continue;
-                }
+                let Some((u, v, k)) = barycentric(p, a, b, c) else { return false };
                 let s = sa * u + sb * v + sc * k;
-                let px = bilinear(taken, s.x - 0.5, s.y - 0.5);
-                let alpha = px[3].clamp(0.0, 255.0);
-                if alpha < 0.5 {
-                    continue;
-                }
-                let src = [px[0].clamp(0.0, alpha), px[1].clamp(0.0, alpha), px[2].clamp(0.0, alpha), alpha]
-                    .map(|v| v / 255.0);
-                let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
-                let keep = 1.0 - src[3];
-                let over = [0, 1, 2, 3]
-                    .map(|i| src.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * keep);
-                out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
-            }
+                put(x, y, bilinear(taken, s.x - 0.5, s.y - 0.5));
+                true
+            });
         }
-    }
-    out.drop_clear_tiles();
-    out
+    })
 }
 
 /// `r` read between pixel centres at (x, y), premultiplied (off the picture clear).

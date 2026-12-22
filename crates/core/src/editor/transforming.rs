@@ -772,13 +772,14 @@ impl Editor {
         }
     }
 
-    /// The layer shown as the transform stands.
+    /// The layer to be shown as the transform stands, at the next frame.
     fn show_transform(&mut self) {
-        self.lay_transform(false);
+        self.waiting.transform = true;
+        self.changed();
     }
 
     /// The transform laid on its layer; `whole`: with what lands off the canvas, to be kept.
-    fn lay_transform(&mut self, whole: bool) {
+    pub(super) fn lay_transform(&mut self, whole: bool) {
         let Some(t) = &self.transform else { return };
         // Keep original image: laid over the layer as it was, not over what the drawing left
         let under = match t.before.document.layer(t.layer) {
@@ -794,7 +795,6 @@ impl Editor {
         if let Some(l) = self.document.layer_mut(id) {
             l.pixels = pixels;
         }
-        self.changed();
     }
 
     /// Changes the transform's placement and settings (`f`), shown at once.
@@ -2050,6 +2050,7 @@ mod tests {
         // moved by the numbers: a half turn
         e.transform_set(|p, _, _| p.angle = 180.0);
         e.transform_set(|p, _, _| p.offset = Vec2::new(0.0, 50.0));
+        e.flush();
         let l = e.document().layer(id).unwrap();
         assert_eq!(l.pixels.painted_bounds(), craftstudiopaint_engine::geom::IRect::new(100, 150, 300, 250));
         assert!(e.transform_commit());
@@ -2079,33 +2080,36 @@ mod tests {
         let mut e = boxed();
         e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
         let id = e.layer();
-        let top = |e: &Editor| e.document().layer(id).unwrap().pixels.painted_bounds().y0;
+        let top = |e: &mut Editor| {
+            e.flush();
+            e.document().layer(id).unwrap().pixels.painted_bounds().y0
+        };
         let steps = e.history_done();
         assert!(e.can_undo());
         assert!(e.transform_begin((false, false)));
         // nothing changed yet: nothing to take back, and the transform stays (measured)
         assert!(!e.can_undo() && !e.can_redo());
-        assert!(!e.undo() && e.transforming() && top(&e) == 100);
+        assert!(!e.undo() && e.transforming() && top(&mut e) == 100);
         // two drags inside the box (off the "+"), a press that moved nothing isn't a change
         drag(&mut e, (230.0, 150.0), (230.0, 200.0), 1.0);
         drag(&mut e, (230.0, 200.0), (230.0, 230.0), 2.0);
         drag(&mut e, (230.0, 230.0), (230.0, 230.0), 3.0);
-        assert_eq!(top(&e), 180);
+        assert_eq!(top(&mut e), 180);
         // measured: each Ctrl+Z the last drag back, the transform still under way; none left, it stays
-        assert!(e.undo() && e.transforming() && top(&e) == 150);
-        assert!(e.undo() && top(&e) == 100);
-        assert!(!e.can_undo() && !e.undo() && e.transforming() && top(&e) == 100);
+        assert!(e.undo() && e.transforming() && top(&mut e) == 150);
+        assert!(e.undo() && top(&mut e) == 100);
+        assert!(!e.can_undo() && !e.undo() && e.transforming() && top(&mut e) == 100);
         assert_eq!(e.history_done(), steps);
         // measured: Ctrl+Y puts the drag back; a new change drops what could still be put back
-        assert!(e.can_redo() && e.redo() && top(&e) == 150);
+        assert!(e.can_redo() && e.redo() && top(&mut e) == 150);
         e.transform_set(|p, _, _| p.offset = p.offset + Vec2::new(0.0, 10.0));
-        assert!(!e.can_redo() && !e.redo() && top(&e) == 160);
-        assert!(e.undo() && top(&e) == 150);
+        assert!(!e.can_redo() && !e.redo() && top(&mut e) == 160);
+        assert!(e.undo() && top(&mut e) == 150);
         // measured: kept, the whole transform one step, taken back and put back as one
         assert!(e.transform_commit());
         assert_eq!(e.history_done(), steps + 1);
-        assert!(e.undo() && !e.transforming() && top(&e) == 100);
-        assert!(e.redo() && top(&e) == 150);
+        assert!(e.undo() && !e.transforming() && top(&mut e) == 100);
+        assert!(e.redo() && top(&mut e) == 150);
         // a mesh's drags alike
         assert!(e.transform_begin_mesh());
         let was = e.transform_mesh().cloned();
@@ -2160,7 +2164,8 @@ mod tests {
         let mut e = boxed();
         e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
         let id = e.layer();
-        let bounds = |e: &Editor| {
+        let bounds = |e: &mut Editor| {
+            e.flush();
             let b = e.document().layer(id).unwrap().pixels.painted_bounds();
             [b.x0, b.y0, b.x1, b.y1].map(|v| v as i64)
         };
@@ -2169,34 +2174,34 @@ mod tests {
         let at =
             |e: &Editor, x: f32, y: f32| e.transform_pivot().unwrap().distance(e.to_screen().apply(Vec2::new(x, y)));
         assert!(e.transform_begin((false, false)));
-        let was = bounds(&e);
+        let was = bounds(&mut e);
         // the "+" at the box's middle; measured: a press on it drags the point alone, a change
         assert!(at(&e, 200.0, 150.0) < 0.01);
         drag(&mut e, (200.0, 150.0), (100.0, 100.0), 1.0);
-        assert!(at(&e, 100.0, 100.0) < 0.01 && bounds(&e) == was);
+        assert!(at(&e, 100.0, 100.0) < 0.01 && bounds(&mut e) == was);
         assert!(e.undo() && at(&e, 200.0, 150.0) < 0.01);
         assert!(e.redo() && at(&e, 100.0, 100.0) < 0.01);
         // measured: dragged outside the box it turns about the point, by the pointer's angle round
         // it: a quarter turn about the box's top left
         drag(&mut e, (350.0, 100.0), (100.0, 350.0), 2.0);
-        assert!(near(bounds(&e), [0, 100, 100, 300]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [0, 100, 100, 300]), "{:?}", bounds(&mut e));
         assert!(at(&e, 100.0, 100.0) < 0.01);
-        assert!(e.undo() && bounds(&e) == was);
+        assert!(e.undo() && bounds(&mut e) == was);
         // the turning handle alike: a half turn about the point
         let handle = e.transform_frame().unwrap().1;
         let handle = e.screen_to_canvas(handle).unwrap();
         drag(&mut e, (handle.x, handle.y), (200.0 - handle.x, 200.0 - handle.y), 3.0);
-        assert!(near(bounds(&e), [0, 0, 100, 100]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [0, 0, 100, 100]), "{:?}", bounds(&mut e));
         assert!(e.undo());
         // the right handle: plain, the left side stays and the height grows about the middle;
         // measured: with Alt held, about the point
         drag(&mut e, (300.0, 150.0), (400.0, 150.0), 4.0);
-        assert!(near(bounds(&e), [100, 75, 400, 225]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [100, 75, 400, 225]), "{:?}", bounds(&mut e));
         assert!(e.undo());
         e.set_held(false, true);
         drag(&mut e, (300.0, 150.0), (400.0, 150.0), 5.0);
         e.set_held(false, false);
-        assert!(near(bounds(&e), [100, 100, 400, 250]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [100, 100, 400, 250]), "{:?}", bounds(&mut e));
         assert!(at(&e, 100.0, 100.0) < 0.01);
         // the point goes with the box when the picture moves (ours)
         assert!(e.undo());
@@ -2216,14 +2221,17 @@ mod tests {
         let mut e = boxed();
         e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
         let id = e.layer();
-        let pixels = |e: &Editor| e.document().layer(id).unwrap().pixels.painted_bounds();
+        let pixels = |e: &mut Editor| {
+            e.flush();
+            e.document().layer(id).unwrap().pixels.painted_bounds()
+        };
         let canvas = |e: &Editor, p: Vec2| e.screen_to_canvas(p).unwrap();
         let sides = |e: &Editor| {
             let c = e.transform_frame().unwrap().0.map(|p| canvas(e, p));
             ((c[1] - c[0]).length(), (c[3] - c[0]).length(), c)
         };
         assert!(e.transform_begin((false, false)));
-        let was = pixels(&e);
+        let was = pixels(&mut e);
         // measured: under the bottom's middle as far as the turning handle is over the top's
         let ring = canvas(&e, e.transform_ring().unwrap());
         assert!((ring.x - 200.0).abs() < 0.01 && ring.y > 200.0);
@@ -2234,7 +2242,7 @@ mod tests {
         let r = ring - mid;
         let (sn, cs) = (-45f32).to_radians().sin_cos();
         drag(&mut e, ring, mid + Vec2::new(r.x * cs - r.y * sn, r.x * sn + r.y * cs), 1.0);
-        assert_eq!(pixels(&e), was);
+        assert_eq!(pixels(&mut e), was);
         let (w, h, c) = sides(&e);
         assert!((w - 212.13).abs() < 1.5 && (h - 212.13).abs() < 1.5, "{w} {h}");
         assert!(c[1].y < c[0].y && c[1].x > c[0].x);
@@ -2272,7 +2280,8 @@ mod tests {
         let mut e = boxed();
         e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
         let id = e.layer();
-        let bounds = |e: &Editor| {
+        let bounds = |e: &mut Editor| {
+            e.flush();
             let b = e.document().layer(id).unwrap().pixels.painted_bounds();
             [b.x0, b.y0, b.x1, b.y1].map(|v| v as i64)
         };
@@ -2282,39 +2291,39 @@ mod tests {
         // the box 100..300 x 100..200, the point on its top left: a typed quarter turn goes about it
         assert!(set_property(&mut e, REFERENCE, 1.0));
         assert!(set_property(&mut e, ANGLE, 90.0));
-        assert!(near(bounds(&e), [0, 100, 100, 300]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [0, 100, 100, 300]), "{:?}", bounds(&mut e));
         assert!(pivot(&e).distance(Vec2::new(100.0, 100.0)) < 0.01);
         // a change Ctrl+Z inside the transform takes back
-        assert!(e.undo() && near(bounds(&e), [100, 100, 300, 200]));
+        assert!(e.undo() && near(bounds(&mut e), [100, 100, 300, 200]));
         // typed 150 % across (the aspect kept): the top left stays
         assert!(set_property(&mut e, SCALE_W, 150.0));
-        assert!(near(bounds(&e), [100, 100, 400, 250]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [100, 100, 400, 250]), "{:?}", bounds(&mut e));
         assert!(e.undo());
         // the point on the bottom's middle: 50 % down only grows up to it
         e.set_transform_reference(8);
         e.transform_set(|_, _, keep| *keep = false);
         assert!(set_property(&mut e, SCALE_H, 50.0));
-        assert!(near(bounds(&e), [100, 150, 300, 200]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [100, 150, 300, 200]), "{:?}", bounds(&mut e));
         assert!(e.undo());
         // flipped at the centre of rotation: down about the top's middle, across about the left
         e.set_transform_reference(5);
         assert!(press_button(&mut e, BUTTONS, 2));
-        assert!(near(bounds(&e), [100, 0, 300, 100]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [100, 0, 300, 100]), "{:?}", bounds(&mut e));
         assert!(e.undo());
         e.set_transform_reference(7);
         e.transform_flip(false);
-        assert!(near(bounds(&e), [300, 100, 400, 200]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [300, 100, 400, 200]), "{:?}", bounds(&mut e));
         // the middle (as before): a flip stays where it was
         assert!(e.undo());
         e.set_transform_reference(0);
         e.transform_flip(false);
-        assert!(near(bounds(&e), [100, 100, 300, 200]) && e.transform_state().unwrap().0.scale.0 < 0.0);
+        assert!(near(bounds(&mut e), [100, 100, 300, 200]) && e.transform_state().unwrap().0.scale.0 < 0.0);
         // corners placed one by one flip about the point too
         assert!(e.undo());
         e.set_transform_mode(TransformMode::Free);
         e.set_transform_reference(1);
         e.transform_flip(true);
-        assert!(near(bounds(&e), [100, 0, 300, 100]), "{:?}", bounds(&e));
+        assert!(near(bounds(&mut e), [100, 0, 300, 100]), "{:?}", bounds(&mut e));
     }
 
     #[test]
@@ -2329,7 +2338,8 @@ mod tests {
         let mut e = boxed();
         e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
         let id = e.layer();
-        let bounds = |e: &Editor| {
+        let bounds = |e: &mut Editor| {
+            e.flush();
             let b = e.document().layer(id).unwrap().pixels.painted_bounds();
             [b.x0, b.y0, b.x1, b.y1].map(|v| v as i64)
         };
@@ -2358,16 +2368,16 @@ mod tests {
         assert!(e.undo() && e.undo() && e.undo());
         assert!(angle(&e).abs() < 0.05);
         // moving inside the box with Shift: (50, 10) keeps across, (40, 30) a diagonal of 35
-        let was = bounds(&e);
+        let was = bounds(&mut e);
         drag(&mut e, Vec2::new(230.0, 160.0), Vec2::new(280.0, 170.0), 5.0);
-        assert_eq!(bounds(&e), [was[0] + 50, was[1], was[2] + 50, was[3]]);
+        assert_eq!(bounds(&mut e), [was[0] + 50, was[1], was[2] + 50, was[3]]);
         assert!(e.undo());
         drag(&mut e, Vec2::new(230.0, 160.0), Vec2::new(270.0, 190.0), 6.0);
-        assert_eq!(bounds(&e), [was[0] + 35, was[1] + 35, was[2] + 35, was[3] + 35]);
+        assert_eq!(bounds(&mut e), [was[0] + 35, was[1] + 35, was[2] + 35, was[3] + 35]);
         assert!(e.undo());
         // (10, 50) keeps down
         drag(&mut e, Vec2::new(230.0, 160.0), Vec2::new(240.0, 210.0), 7.0);
-        assert_eq!(bounds(&e), [was[0], was[1] + 50, was[2], was[3] + 50]);
+        assert_eq!(bounds(&mut e), [was[0], was[1] + 50, was[2], was[3] + 50]);
         // the ring's box alike (ours): turned 50 degrees, it stands at 45
         assert!(e.undo());
         let ring = e.screen_to_canvas(e.transform_ring().unwrap()).unwrap();
@@ -2454,7 +2464,10 @@ mod tests {
         let mut e = boxed();
         e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
         let id = e.layer();
-        let ink = |e: &Editor, x: u32, y: u32| e.document().layer(id).unwrap().pixels.pixel(x, y)[3];
+        let ink = |e: &mut Editor, x: u32, y: u32| {
+            e.flush();
+            e.document().layer(id).unwrap().pixels.pixel(x, y)[3]
+        };
         let pins = |e: &Editor| e.transform_puppet_screen().unwrap().1;
         let steps = e.history_done();
         assert!(e.transform_begin_puppet());
@@ -2465,9 +2478,9 @@ mod tests {
         assert_eq!(pins(&e).len(), 1);
         drag(&mut e, (290.0, 150.0), (290.0, 200.0), 2.0);
         assert_eq!(pins(&e).len(), 2);
-        assert!(ink(&e, 110, 150) > 128 && ink(&e, 270, 230) > 128 && ink(&e, 290, 110) < 128);
+        assert!(ink(&mut e, 110, 150) > 128 && ink(&mut e, 270, 230) > 128 && ink(&mut e, 290, 110) < 128);
         // Ctrl+Z inside takes the drag back
-        assert!(e.undo() && ink(&e, 290, 110) > 128 && ink(&e, 270, 230) == 0);
+        assert!(e.undo() && ink(&mut e, 290, 110) > 128 && ink(&mut e, 270, 230) == 0);
         assert!(e.redo());
         // no second pin where one is: a press there drags that pin
         drag(&mut e, (110.0, 150.0), (110.0, 150.0), 3.0);
@@ -2489,7 +2502,7 @@ mod tests {
         assert!(e.transform_commit());
         assert_eq!(e.history_done(), steps + 1);
         assert_eq!(e.history_names().0.last().map(String::as_str), Some(PUPPET_STEP));
-        assert!(e.undo() && ink(&e, 290, 110) > 128);
+        assert!(e.undo() && ink(&mut e, 290, 110) > 128);
     }
 
     /// Presses and drags at canvas points (pressed where they show), for the Puppet warp tests.
@@ -2559,7 +2572,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // the drawing pushed out past the box's right side
-        let beyond = |e: &Editor| {
+        let beyond = |e: &mut Editor| {
+            e.flush();
             let px = &e.document().layer(id).unwrap().pixels;
             (302..380).flat_map(|x| (40..260).map(move |y| (x, y))).filter(|(x, y)| px.pixel(*x, *y)[3] > 128).count()
         };
@@ -2571,18 +2585,18 @@ mod tests {
         assert_eq!(rows(&e), [true, true, true]);
         let (a, auto) = e.transform_pin_turn().unwrap();
         assert!(auto && a.abs() < 1e-3, "{a}");
-        assert_eq!(beyond(&e), 0);
+        assert_eq!(beyond(&mut e), 0);
         // typed 60: held, the area round the pin turns and the box's corner swings out
         assert!(set_property(&mut e, PIN_ANGLE, 60.0));
         assert_eq!(e.transform_pin_turn(), Some((60.0, false)));
-        assert!(beyond(&e) > 20, "{}", beyond(&e));
-        assert!(e.undo() && beyond(&e) == 0 && e.transform_pin_turn().is_some_and(|(a, on)| on && a.abs() < 1e-3));
-        assert!(e.redo() && beyond(&e) > 20);
+        assert!(beyond(&mut e) > 20, "{}", beyond(&mut e));
+        assert!(e.undo() && beyond(&mut e) == 0 && e.transform_pin_turn().is_some_and(|(a, on)| on && a.abs() < 1e-3));
+        assert!(e.redo() && beyond(&mut e) > 20);
         // corrected again: the turn the fit finds, the drawing back as it was
         assert!(set_property(&mut e, PIN_AUTO, 1.0));
         let (a, auto) = e.transform_pin_turn().unwrap();
         assert!(auto && a.abs() < 0.5, "{a}");
-        assert!(beyond(&e) <= 2, "{}", beyond(&e));
+        assert!(beyond(&mut e) <= 2, "{}", beyond(&mut e));
         // the knob above the pin dragged a quarter turn round it, clockwise: the pin turned 90
         // and held
         let (pin, knob) = e.transform_pin_knob().unwrap();
@@ -2670,7 +2684,8 @@ mod tests {
         use crate::panels::{set_property, transform_item::*};
         let mut e = boxed();
         let id = e.layer();
-        let bounds = |e: &Editor| {
+        let bounds = |e: &mut Editor| {
+            e.flush();
             let b = e.document().layer(id).unwrap().pixels.painted_bounds();
             [b.x0, b.y0, b.x1, b.y1]
         };
@@ -2678,15 +2693,15 @@ mod tests {
         assert_eq!(e.transform_keep_original(), Some(false));
         assert!(set_property(&mut e, KEEP_ORIGINAL, 1.0));
         e.transform_set(|p, _, _| p.offset = Vec2::new(0.0, 80.0));
-        assert_eq!(bounds(&e), [100, 100, 300, 280]);
+        assert_eq!(bounds(&mut e), [100, 100, 300, 280]);
         // a change Ctrl+Z takes back: then the drawing goes from where it was
         assert!(e.undo() && e.undo() && e.transform_keep_original() == Some(false));
         e.transform_set(|p, _, _| p.offset = Vec2::new(0.0, 80.0));
-        assert_eq!(bounds(&e), [100, 180, 300, 280]);
+        assert_eq!(bounds(&mut e), [100, 180, 300, 280]);
         // kept: one step with both
         assert!(set_property(&mut e, KEEP_ORIGINAL, 1.0));
         assert!(e.transform_commit());
-        assert_eq!(bounds(&e), [100, 100, 300, 280]);
+        assert_eq!(bounds(&mut e), [100, 100, 300, 280]);
         assert_eq!(e.history_names().0.last().map(String::as_str), Some(STEP));
         // Puppet warp's and the mesh's rows are live too
         assert!(e.transform_begin_puppet());

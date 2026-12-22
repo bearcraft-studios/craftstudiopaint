@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::document::{Document, Layer, LayerId, LayerKind};
 use crate::geom::{IRect, Vec2};
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE, TILE_BYTES};
 use crate::text::{CIRCLE_MAX, CIRCLE_MIN, TextBox};
 use crate::transform::{Interp, Placement};
 
@@ -52,6 +52,15 @@ impl Turn {
         matches!(self, Turn::Clockwise | Turn::Anticlockwise)
     }
 
+    /// The turn that takes this one back.
+    fn back(self) -> Turn {
+        match self {
+            Turn::Clockwise => Turn::Anticlockwise,
+            Turn::Anticlockwise => Turn::Clockwise,
+            Turn::Half | Turn::FlipHorizontal | Turn::FlipVertical => self,
+        }
+    }
+
     /// Where pixel (`x`, `y`) of a `w` × `h` picture goes.
     fn pixel(self, x: u32, y: u32, w: u32, h: u32) -> (u32, u32) {
         match self {
@@ -78,24 +87,41 @@ impl Turn {
 /// A picture turned or mirrored whole (exactly, pixel for pixel).
 pub fn turn_raster(r: &Raster, turn: Turn) -> Raster {
     let (w, h) = (r.width(), r.height());
-    let mut out = if turn.swaps() { Raster::new(h, w) } else { Raster::new(w, h) };
-    for (tx, ty) in r.tiles_in(r.bounds()) {
-        if r.tile(tx, ty).is_none() {
-            continue;
+    let (nw, nh) = if turn.swaps() { (h, w) } else { (w, h) };
+    // each new tile from the pixels that come to it
+    let back = turn.back();
+    let mut out = Raster::by_tile(nw, nh, |tx, ty| {
+        let (x0, y0) = (tx * TILE, ty * TILE);
+        let (x1, y1) = ((x0 + TILE).min(nw), (y0 + TILE).min(nh));
+        let (a, b) = (back.pixel(x0, y0, nw, nh), back.pixel(x1 - 1, y1 - 1, nw, nh));
+        let from = |a: u32, b: u32| (a.min(b) / TILE, a.max(b) / TILE);
+        let ((c0, c1), (r0, r1)) = (from(a.0, b.0), from(a.1, b.1));
+        // (up to four of the old ones)
+        let tiles: Vec<Option<&[u8]>> = (r0..=r1)
+            .flat_map(|r| (c0..=c1).map(move |c| (c, r)))
+            .map(|(c, r_)| r.tile(c, r_).map(|t| &*t.px))
+            .collect();
+        if tiles.iter().all(Option::is_none) {
+            return None;
         }
-        let (x0, y0) = (tx * crate::raster::TILE, ty * crate::raster::TILE);
-        for y in y0..(y0 + crate::raster::TILE).min(h) {
-            for x in x0..(x0 + crate::raster::TILE).min(w) {
-                let p = r.pixel(x, y);
-                if p != [0; 4] {
-                    let (nx, ny) = turn.pixel(x, y, w, h);
-                    out.set_pixel(nx, ny, p);
+        let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (ox, oy) = back.pixel(x, y, nw, nh);
+                let tile = ((oy / TILE - r0) * (c1 - c0 + 1) + ox / TILE - c0) as usize;
+                let at = (((oy % TILE) * TILE + ox % TILE) * 4) as usize;
+                let to = (((y - y0) * TILE + x - x0) * 4) as usize;
+                if let (Some(Some(from)), Some(to)) = (tiles.get(tile), px.get_mut(to..to + 4))
+                    && let Some(from) = from.get(at..at + 4)
+                {
+                    to.copy_from_slice(from);
                 }
             }
         }
-    }
+        Some(px)
+    });
     // what is kept off the edges goes round with it
-    let side = crate::raster::TILE as i32;
+    let side = TILE as i32;
     for ((tx, ty), tile) in r.off_tiles() {
         for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (tx * side + i as i32 % side, ty * side + i as i32 / side);
@@ -353,6 +379,32 @@ mod tests {
         let id = d.layers[0].id;
         d.layer_mut(id).unwrap().pixels.set_pixel(3, 2, [255, 0, 0, 255]);
         (d, id)
+    }
+
+    #[test]
+    fn a_picture_turns_by_the_tile_and_every_pixel_lands_where_it_should() {
+        let (w, h) = (150, 203);
+        let mut r = Raster::new(w, h);
+        // (a corner tile left empty)
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| *x > 63 || *y > 63) {
+            r.set_pixel(x, y, [x as u8, y as u8, 9, 255]);
+        }
+        let r = r.shifted(5, -9);
+        for turn in [Turn::Clockwise, Turn::Half, Turn::Anticlockwise, Turn::FlipHorizontal, Turn::FlipVertical] {
+            let before = crate::raster::SINGLY.with(std::cell::Cell::get);
+            let on = {
+                let mut on = r.clone();
+                on.drop_off();
+                turn_raster(&on, turn)
+            };
+            assert_eq!(crate::raster::SINGLY.with(std::cell::Cell::get), before, "no pixel turned one by one");
+            let whole = turn_raster(&r, turn);
+            for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                let (nx, ny) = turn.pixel(x, y, w, h);
+                assert_eq!((on.pixel(nx, ny), whole.pixel(nx, ny)), (r.pixel(x, y), r.pixel(x, y)), "{turn:?} {x} {y}");
+            }
+            assert!(turn_raster(&whole, turn.back()) == r, "{turn:?} and back, what lies off the edges too");
+        }
     }
 
     #[test]

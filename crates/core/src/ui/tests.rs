@@ -1732,6 +1732,7 @@ fn scale_rotate_shows_handles_takes_the_settings_and_is_kept_by_enter() {
     assert!(crate::panels::set_property(&mut r.e, transform_item::SCALE_W, 50.0));
     let (p, _, _) = r.e.transform_state().expect("transforming");
     assert_eq!(p.scale, (0.5, 0.5));
+    r.e.flush();
     let b = r.e.document().layer(id).unwrap().pixels.painted_bounds();
     // (the clear-edged resampling softens a pixel round it)
     assert!(((b.x1 - b.x0) - 300).abs() <= 2 && ((b.y1 - b.y0) - 100).abs() <= 2, "{b:?}");

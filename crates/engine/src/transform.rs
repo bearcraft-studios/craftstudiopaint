@@ -7,8 +7,11 @@
 //! corners anywhere instead, the pixels following them by a projective map (measured: straight
 //! lines stay straight).
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use crate::geom::{Affine, IRect, Vec2};
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE, Tile};
 use crate::selection::Selection;
 
 /// How pixels are taken when resampled (the transform's Interpolation method, measured list:
@@ -162,6 +165,19 @@ impl Homography {
         (q.x.is_finite() && q.y.is_finite()).then_some(q)
     }
 
+    /// The pixels round where `part` goes; none when the horizon runs through it.
+    fn reach(&self, part: Area) -> Option<Area> {
+        let [.., g, h] = self.0;
+        let (x0, y0, x1, y1) = (part.0 as f32, part.1 as f32, part.2 as f32, part.3 as f32);
+        let corners = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
+        let w = corners.map(|c| g * f64::from(c.x) + h * f64::from(c.y) + 1.0);
+        if !(w.iter().all(|w| *w > 1e-6) || w.iter().all(|w| *w < -1e-6)) {
+            return None;
+        }
+        let [a, b, c, d] = corners.map(|c| self.apply(c));
+        around(&[a?, b?, c?, d?])
+    }
+
     /// The map back.
     pub fn inverse(&self) -> Option<Homography> {
         let [a, b, c, d, e, f, g, h] = self.0;
@@ -238,23 +254,31 @@ pub fn place(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp) -> Ra
 
 /// As [`place`]; with `whole`, what lands off the canvas is kept there.
 pub fn place_in(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp, whole: bool) -> Raster {
-    let mut out = rest.clone();
-    let Some(inv) = p.projective().and_then(|h| h.inverse()) else { return out };
-    let (left, top, right, foot) = area(rest, whole);
-    let corners = p.corners();
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for c in corners {
-        x0 = x0.min(c.x);
-        y0 = y0.min(c.y);
-        x1 = x1.max(c.x);
-        y1 = y1.max(c.y);
-    }
-    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
-        return out;
-    }
+    let Some(inv) = p.projective().and_then(|h| h.inverse()) else { return rest.clone() };
+    let Some((x0, y0, x1, y1)) = around(&p.corners()) else { return rest.clone() };
+    let reach = (x0.saturating_sub(2), y0.saturating_sub(2), x1.saturating_add(2), y1.saturating_add(2));
     let src = Grid::of(taken, p.from);
-    for y in (y0.floor() as i32).saturating_sub(2).max(top)..((y1.ceil() as i32).saturating_add(2).min(foot)) {
-        for x in (x0.floor() as i32).saturating_sub(2).max(left)..((x1.ceil() as i32).saturating_add(2).min(right)) {
+    // moved by whole pixels alone: each comes over as it is
+    let steps = (p.quad.is_none() && p.scale == (1.0, 1.0) && p.angle == 0.0)
+        .then_some(p.offset)
+        .filter(|o| o.x.fract() == 0.0 && o.y.fract() == 0.0 && o.x.abs() < 1e6 && o.y.abs() < 1e6)
+        .map(|o| (o.x as i32, o.y as i32));
+    lay(rest, area(rest, whole), &[reach], |part, _, put| {
+        // (past the horizon of a shape pulled inside out the picture would show again)
+        let (left, top, right, foot) = clip(part, reach);
+        if let Some((dx, dy)) = steps {
+            if !src.empty((left - dx, top - dy, right - dx, foot - dy)) {
+                for (x, y) in (top..foot).flat_map(|y| (left..right).map(move |x| (x, y))) {
+                    put(x, y, src.at(x - dx, y - dy));
+                }
+            }
+            return;
+        }
+        // nothing where this tile comes from
+        if inv.reach((left, top, right, foot)).is_some_and(|r| src.empty(r)) {
+            return;
+        }
+        for (x, y) in (top..foot).flat_map(|y| (left..right).map(move |x| (x, y))) {
             let s = if interp == Interp::Average {
                 // the pixel's footprint on the picture: the box round its corners mapped back
                 let (mut u0, mut v0, mut u1, mut v1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -267,16 +291,94 @@ pub fn place_in(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp, wh
                 let Some(q) = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5)) else { continue };
                 src.sample(q.x - 0.5, q.y - 0.5, interp)
             };
+            put(x, y, s);
+        }
+    })
+}
+
+/// The whole pixels round `points` (none when one is no number).
+pub(crate) fn around(points: &[Vec2]) -> Option<Area> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for c in points {
+        x0 = x0.min(c.x);
+        y0 = y0.min(c.y);
+        x1 = x1.max(c.x);
+        y1 = y1.max(c.y);
+    }
+    let all = x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite();
+    all.then(|| (x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32))
+}
+
+/// What of `a` lies in `b`.
+fn clip(a: Area, b: Area) -> Area {
+    (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3))
+}
+
+/// Lays pixels over `rest`, each tile (`within` alone) worked out on its own, several at once: `one`
+/// gets the part to fill, which of `boxes` reach it (in their order) and what puts a premultiplied
+/// colour (0..255) on a pixel, called once a pixel at most. Only the tiles the boxes reach are looked
+/// at, and only those something is put on change.
+pub(crate) fn lay(
+    rest: &Raster,
+    within: Area,
+    boxes: &[Area],
+    one: impl Fn(Area, &[usize], &mut dyn FnMut(i32, i32, [f32; 4])) + Sync,
+) -> Raster {
+    let side = TILE as i32;
+    let mut tiles: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
+    for (i, b) in boxes.iter().enumerate() {
+        let b = clip(*b, within);
+        if b.0 >= b.2 || b.1 >= b.3 {
+            continue;
+        }
+        for ty in b.1.div_euclid(side)..=(b.3 - 1).div_euclid(side) {
+            for tx in b.0.div_euclid(side)..=(b.2 - 1).div_euclid(side) {
+                tiles.entry((ty, tx)).or_default().push(i);
+            }
+        }
+    }
+    let tiles: Vec<_> = tiles.into_iter().collect();
+    let made = crate::par::map(&tiles, |((ty, tx), here)| {
+        let (left, top) = (tx * side, ty * side);
+        let under = rest.tile_at(*tx, *ty);
+        let mut new: Vec<Option<[u8; 4]>> = Vec::new();
+        one(clip((left, top, left + side, top + side), within), here, &mut |x, y, s| {
             let a = s[3].clamp(0.0, 255.0);
             if a < 0.5 {
-                continue;
+                return;
             }
-            let src_px = [s[0].clamp(0.0, a), s[1].clamp(0.0, a), s[2].clamp(0.0, a), a].map(|v| v / 255.0);
-            let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
-            let k = 1.0 - src_px[3];
+            let i = ((y - top) * side + x - left) as usize;
+            let src = [s[0].clamp(0.0, a), s[1].clamp(0.0, a), s[2].clamp(0.0, a), a].map(|v| v / 255.0);
+            let was = under.as_ref().and_then(|t| t.px.as_chunks::<4>().0.get(i)).copied().unwrap_or([0; 4]);
+            let was = was.map(|v| f32::from(v) / 255.0);
+            let k = 1.0 - src[3];
             let over =
-                [0, 1, 2, 3].map(|i| src_px.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
-            out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+                [0, 1, 2, 3].map(|i| src.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
+            if new.is_empty() {
+                new.resize((side * side) as usize, None);
+            }
+            if let Some(n) = new.get_mut(i) {
+                *n = Some(over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+            }
+        });
+        new
+    });
+    let mut out = rest.clone();
+    let (w, h) = (rest.width() as i32, rest.height() as i32);
+    for (((ty, tx), _), new) in tiles.iter().zip(made) {
+        let (left, top) = (tx * side, ty * side);
+        let inside = left >= 0 && top >= 0 && left + side <= w && top + side <= h;
+        if inside && !new.is_empty() {
+            let Some(tile) = out.tile_mut(*tx as u32, *ty as u32) else { continue };
+            for (p, n) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(new) {
+                *p = n.unwrap_or(*p);
+            }
+            continue;
+        }
+        for (i, n) in new.iter().enumerate() {
+            if let Some(n) = n {
+                out.set_pixel_at(left + i as i32 % side, top + i as i32 / side, *n);
+            }
         }
     }
     out.drop_clear_tiles();
@@ -410,8 +512,6 @@ pub fn place_mesh_in(
     whole: bool,
 ) -> Raster {
     const SPLIT: usize = 8;
-    let mut out = rest.clone();
-    let (left, top, right, foot) = area(rest, whole);
     let (nu, nv) = ((mesh.cols - 1) * SPLIT, (mesh.rows - 1) * SPLIT);
     let fine: Vec<Vec2> = (0..=nv)
         .flat_map(|b| (0..=nu).map(move |a| (a, b)))
@@ -420,80 +520,114 @@ pub fn place_mesh_in(
     let at = |a: usize, b: usize| fine.get(b * (nu + 1) + a).copied().unwrap_or(Vec2::ZERO);
     let src = Grid::of(taken, from);
     let [x0, y0, x1, y1] = from;
-    let mut done = std::collections::HashSet::new();
     let use_interp = if interp == Interp::Average { Interp::Bicubic } else { interp };
-    for b in 0..nv {
-        for a in 0..nu {
-            let q = [at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)];
-            let (mut lx, mut ly, mut hx, mut hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for c in q {
-                lx = lx.min(c.x);
-                ly = ly.min(c.y);
-                hx = hx.max(c.x);
-                hy = hy.max(c.y);
-            }
-            if !(lx.is_finite() && ly.is_finite() && hx.is_finite() && hy.is_finite()) {
-                continue;
-            }
-            for y in (ly.floor() as i32).max(top)..((hy.ceil() as i32).saturating_add(1).min(foot)) {
-                for x in (lx.floor() as i32).max(left)..((hx.ceil() as i32).saturating_add(1).min(right)) {
-                    if done.contains(&(x, y)) {
-                        continue;
-                    }
-                    let Some((u, v)) = inside_bilinear(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), q) else {
-                        continue;
-                    };
-                    done.insert((x, y));
-                    let (su, sv) = ((a as f32 + u) / nu as f32, (b as f32 + v) / nv as f32);
-                    let s = src.sample(x0 + (x1 - x0) * su - 0.5, y0 + (y1 - y0) * sv - 0.5, use_interp);
-                    let alpha = s[3].clamp(0.0, 255.0);
-                    if alpha < 0.5 {
-                        continue;
-                    }
-                    let src_px = [s[0].clamp(0.0, alpha), s[1].clamp(0.0, alpha), s[2].clamp(0.0, alpha), alpha]
-                        .map(|v| v / 255.0);
-                    let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
-                    let k = 1.0 - src_px[3];
-                    let over = [0, 1, 2, 3]
-                        .map(|i| src_px.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
-                    out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+    let quad = |i: usize| {
+        let (a, b) = (i % nu, i / nu);
+        [at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)]
+    };
+    let boxes: Vec<Area> = (0..nu * nv).map(|i| reached(&quad(i))).collect();
+    lay(rest, area(rest, whole), &boxes, |part, cells, put| {
+        let mut done = Done::new(part);
+        for i in cells {
+            let (a, b, q) = (i % nu, i / nu, quad(*i));
+            done.each_left(boxes.get(*i).copied().unwrap_or(part), |x, y| {
+                let Some((u, v)) = inside_bilinear(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), q) else {
+                    return false;
+                };
+                let (su, sv) = ((a as f32 + u) / nu as f32, (b as f32 + v) / nv as f32);
+                put(x, y, src.sample(x0 + (x1 - x0) * su - 0.5, y0 + (y1 - y0) * sv - 0.5, use_interp));
+                true
+            });
+        }
+    })
+}
+
+/// The pixels a cell with corners `points` may reach (none when one is no number).
+pub(crate) fn reached(points: &[Vec2]) -> Area {
+    around(points).map_or((0, 0, 0, 0), |(x0, y0, x1, y1)| (x0, y0, x1.saturating_add(1), y1.saturating_add(1)))
+}
+
+/// Which pixels of a tile's part a cell has taken: the first to reach one keeps it.
+pub(crate) struct Done {
+    part: Area,
+    taken: Vec<bool>,
+}
+
+impl Done {
+    pub(crate) fn new(part: Area) -> Done {
+        Done { part, taken: vec![false; ((part.2 - part.0) * (part.3 - part.1)) as usize] }
+    }
+
+    /// `f` for each pixel of `within` none has taken; those it says yes to are.
+    pub(crate) fn each_left(&mut self, within: Area, mut f: impl FnMut(i32, i32) -> bool) {
+        let p = self.part;
+        for y in within.1.max(p.1)..within.3.min(p.3) {
+            for x in within.0.max(p.0)..within.2.min(p.2) {
+                let i = ((y - p.1) * (p.2 - p.0) + x - p.0) as usize;
+                if let Some(t) = self.taken.get_mut(i)
+                    && !*t
+                {
+                    *t = f(x, y);
                 }
             }
         }
     }
-    out.drop_clear_tiles();
-    out
 }
 
-/// The taken pixels inside their box, read once (premultiplied, as floats).
+/// The taken pixels inside their box (premultiplied), its tiles shared with the picture.
 struct Grid {
     x0: i32,
     y0: i32,
     w: i32,
     h: i32,
-    px: Vec<[f32; 4]>,
+    /// The first tile's column and row, and how many there are across.
+    first: (i32, i32),
+    cols: i32,
+    tiles: Vec<Option<Arc<Tile>>>,
 }
 
 impl Grid {
     fn of(r: &Raster, from: [f32; 4]) -> Grid {
+        let side = TILE as i32;
         let (x0, y0) = (from[0].floor() as i32, from[1].floor() as i32);
         let (x1, y1) = (from[2].ceil() as i32, from[3].ceil() as i32);
-        let (w, h) = ((x1 - x0).max(0), (y1 - y0).max(0));
-        let mut px = Vec::with_capacity((w * h) as usize);
-        for y in y0..y1 {
-            for x in x0..x1 {
-                px.push(r.pixel_at(x, y).map(f32::from));
-            }
-        }
-        Grid { x0, y0, w, h, px }
+        let (w, h) = (x1.saturating_sub(x0).max(0), y1.saturating_sub(y0).max(0));
+        let first = (x0.div_euclid(side), y0.div_euclid(side));
+        let (cols, rows) = if w > 0 && h > 0 {
+            ((x1 - 1).div_euclid(side) - first.0 + 1, (y1 - 1).div_euclid(side) - first.1 + 1)
+        } else {
+            (0, 0)
+        };
+        let at = (0..rows).flat_map(|r| (0..cols).map(move |c| (c, r)));
+        let tiles = at.map(|(tx, ty)| r.tile_at(first.0 + tx, first.1 + ty)).collect();
+        Grid { x0, y0, w, h, first, cols, tiles }
     }
 
     fn at(&self, x: i32, y: i32) -> [f32; 4] {
-        let (u, v) = (x - self.x0, y - self.y0);
+        let (u, v) = (x.wrapping_sub(self.x0), y.wrapping_sub(self.y0));
         if u < 0 || v < 0 || u >= self.w || v >= self.h {
             return [0.0; 4];
         }
-        self.px.get((v * self.w + u) as usize).copied().unwrap_or([0.0; 4])
+        let side = TILE as i32;
+        let (tx, ty) = (x.div_euclid(side) - self.first.0, y.div_euclid(side) - self.first.1);
+        let tile = self.tiles.get((ty * self.cols + tx) as usize).and_then(Option::as_ref);
+        let i = (y.rem_euclid(side) * side + x.rem_euclid(side)) as usize;
+        tile.and_then(|t| t.px.as_chunks::<4>().0.get(i)).map_or([0.0; 4], |p| p.map(f32::from))
+    }
+
+    /// Whether nothing is painted in or right round (what a sample at its edge reads) `part`.
+    fn empty(&self, part: Area) -> bool {
+        let side = TILE as i32;
+        let (x0, y0) = (part.0.saturating_sub(4).max(self.x0), part.1.saturating_sub(4).max(self.y0));
+        let (x1, y1) = (part.2.saturating_add(4).min(self.x0 + self.w), part.3.saturating_add(4).min(self.y0 + self.h));
+        if x0 >= x1 || y0 >= y1 {
+            return true;
+        }
+        let (c0, c1) = (x0.div_euclid(side) - self.first.0, (x1 - 1).div_euclid(side) - self.first.0);
+        let (r0, r1) = (y0.div_euclid(side) - self.first.1, (y1 - 1).div_euclid(side) - self.first.1);
+        (r0..=r1)
+            .flat_map(|r| (c0..=c1).map(move |c| (c, r)))
+            .all(|(c, r)| self.tiles.get((r * self.cols + c) as usize).is_none_or(Option::is_none))
     }
 
     /// The mean over the box from (`u0`, `v0`) to (`u1`, `v1`) (pixels span whole numbers to the
@@ -574,6 +708,191 @@ fn cubic_weights(t: f32) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- one pixel after another over the whole box, as it was: what the tiles are checked against ----
+
+    fn place_in_singly(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp, whole: bool) -> Raster {
+        let mut out = rest.clone();
+        let Some(inv) = p.projective().and_then(|h| h.inverse()) else { return out };
+        let (left, top, right, foot) = area(rest, whole);
+        let corners = p.corners();
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for c in corners {
+            x0 = x0.min(c.x);
+            y0 = y0.min(c.y);
+            x1 = x1.max(c.x);
+            y1 = y1.max(c.y);
+        }
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+            return out;
+        }
+        let src = Grid::of(taken, p.from);
+        for y in (y0.floor() as i32).saturating_sub(2).max(top)..((y1.ceil() as i32).saturating_add(2).min(foot)) {
+            for x in (x0.floor() as i32).saturating_sub(2).max(left)..((x1.ceil() as i32).saturating_add(2).min(right))
+            {
+                let s = if interp == Interp::Average {
+                    // the pixel's footprint on the picture: the box round its corners mapped back
+                    let (mut u0, mut v0, mut u1, mut v1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for (cx, cy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                        let Some(q) = inv.apply(Vec2::new(x as f32 + cx, y as f32 + cy)) else { continue };
+                        (u0, v0, u1, v1) = (u0.min(q.x), v0.min(q.y), u1.max(q.x), v1.max(q.y));
+                    }
+                    src.area_mean(u0, v0, u1, v1)
+                } else {
+                    let Some(q) = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5)) else { continue };
+                    src.sample(q.x - 0.5, q.y - 0.5, interp)
+                };
+                let a = s[3].clamp(0.0, 255.0);
+                if a < 0.5 {
+                    continue;
+                }
+                let src_px = [s[0].clamp(0.0, a), s[1].clamp(0.0, a), s[2].clamp(0.0, a), a].map(|v| v / 255.0);
+                let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
+                let k = 1.0 - src_px[3];
+                let over = [0, 1, 2, 3]
+                    .map(|i| src_px.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
+                out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+            }
+        }
+        out.drop_clear_tiles();
+        out
+    }
+
+    fn place_mesh_in_singly(
+        taken: &Raster,
+        rest: &Raster,
+        from: [f32; 4],
+        mesh: &Mesh,
+        interp: Interp,
+        whole: bool,
+    ) -> Raster {
+        const SPLIT: usize = 8;
+        let mut out = rest.clone();
+        let (left, top, right, foot) = area(rest, whole);
+        let (nu, nv) = ((mesh.cols - 1) * SPLIT, (mesh.rows - 1) * SPLIT);
+        let fine: Vec<Vec2> = (0..=nv)
+            .flat_map(|b| (0..=nu).map(move |a| (a, b)))
+            .map(|(a, b)| mesh.map(a as f32 / nu as f32, b as f32 / nv as f32))
+            .collect();
+        let at = |a: usize, b: usize| fine.get(b * (nu + 1) + a).copied().unwrap_or(Vec2::ZERO);
+        let src = Grid::of(taken, from);
+        let [x0, y0, x1, y1] = from;
+        let mut done = std::collections::HashSet::new();
+        let use_interp = if interp == Interp::Average { Interp::Bicubic } else { interp };
+        for b in 0..nv {
+            for a in 0..nu {
+                let q = [at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)];
+                let (mut lx, mut ly, mut hx, mut hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for c in q {
+                    lx = lx.min(c.x);
+                    ly = ly.min(c.y);
+                    hx = hx.max(c.x);
+                    hy = hy.max(c.y);
+                }
+                if !(lx.is_finite() && ly.is_finite() && hx.is_finite() && hy.is_finite()) {
+                    continue;
+                }
+                for y in (ly.floor() as i32).max(top)..((hy.ceil() as i32).saturating_add(1).min(foot)) {
+                    for x in (lx.floor() as i32).max(left)..((hx.ceil() as i32).saturating_add(1).min(right)) {
+                        if done.contains(&(x, y)) {
+                            continue;
+                        }
+                        let Some((u, v)) = inside_bilinear(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), q) else {
+                            continue;
+                        };
+                        done.insert((x, y));
+                        let (su, sv) = ((a as f32 + u) / nu as f32, (b as f32 + v) / nv as f32);
+                        let s = src.sample(x0 + (x1 - x0) * su - 0.5, y0 + (y1 - y0) * sv - 0.5, use_interp);
+                        let alpha = s[3].clamp(0.0, 255.0);
+                        if alpha < 0.5 {
+                            continue;
+                        }
+                        let src_px = [s[0].clamp(0.0, alpha), s[1].clamp(0.0, alpha), s[2].clamp(0.0, alpha), alpha]
+                            .map(|v| v / 255.0);
+                        let was = out.pixel_at(x, y).map(|v| f32::from(v) / 255.0);
+                        let k = 1.0 - src_px[3];
+                        let over = [0, 1, 2, 3]
+                            .map(|i| src_px.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
+                        out.set_pixel_at(x, y, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+                    }
+                }
+            }
+        }
+        out.drop_clear_tiles();
+        out
+    }
+
+    #[test]
+    fn a_placement_worked_out_by_the_tile_is_the_one_worked_out_pixel_by_pixel() {
+        let (w, h) = (300, 230);
+        let mut taken = Raster::new(w, h);
+        let mut rest = Raster::new(w, h);
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            if (x as i32 - 90).pow(2) + (y as i32 - 80).pow(2) < 60 * 60 || (x > 250 && y > 200) {
+                let a = 40 + (x * 7 + y * 3) % 216;
+                taken.set_pixel(x, y, [(a / 2) as u8, (a * (x % 5) / 4) as u8, a as u8, a as u8]);
+            }
+            if y % 90 < 20 {
+                rest.set_pixel(x, y, [0, (y % 90) as u8 * 5, 90, 128 + (x % 128) as u8]);
+            }
+        }
+        // (some of it off the canvas's edge)
+        let taken = taken.shifted(-45, -30);
+        let b = taken.whole_bounds();
+        let from = [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
+        let p = Placement::new(from);
+        let quad = |c: [(f32, f32); 4]| Some(c.map(|(x, y)| Vec2::new(x, y)));
+        let all = [
+            Placement { offset: Vec2::new(37.0, -12.0), ..p },
+            Placement { offset: Vec2::new(-200.0, 140.0), ..p },
+            Placement { offset: Vec2::new(3.5, 0.25), ..p },
+            Placement { scale: (1.7, 0.6), angle: 33.0, offset: Vec2::new(60.0, 10.0), ..p },
+            Placement { scale: (-0.3, 0.2), ..p },
+            Placement { quad: quad([(10.0, 20.0), (250.0, 60.0), (190.0, 210.0), (30.0, 150.0)]), ..p },
+            Placement { quad: quad([(10.0, 20.0), (400.0, -60.0), (190.0, 100.0), (-90.0, 350.0)]), ..p },
+        ];
+        for p in &all {
+            for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic, Interp::Average] {
+                for whole in [false, true] {
+                    let (a, b) =
+                        (place_in(&taken, &rest, p, interp, whole), place_in_singly(&taken, &rest, p, interp, whole));
+                    assert!(a == b, "{p:?} {interp:?} {whole}");
+                }
+            }
+        }
+        let mut m = Mesh::new(from, 4, 4);
+        m.points[5] = m.points[5] + Vec2::new(40.0, 25.0);
+        m.points[15] = m.points[15] + Vec2::new(-90.0, 60.0);
+        for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic] {
+            for whole in [false, true] {
+                let a = place_mesh_in(&taken, &rest, from, &m, interp, whole);
+                assert!(a == place_mesh_in_singly(&taken, &rest, from, &m, interp, whole), "{interp:?} {whole}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_picture_changes_only_the_tiles_it_comes_to() {
+        // two specks far apart on a big canvas, over a picture that covers it
+        let mut taken = Raster::new(4000, 4000);
+        taken.set_pixel(100, 100, [255; 4]);
+        taken.set_pixel(3900, 3900, [255; 4]);
+        let mut rest = Raster::new(4000, 4000);
+        for (tx, ty) in rest.tiles_in(rest.bounds()).collect::<Vec<_>>() {
+            rest.tile_mut(tx, ty).unwrap().px.fill(77);
+        }
+        let from = [100.0, 100.0, 3901.0, 3901.0];
+        for p in [
+            Placement { offset: Vec2::new(30.0, 0.0), ..Placement::new(from) },
+            Placement { scale: (0.9, 0.9), angle: 5.0, ..Placement::new(from) },
+        ] {
+            let out = place(&taken, &rest, &p, Interp::Bicubic);
+            let changed =
+                out.tiles_in(out.bounds()).filter(|t| out.tile_version(t.0, t.1) != rest.tile_version(t.0, t.1));
+            let n = changed.count();
+            assert!((2..=8).contains(&n), "{n} tiles changed");
+        }
+    }
 
     fn boxed() -> Raster {
         let mut r = Raster::new(100, 80);

@@ -151,6 +151,16 @@ struct Snapshot {
     quick_mask: Option<(LayerId, LayerId)>,
 }
 
+/// What a drag shows, waiting for the next frame: however many places the pointer sends in between,
+/// the last alone is laid.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Waiting {
+    transform: bool,
+    gradient: bool,
+    /// How far the object tool has moved the layer.
+    moved: Option<(i32, i32)>,
+}
+
 /// A stroke under way.
 struct Stroke {
     engine: StrokeEngine,
@@ -237,6 +247,8 @@ pub struct Editor {
     picked: Option<layering::Picked>,
     /// The object tool's drag under way, and whether scaling lines changes their thickness.
     object_drag: Option<object::ObjectDrag>,
+    /// What a drag shows that isn't laid on the document yet (see [`Editor::lay_waiting`]).
+    waiting: Waiting,
     /// A keyed layer's box being dragged, how a new key moves on to the next, and Move within
     /// transformation frame by dragging › Enable on all layers.
     key_drag: Option<keying::KeyDrag>,
@@ -407,6 +419,7 @@ impl Editor {
             drafts_hidden: Vec::new(),
             picked: None,
             object_drag: None,
+            waiting: Waiting::default(),
             comic_pick: None,
             comic_drag: None,
             perspective_picks: None,
@@ -2127,6 +2140,7 @@ impl Editor {
     /// The stroke's tail (the part its stabilization is still waiting on, tapering to the pen) is
     /// shown too, from a copy of the stroke, and taken away again at the next flush.
     pub fn flush(&mut self) {
+        self.lay_waiting();
         if let Some(mut stroke) = self.stroke.take() {
             if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
                 // last frame's tail goes, this frame's is laid from a copy of the stroke
@@ -2144,6 +2158,21 @@ impl Editor {
         }
         if (self.solid.width(), self.solid.height()) != (self.document.width, self.document.height) {
             self.solid = solid_raster(self.document.width, self.document.height);
+        }
+    }
+
+    /// What a drag of a transform, a gradient or a layer shows, laid as it stands now (once a frame).
+    /// What ended meanwhile has put the layer right itself.
+    fn lay_waiting(&mut self) {
+        let waiting = std::mem::take(&mut self.waiting);
+        if waiting.transform {
+            self.lay_transform(false);
+        }
+        if waiting.gradient {
+            self.gradient_show();
+        }
+        if let Some(by) = waiting.moved {
+            self.lay_move(by);
         }
     }
 

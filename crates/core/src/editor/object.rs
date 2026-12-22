@@ -84,9 +84,9 @@ const PERSPECTIVE_MOVER: f32 = 67.0 / 1.5;
 /// The object tool's drag under way: what it does, the lines as they were and the document
 /// before it.
 pub(super) struct ObjectDrag {
-    kind: ObjDrag,
-    originals: Vec<(usize, Arc<VectorStroke>)>,
-    before: Snapshot,
+    pub(super) kind: ObjDrag,
+    pub(super) originals: Vec<(usize, Arc<VectorStroke>)>,
+    pub(super) before: Snapshot,
 }
 
 /// The handles' places round a box, as shares of its width and height from its middle (−1..1),
@@ -352,6 +352,7 @@ impl Editor {
     /// (unless `lines_only`) the layer drawn there.
     fn object_press_with(&mut self, at: Vec2, lines_only: bool) -> bool {
         self.end_stroke();
+        self.lay_waiting();
         self.object_drag = None;
         self.comic_drag = None;
         self.key_drag = None;
@@ -597,11 +598,9 @@ impl Editor {
             self.frame_moved(&was, grab, delta);
             return;
         }
-        if let ObjDrag::Pixels { layer, from, was } = &d.kind {
+        if let ObjDrag::Pixels { from, .. } = &d.kind {
             let (dx, dy) = ((p.x - from.x).round() as i32, (p.y - from.y).round() as i32);
-            let (layer, was) = (*layer, was.clone());
-            let mask = self.on_mask;
-            self.document.shift_pixels(layer, &was, dx, dy, mask);
+            self.waiting.moved = Some((dx, dy));
             self.changed();
             return;
         }
@@ -664,6 +663,13 @@ impl Editor {
         self.changed();
     }
 
+    /// The layer the object tool drags shown moved by `by` from where it was.
+    pub(super) fn lay_move(&mut self, by: (i32, i32)) {
+        if let Some(ObjectDrag { kind: ObjDrag::Pixels { layer, was, .. }, .. }) = &self.object_drag {
+            self.document.shift_pixels(*layer, was, by.0, by.1, self.on_mask);
+        }
+    }
+
     /// The object tool's drag ends: one undo step when it changed anything.
     pub fn object_release(&mut self) {
         if self.key_dragging() {
@@ -674,6 +680,7 @@ impl Editor {
             self.comic_object_release();
             return;
         }
+        self.lay_waiting();
         let Some(d) = self.object_drag.take() else { return };
         if let ObjDrag::Area { from, to, mode } = d.kind {
             self.object_area_done(from, to, mode);

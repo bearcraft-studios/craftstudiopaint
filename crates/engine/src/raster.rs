@@ -25,6 +25,12 @@ type Off = BTreeMap<(i32, i32), Arc<Tile>>;
 
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(test)]
+thread_local! {
+    /// How many pixels were read or set one at a time on this thread (the tests').
+    pub(crate) static SINGLY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A new version stamp, never 0 (0 stands for "no tile").
 pub fn next_version() -> u64 {
     NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
@@ -176,6 +182,8 @@ impl Raster {
 
     /// The pixel at `x`, `y` (premultiplied), clear outside the picture.
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        #[cfg(test)]
+        SINGLY.with(|n| n.set(n.get() + 1));
         let Some(tile) = self.tile(x / TILE, y / TILE) else { return [0; 4] };
         let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
         match tile.px.get(at..at + 4) {
@@ -186,6 +194,8 @@ impl Raster {
 
     /// Sets the pixel at `x`, `y` (premultiplied); nothing outside the picture.
     pub fn set_pixel(&mut self, x: u32, y: u32, px: [u8; 4]) {
+        #[cfg(test)]
+        SINGLY.with(|n| n.set(n.get() + 1));
         if x >= self.width || y >= self.height {
             return;
         }
@@ -210,6 +220,38 @@ impl Raster {
             Some(&[r, g, b, a]) => [r, g, b, a],
             _ => [0; 4],
         }
+    }
+
+    /// The tile at column `tx`, row `ty` wherever it lies, on the picture or off its edges, each of its
+    /// pixels as [`Raster::pixel_at`] has it.
+    pub fn tile_at(&self, tx: i32, ty: i32) -> Option<Arc<Tile>> {
+        let side = TILE as i32;
+        let (x0, y0) = (tx.checked_mul(side)?, ty.checked_mul(side)?);
+        let on = if tx >= 0 && ty >= 0 { self.tile(tx as u32, ty as u32) } else { None };
+        let off = self.off.as_ref().and_then(|o| o.get(&(tx, ty)));
+        let last = self.holds(x0 + side - 1, y0 + side - 1);
+        if on.is_none() || (last && x0 >= 0 && y0 >= 0) {
+            // (a tile the edge runs through holds off the edge only what is past it)
+            return on.or(off).cloned();
+        }
+        let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *p = self.pixel_at(x0 + i as i32 % side, y0 + i as i32 / side);
+        }
+        Some(Arc::new(Tile { px, version: next_version() }))
+    }
+
+    /// A picture whose tiles `make` gives (by column and row; none: nothing there), several worked
+    /// out at once.
+    pub fn by_tile(width: u32, height: u32, make: impl Fn(u32, u32) -> Option<Box<[u8]>> + Sync) -> Raster {
+        let mut out = Raster::new(width, height);
+        let at: Vec<(u32, u32)> = out.tiles_in(out.bounds()).collect();
+        for ((tx, ty), px) in at.iter().zip(crate::par::map(&at, |(tx, ty)| make(*tx, *ty))) {
+            if let Some(px) = px {
+                out.set_tile(*tx, *ty, Some(Arc::new(Tile { px, version: next_version() })));
+            }
+        }
+        out
     }
 
     /// Sets the pixel at `x`, `y` wherever it lies; nothing past [`OFF_REACH`].
@@ -352,10 +394,20 @@ impl Raster {
     /// The pixels inside `rect` (clipped to the picture), row by row, premultiplied.
     pub fn read_rect(&self, rect: IRect) -> Vec<u8> {
         let r = rect.intersect(self.bounds());
-        let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize * 4);
-        for y in r.y0..r.y1 {
-            for x in r.x0..r.x1 {
-                out.extend_from_slice(&self.pixel(x as u32, y as u32));
+        let wide = r.width() as usize * 4;
+        let mut out = vec![0u8; wide * r.height() as usize];
+        let side = TILE as i32;
+        for (tx, ty) in self.tiles_in(r) {
+            let Some(tile) = self.tile(tx, ty) else { continue };
+            let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
+            let (x0, x1) = (r.x0.max(left), r.x1.min(left + side));
+            for y in r.y0.max(top)..r.y1.min(top + side) {
+                let from = (((y - top) * side + x0 - left) * 4) as usize;
+                let to = (y - r.y0) as usize * wide + (x0 - r.x0) as usize * 4;
+                let len = (x1 - x0) as usize * 4;
+                if let (Some(a), Some(b)) = (out.get_mut(to..to + len), tile.px.get(from..from + len)) {
+                    a.copy_from_slice(b);
+                }
             }
         }
         out
@@ -364,18 +416,7 @@ impl Raster {
     /// The part inside `rect` as a picture of its own (`rect`'s size): what this one keeps off its
     /// edges shows where `rect` reaches it.
     pub fn cropped(&self, rect: IRect) -> Raster {
-        let (w, h) = (rect.width().max(1), rect.height().max(1));
-        let mut out = Raster::new(w, h);
-        let inside = if self.off.is_some() { rect } else { rect.intersect(self.bounds()) };
-        for y in inside.y0..inside.y1 {
-            for x in inside.x0..inside.x1 {
-                let p = self.pixel_at(x, y);
-                if p != [0; 4] {
-                    out.set_pixel((x - rect.x0) as u32, (y - rect.y0) as u32, p);
-                }
-            }
-        }
-        out
+        self.moved_onto(rect.width().max(1), rect.height().max(1), -rect.x0, -rect.y0, false)
     }
 
     /// The same picture moved by whole pixels (`dx`, `dy`); what goes off it is kept there, and what
@@ -387,12 +428,21 @@ impl Raster {
     /// Everything of this picture on one of `width` × `height`, moved by whole pixels (`dx`, `dy`),
     /// nothing of it lost: what doesn't fit is kept off the edges.
     pub fn placed(&self, width: u32, height: u32, dx: i32, dy: i32) -> Raster {
+        self.moved_onto(width, height, dx, dy, true)
+    }
+
+    /// [`Raster::placed`]; unless `keep`, without what doesn't fit.
+    fn moved_onto(&self, width: u32, height: u32, dx: i32, dy: i32, keep: bool) -> Raster {
         let mut out = Raster::new(width, height);
         if (dx, dy) == (0, 0) && (out.width, out.height) == (self.width, self.height) {
-            return self.clone();
+            let mut same = self.clone();
+            if !keep {
+                same.drop_off();
+            }
+            return same;
         }
         let mut made =
-            Moved { on: HashMap::new(), off: HashMap::new(), w: i64::from(out.width), h: i64::from(out.height) };
+            Moved { on: HashMap::new(), off: HashMap::new(), w: i64::from(out.width), h: i64::from(out.height), keep };
         let (w, h) = (i64::from(self.width), i64::from(self.height));
         let (dx, dy) = (i64::from(dx), i64::from(dy));
         let side = i64::from(TILE);
@@ -465,11 +515,16 @@ struct Moved {
     off: HashMap<(i32, i32), Vec<u8>>,
     w: i64,
     h: i64,
+    /// Whether what lies off its edges is laid too.
+    keep: bool,
 }
 
 impl Moved {
     /// Lays `row`'s pixels from (`x`, `y`) on; its clear ones change nothing.
     fn lay(&mut self, mut x: i64, y: i64, mut row: &[u8]) {
+        if !self.keep && (y < 0 || y >= self.h) {
+            return;
+        }
         let side = i64::from(TILE);
         let ty = y.div_euclid(side);
         while !row.is_empty() {
@@ -487,7 +542,7 @@ impl Moved {
                 let clear = || vec![0; TILE_BYTES];
                 let tile = if on {
                     Some(self.on.entry((tx as u32, ty as u32)).or_insert_with(clear))
-                } else if let (Ok(tx), Ok(ty)) = (i32::try_from(tx), i32::try_from(ty)) {
+                } else if let (true, Ok(tx), Ok(ty)) = (self.keep, i32::try_from(tx), i32::try_from(ty)) {
                     Some(self.off.entry((tx, ty)).or_insert_with(clear))
                 } else {
                     None
@@ -515,6 +570,48 @@ mod tests {
             }
         }
         r
+    }
+
+    #[test]
+    fn a_part_is_cut_and_read_by_rows_as_pixel_by_pixel() {
+        let mut r = told(200, 150);
+        for (x, y) in [(3, 4), (64, 64), (199, 149)] {
+            r.set_pixel(x, y, [0; 4]);
+        }
+        let moved = r.shifted(-70, 33);
+        for r in [&r, &moved] {
+            for rect in [
+                IRect::new(0, 0, 200, 150),
+                IRect::new(10, 20, 75, 149),
+                IRect::new(-90, -10, 40, 90),
+                IRect::new(150, 100, 420, 300),
+                IRect::new(64, 64, 65, 65),
+                IRect::new(-500, 0, -400, 10),
+            ] {
+                let before = SINGLY.with(std::cell::Cell::get);
+                let (cut, read) = (r.cropped(rect), r.read_rect(rect));
+                assert_eq!(SINGLY.with(std::cell::Cell::get), before, "no pixel looked at one by one");
+                assert_eq!(cut.off_tiles().count(), 0);
+                for (x, y) in (rect.y0..rect.y1).flat_map(|y| (rect.x0..rect.x1).map(move |x| (x, y))) {
+                    let p = cut.pixel((x - rect.x0) as u32, (y - rect.y0) as u32);
+                    assert_eq!(p, r.pixel_at(x, y), "{rect:?} {x} {y}");
+                }
+                let b = rect.intersect(r.bounds());
+                let one_by_one: Vec<u8> = (b.y0..b.y1)
+                    .flat_map(|y| (b.x0..b.x1).map(move |x| (x, y)))
+                    .flat_map(|(x, y)| r.pixel(x as u32, y as u32))
+                    .collect();
+                assert!(read == one_by_one, "{rect:?}");
+            }
+            // and a tile wherever it lies
+            for (tx, ty) in (-3..6).flat_map(|ty| (-3..6).map(move |tx| (tx, ty))) {
+                let t = r.tile_at(tx, ty);
+                for i in 0..64 * 64 {
+                    let p = t.as_ref().map_or([0; 4], |t| t.px.as_chunks::<4>().0[i as usize]);
+                    assert_eq!(p, r.pixel_at(tx * 64 + i % 64, ty * 64 + i / 64), "{tx} {ty} {i}");
+                }
+            }
+        }
     }
 
     #[test]

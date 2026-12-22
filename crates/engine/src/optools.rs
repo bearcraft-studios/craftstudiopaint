@@ -10,7 +10,7 @@ use crate::curve::Curve;
 use crate::fills::{GRADIENT_CORRECTION, GRADIENT_MIX, Gradient, GradientEdge, GradientShape, GradientStop};
 use crate::flood::{FillSettings, ScaleMode};
 use crate::geom::IRect;
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE, TILE_BYTES};
 use crate::selection::{SelectMode, Selection};
 use crate::subtool::{AntiAliasing, BlendMode, BrushSettings};
 
@@ -1195,18 +1195,32 @@ pub fn paint_gradient(
     let (w, h) = (target.width(), target.height());
     let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
     let ramp = g.ramp_of(g.tool_places());
-    let area = selection.map_or(IRect::from_size(w, h), Selection::bounds);
-    let mut changed = IRect::EMPTY;
-    for y in area.y0.max(0)..area.y1.min(h as i32) {
-        for x in area.x0.max(0)..area.x1.min(w as i32) {
+    let area = selection.map_or(IRect::from_size(w, h), Selection::bounds).intersect(target.bounds());
+    // each tile on its own, several at once
+    let at: Vec<(u32, u32)> = target.tiles_in(area).collect();
+    let made = crate::par::map(&at, |&(tx, ty)| {
+        let under = target.tile(tx, ty);
+        if keep_alpha && under.is_none() {
+            return None;
+        }
+        let mut px = under.map_or_else(|| vec![0u8; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
+        let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let mut here = IRect::EMPTY;
+        for (i, px) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (left + (i as u32 % TILE) as i32, top + (i as u32 / TILE) as i32);
+            if x < area.x0 || y < area.y0 || x >= area.x1 || y >= area.y1 {
+                continue;
+            }
             let sel = selection.map_or(1.0, |s| s.amount(x, y));
+            if sel <= 0.0 {
+                continue;
+            }
             let p = g.at_on(&ramp, x as u32, y as u32);
             let a = p[3] * opacity * sel;
             if a <= 0.0 {
                 continue;
             }
-            let was_b = target.pixel(x as u32, y as u32);
-            let was = was_b.map(|v| f32::from(v) / 255.0);
+            let was = px.map(|v| f32::from(v) / 255.0);
             let rgb = blend::straight(p);
             let mut out = blend::composite(mode, was, rgb, a, 0.0);
             if keep_alpha {
@@ -1214,10 +1228,20 @@ pub fn paint_gradient(
                 out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
             }
             let bytes = out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-            if bytes != was_b {
-                target.set_pixel(x as u32, y as u32, bytes);
-                changed = changed.union(IRect::new(x, y, x + 1, y + 1));
+            if bytes != *px {
+                *px = bytes;
+                here = here.union(IRect::new(x, y, x + 1, y + 1));
             }
+        }
+        (!here.is_empty()).then_some((px, here))
+    });
+    let mut changed = IRect::EMPTY;
+    for ((tx, ty), made) in at.into_iter().zip(made) {
+        if let Some((px, here)) = made
+            && let Some(tile) = target.tile_mut(tx, ty)
+        {
+            tile.px = px;
+            changed = changed.union(here);
         }
     }
     changed
