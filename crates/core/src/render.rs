@@ -1,6 +1,7 @@
 //! The render thread (Android): owns the window's surface and draws a frame whenever what the
 //! canvas shows changes, the window's size changes, or it is told to stop.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,7 @@ use craftstudiopaint_gpu::{Gpu, Losses, Renderer, wgpu};
 use ndk::native_window::NativeWindow;
 
 use crate::Shared;
+use crate::gpu_start::{self, FirstFrames};
 
 /// The frames a surface refuses in a row (4 ms apart) before its device is taken as lost.
 const REFUSED_MOST: u32 = 250;
@@ -15,7 +17,19 @@ const REFUSED_MOST: u32 = 250;
 pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
     let mut losses = Losses::default();
     // a device lost, or one that couldn't be made: another, after a while when it was soon
-    while draw_until_lost(&shared, &window, &losses) {
+    loop {
+        // a driver's trouble can end in a panic: that device is given up, not the canvas
+        let drawn = catch_unwind(AssertUnwindSafe(|| draw_until_lost(&shared, &window, &losses)));
+        let end = drawn.unwrap_or_else(|_| {
+            log::error!("drawing the canvas panicked");
+            End::Lost
+        });
+        if end == End::Stopped {
+            // the window went before the backend was kept: not its fault
+            gpu_start::left();
+            break;
+        }
+        let starting = gpu_start::failed() || end == End::NoDevice;
         let now = shared.now();
         let wait = losses.lost(now);
         log::warn!("the canvas's GPU device is made again in {wait} s ({} in a row)", losses.in_a_row());
@@ -23,6 +37,9 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
         let mut st = shared.state.lock();
         // the next may take the app with it: what isn't saved is kept first
         st.mind_recovery(now, true);
+        if starting && losses.in_a_row() == 2 && st.ui.dialog.is_none() {
+            st.ui.tell(NO_CANVAS.to_owned());
+        }
         while !st.stop && !shared.wake.wait_until(&mut st, until).timed_out() {}
         if st.stop {
             break;
@@ -33,30 +50,62 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
     drop(window);
 }
 
-/// Draws into `window` until told to stop (false) or until the GPU's device is lost or can't be made
-/// (true).
-fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> bool {
-    let instance = wgpu::Instance::default();
-    let surface = match crate::window::create_surface(&instance, window) {
-        Ok(s) => s,
+/// Told once when no backend shows the canvas.
+const NO_CANVAS: &str = "This device's graphics couldn't be started, with Vulkan or with OpenGL ES, so the canvas \
+                         can't be shown. The app keeps trying. Closing other apps or restarting the device may help; \
+                         if it doesn't, share the log from Help.";
+
+/// Why drawing into a window ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// Told to stop.
+    Stopped,
+    /// The GPU's device was lost, or can't draw.
+    Lost,
+    /// No device could be made.
+    NoDevice,
+}
+
+/// The window's surface and a device to draw on it, on one of `backends`.
+fn device_on(window: &NativeWindow, backends: wgpu::Backends) -> Result<(wgpu::Surface<'static>, Gpu), String> {
+    let mut about = wgpu::InstanceDescriptor::new_without_display_handle();
+    about.backends = backends;
+    let instance = wgpu::Instance::new(about);
+    let surface = crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
+    let gpu = Gpu::for_surface(instance, &surface)?;
+    Ok((surface, gpu))
+}
+
+/// Draws into `window` until told to stop or until the GPU's device is lost, shows nothing or can't
+/// be made, on the backend [`gpu_start`] begins from.
+fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> End {
+    let (surface, gpu) = match gpu_start::start(|backends| device_on(window, backends)) {
+        Ok(made) => made,
         Err(e) => {
-            log::error!("the window's surface: {e}");
-            return true;
+            log::error!("no GPU device for the canvas: {e}");
+            return End::NoDevice;
         }
     };
-    let gpu = match Gpu::for_surface(instance, &surface) {
-        Ok(g) => g,
-        Err(e) => {
-            log::error!("{e}");
-            return true;
-        }
-    };
+    let on_gl = gpu.adapter.get_info().backend == wgpu::Backend::Gl;
+    let mut first = FirstFrames::default();
     let mut renderer: Option<Renderer> = None;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let mut refused = 0;
     loop {
         if gpu.lost() {
-            return true;
+            return End::Lost;
+        }
+        if first.shows_nothing(Instant::now()) {
+            log::error!("the canvas's device showed no frame in {} s", gpu_start::NO_FRAME.as_secs());
+            return End::Lost;
+        }
+        if first.kept(Instant::now()) {
+            // (a loss is only told when the device is asked)
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            if gpu.lost() {
+                return End::Lost;
+            }
+            gpu_start::drew();
         }
         let (size, reconfigure) = {
             let mut st = shared.state.lock();
@@ -66,21 +115,43 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> b
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     let now = shared.now();
                     st.editor.tick(now);
+                } else if let Some(at) = first.keeps() {
+                    if shared.wake.wait_until(&mut st, at).timed_out() {
+                        break;
+                    }
                 } else {
                     shared.wake.wait(&mut st);
                 }
             }
             if st.stop {
-                return false;
+                return End::Stopped;
+            }
+            if !st.reconfigure && st.drawn == crate::canvas_key(&st) {
+                // nothing new to draw: the canvas has stood long enough
+                continue;
             }
             (st.window_size, std::mem::replace(&mut st.reconfigure, false))
         };
+        first.asked(Instant::now());
         if reconfigure || config.is_none() {
             config = configure(&gpu, &surface, size);
             if let Some(c) = config.as_ref()
                 && renderer.as_ref().is_none_or(|r| r.format() != c.format)
             {
-                renderer = Some(Renderer::new(&gpu.device, c.format));
+                let mut r = Renderer::new(&gpu.device, c.format);
+                // a driver may draw nothing and say nothing: OpenGL ES then (it has no other to go to)
+                match r.shows_a_canvas(&gpu) {
+                    Ok(true) => {}
+                    Ok(false) if on_gl => {
+                        log::warn!("a test canvas doesn't show on this device: drawn on all the same")
+                    }
+                    Ok(false) => {
+                        log::error!("a test canvas doesn't show on this device");
+                        return End::Lost;
+                    }
+                    Err(e) => log::warn!("whether the canvas shows couldn't be checked: {e}"),
+                }
+                renderer = Some(r);
             }
         }
         let (Some(c), Some(r)) = (config.as_ref(), renderer.as_mut()) else {
@@ -106,7 +177,7 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> b
                 refused += 1;
                 if refused >= REFUSED_MOST {
                     log::error!("the window's surface refuses every frame");
-                    return true;
+                    return End::Lost;
                 }
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
@@ -135,6 +206,7 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> b
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);
         shared.frame_shown();
+        first.shown(Instant::now());
     }
 }
 

@@ -25,6 +25,7 @@ import io.github.artcraftandroid.craftstudiopaint.canvas.Input
 import io.github.artcraftandroid.craftstudiopaint.core.HeldKeys
 import io.github.artcraftandroid.craftstudiopaint.core.logAppClosed
 import io.github.artcraftandroid.craftstudiopaint.core.logAppInBackground
+import io.github.artcraftandroid.craftstudiopaint.core.runBeforeEnded
 import io.github.artcraftandroid.craftstudiopaint.core.setLogFolder
 import io.github.artcraftandroid.craftstudiopaint.ui.EditorScreen
 import io.github.artcraftandroid.craftstudiopaint.ui.openSharedFiles
@@ -45,6 +46,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // the log kept in a file of the app's own too (Help › Share Log hands it over)
         setLogFolder(java.io.File(filesDir, "logs").absolutePath)
+        // before the canvas's first window: a start it says the driver didn't end isn't held against it
+        tellHowTheRunBeforeEnded()
         // how hot the device runs and the battery saver, for the log's slow frames
         heat.start()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
@@ -69,6 +72,15 @@ class MainActivity : ComponentActivity() {
         }
         // a file another app opened the app with (a cold start): a recreated activity has had it
         if (savedInstanceState == null) takeSharedFiles(intent)
+    }
+
+    /** How the app's last run ended, as the system keeps it (Android 11 on). */
+    private fun tellHowTheRunBeforeEnded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        runCatching {
+            val ended = getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(packageName, 0, 1)
+            ended?.firstOrNull()?.let { runBeforeEnded(it.timestamp, it.reason, it.status) }
+        }.onFailure { android.util.Log.w("MainActivity", "how the last run ended", it) }
     }
 
     /** The app already running, opened or shared to again. */

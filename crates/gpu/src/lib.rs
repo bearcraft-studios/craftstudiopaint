@@ -21,6 +21,8 @@ use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES};
 
 pub use wgpu;
 
+mod trust;
+
 /// The format of the layers' and the canvas's textures: premultiplied bytes, blended as they are.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -79,6 +81,11 @@ impl Gpu {
         .map_err(|e| format!("no GPU: {e}"))?;
         let info = adapter.get_info();
         log::info!("GPU: {} ({:?}), driver {} {}", info.name, info.backend, info.driver, info.driver_info);
+        if cfg!(target_os = "android")
+            && let Some(why) = trust::known_bad(&info)
+        {
+            return Err(format!("{}: {why}", info.name));
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("craftstudiopaint"),
             // the adapter's own, so that large canvases show whole where the GPU allows them
