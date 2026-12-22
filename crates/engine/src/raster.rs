@@ -68,6 +68,26 @@ pub struct Raster {
     /// is never shown and leaves it alone.
     stamp: u64,
     off: Option<Arc<Off>>,
+    /// Which tiles changed lately.
+    changes: Arc<Changes>,
+}
+
+/// The changes a picture remembers at least, once it had as many; twice as many at most (16 KB).
+const CHANGES_KEPT: usize = 512;
+
+/// A picture's latest changes: from the stamp it had before them, each one's stamp after it (they
+/// only grow) and its tile. A copy goes on from what it was copied with, so a stamp found here is one
+/// this very picture had.
+#[derive(Clone, Debug)]
+struct Changes {
+    from: u64,
+    list: Vec<(u64, u32)>,
+}
+
+impl Changes {
+    fn none_since(stamp: u64) -> Arc<Changes> {
+        Arc::new(Changes { from: stamp, list: Vec::new() })
+    }
 }
 
 impl PartialEq for Raster {
@@ -98,8 +118,37 @@ impl Raster {
     pub fn new(width: u32, height: u32) -> Raster {
         let (width, height) = (width.max(1), height.max(1));
         let (cols, rows) = (width.div_ceil(TILE), height.div_ceil(TILE));
-        let tiles = Arc::new(vec![None; (cols * rows) as usize]);
-        Raster { width, height, cols, rows, tiles, stamp: next_version(), off: None }
+        let stamp = next_version();
+        Raster {
+            width,
+            height,
+            cols,
+            rows,
+            tiles: Arc::new(vec![None; (cols * rows) as usize]),
+            stamp,
+            changes: Changes::none_since(stamp),
+            off: None,
+        }
+    }
+
+    /// Tile `i` changed: the picture has `stamp` from now on.
+    fn changed(&mut self, i: usize, stamp: u64) {
+        self.stamp = stamp;
+        let changes = Arc::make_mut(&mut self.changes);
+        if changes.list.len() >= 2 * CHANGES_KEPT {
+            changes.from = changes.list.get(CHANGES_KEPT - 1).map_or(changes.from, |c| c.0);
+            changes.list.drain(..CHANGES_KEPT);
+        }
+        changes.list.push((stamp, i as u32));
+    }
+
+    /// The tiles that may have changed since this picture had `stamp` (some more than once); none
+    /// when it can't tell: it never had it, or too long ago.
+    pub fn changed_since(&self, stamp: u64) -> Option<impl Iterator<Item = (u32, u32)> + '_> {
+        let Changes { from, list } = &*self.changes;
+        let first = if stamp == *from { 0 } else { list.binary_search_by_key(&stamp, |c| c.0).ok()? + 1 };
+        let cols = self.cols;
+        list.get(first..).map(|l| l.iter().map(move |&(_, i)| (i % cols, i / cols)))
     }
 
     /// A number that changes whenever any of its shown tiles may have: two alike, nothing did.
@@ -140,18 +189,25 @@ impl Raster {
         let i = self.slot(tx, ty)?;
         let slot = Arc::make_mut(&mut self.tiles).get_mut(i)?;
         let tile = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Tile::transparent())));
-        tile.version = next_version();
-        self.stamp = tile.version;
-        Some(tile)
+        let version = next_version();
+        tile.version = version;
+        self.changed(i, version);
+        // (looked up again: the change was noted in between; nobody else has it by now)
+        Arc::make_mut(&mut self.tiles).get_mut(i)?.as_mut().map(Arc::make_mut)
     }
 
     /// Puts `tile` (or none) at `tx`, `ty`, as another picture of the same size had it.
     pub fn set_tile(&mut self, tx: u32, ty: u32, tile: Option<Arc<Tile>>) {
-        if let Some(i) = self.slot(tx, ty)
-            && let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i)
-        {
+        let Some(i) = self.slot(tx, ty) else { return };
+        // the very tile it has: nothing changed
+        match (self.tiles.get(i), &tile) {
+            (Some(None), None) => return,
+            (Some(Some(had)), Some(new)) if Arc::ptr_eq(had, new) => return,
+            _ => {}
+        }
+        if let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i) {
             *slot = tile;
-            self.stamp = next_version();
+            self.changed(i, next_version());
         }
     }
 
@@ -367,12 +423,12 @@ impl Raster {
 
     /// Lets go of tiles that are fully transparent.
     pub fn drop_clear_tiles(&mut self) {
-        if self.tiles.iter().flatten().any(|t| t.is_clear()) {
-            self.stamp = next_version();
-            for slot in Arc::make_mut(&mut self.tiles).iter_mut() {
-                if slot.as_ref().is_some_and(|t| t.is_clear()) {
-                    *slot = None;
-                }
+        let clear = |t: &Option<Arc<Tile>>| t.as_ref().is_some_and(|t| t.is_clear());
+        let gone: Vec<usize> = self.tiles.iter().enumerate().filter(|(_, t)| clear(t)).map(|(i, _)| i).collect();
+        for i in gone {
+            if let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i) {
+                *slot = None;
+                self.changed(i, next_version());
             }
         }
     }
@@ -694,6 +750,55 @@ mod tests {
         assert_eq!((m.pixel(80, 15), m.pixel(10, 20)), ([1, 2, 3, 255], [0; 4]));
         // off the picture: gone
         assert!(m.painted_bounds() == IRect::new(80, 15, 81, 16));
+    }
+
+    #[test]
+    fn a_picture_tells_the_tiles_changed_since_a_stamp_it_had_and_no_other_s() {
+        let since = |r: &Raster, stamp: u64| {
+            r.changed_since(stamp).map(|t| {
+                let mut t: Vec<_> = t.collect();
+                t.sort_unstable();
+                t.dedup();
+                t
+            })
+        };
+        let mut a = Raster::new(64 * 40, 64 * 40);
+        let start = a.stamp();
+        a.set_pixel(70, 10, [1, 1, 1, 255]);
+        let one = a.stamp();
+        a.set_pixel(10, 200, [1, 1, 1, 255]);
+        assert_eq!(since(&a, a.stamp()), Some(vec![]));
+        assert_eq!(since(&a, one), Some(vec![(0, 3)]));
+        assert_eq!(since(&a, start), Some(vec![(0, 3), (1, 0)]));
+        // the tile it has set again: no change
+        let (stamp, tile) = (a.stamp(), a.tile(1, 0).cloned());
+        a.set_tile(1, 0, tile);
+        a.set_tile(5, 5, None);
+        assert_eq!(a.stamp(), stamp);
+        // a copy goes its own way: neither knows the other's stamps, both the one they parted at
+        let mut b = a.clone();
+        b.set_pixel(0, 0, [1, 1, 1, 255]);
+        a.set_pixel(130, 0, [1, 1, 1, 255]);
+        assert_eq!((since(&a, b.stamp()), since(&b, a.stamp())), (None, None));
+        assert_eq!((since(&a, stamp), since(&b, stamp)), (Some(vec![(2, 0)]), Some(vec![(0, 0)])));
+        // cleared tiles let go of are told; cleared as a whole it is another picture
+        a.set_pixel(130, 0, [0; 4]);
+        let stamp = a.stamp();
+        a.drop_clear_tiles();
+        assert_eq!(since(&a, stamp), Some(vec![(2, 0)]));
+        let stamp = a.stamp();
+        a.clear();
+        assert_eq!(since(&a, stamp), None);
+        // long ago is forgotten, the latest are not, and what is kept is bounded
+        let start = a.stamp();
+        let mut stamps = Vec::new();
+        for i in 0..1600u32 {
+            a.set_pixel((i % 40) * 64, (i / 40) * 64, [1, 1, 1, 255]);
+            stamps.push(a.stamp());
+            assert!(a.changes.list.len() <= 2 * CHANGES_KEPT);
+        }
+        assert_eq!(since(&a, start), None);
+        assert_eq!(since(&a, stamps[1599 - CHANGES_KEPT]).map(|t| t.len()), Some(CHANGES_KEPT));
     }
 
     #[test]

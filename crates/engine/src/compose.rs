@@ -17,15 +17,17 @@
 //!   and its border goes round it where it stands (both GUESS).
 //!
 //! [`Composite`] keeps the result and works out again only the tiles whose layers changed (several
-//! at once on the machine's kept threads), and what that took ([`timing`]).
+//! at once on the machine's kept threads), and what that took ([`timing`]). While one layer is painted,
+//! what lies under it is kept for the tiles the stroke is on ([`Under`]).
 
 pub mod timing;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use crate::blend::{self, Px};
-use crate::document::{Document, Layer, LayerBlend, LayerKind};
+use crate::document::{Document, Layer, LayerBlend, LayerId, LayerKind};
 use crate::fills::Expression;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::motion::{Past, joined, moved_tile, moved_versions};
@@ -44,18 +46,26 @@ pub struct Composite {
     picture: Raster,
     /// The picture without the selection layers laid over it (the same tiles where none shows).
     plain: Raster,
-    /// What the whole picture was last worked out from (none: never), told by [`whole_key`].
-    whole: Option<u64>,
+    /// What the whole picture was last worked out from (none: never).
+    seen: Option<Seen>,
     /// What each tile was worked out from (0: never).
     keys: Vec<u64>,
     /// The correction layers' settings as numbers, kept while they stay.
     corrections: CorrectionKeys,
-    /// How often the tiles' layers were looked over, counted by the tile, and whether they are
-    /// looked over whether anything changed or not, as they were (the tests' "before").
+    /// What lies under the layer being painted.
+    under: Under,
+    /// How often the tiles' layers were looked over, counted by the tile, and how often a layer's
+    /// work went over a tile's pixels ([`timing::lay`]).
     #[cfg(test)]
     looked: usize,
     #[cfg(test)]
+    laid: usize,
+    /// The tests' "before": every tile looked over whether anything changed or not, and every layer
+    /// of a changed one worked out again.
+    #[cfg(test)]
     look_always: bool,
+    #[cfg(test)]
+    lay_always: bool,
     /// The paper's tile, shared by every tile nothing is painted on.
     paper: Option<(u32, Arc<Tile>)>,
     /// What working the tiles out took since last asked.
@@ -70,13 +80,18 @@ impl Composite {
         Composite {
             picture,
             plain,
-            whole: None,
+            seen: None,
             keys: vec![0; (cols * rows) as usize],
             corrections: CorrectionKeys::default(),
+            under: Under::default(),
             #[cfg(test)]
             looked: 0,
             #[cfg(test)]
+            laid: 0,
+            #[cfg(test)]
             look_always: false,
+            #[cfg(test)]
+            lay_always: false,
             paper: None,
             times: Default::default(),
         }
@@ -114,48 +129,72 @@ impl Composite {
 
     /// The tiles whose layers changed worked out again; how many.
     fn work_out(&mut self, doc: &Document) -> usize {
-        let props = properties_key(doc, &mut self.corrections);
-        // nothing of it changed (only the view moved): the tiles aren't looked over at all
-        let whole = Some(whole_key(doc, props));
+        let seen = Seen::of(doc, properties_key(doc, &mut self.corrections));
+        let props = seen.props;
+        // only the tiles of the layers that changed are looked over, all of them when more than the
+        // layers' pixels did; nothing changed (only the view moved): none at all
+        let moved = self.seen.as_ref().and_then(|was| moved_since(doc, was, &seen));
         #[cfg(test)]
-        let whole = whole.filter(|_| !self.look_always);
-        if whole.is_some() && self.whole == whole {
-            return 0;
-        }
-        self.whole = whole;
+        let moved = moved.filter(|_| !self.look_always);
+        self.seen = Some(seen);
         let (cols, rows) = self.picture.grid();
+        let (at, painting) = match moved {
+            Some(m) => (m.tiles, m.layer),
+            None => ((0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).collect(), None),
+        };
         #[cfg(test)]
         {
-            self.looked += (cols * rows) as usize;
+            self.looked += at.len();
         }
         let mut done = 0;
         // the painted ones: the long part, worked out together below
         let mut changed = Vec::new();
-        for ty in 0..rows {
-            for tx in 0..cols {
-                let (key, painted) = tile_key(doc, props, tx, ty);
-                let i = (ty * cols + tx) as usize;
-                if self.keys.get(i) == Some(&key) {
-                    continue;
-                }
-                if let Some(k) = self.keys.get_mut(i) {
-                    *k = key;
-                }
-                done += 1;
-                if painted {
-                    changed.push((tx, ty));
-                } else {
-                    // nothing painted here: the paper (or nothing) shows
-                    let paper = self.paper_tile(doc);
-                    self.plain.set_tile(tx, ty, paper.clone());
-                    self.picture.set_tile(tx, ty, paper);
-                }
+        for (tx, ty) in at {
+            let (key, painted) = tile_key(doc, props, tx, ty, None);
+            let i = (ty * cols + tx) as usize;
+            if self.keys.get(i) == Some(&key) {
+                continue;
+            }
+            if let Some(k) = self.keys.get_mut(i) {
+                *k = key;
+            }
+            done += 1;
+            if painted {
+                changed.push((tx, ty));
+            } else {
+                // nothing painted here: the paper (or nothing) shows
+                let paper = self.paper_tile(doc);
+                self.plain.set_tile(tx, ty, paper.clone());
+                self.picture.set_tile(tx, ty, paper);
             }
         }
-        for (&(tx, ty), (tile, plain)) in changed.iter().zip(tile_pairs_of(doc, &changed)) {
-            let tile = Arc::new(tile);
-            self.plain.set_tile(tx, ty, Some(plain.map_or_else(|| tile.clone(), Arc::new)));
-            self.picture.set_tile(tx, ty, Some(tile));
+        if changed.is_empty() {
+            return done;
+        }
+        #[cfg(test)]
+        let painting = painting.filter(|_| !self.lay_always);
+        #[cfg(test)]
+        let laid = timing::laid();
+        let tiles = match painting {
+            Some((id, path)) => self.under.tiles_of(doc, props, id, path, &changed),
+            None => tile_pairs_of(doc, &changed),
+        };
+        #[cfg(test)]
+        {
+            self.laid += timing::laid() - laid;
+        }
+        for (&(tx, ty), (tile, plain)) in changed.iter().zip(tiles) {
+            // one that came out as it was (painted under something opaque) stays the tile it is, so
+            // nothing after this takes it for a changed one
+            let same = |r: &Raster, t: &Tile| r.tile(tx, ty).is_some_and(|had| had.px == t.px);
+            let tile =
+                if same(&self.picture, &tile) { self.picture.tile(tx, ty).cloned() } else { Some(Arc::new(tile)) };
+            match plain {
+                None => self.plain.set_tile(tx, ty, tile.clone()),
+                Some(p) if same(&self.plain, &p) => {}
+                Some(p) => self.plain.set_tile(tx, ty, Some(Arc::new(p))),
+            }
+            self.picture.set_tile(tx, ty, tile);
         }
         done
     }
@@ -207,7 +246,7 @@ impl crate::area::Source for ByTile {
     fn tiles(&self, at: &[(u32, u32)]) -> Vec<Option<Arc<Tile>>> {
         let props = properties_key(&self.doc, &mut CorrectionKeys::default());
         let painted: Vec<(u32, u32)> =
-            at.iter().copied().filter(|(tx, ty)| tile_key(&self.doc, props, *tx, *ty).1).collect();
+            at.iter().copied().filter(|(tx, ty)| tile_key(&self.doc, props, *tx, *ty, None).1).collect();
         let mut made = painted.iter().zip(tile_pairs_of(&self.doc, &painted)).peekable();
         at.iter()
             .map(|t| match made.next_if(|(m, _)| *m == t) {
@@ -218,16 +257,243 @@ impl crate::area::Source for ByTile {
     }
 }
 
+/// What a picture was worked out from: the properties and every layer's and mask's pixels, by their
+/// stamps, in the layers' order.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    props: u64,
+    stamps: Vec<(u64, u64)>,
+}
+
+impl Seen {
+    fn of(doc: &Document, props: u64) -> Seen {
+        fn go(list: &[Layer], out: &mut Vec<(u64, u64)>) {
+            for l in list {
+                out.push((l.pixels.stamp(), l.mask.as_ref().map_or(0, |m| m.hidden.stamp())));
+                go(&l.children, out);
+            }
+        }
+        let mut stamps = Vec::new();
+        go(&doc.layers, &mut stamps);
+        Seen { props, stamps }
+    }
+}
+
+/// The tiles that may have changed between two looks at a document, row by row, and the one layer
+/// whose pixels or mask did, with the way to it (its place among its folders' layers, the outermost
+/// first); none when several did.
+#[derive(Default)]
+struct Moved {
+    tiles: Vec<(u32, u32)>,
+    layer: Option<(LayerId, Vec<usize>)>,
+}
+
+/// What changed from `was` to `now` when it is only some layers' pixels, each layer where it stands
+/// and able to tell its tiles; none otherwise (the whole picture is looked over).
+fn moved_since(doc: &Document, was: &Seen, now: &Seen) -> Option<Moved> {
+    struct Walk<'a> {
+        was: std::slice::Iter<'a, (u64, u64)>,
+        now: std::slice::Iter<'a, (u64, u64)>,
+        path: Vec<usize>,
+        layers: usize,
+        out: Moved,
+    }
+    fn go(list: &[Layer], outer: bool, w: &mut Walk) -> Option<()> {
+        for (i, l) in list.iter().enumerate() {
+            w.path.push(i);
+            let (was, now) = (w.was.next()?, w.now.next()?);
+            let moved = outer || l.moved.is_some() || l.skin.is_some();
+            if was != now {
+                if moved {
+                    return None;
+                }
+                w.layers += 1;
+                w.out.layer = Some((l.id, w.path.clone()));
+                if was.0 != now.0 {
+                    // a border's band reaches out of the tiles it goes round
+                    let r = if l.border.on { l.border.reach().div_ceil(TILE) } else { 0 };
+                    let (cols, rows) = l.pixels.grid();
+                    for (tx, ty) in l.pixels.changed_since(was.0)? {
+                        let across = tx.saturating_sub(r)..(tx + r + 1).min(cols);
+                        w.out.tiles.extend(
+                            (ty.saturating_sub(r)..(ty + r + 1).min(rows))
+                                .flat_map(|y| across.clone().map(move |x| (x, y))),
+                        );
+                    }
+                }
+                if was.1 != now.1 {
+                    w.out.tiles.extend(l.mask.as_ref()?.hidden.changed_since(was.1)?);
+                }
+            }
+            go(&l.children, moved, w)?;
+            w.path.pop();
+        }
+        Some(())
+    }
+    if was.props != now.props || was.stamps.len() != now.stamps.len() {
+        return None;
+    }
+    let (was, now) = (was.stamps.iter(), now.stamps.iter());
+    let mut w = Walk { was, now, path: Vec::new(), layers: 0, out: Moved::default() };
+    go(&doc.layers, false, &mut w)?;
+    if w.layers > 1 {
+        w.out.layer = None;
+    }
+    w.out.tiles.sort_unstable_by_key(|&(tx, ty)| (ty, tx));
+    w.out.tiles.dedup();
+    Some(w.out)
+}
+
+/// The most bytes [`Under`] keeps.
+const UNDER_MOST: usize = 16 << 20;
+
+/// What lies under the layer being painted, worked out once for each tile the stroke is on and kept
+/// while nothing else of it changes: a stroke's next frame there works out the layer and what is over it
+/// alone. Let go of when another layer is painted or a property changes, the tiles longest left first
+/// past [`UNDER_MOST`].
+#[derive(Clone, Debug, Default)]
+struct Under {
+    /// The properties and the layer it was kept for.
+    of: Option<(u64, LayerId)>,
+    tiles: HashMap<(u32, u32), Piles>,
+    frame: u64,
+    bytes: usize,
+}
+
+/// One tile's piles under the layer being painted, one for each list of layers on the way to it (none
+/// where nothing lies under it in that list).
+#[derive(Clone, Debug)]
+struct Piles {
+    /// Every other layer's pixels there, as a number.
+    key: u64,
+    used: u64,
+    levels: Arc<Vec<Option<Buf>>>,
+}
+
+impl Piles {
+    fn bytes(&self) -> usize {
+        self.levels.iter().flatten().map(|b| b.len() * size_of::<Px>()).sum()
+    }
+}
+
+impl Under {
+    /// The tiles `at` worked out as [`tile_pairs_of`] does, layer `id` (at `path`) alone having changed.
+    fn tiles_of(
+        &mut self,
+        doc: &Document,
+        props: u64,
+        id: LayerId,
+        path: Vec<usize>,
+        at: &[(u32, u32)],
+    ) -> Vec<(Tile, Option<Tile>)> {
+        if self.of != Some((props, id)) {
+            *self = Under { of: Some((props, id)), ..Under::default() };
+        }
+        self.frame += 1;
+        let todo: Vec<_> = at
+            .iter()
+            .map(|&(tx, ty)| {
+                let key = tile_key(doc, props, tx, ty, Some(id)).0;
+                let kept = self.tiles.get(&(tx, ty)).filter(|p| p.key == key).map(|p| p.levels.clone());
+                ((tx, ty), key, kept)
+            })
+            .collect();
+        let done = crate::par::map(&todo, |((tx, ty), _, kept)| {
+            counted(|| {
+                let mut way = Way {
+                    path: &path,
+                    depth: 0,
+                    kept: kept.as_deref(),
+                    next: 0,
+                    piles: Vec::new(),
+                    from: timing::laid(),
+                };
+                (tile_pair_of(doc, *tx, *ty, Some(&mut way)), way.piles)
+            })
+        });
+        let mut out = Vec::with_capacity(at.len());
+        for ((place, key, kept), done) in todo.into_iter().zip(done) {
+            let (tile, piles) = take_in(done);
+            out.push(tile);
+            if kept.is_some()
+                && let Some(p) = self.tiles.get_mut(&place)
+            {
+                p.used = self.frame;
+                continue;
+            }
+            self.forget(place);
+            if piles.iter().any(Option::is_some) {
+                let piles = Piles { key, used: self.frame, levels: Arc::new(piles) };
+                self.bytes += piles.bytes();
+                self.tiles.insert(place, piles);
+            }
+        }
+        while self.bytes > UNDER_MOST {
+            let Some(oldest) = self.tiles.iter().min_by_key(|(at, p)| (p.used, **at)).map(|(at, _)| *at) else { break };
+            self.forget(oldest);
+        }
+        out
+    }
+
+    fn forget(&mut self, place: (u32, u32)) {
+        if let Some(p) = self.tiles.remove(&place) {
+            self.bytes = self.bytes.saturating_sub(p.bytes());
+        }
+    }
+}
+
+/// The way down to the layer being painted, while a tile is worked out: the pile under it in each
+/// list on the way is kept, or taken from what was kept.
+struct Way<'a> {
+    path: &'a [usize],
+    /// How many folders down.
+    depth: usize,
+    /// The piles kept the last time (none: they are being kept now).
+    kept: Option<&'a Vec<Option<Buf>>>,
+    next: usize,
+    piles: Vec<Option<Buf>>,
+    /// The thread's count of what was laid as the tile began: nothing since, nothing to keep.
+    from: usize,
+}
+
+impl Way<'_> {
+    /// The place in the list at hand of the layer painted, or of the folder it is in.
+    fn goal(&self) -> Option<usize> {
+        self.path.get(self.depth).copied()
+    }
+
+    /// The way on into the folder at `at`, when the layer painted is in it.
+    fn inside(&mut self, at: usize) -> Option<&mut Self> {
+        (self.goal() == Some(at)).then(|| {
+            self.depth += 1;
+            self
+        })
+    }
+
+    /// The next pile as it was kept.
+    fn take(&mut self) -> Option<Buf> {
+        let pile = self.kept?.get(self.next).cloned().flatten();
+        self.next += 1;
+        pile
+    }
+
+    fn keep(&mut self, pile: &Buf) {
+        if self.kept.is_none() {
+            self.piles.push((timing::laid() != self.from).then(|| pile.clone()));
+        }
+    }
+}
+
 /// One tile of the document worked out, as the picture keeps it.
 #[cfg(test)]
 fn tile_of(doc: &Document, tx: u32, ty: u32) -> Tile {
-    tile_pair_of(doc, tx, ty).0
+    tile_pair_of(doc, tx, ty, None).0
 }
 
 /// One tile of the document worked out, as the picture keeps it, and without the selection layers
-/// laid over it when one shows (none: the same tile).
-fn tile_pair_of(doc: &Document, tx: u32, ty: u32) -> (Tile, Option<Tile>) {
-    let mut buf = compose_tile_by(doc, tx, ty, true, false);
+/// laid over it when one shows (none: the same tile). `way` leads to the layer being painted, if one is.
+fn tile_pair_of(doc: &Document, tx: u32, ty: u32, way: Option<&mut Way>) -> (Tile, Option<Tile>) {
+    let mut buf = compose_tile_by(doc, tx, ty, true, false, way);
     let shown = shown_selection_layers(&doc.layers);
     if shown.is_empty() {
         return (tile_from(&buf), None);
@@ -257,13 +523,28 @@ fn tiles_of(doc: &Document, at: &[(u32, u32)]) -> Vec<Tile> {
 /// the document alone, so the picture is the same however many threads work on it; what each
 /// tile's effects took is handed to this thread's count ([`timing`]).
 fn tile_pairs_of(doc: &Document, at: &[(u32, u32)]) -> Vec<(Tile, Option<Tile>)> {
-    let done = crate::par::map(at, |&(tx, ty)| timing::timed(|| tile_pair_of(doc, tx, ty)));
-    done.into_iter()
-        .map(|(tile, effects)| {
-            timing::take_in(effects);
-            tile
-        })
-        .collect()
+    let done = crate::par::map(at, |&(tx, ty)| counted(|| tile_pair_of(doc, tx, ty, None)));
+    done.into_iter().map(take_in).collect()
+}
+
+/// What work gave, the filters and effects it worked out, and in the tests how often it went over a
+/// tile's pixels on which thread.
+type Counted<T> = (T, Vec<timing::EffectTime>, (usize, std::thread::ThreadId));
+
+/// `f`'s work counted on the thread it runs on ([`take_in`] hands the count over).
+fn counted<T>(f: impl FnOnce() -> T) -> Counted<T> {
+    let from = timing::laid();
+    let (out, effects) = timing::timed(f);
+    (out, effects, (timing::laid() - from, std::thread::current().id()))
+}
+
+/// Work done on another thread for this one, its counts taken in.
+fn take_in<T>((out, effects, (laid, by)): Counted<T>) -> T {
+    timing::take_in(effects);
+    if by != std::thread::current().id() {
+        timing::lay_more(laid);
+    }
+    out
 }
 
 /// The old way, which starts new threads for each frame: what [`tiles_of`] is checked and timed
@@ -321,13 +602,13 @@ fn to_bytes(p: Px) -> [u8; 4] {
 
 /// A tile's pixels as worked out from the document: the paper, then the layers.
 pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
-    compose_tile_by(doc, tx, ty, true, true)
+    compose_tile_by(doc, tx, ty, true, true, None)
 }
 
 /// [`compose_tile`] the long way: every layer's pixels copied out and put on by the general sums,
 /// with none of the short cuts. What the short cuts are checked against.
 pub fn compose_tile_long(doc: &Document, tx: u32, ty: u32) -> Buf {
-    compose_tile_by(doc, tx, ty, false, true)
+    compose_tile_by(doc, tx, ty, false, true, None)
 }
 
 /// Whether a selection layer shows (it and its folders shown): the picture then has them laid
@@ -339,11 +620,11 @@ pub fn shows_selection_layers(doc: &Document) -> bool {
 /// The pixel at (`x`, `y`) as the picture's readers see it (read: the eyedropper's render has no
 /// pass laying the selection layers over the picture), as premultiplied bytes.
 pub fn pixel_without_selection_layers(doc: &Document, x: u32, y: u32) -> [u8; 4] {
-    let buf = compose_tile_by(doc, x / TILE, y / TILE, true, false);
+    let buf = compose_tile_by(doc, x / TILE, y / TILE, true, false, None);
     to_bytes(buf.get(((y % TILE) * TILE + x % TILE) as usize).copied().unwrap_or([0.0; 4]))
 }
 
-fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool) -> Buf {
+fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool, way: Option<&mut Way>) -> Buf {
     let paper = if doc.paper.shows() {
         let c = doc.paper.colour;
         [c.r, c.g, c.b, 1.0].map(|v| v.clamp(0.0, 1.0))
@@ -351,7 +632,7 @@ fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool)
         [0.0; 4]
     };
     let mut buf = vec![paper; TILE_PX];
-    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick, None);
+    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick, None, way);
     if overlay {
         lay_selection_layers(&shown_selection_layers(&doc.layers), &mut buf, tx, ty, doc.dpi, quick);
     }
@@ -362,7 +643,7 @@ fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool)
 /// opacity and mode, bottom to top (read).
 fn lay_selection_layers(shown: &[&Layer], buf: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
     for l in shown {
-        let own = content(l, tx, ty, dpi, quick, l.moved);
+        let own = content(l, tx, ty, dpi, quick, l.moved, None);
         place(l, &own, buf, tx, ty, l.moved);
     }
 }
@@ -389,7 +670,7 @@ pub fn compose_layers(layers: &[Layer], width: u32, height: u32, dpi: u32) -> Ra
     for ty in 0..rows {
         for tx in 0..cols {
             let mut buf = vec![[0.0; 4]; TILE_PX];
-            compose_list(layers, &mut buf, tx, ty, dpi, true, None);
+            compose_list(layers, &mut buf, tx, ty, dpi, true, None, None);
             if buf.iter().all(|p| p[3] <= 0.0) {
                 continue;
             }
@@ -416,7 +697,7 @@ pub fn layer_picture(layer: &Layer, width: u32, height: u32, dpi: u32) -> Raster
             if !everywhere && layer.pixels.tile(tx, ty).is_none() {
                 continue;
             }
-            let buf = content(layer, tx, ty, dpi, true, None);
+            let buf = content(layer, tx, ty, dpi, true, None, None);
             if buf.iter().all(|p| p[3] <= 0.0) {
                 continue;
             }
@@ -455,7 +736,7 @@ pub fn layer_through(layer: &Layer, m: Affine) -> Layer {
             expression: Expression::Colour,
             ..layer.clone()
         };
-        out.pixels = each(&|tx, ty| Some(content(&bare, tx, ty, 72, true, Some(m))));
+        out.pixels = each(&|tx, ty| Some(content(&bare, tx, ty, 72, true, Some(m), None)));
         out.kind = LayerKind::Raster;
         out.gradient = None;
     } else {
@@ -476,10 +757,36 @@ pub fn pixel(doc: &Document, x: u32, y: u32) -> Px {
 
 /// `layers` (bottom to top) worked onto `back` (at the document's `dpi`, for tones); `quick` takes
 /// the short cut for the layers showing just their own pixels ([`place_pixels`]); `outer` is the map
-/// the folder holding them is drawn through (none: it stands where it is).
-fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool, outer: Option<Affine>) {
+/// the folder holding them is drawn through (none: it stands where it is); `way` leads to the layer
+/// being painted when it is in here: what lies under it is kept, or taken from what was.
+#[allow(clippy::too_many_arguments)]
+fn compose_list(
+    layers: &[Layer],
+    back: &mut Buf,
+    tx: u32,
+    ty: u32,
+    dpi: u32,
+    quick: bool,
+    outer: Option<Affine>,
+    mut way: Option<&mut Way>,
+) {
+    // the layer painted (or its folder), and the first of the layers it is clipped with
+    let goal = way.as_ref().and_then(|w| w.goal());
+    let group = goal.map(|g| (1..=g).rev().find(|&k| !layers.get(k).is_some_and(|l| l.clip)).unwrap_or(0));
     let mut i = 0;
+    if let (Some(w), Some(first)) = (way.as_deref_mut(), group)
+        && let Some(pile) = w.take()
+    {
+        *back = pile;
+        i = first;
+    }
     while let Some(base) = layers.get(i) {
+        let first = i;
+        // (once for the list: the groups after it are over it)
+        let mut inner = if group == Some(first) { way.take() } else { None };
+        if let Some(w) = inner.as_deref_mut() {
+            w.keep(back);
+        }
         // the layers clipped to this one: those right above it with the flag
         let mut j = i + 1;
         while layers.get(j).is_some_and(|l| l.clip) {
@@ -491,7 +798,7 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
             // never in the picture (laid over it after: `compose_tile_by`), and no clipping base (read):
             // the layers clipped to it draw as their own
             for c in clipped {
-                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick, outer);
+                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick, outer, None);
             }
             continue;
         }
@@ -501,32 +808,51 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
             }
             // a correction layer is no clipping base: the layers clipped to it draw as their own
             for c in clipped {
-                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick, outer);
+                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick, outer, None);
             }
             continue;
         }
-        if !base.shows() {
-            continue;
-        }
-        let shown: Vec<&Layer> = clipped.iter().filter(|l| l.shows()).collect();
         let map = joined(base.moved, outer);
-        if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() && plain(base) {
-            through(base, back, tx, ty, dpi, quick, map);
+        // (with nothing of its own there, what is clipped to it shows nothing either)
+        if !base.shows() || quick && nothing(base, tx, ty, map) {
             continue;
         }
-        if quick && shown.is_empty() && map.is_none() && pixels_alone(base) {
+        if base.is_folder() && base.blend == LayerBlend::Through && plain(base) && !clipped.iter().any(Layer::shows) {
+            through(base, back, tx, ty, dpi, quick, map, inner.and_then(|w| w.inside(first)));
+            continue;
+        }
+        if quick && map.is_none() && pixels_alone(base) && !clipped.iter().any(Layer::shows) {
             place_pixels(base, back, tx, ty);
             continue;
         }
-        let mut own = content(base, tx, ty, dpi, quick, map);
-        for c in shown {
+        // a layer clipped to this one is painted: this one and those between are kept too
+        let clip = goal.filter(|g| *g > first && inner.is_some());
+        let pile = clip.and(inner.as_deref_mut()).and_then(Way::take);
+        let from = clip.filter(|_| pile.is_some()).unwrap_or(first + 1);
+        let mut own = match pile {
+            Some(own) => own,
+            None => {
+                let inside = inner.as_deref_mut().filter(|_| clip.is_none()).and_then(|w| w.inside(first));
+                content(base, tx, ty, dpi, quick, map, inside)
+            }
+        };
+        for (k, c) in clipped.iter().enumerate().map(|(k, c)| (first + 1 + k, c)).filter(|(k, _)| *k >= from) {
+            if clip == Some(k)
+                && let Some(w) = inner.as_deref_mut()
+            {
+                w.keep(&own);
+            }
+            if !c.shows() || quick && nothing(c, tx, ty, joined(c.moved, outer)) {
+                continue;
+            }
             let theirs_map = joined(c.moved, outer);
             if c.kind == LayerKind::Correction {
                 // a clipped correction works on the base's own pixels alone
                 correct(c, &mut own, tx, ty, theirs_map);
                 continue;
             }
-            let theirs = content(c, tx, ty, dpi, quick, theirs_map);
+            let theirs = content(c, tx, ty, dpi, quick, theirs_map, None);
+            timing::lay();
             let fade = own_fade(c);
             let mode = mode_of(c);
             for ((o, s), k) in own.iter_mut().zip(&theirs).zip(mask_factors(c, tx, ty, theirs_map)) {
@@ -542,10 +868,26 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
     }
 }
 
+/// Whether a layer shows nothing at all in a tile (none of its own pixels there, nor its layers'),
+/// told without working anything out; false when that can't be told.
+fn nothing(layer: &Layer, tx: u32, ty: u32, map: Option<Affine>) -> bool {
+    if map.is_some() || layer.border.on || layer.pixels.tile(tx, ty).is_some() {
+        return false;
+    }
+    match layer.kind {
+        LayerKind::Fill | LayerKind::Gradient | LayerKind::Correction => false,
+        LayerKind::Folder => {
+            !layer.anim_folder && layer.children.iter().all(|l| !l.shows() || nothing(l, tx, ty, l.moved))
+        }
+        _ => true,
+    }
+}
+
 /// A frame folder's border lines (its own pixels) over what it shows, by its opacity, outside
 /// its mask too (measured: the line centred on the frame's edge shows whole).
 fn frame_lines(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
     let fade = folder.shown_opacity();
+    timing::lay();
     for (b, s) in back.iter_mut().zip(own_pixels(folder, tx, ty, map)) {
         let a = s[3] * fade;
         if a > 0.0 {
@@ -558,6 +900,7 @@ fn frame_lines(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, map: Option<Aff
 fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
     let Some(c) = &layer.correction else { return };
     let started = timing::start();
+    timing::lay();
     let fade = layer.shown_opacity();
     // a correction going by brightness alone: its colours worked out once
     let by_brightness = c.by_brightness();
@@ -605,8 +948,9 @@ fn own_pixels(layer: &Layer, tx: u32, ty: u32, map: Option<Affine>) -> Buf {
 
 /// A layer's own pixels in a tile (a folder's layers worked out on their own), drawn through `map`
 /// (its own joined to its folders'; none: where they are), its tone and layer colour applied, before
-/// its opacity and mask.
-fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<Affine>) -> Buf {
+/// its opacity and mask; `way` as in [`compose_list`], for the folder's layers.
+fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<Affine>, way: Option<&mut Way>) -> Buf {
+    timing::lay();
     let mut buf = match layer.kind {
         LayerKind::Raster
         | LayerKind::Vector
@@ -617,7 +961,7 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<A
         LayerKind::Folder => {
             let mut buf = vec![[0.0; 4]; TILE_PX];
             lay_skins(layer, &mut buf, tx, ty, dpi, quick, map);
-            compose_list(&layer.children, &mut buf, tx, ty, dpi, quick, map);
+            compose_list(&layer.children, &mut buf, tx, ty, dpi, quick, map, way);
             buf
         }
         LayerKind::Fill => {
@@ -764,6 +1108,7 @@ fn mode_of(layer: &Layer) -> BlendMode {
 fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
     let fade = own_fade(layer);
     let mode = mode_of(layer);
+    timing::lay();
     for ((b, s), k) in back.iter_mut().zip(own).zip(mask_factors(layer, tx, ty, map)) {
         let a = s[3] * fade * k;
         if a > 0.0 {
@@ -815,6 +1160,7 @@ fn unit(v: u8) -> f32 {
 /// the layer has no tile), and by the normal mode's own sums when that is its mode.
 fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
     let Some(tile) = layer.pixels.tile(tx, ty) else { return };
+    timing::lay();
     let fade = layer.shown_opacity();
     let mode = mode_of(layer);
     let normal = mode == BlendMode::Normal;
@@ -846,15 +1192,26 @@ fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
 
 /// A folder passing through: its layers straight onto `back`, the change faded by the folder's
 /// opacity and mask.
-fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<Affine>) {
+#[allow(clippy::too_many_arguments)]
+fn through(
+    folder: &Layer,
+    back: &mut Buf,
+    tx: u32,
+    ty: u32,
+    dpi: u32,
+    quick: bool,
+    map: Option<Affine>,
+    way: Option<&mut Way>,
+) {
     let before = back.clone();
     lay_skins(folder, back, tx, ty, dpi, quick, map);
-    compose_list(&folder.children, back, tx, ty, dpi, quick, map);
+    compose_list(&folder.children, back, tx, ty, dpi, quick, map, way);
     let fade = folder.shown_opacity();
     let factors = mask_factors(folder, tx, ty, map);
     if fade >= 1.0 && factors.iter().all(|k| *k >= 1.0) {
         return;
     }
+    timing::lay();
     for ((b, was), k) in back.iter_mut().zip(&before).zip(factors) {
         *b = blend::lerp4(*was, *b, fade * k);
     }
@@ -876,7 +1233,7 @@ fn lay_skins(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: 
         let mut shown = l.clone();
         shown.cel_hidden = false;
         shown.skin = None;
-        let own = content(&shown, tx, ty, dpi, quick, joined(joined(l.moved, skin.moved), map));
+        let own = content(&shown, tx, ty, dpi, quick, joined(joined(l.moved, skin.moved), map), None);
         for (b, s) in back.iter_mut().zip(&own) {
             let a = s[3] * skin.opacity * l.opacity.clamp(0.0, 1.0);
             if a > 0.0 {
@@ -921,22 +1278,6 @@ impl CorrectionKeys {
 /// A correction's settings as a number (they change the tiles under a correction layer).
 fn correction_key(c: &crate::adjust::Correction) -> u64 {
     format!("{c:?}").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
-}
-
-/// A number standing for everything the picture is worked out from: the properties and every
-/// layer's and mask's pixels, by their stamps.
-fn whole_key(doc: &Document, props: u64) -> u64 {
-    fn go(list: &[Layer], h: &mut Hasher) {
-        for l in list {
-            h.add(l.pixels.stamp());
-            h.add(l.mask.as_ref().map_or(0, |m| m.hidden.stamp()));
-            go(&l.children, h);
-        }
-    }
-    let mut h = Hasher::new();
-    h.add(props);
-    go(&doc.layers, &mut h);
-    h.0
 }
 
 /// A number standing for every layer property that changes the picture (not the pixels).
@@ -985,13 +1326,20 @@ fn map_key(m: Affine) -> u64 {
 }
 
 /// What tile (`tx`, `ty`) is worked out from: the properties and every picture's version there;
-/// and whether anything is painted there at all.
-fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
+/// and whether anything is painted there at all. `but`'s own pixels and mask left out (a layer that
+/// stands where it is, in folders that do).
+fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32, but: Option<LayerId>) -> (u64, bool) {
     let mut h = Hasher::new();
     h.add(props);
     let mut painted = false;
-    fn go(list: &[Layer], h: &mut Hasher, painted: &mut bool, tx: u32, ty: u32, outer: Option<Affine>) {
+    type At = (u32, u32, Option<LayerId>);
+    fn go(list: &[Layer], h: &mut Hasher, painted: &mut bool, at: At, outer: Option<Affine>) {
+        let (tx, ty, but) = at;
         for l in list {
+            if but == Some(l.id) {
+                go(&l.children, h, painted, at, outer);
+                continue;
+            }
             // moved, as itself or as an onion skin: the tiles it is drawn from, wherever they are
             let map = joined(l.moved, outer);
             let skin = l.skin.map(|s| joined(joined(l.moved, s.moved), outer)).filter(|m| *m != map);
@@ -1003,11 +1351,11 @@ fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
                 }
             }
             if let Some(Some(m)) = skin {
-                go(&l.children, h, painted, tx, ty, Some(m));
+                go(&l.children, h, painted, at, Some(m));
             }
             if map.is_some() {
                 *painted |= l.covers_all() || l.kind == LayerKind::Correction;
-                go(&l.children, h, painted, tx, ty, map);
+                go(&l.children, h, painted, at, map);
                 continue;
             }
             let v = l.pixels.tile_version(tx, ty);
@@ -1030,10 +1378,10 @@ fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
                     }
                 }
             }
-            go(&l.children, h, painted, tx, ty, None);
+            go(&l.children, h, painted, at, None);
         }
     }
-    go(&doc.layers, &mut h, &mut painted, tx, ty, None);
+    go(&doc.layers, &mut h, &mut painted, (tx, ty, but), None);
     (h.0.max(1), painted)
 }
 
@@ -1503,11 +1851,13 @@ mod tests {
         );
         assert_eq!(before.0, (60 * tiles, 60 * 2));
         assert_eq!(now.0, (0, 0));
-        assert_eq!((now.1, now.2), (20 * tiles, 0), "a stroke's frames look the tiles over, no correction spelled");
+        eprintln!("LAG compose, a stroke's frames: tiles looked over a frame {} -> {}", before.1 / 20, now.1 / 20);
+        assert_eq!(before.1, 20 * tiles);
+        assert_eq!((now.1, now.2), (20, 0), "a stroke's frames look its own tile over, no correction spelled");
     }
 
     #[test]
-    fn whatever_changes_the_picture_is_seen_past_the_whole_picture_s_key() {
+    fn whatever_changes_the_picture_is_seen_by_the_layers_stamps() {
         let mut doc = Document::new(200, 130, 72);
         let one = doc.layers[0].id;
         let c = doc.add_correction(
@@ -1543,6 +1893,13 @@ mod tests {
         step("a layer hidden", &doc);
         doc.layer_mut(one).unwrap().pixels.clear();
         step("a layer cleared", &doc);
+        doc.layer_mut(one).unwrap().pixels.set_pixel(100, 100, [9, 9, 9, 255]);
+        let border = &mut doc.layer_mut(one).unwrap().border;
+        (border.on, border.colour) = (true, Rgba::from_rgb_hex(0x204060));
+        step("a border", &doc);
+        // painted at a tile's edge: the band reaches into the next one
+        doc.layer_mut(one).unwrap().pixels.set_pixel(63, 30, [9, 9, 9, 255]);
+        step("a pixel with a border round it", &doc);
     }
 
     /// Noise over `rect` of `r`: clear, solid and every share between (premultiplied).
@@ -1635,6 +1992,215 @@ mod tests {
         noise(&mut d.layer_mut(one).unwrap().pixels, IRect::new(70, 70, 120, 120), &mut 99);
         assert_eq!(c.update(&d), 1);
         check(&d, &c);
+    }
+
+    /// A pen's frame: some dabs of noise on `r` round (`x`, `y`), nothing past its edges.
+    fn dab(r: &mut Raster, x: i32, y: i32, side: i32, seed: &mut u64) {
+        noise(r, IRect::new(x, y, x + side, y + side).intersect(r.bounds()), seed);
+    }
+
+    fn random(seed: &mut u64, below: u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 5) % below
+    }
+
+    #[test]
+    fn any_run_of_changes_leaves_the_picture_worked_out_afresh() {
+        // strokes on any layer or mask of a page with every kind of pile, with undos, properties,
+        // layers moved and whole runs unseen between them: after each frame the kept picture is the
+        // one worked out anew, by the long way too
+        let (w, h) = (300, 200);
+        let mut d = busy(w, h);
+        let first = d.layers[0].id;
+        d.add_correction(Some(first), crate::adjust::Correction::Reverse);
+        let quick = d.add_layer();
+        d.layer_mut(quick).unwrap().selection = true;
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut c = Composite::new(w, h);
+        c.update(&d);
+        let mut kept = 0;
+        for run in 0..60 {
+            let ids: Vec<LayerId> = d.all().iter().map(|l| l.id).collect();
+            let id = ids[random(&mut seed, ids.len() as u64) as usize];
+            let before = d.clone();
+            let on_mask = random(&mut seed, 4) == 0;
+            let (mut x, mut y) = (random(&mut seed, 260) as i32, random(&mut seed, 160) as i32);
+            for frame in 0..6 {
+                let l = d.layer_mut(id).unwrap();
+                match (on_mask, l.mask.as_mut()) {
+                    (true, Some(m)) => dab(&mut m.hidden, x, y, 30, &mut seed),
+                    _ => dab(&mut l.pixels, x, y, 30, &mut seed),
+                }
+                (x, y) = (x + 9, y + 5);
+                // (now and then another layer changes with it)
+                if random(&mut seed, 6) == 0 {
+                    let other = ids[random(&mut seed, ids.len() as u64) as usize];
+                    dab(&mut d.layer_mut(other).unwrap().pixels, x, y, 30, &mut seed);
+                }
+                // (now and then two frames' paint is seen at once)
+                if random(&mut seed, 5) > 0 {
+                    c.update(&d);
+                    let mut fresh = Composite::new(w, h);
+                    fresh.update(&d);
+                    assert!(c.picture() == fresh.picture() && c.plain() == fresh.plain(), "run {run}, frame {frame}");
+                }
+                kept = kept.max(c.under.bytes);
+            }
+            match random(&mut seed, 7) {
+                0 => d = before,
+                1 => d.layer_mut(id).unwrap().opacity = 0.1 + random(&mut seed, 9) as f32 / 10.0,
+                2 => d.layer_mut(id).unwrap().visible ^= true,
+                3 => d.layer_mut(id).unwrap().border.on ^= true,
+                4 => {
+                    let l = d.layer_mut(id).unwrap();
+                    l.moved = if l.moved.is_some() { None } else { Some(Affine { e: 13.0, ..Affine::IDENTITY }) };
+                }
+                5 => {
+                    let l = d.layer_mut(id).unwrap();
+                    l.clip ^= l.kind == LayerKind::Raster;
+                }
+                _ => {}
+            }
+            c.update(&d);
+            for (tx, ty) in c.picture().tiles_in(c.picture().bounds()) {
+                let bytes: Vec<u8> = compose_tile_long(&d, tx, ty).iter().flat_map(|p| to_bytes(*p)).collect();
+                assert!(c.picture().tile(tx, ty).unwrap().px[..] == bytes[..], "run {run}, tile {tx}, {ty}");
+            }
+        }
+        assert!(kept > 0, "something was kept");
+    }
+
+    /// How often a frame of a stroke's thirty on the layer `d` gives goes over a tile's pixels, a
+    /// frame, before and now; the pictures the same after each.
+    fn a_stroke_s_work(mut d: Document, id: LayerId, on_mask: bool) -> (usize, usize) {
+        let (w, h) = d.size();
+        let mut both = [Composite::new(w, h), Composite::new(w, h)];
+        both[0].lay_always = true;
+        for c in &mut both {
+            c.update(&d);
+            c.laid = 0;
+        }
+        let mut seed = 77;
+        for i in 0..30 {
+            let l = d.layer_mut(id).unwrap();
+            let r = if on_mask { &mut l.mask.as_mut().unwrap().hidden } else { &mut l.pixels };
+            dab(r, 20 + i * 12, 60 + i * 4, 24, &mut seed);
+            let done = both.each_mut().map(|c| c.update(&d));
+            assert!(done[0] > 0 && done[0] == done[1], "{done:?}");
+            assert!(both[0].picture() == both[1].picture(), "frame {i}");
+            assert!(both[1].under.bytes <= UNDER_MOST);
+        }
+        (both[0].laid / 30, both[1].laid / 30)
+    }
+
+    #[test]
+    fn a_stroke_works_out_its_layer_and_what_is_over_it_alone() {
+        // twelve painted layers, the stroke on the one before the top; with a correction over them, in
+        // a folder (on its own, and through), clipped, on a layer with a mask, and on the mask
+        let (w, h) = (512, 384);
+        let page = || {
+            let mut d = Document::new(w, h, 72);
+            let mut seed = 5;
+            let mut ids = vec![d.layers[0].id];
+            ids.extend((0..11).map(|_| d.add_layer()));
+            for id in &ids {
+                noise(&mut d.layer_mut(*id).unwrap().pixels, IRect::new(0, 0, w as i32, h as i32), &mut seed);
+            }
+            (d, ids)
+        };
+        let folder = |blend: LayerBlend| {
+            let (mut d, ids) = page();
+            let f = d.add_above(Some(ids[9]), LayerKind::Folder);
+            d.layer_mut(f).unwrap().blend = blend;
+            // (into the folder: a layer of three, the middle one painted)
+            let mut inner = Vec::new();
+            for _ in 0..3 {
+                let at = inner.last().copied().unwrap_or(f);
+                let id = d.add_above(Some(at), LayerKind::Raster);
+                if inner.is_empty() {
+                    assert!(d.shift(id, false));
+                }
+                let mut seed = 40 + id;
+                noise(&mut d.layer_mut(id).unwrap().pixels, IRect::new(0, 0, w as i32, h as i32), &mut seed);
+                inner.push(id);
+            }
+            assert_eq!(d.layer(f).unwrap().children.len(), 3);
+            (d, inner[1])
+        };
+        let mut said = Vec::new();
+        let mut say = |what: &str, (before, now): (usize, usize)| {
+            eprintln!("LAG compose, {what}: a frame goes over tiles' pixels {before} -> {now} times");
+            said.push((what.to_owned(), before, now));
+        };
+        let (d, ids) = page();
+        say("the top layer but one of twelve", a_stroke_s_work(d, ids[10], false));
+        let (d, ids) = page();
+        say("the lowest layer of twelve", a_stroke_s_work(d, ids[0], false));
+        let (mut d, ids) = page();
+        d.add_correction(Some(ids[11]), crate::adjust::Correction::Reverse);
+        say("with a correction over them", a_stroke_s_work(d, ids[10], false));
+        let (d, id) = folder(LayerBlend::Mode(BlendMode::Normal));
+        say("in a folder", a_stroke_s_work(d, id, false));
+        let (d, id) = folder(LayerBlend::Through);
+        say("in a folder passing through", a_stroke_s_work(d, id, false));
+        let (mut d, ids) = page();
+        for id in &ids[5..=10] {
+            d.layer_mut(*id).unwrap().clip = true;
+        }
+        say("the sixth layer clipped to one", a_stroke_s_work(d, ids[10], false));
+        for on_mask in [false, true] {
+            let (mut d, ids) = page();
+            d.layer_mut(ids[10]).unwrap().mask = Some(Mask::clear(w, h));
+            say(
+                if on_mask { "on a layer's mask" } else { "a layer with a mask" },
+                a_stroke_s_work(d, ids[10], on_mask),
+            );
+        }
+        for (what, before, now) in said {
+            if what.starts_with("the lowest") {
+                assert!(now <= before, "{what}: {before} -> {now}");
+            } else {
+                assert!(now * 2 <= before, "{what}: {before} -> {now}");
+            }
+        }
+    }
+
+    #[test]
+    fn layers_with_nothing_in_a_tile_cost_nothing_there_and_paint_nobody_sees_changes_no_tile() {
+        let mut d = Document::new(256, 256, 72);
+        let one = d.layers[0].id;
+        // folders and clipped layers painted only at the far corner
+        let far = IRect::new(200, 200, 240, 240);
+        for _ in 0..5 {
+            let f = d.add_above(Some(one), LayerKind::Folder);
+            let inner = d.add_above(Some(f), LayerKind::Raster);
+            assert!(d.shift(inner, false));
+            fill_rect(&mut d.layer_mut(inner).unwrap().pixels, far, [9, 9, 9, 255]);
+            let clipped = d.add_above(Some(f), LayerKind::Raster);
+            d.layer_mut(clipped).unwrap().clip = true;
+            fill_rect(&mut d.layer_mut(clipped).unwrap().pixels, far, [90, 9, 9, 255]);
+        }
+        fill_rect(&mut d.layer_mut(one).unwrap().pixels, IRect::new(10, 10, 30, 30), [50, 0, 0, 255]);
+        let count = |f: &dyn Fn() -> Buf| {
+            let from = timing::laid();
+            let buf = f();
+            (timing::laid() - from, buf)
+        };
+        let (long, was) = count(&|| compose_tile_long(&d, 0, 0));
+        let (quick, now) = count(&|| compose_tile(&d, 0, 0));
+        eprintln!("LAG compose, five empty folders over a tile: gone over {long} -> {quick} times");
+        assert!(was == now && quick == 1 && long > 10, "{long} {quick}");
+        // under an opaque layer: worked out, and the picture's tile stays the one it is
+        let over = d.add_layer();
+        fill_rect(&mut d.layer_mut(over).unwrap().pixels, IRect::new(0, 0, 256, 256), [7, 7, 7, 255]);
+        let mut c = Composite::new(256, 256);
+        c.update(&d);
+        let (stamp, version) = (c.picture().stamp(), c.picture().tile_version(0, 0));
+        fill_rect(&mut d.layer_mut(one).unwrap().pixels, IRect::new(12, 12, 20, 20), [0, 90, 0, 255]);
+        assert_eq!(c.update(&d), 1);
+        assert_eq!((c.picture().stamp(), c.picture().tile_version(0, 0)), (stamp, version));
     }
 
     /// The effects timed: which, on which layer, over how many tiles.

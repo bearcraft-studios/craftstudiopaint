@@ -77,15 +77,32 @@ fn add_to(list: &mut Vec<EffectTime>, what: &'static str, layer: LayerId, name: 
 // (const already: the lint misreads the Android target's thread locals)
 #[allow(clippy::missing_const_for_thread_local)]
 mod per_thread {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
+        /// How often a layer's work went over a tile's pixels on this thread, ever.
+        pub(super) static LAID: Cell<usize> = const { Cell::new(0) };
         /// The filters and effects worked out on this thread while [`super::timed`] watches.
         pub(super) static WATCHED: RefCell<Option<Vec<super::EffectTime>>> = const { RefCell::new(None) };
     }
 }
 
-use per_thread::WATCHED;
+use per_thread::{LAID, WATCHED};
+
+/// A layer's work went over a tile's pixels once more (worked out, laid on, faded, corrected).
+pub(crate) fn lay() {
+    LAID.with(|l| l.set(l.get().wrapping_add(1)));
+}
+
+/// It did `times` on a thread that worked for this one.
+pub(crate) fn lay_more(times: usize) {
+    LAID.with(|l| l.set(l.get().wrapping_add(times)));
+}
+
+/// How often it did on this thread, ever.
+pub(crate) fn laid() -> usize {
+    LAID.with(std::cell::Cell::get)
+}
 
 /// The time now if [`timed`] watches this thread (none, and no clock read, otherwise).
 pub(crate) fn start() -> Option<Instant> {
