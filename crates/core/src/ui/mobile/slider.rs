@@ -181,8 +181,7 @@ pub fn range(d: &Dialog, id: FieldId) -> Option<Slider> {
 
 /// Field `id`'s number in the slider's steps (its least where it holds no number).
 fn value(d: &Dialog, id: FieldId, s: Slider) -> i64 {
-    let text = d.field(id).trim().replace(',', ".");
-    text.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(s.lo, |v| (v * s.per_unit as f64).round() as i64)
+    crate::numbers::number(&d.field(id)).map_or(s.lo, |v| (v * s.per_unit as f64).round() as i64)
 }
 
 /// Field `id` set to `steps` of its slider, as if typed.

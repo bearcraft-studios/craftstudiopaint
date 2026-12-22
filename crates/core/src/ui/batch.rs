@@ -123,7 +123,7 @@ impl PreviewDialog {
 
     /// The field typed: the quality set (1 to 100, as the settings' own field).
     pub fn set_quality(&mut self, text: &str) {
-        let Some(v) = text.trim().parse::<f32>().ok().filter(|v| v.is_finite()) else { return };
+        let Some(v) = crate::numbers::number(text) else { return };
         let q = v.round().clamp(1.0, 100.0) as u8;
         let o = &mut self.settings.options;
         match self.settings.kind {
@@ -426,7 +426,7 @@ impl BatchExport {
     /// The range's page numbers typed (`k`: 0 the start, 1 the end), kept within the work's pages.
     pub fn set_page(&mut self, k: u8, text: &str) {
         let Some(count) = self.pages else { return };
-        let Some(v) = text.trim().parse::<u32>().ok() else { return };
+        let Some(v) = crate::numbers::number(text).filter(|v| *v >= 0.0).map(|v| v.round() as u32) else { return };
         let v = v.clamp(1, count.max(1));
         if k == 0 {
             self.start = v;

@@ -1138,10 +1138,7 @@ impl ColourPick {
             }
             return;
         }
-        let Ok(n) = t.parse::<f32>() else { return };
-        if !n.is_finite() {
-            return;
-        }
+        let Some(n) = crate::numbers::number(t).map(|n| n as f32) else { return };
         let (h, s, v) = self.hsv;
         let [r, g, b] = [16, 8, 0].map(|k| ((self.colour >> k) & 0xFF) as f32);
         let byte = |x: f32| x.round().clamp(0.0, 255.0) as u32;
@@ -1930,8 +1927,8 @@ impl Dialog {
         }
         if let (Dialog::DisplayResolution(d), FieldId::DialogDpi) = (&mut *self, id) {
             // a number outside the range goes to its nearer end (measured)
-            if let Ok(v) = text.trim().trim_end_matches("dpi").trim().parse::<f32>() {
-                d.dpi = crate::prefs::display_dpi(v);
+            if let Some(v) = crate::numbers::number_in(text, "dpi") {
+                d.dpi = crate::prefs::display_dpi(v as f32);
             }
             return;
         }
@@ -2007,9 +2004,7 @@ impl Dialog {
         }
         if let (Dialog::ConvertLayer(c), FieldId::Adjust(i)) = (&mut *self, id) {
             // measured limits: the width 1..100 px, the correction 0..100, the threshold 1..100
-            if let (Some(v), Ok(n)) = (c.vector_open.as_mut(), text.trim().replace(',', ".").parse::<f32>())
-                && n.is_finite()
-            {
+            if let (Some(v), Some(n)) = (c.vector_open.as_mut(), crate::numbers::number(text).map(|n| n as f32)) {
                 match i {
                     0 => v.max_width = n.clamp(1.0, 100.0),
                     1 => v.correction = n.clamp(0.0, 100.0),
@@ -2019,8 +2014,8 @@ impl Dialog {
             return;
         }
         if let (Dialog::Adjust(a), FieldId::Adjust(i)) = (&mut *self, id) {
-            if let Ok(v) = text.trim().replace(',', ".").parse::<f32>() {
-                a.set(usize::from(i), v);
+            if let Some(v) = crate::numbers::number(text) {
+                a.set(usize::from(i), v as f32);
             }
             return;
         }
@@ -2029,7 +2024,7 @@ impl Dialog {
             d.colours.rename_set(&name);
             return;
         }
-        let number = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        let number = crate::numbers::number(text).map(|v| v as f32).filter(|v| *v > 0.0);
         let side = |v: f32| {
             (v.round() as u32)
                 .clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE)
@@ -2056,11 +2051,11 @@ impl Dialog {
         }
         if let Dialog::GridSettings(g) = &mut *self {
             let was = g.clone();
-            let typed = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite());
+            let typed = crate::numbers::number(text).map(|v| v as f32);
             // the gap and the divisions take whole numbers only: a point typed isn't taken (measured:
             // 12.5 gives 125), then 1 to 1000 px and 1 to 10
             let whole = |most: f64| {
-                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                let digits: String = crate::numbers::plain(text).chars().filter(char::is_ascii_digit).collect();
                 digits.parse::<f64>().ok().map(|v| v.clamp(1.0, most))
             };
             let side = craftstudiopaint_engine::document::MAX_SIDE as f32;
@@ -2108,7 +2103,7 @@ impl Dialog {
                     }
                 }
                 FieldId::DialogAmount => {
-                    if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+                    if let Some(v) = crate::numbers::number(text).map(|v| v as f32) {
                         f.width = craftstudiopaint_engine::frames::clean_width(v);
                     }
                 }
@@ -2119,56 +2114,44 @@ impl Dialog {
         if let (Dialog::Preferences { live, .. }, FieldId::Pref(i)) = (&mut *self, id) {
             match i {
                 PREF_ROTATION_STEP => {
-                    let typed = text.trim().replace(',', ".").parse::<f32>().ok();
+                    let typed = crate::numbers::number(text).map(|v| v as f32);
                     if let Some(s) = typed.and_then(crate::prefs::rotation_step) {
                         live.prefs.rotation_step = s;
                     }
                 }
                 PREF_SCALE => live.scale_text = clean(text).chars().take(16).collect(),
                 PREF_UNDO_LEVELS => {
-                    if let Ok(n) = text.trim().parse::<f64>()
-                        && n.is_finite()
-                    {
+                    if let Some(n) = crate::numbers::number(text) {
                         live.prefs.undo_levels = crate::prefs::undo_levels(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_MASK_OPACITY => {
-                    if let Ok(n) = text.trim().trim_end_matches('%').trim().parse::<f64>()
-                        && n.is_finite()
-                    {
+                    if let Some(n) = crate::numbers::number_in(text, "%") {
                         live.prefs.mask_opacity = crate::prefs::mask_opacity(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_SELECTION_OPACITY => {
-                    if let Ok(n) = text.trim().trim_end_matches('%').trim().parse::<f64>()
-                        && n.is_finite()
-                    {
+                    if let Some(n) = crate::numbers::number_in(text, "%") {
                         live.prefs.selection_opacity = crate::prefs::selection_opacity(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_TOOL_HOLD_MS => {
-                    if let Ok(n) = text.trim().trim_end_matches("ms").trim().parse::<f64>()
-                        && n.is_finite()
-                    {
+                    if let Some(n) = crate::numbers::number_in(text, "ms") {
                         live.prefs.tool_hold_ms = crate::prefs::tool_hold_ms(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_MIN_DRAG => {
-                    if let Ok(n) = text.trim().parse::<f64>()
-                        && n.is_finite()
-                    {
+                    if let Some(n) = crate::numbers::number(text) {
                         live.prefs.min_drag = crate::prefs::min_drag(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_RULER_OPACITY => {
-                    if let Ok(n) = text.trim().trim_end_matches('%').trim().parse::<f64>()
-                        && n.is_finite()
-                    {
+                    if let Some(n) = crate::numbers::number_in(text, "%") {
                         live.prefs.ruler_opacity = crate::prefs::ruler_opacity(n.round().max(0.0) as u64);
                     }
                 }
                 PREF_VERTICAL_GUTTER | PREF_HORIZONTAL_GUTTER => {
-                    let typed = text.trim().replace(',', ".").parse::<f32>().ok().and_then(crate::prefs::gutter);
+                    let typed = crate::numbers::number(text).map(|v| v as f32).and_then(crate::prefs::gutter);
                     if let Some(g) = typed {
                         if i == PREF_VERTICAL_GUTTER {
                             live.prefs.vertical_gutter = g;
@@ -2188,35 +2171,35 @@ impl Dialog {
             return;
         }
         if let (Dialog::ColourGamut(g), FieldId::DialogAmount) = (&mut *self, id) {
-            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+            if let Some(v) = crate::numbers::number(text).map(|v| v as f32) {
                 g.margin = (v.clamp(0.0, 100.0) * 100.0).round() / 100.0;
             }
             return;
         }
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
             // read: whole pixels, 1 to 500, or 0.01 to 10 mm in hundredths
-            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+            if let Some(v) = crate::numbers::number(text).map(|v| v as f32) {
                 c.width = selection_width(v, false, c.unit);
             }
             return;
         }
         if let (Dialog::BlurBorder(w, unit, _), FieldId::DialogAmount) = (&mut *self, id) {
             // read: 1 to 200 px or 0.1 to 10 mm, to hundredths (rounded half away), kept fractional
-            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+            if let Some(v) = crate::numbers::number(text).map(|v| v as f32) {
                 *w = selection_width(v, true, *unit);
             }
             return;
         }
         if let (Dialog::Outline(o), FieldId::DialogAmount) = (&mut *self, id) {
-            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+            if let Some(v) = crate::numbers::number(text).map(|v| v as f32) {
                 o.width = v.clamp(1.0, MAX_SELECTION_CHANGE);
             }
             return;
         }
         let Dialog::NewCanvas(n) = self else { return };
-        let number = text.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as u32);
+        let number = crate::numbers::number(text).filter(|v| *v >= 1.0).map(|v| v.round() as u32);
         // a width or height in another unit than px: hundredths (read: its range given so)
-        let length = text.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        let length = crate::numbers::number(text).filter(|v| *v > 0.0);
         let side = |v: u32| v.clamp(craftstudiopaint_engine::document::MIN_SIDE, NEW_MAX_SIDE);
         match id {
             // (Add to presets open: its name, as typed)
@@ -4361,7 +4344,7 @@ pub(super) fn export_field(x: &ExportSettings, id: FieldId) -> String {
 
 /// An export settings field typed in.
 pub(super) fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
-    let Some(v) = text.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0) else {
+    let Some(v) = crate::numbers::number(text).filter(|v| *v > 0.0) else {
         return;
     };
     if super::export_size::set_field(x, id, v) {

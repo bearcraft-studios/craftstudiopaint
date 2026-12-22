@@ -423,8 +423,8 @@ impl LinesTones {
             }
             return;
         }
-        if let Ok(v) = text.trim().replace(',', ".").parse::<f32>() {
-            self.set(i, v);
+        if let Some(v) = crate::numbers::number(text) {
+            self.set(i, v as f32);
         }
     }
 

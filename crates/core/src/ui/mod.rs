@@ -2991,7 +2991,7 @@ impl Ui {
         if !commit {
             return;
         }
-        let number = text.trim().trim_end_matches('%').trim().replace(',', ".").parse::<f32>().ok();
+        let number = crate::numbers::number_in(&text, "%").map(|v| v as f32);
         match id {
             FieldId::Zoom => {
                 if let Some(z) = number.filter(|z| z.is_finite() && *z > 0.0) {

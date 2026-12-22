@@ -227,11 +227,7 @@ pub const LOOP_CHOICE: u8 = 5;
 pub const SEQUENCE_KIND: u8 = 6;
 
 fn number(text: &str) -> Option<u32> {
-    text.trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|v| v.round().min(f64::from(u32::MAX)) as u32)
+    crate::numbers::number(text).filter(|v| *v >= 0.0).map(|v| v.round().min(f64::from(u32::MAX)) as u32)
 }
 
 impl AnimDialog {

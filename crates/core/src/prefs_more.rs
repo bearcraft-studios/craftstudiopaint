@@ -177,11 +177,11 @@ impl More {
     /// whether it is one of these.
     pub fn type_in(&mut self, id: u8, text: &str) -> bool {
         let Some((_, _, v, range)) = self.numbers().into_iter().find(|(n, ..)| *n == id) else { return false };
-        let typed: String =
-            text.trim().chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')).collect();
-        if let Ok(n) = typed.replace(',', ".").parse::<f64>()
-            && n.is_finite()
-        {
+        let typed: String = crate::numbers::plain(text)
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
+            .collect();
+        if let Some(n) = crate::numbers::number(&typed) {
             // (seconds typed, milliseconds kept)
             *v = within(if id == SHAPE_TIME { n * 1000.0 } else { n }, range);
         }

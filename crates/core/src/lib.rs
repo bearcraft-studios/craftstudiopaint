@@ -32,6 +32,7 @@ mod local_time;
 pub mod matlib;
 pub mod memory;
 pub mod modkeys;
+pub mod numbers;
 pub mod panels;
 pub mod pdf;
 pub mod prefs;

@@ -2318,6 +2318,32 @@ fn the_export_preview_is_written_once_for_what_is_set_and_not_while_its_slider_m
 }
 
 #[test]
+fn a_canvas_size_typed_with_its_thousands_parted_is_that_size() {
+    for (typed, side) in [("1,200", 1200), ("１２００", 1200), ("1 200", 1200), ("1.234.567", 30_000)] {
+        let mut r = Rig::new(LayoutKind::Desktop);
+        r.click(Hit::MenuTitle(0));
+        r.click(Hit::MenuItem(0, None));
+        for f in [FieldId::DialogWidth, FieldId::DialogHeight] {
+            r.click(Hit::Field(f));
+            r.ui.set_field_text(&mut r.e, typed.into());
+            r.ui.field_done(&mut r.e, true);
+        }
+        let Some(Dialog::NewCanvas(n)) = &r.ui.dialog else { panic!("no dialog") };
+        assert!(
+            (n.width, n.height) == (side, side) || side == 30_000 && n.width > 1200,
+            "{typed}: {} {}",
+            n.width,
+            n.height
+        );
+    }
+    let mut d = Dialog::CanvasSize(super::dialog::CanvasSize { from: (640, 480), width: 640, height: 480, anchor: 4 });
+    d.set_field(FieldId::DialogWidth, "1,200");
+    d.set_field(FieldId::DialogHeight, "２,４００");
+    let Dialog::CanvasSize(c) = &d else { panic!() };
+    assert_eq!((c.width, c.height), (1200, 2400));
+}
+
+#[test]
 fn the_export_preview_scrolls_by_its_bars_with_the_measured_thumbs() {
     // measured at 150 %: a 1600 × 1200 picture fitted at 39.2 %, the across thumb 205 of 493 px
     // and the down thumb 185 of 470, both centred; at 100 % 130 and 113 (a second zoom: the

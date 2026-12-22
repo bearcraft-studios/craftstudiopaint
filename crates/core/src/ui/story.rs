@@ -697,35 +697,34 @@ impl StoryDialog {
 
     /// A field typed: true when it was one of these.
     pub fn set_field(&mut self, id: FieldId, text: &str) -> bool {
-        let number = |t: &str| t.trim().parse::<f64>().ok().filter(|v| v.is_finite());
         match (self, id) {
             (StoryDialog::New(n), FieldId::DialogName) => {
                 let clean: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
                 n.name = clean.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
             }
             (StoryDialog::New(n), FieldId::DialogWidth) => {
-                if let Some(v) = number(text) {
+                if let Some(v) = crate::numbers::number(text) {
                     n.trim.0 = (v * 100.0).round() / 100.0;
                     n.trim.0 = n.trim.0.clamp(10.0, 1000.0);
                 }
             }
             (StoryDialog::New(n), FieldId::DialogHeight) => {
-                if let Some(v) = number(text) {
+                if let Some(v) = crate::numbers::number(text) {
                     n.trim.1 = ((v * 100.0).round() / 100.0).clamp(10.0, 1000.0);
                 }
             }
             (StoryDialog::New(n), FieldId::DialogAmount) => {
-                if let Some(v) = number(text) {
+                if let Some(v) = crate::numbers::number(text) {
                     n.pages = (v.round() as i64).clamp(1, i64::from(MOST_PAGES)) as u32;
                 }
             }
             (StoryDialog::AddPages(a), FieldId::DialogAmount) => {
-                if let Some(v) = number(text) {
+                if let Some(v) = crate::numbers::number(text) {
                     a.count = (v.round() as i64).clamp(1, i64::from(MOST_PAGES)) as u32;
                 }
             }
             (StoryDialog::Specific(t, _), FieldId::DialogAmount) => {
-                *t = text.chars().filter(char::is_ascii_digit).take(5).collect();
+                *t = crate::numbers::plain(text).chars().filter(char::is_ascii_digit).take(5).collect();
             }
             _ => return false,
         }

@@ -410,7 +410,7 @@ pub fn zoom_label(scale: f32) -> String {
 
 /// A percentage typed into the scale field as a scale (none if not a number).
 pub fn parse_percent(text: &str) -> Option<f32> {
-    text.trim().trim_end_matches('%').trim().parse::<f32>().ok().and_then(|p| zoom_step(p / 100.0))
+    crate::numbers::number_in(text, "%").and_then(|p| zoom_step(p as f32 / 100.0))
 }
 
 impl Prefs {

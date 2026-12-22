@@ -95,13 +95,12 @@ pub fn set_field(x: &mut ExportSettings, id: u8, text: &str) -> bool {
     if id != OPACITY && id != STRENGTH {
         return false;
     }
-    let t = text.trim().trim_end_matches('%').trim().replace(',', ".");
-    let Some(v) = t.parse::<f32>().ok().filter(|v| v.is_finite()) else { return true };
+    let Some(v) = crate::numbers::number_in(text, "%") else { return true };
     if id == OPACITY {
         x.options.watermark.opacity = v.round().clamp(0.0, 100.0) as u8;
     } else {
         let (lo, hi) = STRENGTH_RANGE;
-        x.options.noise.strength = v.round().clamp(f32::from(lo), f32::from(hi)) as u8;
+        x.options.noise.strength = v.round().clamp(f64::from(lo), f64::from(hi)) as u8;
     }
     true
 }
