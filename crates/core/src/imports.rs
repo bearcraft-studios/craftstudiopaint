@@ -126,8 +126,11 @@ pub fn read_jpeg(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String
     let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
     let px = d.decode().map_err(|e| format!("The JPEG couldn't be read ({e})."))?;
     let info = d.info().ok_or("The JPEG couldn't be read.")?;
-    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    let (mut w, mut h) = (u32::from(info.width), u32::from(info.height));
     check_size(w, h)?;
+    // four inks from a file no Adobe marker says keeps them turned over, as they are (the decoder
+    // turns every one over)
+    let plain = adobe_transform(bytes).is_none();
     let n = w as usize * h as usize;
     let mut rgba = vec![0u8; n * 4];
     let get = |k: usize| px.get(k).copied().unwrap_or(0);
@@ -137,17 +140,70 @@ pub fn read_jpeg(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String
             jpeg_decoder::PixelFormat::L8 => [get(i), get(i), get(i), 255],
             jpeg_decoder::PixelFormat::L16 => [get(i * 2), get(i * 2), get(i * 2), 255],
             jpeg_decoder::PixelFormat::CMYK32 => {
-                // stored inverted by the decoder's convention: plain ink amounts
-                let (c, m, y, k) = (get(i * 4), get(i * 4 + 1), get(i * 4 + 2), get(i * 4 + 3));
+                // (what is left of the paper under each ink)
+                let left = |c: usize| if plain { get(i * 4 + c) } else { 255 - get(i * 4 + c) };
+                let (c, m, y, k) = (left(0), left(1), left(2), left(3));
                 let f = |v: u8| ((u16::from(v) * u16::from(k)) / 255) as u8;
                 [f(c), f(m), f(y), 255]
             }
         };
     }
+    // a camera's picture, taken with the camera turned
+    let turn = d.exif_data().map_or(1, exif_turn);
+    if turn > 1 {
+        rgba = turned(&rgba, w as usize, h as usize, turn);
+        if turn > 4 {
+            (w, h) = (h, w);
+        }
+    }
     let dpi = jfif_dpi(bytes).unwrap_or(DEFAULT_DPI);
     let mut layer = Document::new(w, h, dpi).blank_layer(1, stem(name), LayerKind::Raster);
     layer.pixels = raster_from_straight(w, h, &rgba);
     Ok((Document::from_parts(w, h, dpi, Paper::NONE, vec![layer]), 1))
+}
+
+/// How a picture is turned to be looked at (the Exif standard's orientation, 1 to 8: 1 as it is) from
+/// its Exif data, a TIFF header first.
+fn exif_turn(exif: &[u8]) -> u16 {
+    let big = exif.starts_with(b"MM");
+    let u16_at = |i: usize| {
+        let b: [u8; 2] = exif.get(i..i.checked_add(2)?)?.try_into().ok()?;
+        Some(if big { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) })
+    };
+    let find = || {
+        let b: [u8; 4] = exif.get(4..8)?.try_into().ok()?;
+        let at = if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) } as usize;
+        let n = usize::from(u16_at(at)?);
+        // (each entry 12 bytes: its tag, kind, count and value)
+        let entry = (0..n).map(|i| at + 2 + i * 12).find(|e| u16_at(*e) == Some(0x0112))?;
+        u16_at(entry + 8)
+    };
+    find().filter(|t| (1..=8).contains(t)).unwrap_or(1)
+}
+
+/// Straight RGBA pixels, `w` × `h`, turned as orientation `turn` asks (over 4: the sides change places).
+fn turned(rgba: &[u8], w: usize, h: usize, turn: u16) -> Vec<u8> {
+    let (nw, nh) = if turn > 4 { (h, w) } else { (w, h) };
+    let src = rgba.as_chunks::<4>().0;
+    let mut out = vec![0u8; rgba.len()];
+    for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % nw.max(1), i / nw.max(1));
+        let (rx, ry) = (nw - 1 - x, nh.saturating_sub(1 + y));
+        let (sx, sy) = match turn {
+            2 => (rx, y),
+            3 => (rx, ry),
+            4 => (x, ry),
+            5 => (y, x),
+            6 => (y, rx),
+            7 => (ry, rx),
+            8 => (ry, x),
+            _ => (x, y),
+        };
+        if let Some(p) = src.get(sy * w + sx) {
+            *px = *p;
+        }
+    }
+    out
 }
 
 /// A JPEG's resolution from its JFIF header, when it gives one in dots per inch or centimetre.
@@ -1117,6 +1173,10 @@ fn planes(
     let row = if kept.depth == 1 { w.div_ceil(8) } else { w.checked_mul(size)? };
     let each = row.checked_mul(h)?;
     let all = each.checked_mul(count)?;
+    // (no packing makes more of its bytes than this: a damaged file's sizes make nothing)
+    if all > rd.b.len().saturating_sub(rd.at).saturating_mul(1100) {
+        return None;
+    }
     let mut raw = match compression {
         0 => rd.take(all).map_or_else(|| rd.b.get(rd.at..).unwrap_or_default().to_vec(), <[u8]>::to_vec),
         1 => {
@@ -1437,8 +1497,19 @@ fn psd_colour(space: u16, [a, b, c]: [u16; 3]) -> [u8; 3] {
     }
 }
 
-fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
+/// A layer's or mask's rectangle (left, top, right, bottom). One no picture has, as a damaged file may
+/// hold, is empty: nothing is to be made of its size.
+fn psd_rect(rd: &mut Rd) -> Option<(i32, i32, i32, i32)> {
     let (top, left, bottom, right) = (rd.i32()?, rd.i32()?, rd.i32()?, rd.i32()?);
+    let (w, h) = (i64::from(right) - i64::from(left), i64::from(bottom) - i64::from(top));
+    let fits = w >= 0 && h >= 0 && w.checked_mul(h).is_some_and(|n| n as u64 <= MAX_PIXELS);
+    // (far enough off the canvas is no place either: sums on it stay in range)
+    let near = [left, top, right, bottom].iter().all(|v| v.unsigned_abs() <= 1 << 24);
+    Some(if fits && near { (left, top, right, bottom) } else { (0, 0, 0, 0) })
+}
+
+fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
+    let rect = psd_rect(rd)?;
     let n = rd.u16()?;
     let mut channels = Vec::new();
     for _ in 0..n.min(56) {
@@ -1455,11 +1526,7 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
     let mut ex = Rd { b: extra, at: 0 };
     let mask_len = ex.u32()? as usize;
     let mut m = Rd { b: ex.take(mask_len)?, at: 0 };
-    let place = |m: &mut Rd| {
-        let (top, left, bottom, right) = (m.i32()?, m.i32()?, m.i32()?, m.i32()?);
-        Some((left, top, right, bottom))
-    };
-    let mask = (|| Some((place(&mut m)?, m.u8()?, m.u8()?)))();
+    let mask = (|| Some((psd_rect(&mut m)?, m.u8()?, m.u8()?)))();
     // the public format's: the flags' fifth bit puts the masks' parameters next (a byte saying
     // which, then each density a byte, each feather 8); a block of 36 or more then has the user's
     // own mask's flags, colour outside it and place
@@ -1473,7 +1540,7 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
             return None;
         }
         let (flags, outside) = (m.u8()?, m.u8()?);
-        Some((place(&mut m)?, outside, flags))
+        Some((psd_rect(&mut m)?, outside, flags))
     })();
     let ranges = ex.u32()? as usize;
     ex.skip(ranges)?;
@@ -1521,20 +1588,7 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
             _ => {}
         }
     }
-    Some(Record {
-        name,
-        rect: (left, top, right, bottom),
-        channels,
-        mask,
-        real,
-        blend,
-        opacity,
-        clip,
-        flags,
-        divider,
-        locks,
-        adjust,
-    })
+    Some(Record { name, rect, channels, mask, real, blend, opacity, clip, flags, divider, locks, adjust })
 }
 
 /// A PSD as a document: its layers, no paper.
@@ -1604,10 +1658,15 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
     let kept = Kept { big, depth, mode, channels: nch, table, clear };
     // the layers
     let lmi_len = kept.len(&mut rd).ok_or_else(|| bad("its layers"))?;
-    let lmi = rd.take(lmi_len).unwrap_or_default();
+    // (of a file cut short in its layers, those that are there)
+    let lmi = rd.take(lmi_len).unwrap_or_else(|| {
+        let there = rd.b.get(rd.at..).unwrap_or_default();
+        rd.at = rd.b.len();
+        there
+    });
     let mut lr = Rd { b: lmi, at: 0 };
     let mut list: Vec<(Record, Raster, Option<Mask>)> = Vec::new();
-    let mut info = kept.len(&mut lr).and_then(|n| lr.take(n)).unwrap_or_default();
+    let mut info = kept.len(&mut lr).and_then(|n| lr.take(n).or_else(|| lr.b.get(lr.at..))).unwrap_or_default();
     if info.is_empty() {
         // 16-bit layers are kept in a block of their own after the global mask (the public
         // format's), as are a PSB's at times
@@ -1663,7 +1722,7 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
             }
             let get = |want: i16| planes.iter().find(|(id, _)| *id == want).and_then(|(_, p)| p.as_ref());
             let mut pic = Raster::new(w, h);
-            if lw * lh > 0 && rec.divider == 0 {
+            if planes.iter().any(|(_, p)| p.is_some()) && rec.divider == 0 {
                 let mut rgba = vec![0u8; w as usize * h as usize * 4];
                 let inks = [get(0), get(1), get(2), get(3)];
                 let a_ = get(-1);
@@ -1753,7 +1812,7 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
     if layers.is_empty() {
         // no layers: the flattened picture as one
         let mut l = doc0.blank_layer(next, stem(name), LayerKind::Raster);
-        l.pixels = composite(&mut rd, w, h, nch, kept).unwrap_or_else(|| Raster::new(w, h));
+        l.pixels = composite(&mut rd, w, h, nch, kept).ok_or_else(|| bad("it is cut short"))?;
         layers.push(l);
     }
     let chosen = layers.last().map_or(1, |l| l.id);
