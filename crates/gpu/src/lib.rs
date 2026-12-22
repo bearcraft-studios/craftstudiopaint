@@ -4,8 +4,9 @@
 //! The core describes the canvas as its layers back to front (each a picture with an opacity and
 //! perhaps a layer colour, which replaces its colour and keeps its coverage). The renderer keeps a
 //! texture per picture, sending only the tiles whose version changed; composites them over the
-//! paper into a canvas texture (with smaller copies for zooming out) only when the frame's revision
-//! changes or a tile was sent; and every time draws that canvas into the target through the view.
+//! paper into a canvas texture (with smaller copies for zooming out) only when what the frame describes
+//! changes (all of it again) or a tile was sent (only round the tiles sent); and every time draws that
+//! canvas into the target through the view. A frame that only moves the view draws the canvas once.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -84,8 +85,61 @@ pub struct Frame<'a> {
     pub paper: Option<[f32; 3]>,
     /// Back to front.
     pub layers: Vec<FrameLayer<'a>>,
-    /// Changes whenever anything above does: the same revision reuses the last composite.
-    pub revision: u64,
+}
+
+impl Frame<'_> {
+    /// A number for everything the frame describes but the pictures' pixels (those are followed by
+    /// their tiles' versions): the same number and no tile sent means the same composite.
+    fn described(&self, size: (u32, u32)) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |v: u64| h = (h ^ v).wrapping_mul(0x100_0000_01b3).rotate_left(23);
+        let bits = |v: f32| u64::from(v.to_bits());
+        let rgb =
+            |c: Option<[f32; 3]>| c.map_or(0, |[r, g, b]| (1 << 63) | ((bits(r) << 31) ^ (bits(g) << 15) ^ bits(b)));
+        add(u64::from(size.0) << 32 | u64::from(size.1));
+        add(rgb(self.paper));
+        add(self.layers.len() as u64);
+        for l in &self.layers {
+            add(l.id);
+            add(u64::from(l.opacity.to_bits()));
+            add(rgb(l.tint));
+        }
+        h
+    }
+}
+
+/// What a render cost the GPU ([`Renderer::last_work`]), counted, not timed: the same on every
+/// device, for the log's frames and the tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Tiles sent to the pictures' textures, and their bytes.
+    pub tiles_sent: u32,
+    pub bytes_sent: u64,
+    /// Pixels drawn into the canvas texture and its smaller copies: every layer's and every copy's.
+    pub composed: u64,
+    /// Passes begun (compositing, each smaller copy, showing).
+    pub passes: u32,
+    /// The targets' pixels the canvas was shown in.
+    pub shown: u64,
+}
+
+/// Part of the canvas in pixels: left, top, right, bottom (the last two past its end).
+type Part = [u32; 4];
+
+fn joined(a: Option<Part>, b: Option<Part>) -> Option<Part> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+        (a, b) => a.or(b),
+    }
+}
+
+/// `part` of the whole picture as it lies in the smaller copy `level` (0: itself) of a picture of
+/// `size`: every pixel there that takes anything from it.
+fn part_at(part: Part, level: u32, size: (u32, u32)) -> Part {
+    let side = |s: u32| (s >> level).max(1);
+    let up = |v: u32| (((u64::from(v) + (1u64 << level) - 1) >> level) as u32).max(1);
+    let (w, h) = (side(size.0), side(size.1));
+    [(part[0] >> level).min(w - 1), (part[1] >> level).min(h - 1), up(part[2]).min(w), up(part[3]).min(h)]
 }
 
 /// The view: the canvas-to-target map `p ↦ (a·x + c·y + e, b·x + d·y + f)` in target pixels.
@@ -131,6 +185,8 @@ struct CanvasTex {
 pub struct Renderer {
     format: wgpu::TextureFormat,
     layer_pipeline: wgpu::RenderPipeline,
+    /// Puts part of the canvas back to the paper before its layers are laid there again.
+    clear_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
     layer_params: wgpu::Buffer,
     params_capacity: u64,
@@ -144,6 +200,8 @@ pub struct Renderer {
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
     renders: u64,
+    work: Work,
+    whole: bool,
     /// The checker's two colours under clear parts of the canvas, `0xRRGGBB`: the light squares'
     /// (the canvas's corner) and the others'.
     checker: [u32; 2],
@@ -293,6 +351,16 @@ impl Renderer {
             Some(PREMULTIPLIED_OVER),
             list,
         );
+        let clear_pipeline = pipeline(
+            device,
+            "clear",
+            include_str!("shaders/layer.wgsl"),
+            &layer_bgl,
+            ("vs_full", "fs_clear"),
+            CANVAS_FORMAT,
+            None,
+            list,
+        );
         let down_pipeline = pipeline(
             device,
             "down",
@@ -331,6 +399,7 @@ impl Renderer {
         Renderer {
             format,
             layer_pipeline,
+            clear_pipeline,
             layer_bgl,
             layer_params,
             params_capacity,
@@ -344,6 +413,8 @@ impl Renderer {
             composed: None,
             layers: HashMap::new(),
             renders: 0,
+            work: Work::default(),
+            whole: false,
             checker: CHECKER,
         }
     }
@@ -362,6 +433,17 @@ impl Renderer {
     /// How many layer textures it keeps.
     pub fn kept_layers(&self) -> usize {
         self.layers.len()
+    }
+
+    /// What the last render cost the GPU.
+    pub fn last_work(&self) -> Work {
+        self.work
+    }
+
+    /// Lays the whole canvas again on every frame, as the renderer did before it followed the parts
+    /// painted: what the tests and the log's numbers are compared with.
+    pub fn lay_whole_always(&mut self, on: bool) {
+        self.whole = on;
     }
 
     /// Forgets the composite, so the next render makes it again.
@@ -390,27 +472,39 @@ impl Renderer {
             self.canvas = Some(canvas_texture(device, size));
             self.composed = None;
         }
-        let mut uploaded = false;
+        self.work = Work::default();
+        let mut sent = None;
         for layer in &frame.layers {
-            uploaded |= self.sync_layer(device, queue, layer.id, layer.pixels);
+            sent = joined(sent, self.sync_layer(device, queue, layer.id, layer.pixels));
         }
         self.evict();
-        if uploaded || self.composed != Some(frame.revision) {
-            self.compose(device, queue, &mut encoder, frame);
-            self.composed = Some(frame.revision);
+        let described = frame.described(size);
+        if self.whole || self.composed != Some(described) {
+            // other layers, opacities or colours: all of it again
+            self.compose(device, queue, &mut encoder, frame, None);
+            self.composed = Some(described);
+        } else if sent.is_some() {
+            // the same layers with some tiles painted: only round those (a moved view alone: nothing)
+            self.compose(device, queue, &mut encoder, frame, sent);
         }
+        self.work.passes += 1;
+        self.work.shown += u64::from(target_size.0) * u64::from(target_size.1);
         self.display(device, queue, &mut encoder, target, target_size, view, surround);
         encoder.finish()
     }
 
-    /// Brings the texture of picture `id` up to date with `pixels`; true when anything was sent.
-    fn sync_layer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u64, pixels: &Raster) -> bool {
+    /// Brings the texture of picture `id` up to date with `pixels`; the part of the canvas the tiles
+    /// sent lie in (all of it for a texture made anew), none when nothing was sent.
+    fn sync_layer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u64, pixels: &Raster) -> Option<Part> {
         let size = (pixels.width(), pixels.height());
         let (cols, rows) = pixels.grid();
         let renders = self.renders;
+        let mut sent = None;
         let tex = match self.layers.get_mut(&id) {
             Some(t) if t.size == size => t,
             _ => {
+                // what its last texture showed anywhere is gone
+                sent = Some([0, 0, size.0, size.1]);
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("layer"),
                     size: extent(size.0, size.1),
@@ -427,7 +521,6 @@ impl Renderer {
             }
         };
         tex.used = renders;
-        let mut sent = false;
         for ty in 0..rows {
             for tx in 0..cols {
                 let Some(kept) = tex.versions.get_mut((ty * cols + tx) as usize) else { continue };
@@ -436,9 +529,12 @@ impl Renderer {
                     continue;
                 }
                 *kept = version;
-                sent = true;
                 let data = pixels.tile(tx, ty).map_or(&ZEROS[..], |t| &t.px[..]);
                 let (x, y) = (tx * TILE, ty * TILE);
+                let (w, h) = (TILE.min(size.0 - x), TILE.min(size.1 - y));
+                sent = joined(sent, Some([x, y, x + w, y + h]));
+                self.work.tiles_sent += 1;
+                self.work.bytes_sent += u64::from(w) * u64::from(h) * 4;
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &tex.texture,
@@ -452,7 +548,7 @@ impl Renderer {
                         bytes_per_row: Some(TILE * 4),
                         rows_per_image: Some(TILE),
                     },
-                    extent(TILE.min(size.0 - x), TILE.min(size.1 - y)),
+                    extent(w, h),
                 );
             }
         }
@@ -471,20 +567,29 @@ impl Renderer {
         }
     }
 
+    /// Lays the frame's layers into the canvas texture and makes its smaller copies: all of it, or
+    /// only `part` (the rest staying as it was laid before).
     fn compose(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame<'_>,
+        part: Option<Part>,
     ) {
         let count = frame.layers.len() as u64;
-        if count > self.params_capacity {
-            self.params_capacity = count.next_power_of_two();
+        // (one more than the layers: the paper's colour, for a part put back to it)
+        if count + 1 > self.params_capacity {
+            self.params_capacity = (count + 1).next_power_of_two();
             self.layer_params = params_buffer(device, self.params_capacity);
         }
         let Some(canvas) = self.canvas.as_ref() else { return };
-        let mut params = vec![0u8; (PARAMS_STRIDE * count.max(1)) as usize];
+        let mut params = vec![0u8; (PARAMS_STRIDE * (count + 1)) as usize];
+        let paper = LayerParams { tint: frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]), opacity: [0.0; 4] };
+        let at = (count * PARAMS_STRIDE) as usize;
+        if let Some(slot) = params.get_mut(at..at + size_of::<LayerParams>()) {
+            slot.copy_from_slice(bytemuck::bytes_of(&paper));
+        }
         for (i, layer) in frame.layers.iter().enumerate() {
             let p = LayerParams {
                 tint: layer.tint.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
@@ -522,24 +627,49 @@ impl Renderer {
             Some([r, g, b]) => wgpu::Color { r: f64::from(r), g: f64::from(g), b: f64::from(b), a: 1.0 },
             None => wgpu::Color::TRANSPARENT,
         };
+        // a part needs some layer's texture bound to put the paper back through; without one: all of it
+        let part = part.filter(|p| p[0] < p[2] && p[1] < p[3] && groups.iter().any(Option::is_some));
+        let drawn = groups.iter().flatten().count() as u64;
+        let pixels = |level: u32| {
+            let [x0, y0, x1, y1] = part_at(part.unwrap_or([0, 0, canvas.size.0, canvas.size.1]), level, canvas.size);
+            u64::from(x1 - x0) * u64::from(y1 - y0)
+        };
         if let Some(level0) = canvas.levels.first() {
-            let mut pass = begin(encoder, "compose", level0, wgpu::LoadOp::Clear(clear));
+            let load = if part.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(clear) };
+            let mut pass = begin(encoder, "compose", level0, load);
+            if let (Some([x0, y0, x1, y1]), Some(any)) = (part, groups.iter().flatten().next()) {
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                pass.set_pipeline(&self.clear_pipeline);
+                pass.set_bind_group(0, any, &[(count * PARAMS_STRIDE) as u32]);
+                pass.draw(0..3, 0..1);
+                self.work.composed += pixels(0);
+            }
             pass.set_pipeline(&self.layer_pipeline);
             for (i, group) in groups.iter().enumerate() {
                 let Some(group) = group else { continue };
                 pass.set_bind_group(0, group, &[(i as u64 * PARAMS_STRIDE) as u32]);
                 pass.draw(0..3, 0..1);
             }
+            self.work.passes += 1;
+            self.work.composed += drawn * pixels(0);
         }
         // the smaller copies, each from the one before
-        for pair in canvas.levels.windows(2) {
+        for (level, pair) in canvas.levels.windows(2).enumerate() {
+            let level = level as u32 + 1;
             let [from, to] = pair else { continue };
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("down"),
                 layout: &self.down_bgl,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(from) }],
             });
-            let mut pass = begin(encoder, "down", to, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            let load = if part.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
+            let mut pass = begin(encoder, "down", to, load);
+            if let Some(p) = part {
+                let [x0, y0, x1, y1] = part_at(p, level, canvas.size);
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+            }
+            self.work.passes += 1;
+            self.work.composed += pixels(level);
             pass.set_pipeline(&self.down_pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);

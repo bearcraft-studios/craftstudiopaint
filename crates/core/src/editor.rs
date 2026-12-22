@@ -2305,7 +2305,7 @@ impl Editor {
                 tint: Some(rgb),
             });
         }
-        Frame { canvas: self.document.size(), paper: None, layers, revision: self.revision }
+        Frame { canvas: self.document.size(), paper: None, layers }
     }
 }
 

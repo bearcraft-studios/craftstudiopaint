@@ -86,7 +86,9 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
             st.drawn = crate::canvas_key(&st);
             shared.frame_gathered(&mut st, began);
             let surround = st.ui.theme().colours().surround;
-            crate::draw(&st.editor, surround, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
+            let commands = crate::draw(&st.editor, surround, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
+            shared.frame_drawn(r.last_work());
+            commands
         };
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);

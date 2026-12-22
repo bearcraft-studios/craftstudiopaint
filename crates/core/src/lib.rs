@@ -244,6 +244,8 @@ pub(crate) struct Shared {
     frame: Mutex<Option<applog::slow_frames::Gathered>>,
     /// The slow canvas frames told so far (taken after `state`).
     slow: Mutex<applog::slow_frames::SlowFrames>,
+    /// The interface's slow frames told so far (taken without `state`).
+    slow_ui: Mutex<applog::slow_frames::SlowFrames>,
 }
 
 impl Shared {
@@ -266,7 +268,14 @@ impl Shared {
             zoom: st.editor.zoom(),
             stroking: st.editor.stroking(),
         };
-        *self.frame.lock() = Some(applog::slow_frames::Gathered { began, gathered: now, about, compose });
+        *self.frame.lock() = Some(applog::slow_frames::Gathered { began, gathered: now, about, compose, gpu: None });
+    }
+
+    /// What drawing the frame gathered last cost the GPU, counted: its log line tells it.
+    pub(crate) fn frame_drawn(&self, work: craftstudiopaint_gpu::Work) {
+        if let Some(g) = self.frame.lock().as_mut() {
+            g.gpu = Some(work);
+        }
     }
 
     /// The frame gathered last is shown (presented): the stroke's lag takes it in, and a stroke
@@ -404,7 +413,9 @@ impl Session {
         st.editor.flush();
         self.shared.frame_gathered(&mut st, began);
         let surround = st.ui.theme().colours().surround;
-        draw(&st.editor, surround, renderer, device, queue, target, size)
+        let commands = draw(&st.editor, surround, renderer, device, queue, target, size);
+        self.shared.frame_drawn(renderer.last_work());
+        commands
     }
 
     /// The frame [`Session::render`] drew the canvas for was presented (the desktop app, after
@@ -533,6 +544,7 @@ impl Session {
                 lag: Mutex::default(),
                 frame: Mutex::default(),
                 slow: Mutex::default(),
+                slow_ui: Mutex::default(),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -747,12 +759,19 @@ impl Session {
     /// The interface as it shows now: its shapes, the canvas window's place, the field typed in.
     pub fn ui_frame(&self) -> UiFrame {
         let now = self.shared.now();
-        self.with(|st| {
+        let frame = self.with(|st| {
             st.ui.set_clock(now);
             st.fingers_held(now);
             st.editor.flush();
             st.ui.frame(&st.editor, &st.touches)
-        })
+        });
+        // a slow one is told: the interface is built whole each time, on the thread the touches come on
+        let done = self.shared.now();
+        let ms = (done - now) * 1000.0;
+        if let Some(seen) = self.shared.slow_ui.lock().due(ms, done) {
+            applog::tell("frame", &applog::slow_frames::slow_interface_line(seen, ms, frame.shapes.len()));
+        }
+        frame
     }
 
     /// A picture the last frame named (`Shape::Image`), at the size it named.

@@ -28,6 +28,8 @@ pub(crate) struct Gathered {
     pub(crate) gathered: f64,
     pub(crate) about: CanvasAbout,
     pub(crate) compose: ComposeTimes,
+    /// What drawing it cost the GPU, counted (none: not drawn yet).
+    pub(crate) gpu: Option<craftstudiopaint_gpu::Work>,
 }
 
 impl Gathered {
@@ -40,7 +42,8 @@ impl Gathered {
     /// canvas, the filters and effects worked out, and how hot the device runs (as last told).
     pub(crate) fn doing(&self, tool: Option<(String, String)>) -> String {
         let mut words = self.about.words(tool);
-        for part in [effects_said(&self.compose), super::device::heat_said()].into_iter().flatten() {
+        let gpu = self.gpu.as_ref().map(gpu_said);
+        for part in [effects_said(&self.compose), gpu, super::device::heat_said()].into_iter().flatten() {
             words.push_str("; ");
             words.push_str(&part);
         }
@@ -95,6 +98,26 @@ pub(crate) fn slow_line(seen: u64, g: &Gathered, shown: f64, doing: &str) -> Str
     )
 }
 
+/// A slow frame of the interface: `slow interface (2 so far): 64 ms building its 5210 shapes` (the
+/// core's part alone: the app's own drawing of them comes after).
+pub(crate) fn slow_interface_line(seen: u64, ms: f64, shapes: usize) -> String {
+    format!("slow interface ({seen} so far): {} ms building its {shapes} shapes", short(ms))
+}
+
+/// What drawing a frame cost the GPU, counted: `the GPU was sent 12 tiles (192 KB), laid 61440 px of
+/// the canvas again (0: only the view moved) and showed it in 4096000 px, 13 passes`. The same counts
+/// on every device: a slow frame with small counts is the device's, one with big counts ours.
+pub(crate) fn gpu_said(w: &craftstudiopaint_gpu::Work) -> String {
+    format!(
+        "the GPU was sent {} ({} KB), laid {} px of the canvas again (0: only the view moved) and showed it in {} px, {} passes",
+        tiles(w.tiles_sent as usize),
+        w.bytes_sent / 1024,
+        w.composed,
+        w.shown,
+        w.passes,
+    )
+}
+
 /// The filters and effects worked out, the slowest [`EFFECTS_NAMED`] named: `filters and effects
 /// worked out: Tone Curve on layer "Shadows" 42 ms (96 tiles), ..., and 3 more (0.3 ms)`; none when
 /// there were none.
@@ -135,6 +158,7 @@ mod tests {
             gathered: 10.061,
             about: CanvasAbout { width: 2894, height: 4093, layers: 12, zoom: 0.37, stroking: true },
             compose: ComposeTimes { took: Duration::from_micros(58_400), tiles: 96, effects },
+            gpu: None,
         }
     }
 

@@ -26,3 +26,10 @@ fn fs_layer(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return c * params.opacity.x;
 }
+
+// Part of the canvas put back to the paper's colour (or to nothing) before its layers are laid there
+// again: `tint` holds it, written as it is.
+@fragment
+fn fs_clear() -> @location(0) vec4<f32> {
+    return params.tint;
+}
