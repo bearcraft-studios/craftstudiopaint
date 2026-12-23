@@ -1501,8 +1501,10 @@ fn layer_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
         out.rect_a(card.inset(-k), 0x0E00_0000, LAYER_CARD_RADIUS + k);
     }
     out.round(card, LAYER_CARD_FILL, LAYER_CARD_RADIUS);
-    let py = (thumb.y + thumb.h / 2.0)
-        .clamp(card.y + LAYER_CARD_RADIUS + LAYER_CARD_POINT, card.bottom() - LAYER_CARD_RADIUS - LAYER_CARD_POINT);
+    // (a card too low for its corners and the point has it at its middle)
+    let from = card.y + (LAYER_CARD_RADIUS + LAYER_CARD_POINT).min(card.h / 2.0);
+    let to = (card.bottom() - LAYER_CARD_RADIUS - LAYER_CARD_POINT).max(from);
+    let py = (thumb.y + thumb.h / 2.0).clamp(from, to);
     let steps = (LAYER_CARD_POINT * 2.0).ceil() as usize;
     for k in 0..steps {
         let dx = k as f32 * 0.5;

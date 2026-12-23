@@ -747,6 +747,19 @@ fn the_phones_layer_strip_scrolls_when_there_are_many() {
     }
 }
 
+/// A split screen or a window drawn small: down to a few units of height.
+#[test]
+fn the_layer_card_opens_in_a_window_however_low() {
+    for layout in [LayoutKind::Tablet, LayoutKind::Mobile] {
+        for high in (4..=130).step_by(3) {
+            let mut h = Hand::laid_out((1600.0, high as f32 * 2.0, 2.0, 0.0), PointerKind::Touch, layout);
+            h.r.ui.open_layer_card();
+            h.r.frame();
+            assert_eq!(h.r.ui.card, simple::Card::Layer, "{layout:?} {high}");
+        }
+    }
+}
+
 #[test]
 fn the_phones_menu_pages_and_dialogs_fit_its_screen() {
     for mut h in Hand::phones() {
