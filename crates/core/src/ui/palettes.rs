@@ -275,6 +275,15 @@ fn scroll_list_by(
     out.hit(view, Hit::Scroll(id));
     if max > 0.0 {
         // measured at 150 %: a 12 px track 1 px in from the right, its thumb 10 px wide
+        if ui.mobile_shown() {
+            // the phone's: a thin bar over the list, no track (measured)
+            let [w, from_right, ends] = PHONE_BAR;
+            let room = (view.h - 2.0 * ends).max(0.0);
+            let h = (room * share.unwrap_or(view.h / content).min(1.0)).min(room);
+            let y = view.y + ends + (room - h) * offset / max;
+            ui.late_bars.push(R::new(view.right() - from_right - w, y, w, h));
+            return offset;
+        }
         let bar = scroll_track(ui, view);
         out.rect(bar, th.scroll_track);
         // the tablet app's thumb a pill a device pixel inside its track all round (measured: 11 px
@@ -299,15 +308,27 @@ fn scroll_list_by(
 /// tablet app's 13 px at the list's right, 2.5 px a unit).
 fn scroll_track(ui: &Ui, view: R) -> R {
     if ui.work.app {
-        return R::new(view.right() - TABLET_TRACK, view.y, TABLET_TRACK, view.h);
+        let w = track_space(ui);
+        return R::new(view.right() - w, view.y, w, view.h);
     }
     R::new(view.right() - SCROLL_TRACK_SPACE, view.y, 8.0, view.h)
 }
 
 /// The width a list's scroll track keeps at its right, units.
 fn track_space(ui: &Ui) -> f32 {
-    if ui.work.app { TABLET_TRACK } else { SCROLL_TRACK_SPACE }
+    if ui.mobile_shown() {
+        // the phone's palettes keep none (measured)
+        0.0
+    } else if ui.work.app {
+        TABLET_TRACK
+    } else {
+        SCROLL_TRACK_SPACE
+    }
 }
+/// The phone's scroll bar over a list (measured, 2.57 px a unit: 5 px wide, 4 px in from the list's
+/// right, 3 px in from its top and foot, black at 59 %).
+const PHONE_BAR: [f32; 3] = [5.0 / 2.57, 4.0 / 2.57, 3.0 / 2.57];
+pub(crate) const PHONE_BAR_INK: u32 = 0x9600_0000;
 /// The desktop's.
 const SCROLL_TRACK_SPACE: f32 = 26.0 / 3.0;
 /// The tablet app's scroll tracks (measured on the tablet, 2.5 px a unit: the tool palette's, the
@@ -379,7 +400,7 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), look: &C
     let draw_disc = |out: &mut Out, cx: f32, cy: f32, r: f32, c: Rgba, active: bool| {
         let px = ring_px;
         let outer = r + look.ring * px;
-        let (ring, width) = if active { (th.focus, look.focus * px) } else { (TOOL_LINE, look.other * px) };
+        let (ring, width) = if active { (th.focus, look.focus * px) } else { (other_ring(ui, th), look.other * px) };
         out.disc(cx, cy, outer, ring);
         out.disc(cx, cy, outer - width, th.bar);
         out.disc(cx, cy, r, c.rgb_hex());
@@ -403,7 +424,7 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), look: &C
         // in use: the focus colour as the discs' ring (ours: the chip's isn't measured)
         out.outline(chip, th.focus, look.focus * ring_px, chip.h / 2.0);
     } else {
-        out.outline(chip, TOOL_LINE, line * ring_px, chip.h / 2.0);
+        out.outline(chip, other_ring(ui, th), line * ring_px, chip.h / 2.0);
     }
     out.hit(chip, Hit::ClearColour);
     let [pw, ph, checker] = look.pill;
@@ -429,6 +450,10 @@ const PALETTE_MARK: u32 = 0x4D4D4D;
 /// The tool palette's separator lines, the other colour's ring and the chip's outline (measured
 /// `#727272`).
 const TOOL_LINE: u32 = 0x727272;
+/// The ring of the colour not in use (measured on the phone in the light interface: `#BDBDBD`).
+fn other_ring(ui: &Ui, th: &Theme) -> u32 {
+    if ui.mobile_shown() { shade(th, TOOL_LINE, 0xBDBDBD) } else { TOOL_LINE }
+}
 /// The clear colour chip's grey cells (measured `#7F7F7F`).
 const CHIP_GREY: u32 = 0x7F7F7F;
 
@@ -672,7 +697,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // lit (downloads still taking no press). Select with checkbox on: its button's square in the lit
     // menu line's blue (greyed: darker), the icon as it is (measured: 103-172 x 1350-1408 px upright,
     // the foot's whole height)
-    let live = mode == ToolMode::Draw && (!tablet || ui.tool_chosen);
+    // (the phone's tool page has them lit at once: measured)
+    let live = mode == ToolMode::Draw && (!tablet || ui.tool_chosen || ui.mobile_shown());
     let checks = e.prefs().sub_tool_checks;
     let lit = |on: bool| if on { th.icon } else { th.icon_disabled };
     let select_x = if tablet { TABLET_FOOT_SELECT } else { 4.0 };
@@ -993,7 +1019,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 // measured: the preview's area 191 × 35 units from the row's corner, drawn in
                 // screen pixels (the name over it)
                 let p = R::new(row.x, row.y, row.w.min(images::ROW_AREA.0), row.h.min(images::ROW_AREA.1));
-                let v = ui.images.want(id, p.w, p.h, ui.density, 1, ui.density);
+                let dark = if ui.theme == ThemeKind::Light { images::ROW_DARK } else { 0 };
+                let v = ui.images.want_thumb(id, p.w, p.h, ui.density, 1, ui.density, dark);
                 out.image(p, id, v);
             }
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
@@ -1104,6 +1131,11 @@ pub(crate) fn mode_subs(ui: &Ui, mode: ToolMode) -> Vec<(String, Icon)> {
 /// strokes, which shows its icon (the selection pens their stroke, as measured).
 pub(crate) fn stroke_picture(e: &Editor, s: usize) -> Option<u64> {
     stroke_picture_in(e, e.tools().tool()?.selected, s)
+}
+
+/// Whether the tool in hand lays paint with a brush (its size and opacity its own).
+pub(crate) fn paints(e: &Editor) -> bool {
+    e.tools().tool().is_some_and(|t| stroke_picture(e, t.groups.get(t.selected).map_or(0, |g| g.selected)).is_some())
 }
 
 /// The same for sub tool `s` of the tool in hand's group `g`.
@@ -1255,6 +1287,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         body
     };
     let band = R::new(pv.x, pv.y, pv.w - 26.0, pv.h);
+    let phone = ui.mobile_shown();
     match (drawing, &op) {
         (true, None) => {
             // measured: a black stroke over the band's light left half and its dark right half,
@@ -1262,8 +1295,10 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             let full = pv;
             out.rect(full, th.bar);
             out.rect(R::new(full.x, full.y, full.w / 2.0, full.h), 0xB4B4B4);
-            let v = ui.images.want(images::SETTINGS_PREVIEW, full.w, full.h, ui.density, e.revision() / 64, ui.density);
-            out.image(full, images::SETTINGS_PREVIEW, v);
+            // (the phone's wave runs over most of the band: measured)
+            let id = if phone { images::PHONE_PREVIEW } else { images::SETTINGS_PREVIEW };
+            let v = ui.images.want(id, full.w, full.h, ui.density, e.revision() / 64, ui.density);
+            out.image(full, id, v);
         }
         (true, Some(OpSettings::Gradient(g))) => {
             out.rect(band, th.bar);
@@ -1368,8 +1403,13 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         // measured: #808080 a pixel in from the preview's corner, 36 px tall, the name 3 px in
         // (capitals 20 px)
         let px = |v: f32| v / 2.5;
-        let chip = R::new(pv.x + l, pv.y + l, text_width(&name, TABLET_TEXT) + px(10.0), px(36.0));
-        out.rect(chip, TABLET_NAME_CHIP);
+        let chip = R::new(
+            pv.x + l,
+            pv.y + l,
+            text_width(&name, TABLET_TEXT) * words_k(ui) + px(10.0),
+            px(if phone { 28.2 } else { 36.0 }),
+        );
+        out.rect(chip, shade(th, TABLET_NAME_CHIP, 0xD2D2D2));
         out.text(R::new(chip.x + px(3.0), chip.y, chip.w, chip.h), name, TABLET_TEXT, th.text, Align::Left);
     } else {
         let chip = R::new(head.x + 1.0, head.y + 1.0, text_width(&name, TEXT) + 8.0, 16.0);
@@ -1440,10 +1480,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     if tablet {
         // the tablet app's track always shows, a pixel inside the list at its top and foot
         // (measured: 375 px under the preview's line at 373, to 1348 over the list's last pixel)
-        out.rect(
-            R::new(body.right() - TABLET_TRACK, body.y + l, TABLET_TRACK, (body.h - 2.0 * l).max(0.0)),
-            th.scroll_track,
-        );
+        out.rect(scroll_track(ui, R::new(body.x, body.y + l, body.w, (body.h - 2.0 * l).max(0.0))), th.scroll_track);
     }
     out.clip(body);
     // the tablet app's track a pixel inside the list at its ends while it scrolls too (measured in
@@ -1471,7 +1508,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         // a keyed layer's rows leave room at their right for the key buttons
         let keys_w = if panels::is_key_row(row.item) { KEY_BUTTONS } else { 0.0 };
         if let Some(mark) = row.key {
-            let right = if tablet { body.right() - TABLET_TRACK } else { body.x + w };
+            let right = if tablet { body.right() - track_space(ui) } else { body.x + w };
             key_buttons(out, &row, mark, R::new(right - keys_w, top, keys_w, row_h), th);
         }
         if tablet {
@@ -1570,6 +1607,43 @@ const TABLET_SLIDER_RIM: u32 = 0x888888;
 const TABLET_SLIDER_FILL: u32 = 0x585858;
 const TABLET_CHOICE_WORDS: u32 = 0xD8D8D8;
 
+/// A colour measured in the dark interface, or the light one's in its place.
+fn shade(th: &Theme, dark: u32, light: u32) -> u32 {
+    if th.text < th.bar { light } else { dark }
+}
+/// The settings' boxes' rim and fill (measured in the light interface on the phone: `#808080`,
+/// `#F5F5F5`), and a list's arrow (the light one's the icons').
+fn slider_rim(th: &Theme) -> u32 {
+    shade(th, TABLET_SLIDER_RIM, 0x808080)
+}
+fn slider_fill(th: &Theme) -> u32 {
+    shade(th, TABLET_SLIDER_FILL, 0xF5F5F5)
+}
+fn list_ink(th: &Theme) -> u32 {
+    shade(th, SPIN_INK, th.icon)
+}
+fn greyed_list_ink(th: &Theme) -> u32 {
+    shade(th, TABLET_ARROW_GREYED, th.icon_disabled)
+}
+/// A field's rim (measured in the light interface on the phone: `#8A8A8A`).
+fn field_rim(th: &Theme) -> u32 {
+    shade(th, TABLET_FIELD_RIM, 0x8A8A8A)
+}
+
+/// How much smaller than laid out a palette's words are drawn (on the phone:
+/// [`super::mobile::small_words`]), for what stands after them.
+fn words_k(ui: &Ui) -> f32 {
+    if ui.mobile_shown() { super::mobile::PALETTE_WORDS / TABLET_TEXT } else { 1.0 }
+}
+
+/// The phone's Tool Settings rows where they differ from the tablet's (measured, 2.57 px a unit): a
+/// slider's name's middle (px at 2.5 a unit, 3 px over the tablet's); the slider ending 140 px
+/// short of the palette's right, the figures 46 px short; a list's box 23 px after its name.
+const PHONE_NAME_MID: f32 = 22.5;
+const PHONE_SLIDER_SHORT: f32 = 140.0 / 2.57;
+const PHONE_FIGURES_SHORT: f32 = 46.0 / 2.57;
+const PHONE_CHOICE_AFTER: f32 = 23.0 / 2.57;
+
 /// The tablet app's "+" box before a texture's density (measured on the tablet, 2.5 px a unit: 28 px
 /// square, a one-px `#888888` rim with its corners softened round `#585858`, a "+" of one-px
 /// `#DADADA` lines 24 px long through its middle pixel; 7 px in from the list's left, 25 px under
@@ -1582,13 +1656,14 @@ const TABLET_TREE: u32 = 0x222222;
 const TABLET_TREE_IN: f32 = 11.0 / 2.5;
 const TABLET_TREE_DOWN: f32 = 39.0 / 2.5;
 
-fn tablet_plus_box(out: &mut Out, b: R, open: bool) {
+fn tablet_plus_box(out: &mut Out, b: R, open: bool, th: &Theme) {
     let l = super::layout::DEVICE_LINE;
-    super::dialog::tablet_rimmed(out, b, TABLET_SLIDER_RIM, TABLET_SLIDER_FILL);
+    let ink = shade(th, TABLET_PLUS_INK, 0x333333);
+    super::dialog::tablet_rimmed(out, b, slider_rim(th), slider_fill(th));
     let mid = |v: f32, w: f32| v + (w / l / 2.0).floor() * l;
-    out.rect(R::new(b.x + 2.0 * l, mid(b.y, b.h), b.w - 4.0 * l, l), TABLET_PLUS_INK);
+    out.rect(R::new(b.x + 2.0 * l, mid(b.y, b.h), b.w - 4.0 * l, l), ink);
     if !open {
-        out.rect(R::new(mid(b.x, b.w), b.y + 2.0 * l, l, b.h - 4.0 * l), TABLET_PLUS_INK);
+        out.rect(R::new(mid(b.x, b.w), b.y + 2.0 * l, l, b.h - 4.0 * l), ink);
     }
 }
 
@@ -1651,7 +1726,10 @@ fn tablet_setting_row(
 ) {
     let px = |v: f32| v / 2.5;
     let l = super::layout::DEVICE_LINE;
-    let track_x = body.right() - TABLET_TRACK;
+    let track_x = body.right() - track_space(ui);
+    let (rim_c, fill_c, tree_c) = (slider_rim(th), slider_fill(th), shade(th, TABLET_TREE, 0x808080));
+    let phone = ui.mobile_shown();
+    let k = words_k(ui);
     if line {
         let x0 = body.x + px(11.0);
         out.rect(R::new(x0, top, (track_x - px(4.0) - x0).max(0.0), l), th.separator);
@@ -1660,17 +1738,17 @@ fn tablet_setting_row(
     let slider = matches!(row.control, Control::Slider { .. });
     if let Some(open) = row.plus.filter(|_| slider) {
         let b = tablet_plus_place(body.x, top);
-        tablet_plus_box(out, b, open);
+        tablet_plus_box(out, b, open, th);
         if open {
-            out.rect(R::new(b.x + TABLET_TREE_IN, b.bottom(), l, (top + row_h - b.bottom()).max(0.0)), TABLET_TREE);
+            out.rect(R::new(b.x + TABLET_TREE_IN, b.bottom(), l, (top + row_h - b.bottom()).max(0.0)), tree_c);
         }
         out.hit(b.inset(-px(6.0)), Hit::Toggle(ToggleId::Plus(row.item)));
     }
     if let Some(last) = row.under.filter(|_| slider) {
         let b = tablet_plus_place(body.x, top);
         let x = b.x + TABLET_TREE_IN;
-        out.rect(R::new(x, top, l, if last { TABLET_TREE_DOWN + l } else { row_h }), TABLET_TREE);
-        out.rect(R::new(x, top + TABLET_TREE_DOWN, b.right() - 2.0 * l - x, l), TABLET_TREE);
+        out.rect(R::new(x, top, l, if last { TABLET_TREE_DOWN + l } else { row_h }), tree_c);
+        out.rect(R::new(x, top + TABLET_TREE_DOWN, b.right() - 2.0 * l - x, l), tree_c);
     }
     let text_c = if row.enabled || row.check.is_some() { th.text } else { th.text_disabled };
     let label_x = body.x + px(37.5);
@@ -1681,38 +1759,51 @@ fn tablet_setting_row(
     let plain = row.check.is_none() && (slider || (row.plus.is_none() && row.under.is_none()));
     match &row.control {
         Control::Slider { min, max, step, value, log, .. } if plain => {
-            let mid = top + px(25.5);
+            let mid = top + px(if phone { PHONE_NAME_MID } else { 25.5 });
             out.text(R::new(label_x, mid - 7.5, track_x - label_x, 15.0), label, TABLET_TEXT, text_c, Align::Left);
-            let (sx, sw) = (body.x + px(91.0), px(209.0));
+            // (the phone's as wide as the palette allows: measured)
+            let sx = body.x + px(91.0);
+            let sw = if phone { (track_x - PHONE_SLIDER_SHORT - sx).max(px(40.0)) } else { px(209.0) };
+            let cells = if phone { (sw / l).floor() - 1.0 } else { TABLET_FILL_CELLS };
             if row.enabled {
                 let t = panels::slider_position(*min, *max, *log, *value).clamp(0.0, 1.0);
                 // the filled part ends on a whole pixel (measured: its right rim floor(208 t) px
                 // after its left one, 30 of a log 1..1000 at 296 px, 10 of 0.1..2000 at 290); its
                 // rim's top corners softened, its foot the line under the slider (measured)
-                let end = (TABLET_FILL_CELLS * t + 1e-4).floor();
-                let rim = R::new(sx, top + px(45.0), px(end + 1.0), px(22.0));
+                let end = (cells * t + 1e-4).floor();
+                let rim = R::new(sx, top + px(45.0), (end + 1.0) * l, px(22.0));
                 if rim.w >= 2.0 * l {
-                    notched(out, rim, TABLET_SLIDER_RIM);
+                    notched(out, rim, rim_c);
                     for x in [rim.x, rim.right() - l] {
-                        out.rect_a(R::new(x, rim.y, l, l), (TABLET_FILL_CORNER << 24) | TABLET_SLIDER_RIM, 0.0);
+                        out.rect_a(R::new(x, rim.y, l, l), (TABLET_FILL_CORNER << 24) | rim_c, 0.0);
                     }
-                    out.rect(rim.inset(l), TABLET_SLIDER_FILL);
+                    out.rect(rim.inset(l), fill_c);
                 }
                 out.hit(R::new(sx, top + px(30.0), sw, px(46.0)), Hit::Slider(SliderId::Prop(row.item)));
             }
-            let (from, to) = TABLET_FOOT_LINE;
-            out.rect(R::new(sx + px(from), top + px(66.0), px(to - from), l), TABLET_SLIDER_RIM);
+            let (from, to) = if phone { (0.0, sw * 2.5) } else { TABLET_FOOT_LINE };
+            out.rect(R::new(sx + px(from), top + px(66.0), px(to - from), l), rim_c);
+            if phone {
+                // its end turned up a little (measured: 3 px)
+                out.rect(R::new(sx + sw - l, top + px(66.0) - 2.0 * l, l, 3.0 * l), rim_c);
+            }
             let shown = if *step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
             let value_c = if row.enabled { th.text } else { th.text_disabled };
             let fig = top + px(TABLET_FIGURES_MID);
             out.text(
-                R::new(label_x, fig - 8.0, track_x - px(78.0) - label_x, 16.0),
+                R::new(
+                    label_x,
+                    fig - 8.0,
+                    track_x - if phone { PHONE_FIGURES_SHORT } else { px(78.0) } - label_x,
+                    16.0,
+                ),
                 shown,
                 TABLET_TEXT,
                 value_c,
                 Align::Right,
             );
-            if row.enabled {
+            // (the phone shows no spin arrows: measured)
+            if row.enabled && !phone {
                 let [short, down, tip_off, foot_off, half, width, past] = TABLET_SPIN;
                 let (cx, mid) = (track_x - px(short), top + px(down));
                 // each stroke runs on a little past the tip, so the two meet in a fuller corner (the
@@ -1721,8 +1812,8 @@ fn tablet_setting_row(
                 for (sign, up) in [(-1.0f32, true), (1.0, false)] {
                     let lower = if up { 0.0 } else { px(TABLET_SPIN_DOWN) };
                     let (tip, foot) = (mid + sign * px(tip_off) + lower, mid + sign * px(foot_off) + lower);
-                    out.line(cx - px(half), foot, cx + over, tip + sign * over, SPIN_INK, px(width));
-                    out.line(cx - over, tip + sign * over, cx + px(half), foot, SPIN_INK, px(width));
+                    out.line(cx - px(half), foot, cx + over, tip + sign * over, list_ink(th), px(width));
+                    out.line(cx - over, tip + sign * over, cx + px(half), foot, list_ink(th), px(width));
                     let hit = if up {
                         R::new(cx - px(12.0), top, px(24.0), mid - top)
                     } else {
@@ -1736,16 +1827,18 @@ fn tablet_setting_row(
             let mid = top + px(39.0);
             // a name longer than the room before the button pushes the button on (ours: the
             // measured rows' names fit)
-            let bx = (body.x + px(176.0)).max(label_x + text_width(&label, TABLET_TEXT) + px(8.0));
+            let after = label_x + text_width(&label, TABLET_TEXT) * k;
+            // (the phone's right after its name: measured on the texture's row)
+            let bx = if phone { after + PHONE_CHOICE_AFTER } else { (body.x + px(176.0)).max(after + px(8.0)) };
             let b = R::new(bx, top + px(9.0), (track_x - px(72.0) - bx).max(px(40.0)), px(60.0));
             out.text(R::new(label_x, mid - 7.5, bx - label_x, 15.0), label, TABLET_TEXT, text_c, Align::Left);
             // rimmed and rounded at its top and sides, its foot cut off a pixel above the rim's
             // (measured: the rounded corners' second row its last)
             out.clip(b);
-            super::dialog::tablet_rimmed(out, R::new(b.x, b.y, b.w, b.h + l), TABLET_SLIDER_RIM, TABLET_SLIDER_FILL);
+            super::dialog::tablet_rimmed(out, R::new(b.x, b.y, b.w, b.h + l), rim_c, fill_c);
             out.unclip();
             let shown = options.get(*selected as usize).cloned().unwrap_or_default();
-            let words = if row.enabled { TABLET_CHOICE_WORDS } else { th.text_disabled };
+            let words = if row.enabled { shade(th, TABLET_CHOICE_WORDS, th.text) } else { th.text_disabled };
             out.text(R::new(b.x + px(6.0), b.y, b.w - px(12.0), b.h), shown, TABLET_TEXT, words, Align::Centre);
             if row.enabled {
                 out.hit(b, Hit::Choice(ChoiceId::Prop(row.item)));
@@ -1769,7 +1862,7 @@ fn tablet_setting_row(
     if dynamic {
         let b = R::new(track_x - px(41.0), top + px(9.0), px(38.0), px(60.0));
         if let Some(f) = crate::detail::effector(e.settings(), row.item) {
-            super::dialog::tablet_rimmed(out, b, TABLET_SLIDER_RIM, TABLET_SLIDER_FILL);
+            super::dialog::tablet_rimmed(out, b, rim_c, fill_c);
             let ink = if row.enabled { th.icon } else { th.icon_disabled };
             let mid = b.y + b.h / 2.0;
             if f.is_on() {
@@ -2103,8 +2196,21 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let r = R::new(r.x, r.y + 2.0, r.w, r.h);
     // measured at the default layout: the ring 275 px across (183 units), its middle 136 px under
     // the palette's tabs; smaller only when the palette can't hold it
-    let size = 183.0f32.min(r.w - 10.0).min(r.h - 12.0).max(40.0);
-    let ring = R::new(r.x + (r.w - size) / 2.0, r.y + (183.0 - size).max(0.0) / 2.0, size, size);
+    // (the phone's as large as its palette holds: measured, 678 px across from a pixel under the
+    // palette's top, 40 px of its height left)
+    let phone = ui.mobile_shown();
+    let size = if phone {
+        let across = (r.h - PHONE_RING_LEAVES).min(r.w - 10.0).max(40.0);
+        across * 183.0 / (2.0 * RING_OUTER)
+    } else {
+        183.0f32.min(r.w - 10.0).min(r.h - 12.0).max(40.0)
+    };
+    let top = if phone {
+        PHONE_RING_TOP - 2.0 - (size / 2.0 - size / 183.0 * RING_OUTER)
+    } else {
+        (183.0 - size).max(0.0) / 2.0
+    };
+    let ring = R::new(r.x + (r.w - size) / 2.0, r.y + top, size, size);
     // the hues between the ring's two outlines (measured), all of it a share of the ring's size
     let k = size / 183.0;
     let (cx, cy) = (ring.x + size / 2.0, ring.y + size / 2.0);
@@ -2150,8 +2256,9 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     if !ui.wheel_hls {
         colour_mark(out, square.x + square_place(s, square.w), square.y + square_place(1.0 - val, square.h));
     }
-    let [main_in, main_up] = WHEEL_MAIN;
-    colour_icons(out, ui, e, (r.x + main_in, r.bottom() - main_up), &WHEEL_ICONS, 1.0, th);
+    let ([main_in, main_up], icons) =
+        if phone { (PHONE_WHEEL_MAIN, &PHONE_WHEEL_ICONS) } else { (WHEEL_MAIN, &WHEEL_ICONS) };
+    colour_icons(out, ui, e, (r.x + main_in, r.bottom() - main_up), icons, 1.0, th);
     // the colour space switch at the bottom right (measured): a triangle in its ring while the square
     // shows, a square while the triangle does
     let [inset, ring_r, ring_w, glyph_w] = WHEEL_SWITCH;
@@ -2181,7 +2288,8 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // measured at 150 %: the letters' boxes 12 px square, 48 px apart from 118 px in; each number ending
     // 38 px after its box's left, 2.5 px further a digit more
     let px = 1.0 / 1.5;
-    let mut x = r.x + 118.0 * px;
+    // (the phone's at the right, before the switch: measured, the first 332 px short of the right)
+    let mut x = if phone { r.right() - PHONE_HSV_FROM } else { r.x + 118.0 * px };
     let y = r.bottom() - 16.0;
     for (letter, value) in numbers {
         hsv_tag(out, R::new(x, y + HSV_TAG_DOWN, 12.0 * px, 12.0 * px), letter, th);
@@ -2208,6 +2316,26 @@ pub(crate) const HUE_BOX: [f32; 5] = [126.56, 12.26, 7.42, 1.32, 2.24];
 /// The colour's marker in the square and the triangle (measured at 150 % over two captures, px): 7.95
 /// px out to its edge, 1.42 px of black round 1.65 px of white, the colour showing through inside.
 pub(crate) const COLOUR_MARK: [f32; 3] = [7.95, 1.42, 1.65];
+
+/// The phone's colour wheel (measured, 2.57 px a unit): its ring's top a pixel under the palette's and
+/// 40 px of the palette's height left; the main colour's disc 61 px in radius, its middle 70 px in
+/// from the left and 168 px up from the foot (`r` 2 units lower); the first of its numbers.
+const PHONE_RING_TOP: f32 = 2.0 / 2.57;
+const PHONE_RING_LEAVES: f32 = 40.0 / 2.57;
+const PHONE_WHEEL_MAIN: [f32; 2] = [70.0 / 2.57, 168.0 / 2.57 + 2.0];
+const PHONE_HSV_FROM: f32 = 332.0 / 2.57;
+/// Its discs and chip, px at 150 % as [`WHEEL_ICONS`]: the sub disc 47 px in radius, 49 px right of
+/// and 44 px under the main one's middle; the chip 158 x 64 px, its middle 17 px right and 132 px
+/// down; the rings as wide as the tablet's.
+const PHONE_WHEEL_ICONS: ColourIcons = ColourIcons {
+    main: 35.6,
+    sub: [28.6, 25.7, 27.4],
+    ring: 5.36,
+    focus: 3.97,
+    other: 1.75,
+    chip: [9.9, 76.9, 92.2, 37.4, 1.75],
+    pill: [83.5, 26.3, 83.5],
+};
 
 /// Where the colour's marker stands in the square (measured at 150 %, saturation 0 and 0.8, value 0
 /// and 1, the square 150 px): its middle 0.27 px in from the square's edge at none and 1.33 px short
@@ -2495,7 +2623,7 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     out.rect(field, th.field);
     if tablet {
-        out.outline(field, TABLET_FIELD_RIM, super::layout::DEVICE_LINE, 0.0);
+        out.outline(field, field_rim(th), super::layout::DEVICE_LINE, 0.0);
     } else {
         out.outline(field, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
     }
@@ -2509,7 +2637,12 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let [wide, from_right, down] = TABLET_SET_ARROW;
         let size = wide / FIELD_CHEVRON_ACROSS / 2.5 / super::draw::GLYPH_SCALE;
         let (cx, cy) = (field.right() - from_right / 2.5, field.y + down / 2.5);
-        out.icon(R::new(cx - 8.0, cy - 8.0, 16.0, 16.0), Icon::FieldChevronDown, size, TABLET_SET_ARROW_INK);
+        out.icon(
+            R::new(cx - 8.0, cy - 8.0, 16.0, 16.0),
+            Icon::FieldChevronDown,
+            size,
+            shade(th, TABLET_SET_ARROW_INK, th.icon),
+        );
     } else {
         out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
     }
@@ -2955,7 +3088,14 @@ fn swatches(
 ) {
     let tablet = ui.work.app;
     let px = if tablet { super::layout::DEVICE_LINE } else { 1.0 / 1.5 };
-    let cell = if tablet { TABLET_SWATCH_PITCH - px } else { ui.work.metrics().swatch };
+    let cell = if ui.mobile_shown() {
+        // the phone's tiles as tall as wide (measured: 121 px either way in a 976 px palette)
+        ((body.w - px) / 8.0 / px).floor() * px - px
+    } else if tablet {
+        TABLET_SWATCH_PITCH - px
+    } else {
+        ui.work.metrics().swatch
+    };
     let pitch = cell + px;
     let rows = tiles.len().div_ceil(8).max(1);
     out.rect(body, th.list);
@@ -3725,7 +3865,7 @@ fn layer_list(
         }
         layer_row_lines(out, rr, cols, th);
         if !ui.desktop {
-            layer_handle(out, rr);
+            layer_handle(out, rr, th);
         }
         let eye = R::new(rr.x, rr.y, cols.eye, rr.h);
         let target = R::new(rr.x + cols.eye + cols.line, rr.y, cols.target, rr.h);
@@ -3851,7 +3991,7 @@ fn layer_list(
                 out.rect(thumb.inset(px), 0xFFFFFF);
                 no_thumb_sheet(out, thumb.inset(3.0 * px));
                 if lit && !e.on_mask() {
-                    thumb_frame(out, thumb, cols);
+                    thumb_frame(out, thumb, cols, th);
                 }
             } else {
                 // measured: the picture in a 2 px dark rim, the chosen layer's framed light grey
@@ -3866,10 +4006,10 @@ fn layer_list(
                 let flags = if view.area_only { images::THUMB_AREA } else { 0 }
                     | if view.transparent { 0 } else { images::THUMB_FLAT };
                 let v = ui.images.want_thumb(id, pic.w, pic.h, ui.density, e.revision(), cell, flags);
-                out.rect(thumb, LAYER_THUMB_RIM);
+                out.rect(thumb, thumb_rim(cols, th));
                 out.image(pic, id, v);
                 if lit && !e.on_mask() {
-                    thumb_frame(out, thumb, cols);
+                    thumb_frame(out, thumb, cols, th);
                 }
             }
             // measured: a vector, text, balloon, focus or speed lines or image layer's mark beside
@@ -4018,7 +4158,7 @@ fn layer_list(
     }
     layer_row_lines(out, rr, cols, th);
     if !ui.desktop {
-        layer_handle(out, rr);
+        layer_handle(out, rr, th);
     }
     let eye = R::new(rr.x, rr.y, cols.eye, rr.h);
     if doc.paper.visible {
@@ -4035,11 +4175,11 @@ fn layer_list(
         tick_box(out, tick, th.tick_box);
     }
     let thumb = layer_thumb(rr.x + cols.body() + 4.0, rr, shape, cols);
-    out.rect(thumb, LAYER_THUMB_RIM);
+    out.rect(thumb, thumb_rim(cols, th));
     out.rect(thumb.inset(cols.rim), doc.paper.colour.rgb_hex());
     // chosen, framed as a chosen layer's (measured on the tablet)
     if p.paper {
-        thumb_frame(out, thumb, cols);
+        thumb_frame(out, thumb, cols, th);
     }
     if cols.tablet {
         // measured on the tablet: the mark a white square with a dark rim and page, the name on the
@@ -4050,10 +4190,11 @@ fn layer_list(
             TABLET_PAPER_MARK,
             TABLET_PAPER_MARK,
         );
-        out.rect(mark, LAYER_THUMB_RIM);
+        out.rect(mark, thumb_rim(cols, th));
         out.rect(mark.inset(super::layout::DEVICE_LINE), 0xFFFFFF);
         out.icon(mark, Icon::Paper, 14.0, TABLET_PAPER_INK);
-        let tx = mark.right() + TABLET_PAPER_TEXT_AFTER;
+        // (on the phone's taller rows under its mark, where the layers' names start: measured)
+        let tx = if cols.phone() { thumb.right() + TABLET_TEXT_AFTER } else { mark.right() + TABLET_PAPER_TEXT_AFTER };
         let line = text_lines(rr, cols)[1];
         out.text(R::new(tx, line.0, rr.right() - tx - 2.0, line.1), "Paper", TABLET_TEXT, th.text, Align::Left);
         if doc.paper.locked {
@@ -4331,18 +4472,18 @@ fn layer_head_rows(
 fn tablet_layer_head(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel, r: R, th: &Theme) -> (f32, f32) {
     let bars = layer_bars(ui.layer_view, r, TABLET_LAYER_PITCH);
     if let Some(y) = bars.props {
-        tablet_props_row(out, p, R::new(r.x, y, r.w, r.h), th);
+        tablet_props_row(out, ui, p, R::new(r.x, y, r.w, r.h), th);
     }
     tablet_layer_flags(out, ui, e, p, r, (bars.props.map(|y| y + TABLET_LAYER_PITCH), bars.command), th);
     bars.list
 }
 
 /// The tablet head's first row from `r`'s top: the colour box, the mode and the opacity.
-fn tablet_props_row(out: &mut Out, p: &layers::LayerPanel, r: R, th: &Theme) {
+fn tablet_props_row(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) {
     let rim = super::layout::DEVICE_LINE;
     let field = |out: &mut Out, b: R| {
         out.rect(b, th.field);
-        out.outline(b, TABLET_FIELD_RIM, rim, 0.0);
+        out.outline(b, field_rim(th), rim, 0.0);
     };
     // the colour box and the mode
     let colour_b = R::new(r.x + 1.6, r.y, 38.8, 24.0);
@@ -4352,36 +4493,49 @@ fn tablet_props_row(out: &mut Out, p: &layers::LayerPanel, r: R, th: &Theme) {
         out.rect(square, c);
     }
     out.outline(square, th.icon, 0.6, 0.0);
-    tablet_list_arrow(out, colour_b.right() - TABLET_ARROW_FROM, colour_b.y + colour_b.h / 2.0, SPIN_INK);
+    tablet_list_arrow(out, colour_b.right() - TABLET_ARROW_FROM, colour_b.y + colour_b.h / 2.0, list_ink(th));
     out.hit(colour_b, Hit::Choice(ChoiceId::LayerPalette));
-    let mode = R::new(r.x + 43.6, r.y, 100.4, 24.0);
+    // (the phone's a little under half of what is left: measured, 377 px of 863)
+    let phone = ui.mobile_shown();
+    let mode_w = if phone { (r.w - 43.6) * PHONE_MODE_SHARE } else { 100.4 };
+    let mode = R::new(r.x + 43.6, r.y, mode_w, 24.0);
+    let bar_x = if phone { mode.right() + PHONE_OPACITY_AFTER } else { r.x + 150.0 };
     let words = TABLET_TEXT;
     if p.paper {
         // the paper chosen: the mode's box greyed and empty, the opacity's bar an empty frame, no
         // figure (measured)
-        out.rect(mode, TABLET_PAPER_MODE);
-        tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, SPIN_INK);
-        let bar = R::new(r.x + 150.0, r.y + 5.2, (r.right() - 38.0 - (r.x + 150.0)).max(10.0), 9.2);
-        out.outline(bar, TABLET_FIELD_RIM, rim, 0.0);
+        out.rect(mode, shade(th, TABLET_PAPER_MODE, th.tablet_greyed));
+        tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, list_ink(th));
+        let bar = R::new(bar_x, r.y + 5.2, (r.right() - 38.0 - bar_x).max(10.0), 9.2);
+        out.outline(bar, field_rim(th), rim, 0.0);
     } else {
         field(out, mode);
         let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
         out.text(R::new(mode.x + 4.0, mode.y, mode.w - 23.2, mode.h), mode_name, words, th.text, Align::Centre);
-        tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, SPIN_INK);
+        tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, list_ink(th));
         if !p.modes.is_empty() {
             out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
         }
-        tablet_opacity(out, p, r, rim, th);
+        tablet_opacity(out, p, r, (bar_x, rim, phone), th);
     }
 }
+
+/// The phone's head (measured, 2.57 px a unit): the mode's share of the room after the colour's box, the
+/// opacity's bar 15 px after it and 54 px short of the right, its figure 3 px short.
+const PHONE_MODE_SHARE: f32 = 377.0 / 863.0;
+const PHONE_OPACITY_AFTER: f32 = 15.0 / 2.57;
+const PHONE_OPACITY_SHORT: f32 = 54.0 / 2.57;
+const PHONE_OPACITY_FIGURES: f32 = 3.0 / 2.57;
 
 /// The paper chosen: the mode's box (measured #535353, no rim).
 const TABLET_PAPER_MODE: u32 = 0x535353;
 
 /// The tablet head's opacity: the bar, its handle, the figure and the spin arrows.
-fn tablet_opacity(out: &mut Out, p: &layers::LayerPanel, r: R, rim: f32, th: &Theme) {
+fn tablet_opacity(out: &mut Out, p: &layers::LayerPanel, r: R, (bar_x, rim, phone): (f32, f32, bool), th: &Theme) {
     let words = TABLET_TEXT;
-    let bar = R::new(r.x + 150.0, r.y + 5.2, (r.right() - 39.6 - (r.x + 150.0)).max(10.0), 9.2);
+    // (the phone's nearer the right, without the spin arrows: measured)
+    let (short, figures) = if phone { (PHONE_OPACITY_SHORT, PHONE_OPACITY_FIGURES) } else { (39.6, 14.8) };
+    let bar = R::new(bar_x, r.y + 5.2, (r.right() - short - bar_x).max(10.0), 9.2);
     let inner = bar.inset(rim);
     out.checker(inner, 4.0, th.checker_a, th.checker_b);
     let steps = 32;
@@ -4390,25 +4544,28 @@ fn tablet_opacity(out: &mut Out, p: &layers::LayerPanel, r: R, rim: f32, th: &Th
         let x = inner.x + inner.w * k as f32 / steps as f32;
         out.rect_a(R::new(x, inner.y, inner.w / steps as f32 + 0.05, inner.h), with_alpha(0xF4F4F4, 0.5 * u), 0.0);
     }
-    out.outline(bar, TABLET_FIELD_RIM, rim, 0.0);
+    out.outline(bar, field_rim(th), rim, 0.0);
     let t = p.opacity / 100.0;
     let knob = R::new(bar.x + bar.w * t - rim, r.y, 4.0, 20.0);
-    out.rect(knob, NAV_KNOB);
-    out.outline(knob, TABLET_FIELD_RIM, rim, 0.0);
+    out.rect(knob, shade(th, NAV_KNOB, 0xFFFFFF));
+    out.outline(knob, field_rim(th), rim, 0.0);
     out.hit(R::new(bar.x, r.y, bar.w, 24.0), Hit::Slider(SliderId::LayerOpacity));
     let mid = r.y + 9.8;
     out.text(
-        R::new(bar.right() + 2.0, mid - 8.0, r.right() - 14.8 - bar.right() - 2.0, 16.0),
+        R::new(bar.right() + 2.0, mid - 8.0, r.right() - figures - bar.right() - 2.0, 16.0),
         format!("{:.0}", p.opacity),
         words,
         th.text,
         Align::Right,
     );
+    if phone {
+        return;
+    }
     let cx = r.right() - 7.6;
     for (sign, up) in [(-1.0f32, true), (1.0, false)] {
         let (tip, foot) = (mid + sign * 4.9, mid + sign * 1.9);
-        out.line(cx - 3.6, foot, cx, tip, SPIN_INK, 0.85);
-        out.line(cx, tip, cx + 3.6, foot, SPIN_INK, 0.85);
+        out.line(cx - 3.6, foot, cx, tip, list_ink(th), 0.85);
+        out.line(cx, tip, cx + 3.6, foot, list_ink(th), 0.85);
         let hit = R::new(cx - 6.0, if up { r.y } else { mid }, 12.0, if up { mid - r.y } else { 12.0 });
         out.hit(hit, Hit::Spin(SliderId::LayerOpacity, up));
     }
@@ -4427,7 +4584,7 @@ fn tablet_layer_flags(
     let rim = super::layout::DEVICE_LINE;
     let field = |out: &mut Out, b: R| {
         out.rect(b, th.field);
-        out.outline(b, TABLET_FIELD_RIM, rim, 0.0);
+        out.outline(b, field_rim(th), rim, 0.0);
     };
     // the flags: five buttons, then three lists
     let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
@@ -4470,7 +4627,7 @@ fn tablet_layer_flags(
             // (#535353 over the palette's #4E4E4E, measured)
             out.rect_a(b, with_alpha(0xFFFFFF, 7.0 / 255.0), 0.0);
             let enabled = button(out, R::new(b.x + 4.0, y, 16.0, b.h), icon, TABLET_FLAG_ICON, a, true);
-            let ink = if enabled { SPIN_INK } else { TABLET_ARROW_GREYED };
+            let ink = if enabled { list_ink(th) } else { greyed_list_ink(th) };
             tablet_list_arrow(out, b.right() - TABLET_ARROW_FROM, y + b.h / 2.0, ink);
         }
         // the layer colour's list: the chosen layer's two colours, its main one in front
@@ -4478,7 +4635,7 @@ fn tablet_layer_flags(
         // the paper locked: the field greyed, no rim (measured)
         let locked = p.paper && e.document().paper.locked;
         if locked {
-            out.rect(b, TABLET_PAPER_MODE);
+            out.rect(b, shade(th, TABLET_PAPER_MODE, th.tablet_greyed));
         } else {
             field(out, b);
         }
@@ -4547,7 +4704,7 @@ fn layer_colour_swatches(out: &mut Out, e: &Editor, b: R, on: bool, enabled: boo
         out,
         b.right() - TABLET_ARROW_FROM,
         b.y + b.h / 2.0,
-        if enabled { SPIN_INK } else { TABLET_ARROW_GREYED },
+        if enabled { list_ink(th) } else { greyed_list_ink(th) },
     );
     if enabled {
         out.hit(
@@ -4653,6 +4810,11 @@ impl RowCols {
             (true, _) => TABLET_COLS,
             (false, _) => RowCols { thumbs: ui.thumbs, canvas, ..DESKTOP_COLS },
         }
+    }
+
+    /// The phone layout's rows.
+    fn phone(self) -> bool {
+        self.thumb_box == PHONE_THUMB_BOX
     }
 
     /// Where the row's own part begins.
@@ -4785,13 +4947,13 @@ fn tablet_mark(out: &mut Out, icon: Icon, (cx, cy): (f32, f32), th: &Theme) {
 }
 const LAYER_HANDLE_FROM: f32 = 33.0 / 2.5;
 
-fn layer_handle(out: &mut Out, rr: R) {
+fn layer_handle(out: &mut Out, rr: R, th: &Theme) {
     // centred in the row (measured: 3 px higher in a 77 px row than in an 83 px one)
     let down = (rr.h * 2.5 - 83.0) / 2.0;
     for top in [33.0, 40.0, 48.0] {
         out.rect(
             R::new(rr.right() - LAYER_HANDLE_FROM, rr.y + (top + down) / 2.5, 16.0 / 2.5, 3.0 / 2.5),
-            LAYER_HANDLE,
+            shade(th, LAYER_HANDLE, th.divider),
         );
     }
 }
@@ -4817,10 +4979,17 @@ fn pending_row(out: &mut Out, rr: R, indent: f32, cols: RowCols, shape: Option<(
     );
 }
 
+/// A thumbnail's rim: dark, the tablet app's in the light interface the rows' lines' grey (measured on
+/// the phone: `#AEAEAE`, a chosen one's frame `#1E1E1E`).
+fn thumb_rim(cols: RowCols, th: &Theme) -> u32 {
+    if cols.tablet { shade(th, LAYER_THUMB_RIM, th.divider) } else { LAYER_THUMB_RIM }
+}
+
 /// The chosen layer's (or paper's) light frame round its thumbnail: 2 px outside the rim (measured;
 /// the tablet's 3 px wide, 2 px outside the rim).
-fn thumb_frame(out: &mut Out, thumb: R, cols: RowCols) {
-    out.outline(thumb.inset(-2.0), LAYER_THUMB_FRAME, cols.rim, 0.0);
+fn thumb_frame(out: &mut Out, thumb: R, cols: RowCols, th: &Theme) {
+    let c = if cols.tablet { shade(th, LAYER_THUMB_FRAME, 0x1E1E1E) } else { LAYER_THUMB_FRAME };
+    out.outline(thumb.inset(-2.0), c, cols.rim, 0.0);
 }
 
 /// A row's two text lines (top, height): the desktop's under the row's top with Small's thumbnails, a
@@ -4830,6 +4999,10 @@ fn thumb_frame(out: &mut Out, thumb: R, cols: RowCols) {
 /// centred a little in from its half of the row (measured: the capitals' middles h / 4 + 3.5 px and
 /// 3 h / 4 - 3 px down, in 77 and 83 px rows).
 fn text_lines(rr: R, cols: RowCols) -> [(f32, f32); 2] {
+    if cols.phone() {
+        // (measured: the capitals' middles 31.5 px down and 21.5 px up from the foot)
+        return [(rr.y + 31.5 / 2.57 - 7.5, 15.0), (rr.bottom() - 21.5 / 2.57 - 8.0, 16.0)];
+    }
     if cols.tablet {
         return [(rr.y + rr.h / 4.0 + 3.5 / 2.5 - 7.5, 15.0), (rr.y + rr.h * 0.75 - 3.0 / 2.5 - 8.0, 16.0)];
     }
@@ -4998,7 +5171,18 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // measured: the palette on the list's darker grey
     out.rect(r, th.list);
     let layer = e.document().layer(e.layer());
+    // the phone's (measured, 2.57 px a unit): the effects by name across the palette, their group's line
+    // 15 px down, the expression's 114 px, its list to 138 px short of the right
+    let phone = ui.mobile_shown();
+    let u = |v: f32| v / 2.57;
     let group = |out: &mut Out, y: f32, title: &str| {
+        if phone {
+            let (from, w) = (r.x + u(16.0), text_width(title, super::mobile::PALETTE_WORDS));
+            out.hline(r.x + u(5.0), from - u(2.0), y, th.separator);
+            out.text(R::new(from, y - 9.0, w + 4.0, 18.0), title, TEXT, th.text, Align::Left);
+            out.hline(from + w + u(3.0), r.right() - u(4.0), y, th.separator);
+            return;
+        }
         let w = text_width(title, TEXT);
         out.text(R::new(r.x + 10.0, y - 9.0, w + 4.0, 18.0), title, TEXT, th.text, Align::Left);
         out.hline(r.x + 14.0 + w, r.right() - 6.0, y, th.separator);
@@ -5041,15 +5225,35 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.hit(down, Hit::Spin(SliderId::LayerProp(i), false));
     };
     // the effects: border, layer colour, tone (measured order)
-    group(out, r.y + 10.0, "Effect");
+    group(out, r.y + if phone { u(15.0) } else { 10.0 }, "Effect");
     let buttons = R::new(r.right() - 6.0 - 3.0 * 25.0 - 6.0, r.y + 16.0, 3.0 * 25.0 + 6.0, 23.3);
-    out.round(buttons, th.field, 2.0);
-    let effects = [
-        (Icon::Border, Action::Layer(LayerAction::Border), layer.is_some_and(|l| l.border.on)),
-        (Icon::LayerColour, Action::Layer(LayerAction::LayerColour), layer.is_some_and(|l| l.colour.on)),
-        (Icon::Tone, Action::ToggleTone, layer.is_some_and(|l| l.tone.is_some())),
+    let buttons = if phone { R::new(r.x + u(38.0), r.y + u(30.0), r.w - u(42.0), u(62.0)) } else { buttons };
+    if phone {
+        super::dialog::tablet_rimmed(out, buttons, slider_rim(th), slider_fill(th));
+    } else {
+        out.round(buttons, th.field, 2.0);
+    }
+    let mut effects = [
+        (Icon::Border, Action::Layer(LayerAction::Border), layer.is_some_and(|l| l.border.on), "Border effect"),
+        (Icon::LayerColour, Action::Layer(LayerAction::LayerColour), layer.is_some_and(|l| l.colour.on), "Layer color"),
+        (Icon::Tone, Action::ToggleTone, layer.is_some_and(|l| l.tone.is_some()), "Tone"),
     ];
-    for (i, (icon, action, on)) in effects.into_iter().enumerate() {
+    if phone {
+        // (its tone in the middle: measured)
+        effects.swap(1, 2);
+    }
+    for (i, (icon, action, on, name)) in effects.into_iter().enumerate() {
+        if phone {
+            let w = buttons.w / 3.0;
+            let b = R::new(buttons.x + i as f32 * w, buttons.y, w, buttons.h);
+            if on {
+                out.rect(b.inset(super::layout::DEVICE_LINE), th.chosen);
+            }
+            out.icon(R::new(b.x + u(5.0), b.y, u(40.0), b.h), icon, u(38.0), th.icon);
+            out.text(R::new(b.x + u(48.0), b.y, b.w - u(48.0), b.h), name, TEXT, th.text, Align::Left);
+            out.hit(b, Hit::Act(action));
+            continue;
+        }
         let b = R::new(buttons.x + 3.0 + i as f32 * 25.0, buttons.y, 24.0, 23.3);
         if on {
             out.rect(b, th.chosen);
@@ -5057,7 +5261,8 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.icon(b, icon, 16.0, th.icon);
         out.hit(b, Hit::Act(action));
     }
-    let mut y = r.y + 51.3;
+    let first = r.y + if phone { u(114.0) } else { 51.3 };
+    let mut y = first;
     if let Some(l) = layer.filter(|l| l.border.on) {
         // Border effect: its kind (edge; the watercolour edge not built), thickness, colour
         label(out, r.y + 55.3, "Border effect", th.text);
@@ -5117,8 +5322,16 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let expression = layer.map_or(Expression::Colour, |l| l.expression);
     let previewed = expression != Expression::Colour && !layer.is_some_and(|l| l.expression_kept);
     group(out, y, if previewed { "Expression color (preview)" } else { "Expression color" });
-    let field = R::new(r.x + 16.0, y + 10.0, 161.3, 23.3);
-    out.round(field, th.field, 2.0);
+    let field = if phone {
+        R::new(r.x + u(38.0), y + u(19.0), r.w - u(176.0), u(62.0))
+    } else {
+        R::new(r.x + 16.0, y + 10.0, 161.3, 23.3)
+    };
+    if phone {
+        super::dialog::tablet_rimmed(out, field, slider_rim(th), slider_fill(th));
+    } else {
+        out.round(field, th.field, 2.0);
+    }
     let name = Expression::NAMES.get(expression.index()).copied().unwrap_or("Color");
     out.text(R::new(field.x, field.y, field.w - 18.0, field.h), name, TEXT, th.text, Align::Centre);
     out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);

@@ -384,7 +384,7 @@ fn the_edge_keyboard_keeps_its_size_in_dp_on_the_phone() {
     let b = r.ui.edge.button(r.ui.edge_area().scaled(1.0 / k)).scaled(k);
     // measured: its button 103 px across (50 dp)
     assert!(near(b.w * r.ui.density, 50.0 * PHONE.2, 0.5), "{}", b.w * r.ui.density);
-    // three quarters down the area, half past its right edge
+    // three quarters down the area (measured on the phone: 1616.5 px of 2155), half past its right edge
     assert!(near((b.y + b.h / 2.0) * r.ui.density, 0.75 * PHONE.1, 2.0));
 }
 

@@ -400,6 +400,16 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
     tablet_lines(if index == HELP { v.into_iter().filter(|it| !in_logo(it)).collect() } else { v })
 }
 
+/// The phone's App Settings (measured): the logo menu's lines with the app's own two last.
+pub fn phone_app_items() -> Vec<Item> {
+    let mut v = logo_items();
+    let own: Vec<Item> = v.drain(..2).collect();
+    // (the line that parted them from the rest parts them at the foot)
+    v.rotate_left(1);
+    v.extend(own);
+    v
+}
+
 /// The single-layer export's formats (File › Export (Single Layer)).
 fn single_layer_formats() -> Vec<Item> {
     vec![

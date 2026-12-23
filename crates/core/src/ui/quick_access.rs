@@ -258,18 +258,28 @@ fn found(ui: &Ui, e: &Editor, words: &str) -> Vec<(Icon, Action, String)> {
     out
 }
 
+/// The phone's (measured, 2.57 px a unit): List medium two across, a row 62 px tall, its picture 46 px
+/// from 9 px in, its words from 68 px; the sets' tabs three across.
+const PHONE_ROW: f32 = 62.0 / 2.57;
+const PHONE_ICON: (f32, f32) = (46.0 / 2.57, 9.0 / 2.57);
+const PHONE_WORDS: f32 = 68.0 / 2.57;
+
+/// An item's cell in a palette `w` wide, on a phone or not.
+fn cell_in(view: QaView, w: f32, phone: bool) -> (f32, f32) {
+    if phone && view == QaView::ListMedium { ((w / 2.0).max(1.0), PHONE_ROW) } else { view.cell() }
+}
+
 /// Where the items stand in `r` (the area under the sets): each item's place in the set, its key and
 /// cell, and each group's line.
 pub(crate) fn place(
-    view: QaView,
+    (cw, ch): (f32, f32),
     columns: Option<u8>,
     groups: &[Vec<String>],
     r: R,
 ) -> (Vec<(usize, String, R)>, Vec<R>) {
-    let (cw, ch) = view.cell();
     let across = match columns {
         Some(n) => usize::from(n.max(1)),
-        None => ((r.w / cw).floor() as usize).max(1),
+        None => ((r.w / cw + 1e-3).floor() as usize).max(1),
     };
     let cw = if columns.is_some() { r.w / across as f32 } else { cw };
     let mut items = Vec::new();
@@ -293,6 +303,8 @@ pub(crate) fn place(
 pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let q = ui.quick.clone();
+    let phone = ui.mobile_shown();
+    let tab_step = if phone { r.w / 3.0 } else { 225.0 / 1.5 };
     let mut rest = r;
     if q.show_search {
         let (row, under) = rest.split_top(SEARCH_ROW);
@@ -316,8 +328,8 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.rect(row, th.list);
         out.rect(R::new(row.x, row.bottom() - 1.0 / 1.5, row.w, 1.0 / 1.5), th.splitter);
         for (i, set) in q.sets.iter().enumerate() {
-            let x = row.x + (1.0 + i as f32 * 225.0) / 1.5;
-            let tab = R::new(x, row.y + 1.0 / 1.5, SET_TAB.0, SET_TAB.1);
+            let x = row.x + 1.0 / 1.5 + i as f32 * tab_step;
+            let tab = R::new(x, row.y + 1.0 / 1.5, tab_step - 1.0 / 1.5, SET_TAB.1);
             if tab.x > row.right() {
                 break;
             }
@@ -336,8 +348,8 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.clip(rest);
     if searching {
         let list = found(ui, e, &q.search);
-        let (cw, ch) = QaView::ListMedium.cell();
-        let across = ((rest.w / cw).floor() as usize).max(1);
+        let (cw, ch) = cell_in(QaView::ListMedium, rest.w, phone);
+        let across = ((rest.w / cw + 1e-3).floor() as usize).max(1);
         let top = super::palettes::scroll_list(
             out,
             ui,
@@ -355,7 +367,9 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         return;
     }
     let gs = groups(ui);
-    let (items, lines) = place(q.view, q.columns, &gs, R::new(rest.x, rest.y, rest.w - 12.0 / 1.5, rest.h));
+    let room = if phone { rest.w } else { rest.w - 12.0 / 1.5 };
+    let cell = cell_in(q.view, room, phone);
+    let (items, lines) = place(cell, q.columns, &gs, R::new(rest.x, rest.y, room, rest.h));
     let content = lines.last().map_or(0.0, |l| l.bottom() + 2.0 / 1.5 - rest.y);
     let top = super::palettes::scroll_list(out, ui, ScrollId::QuickAccess, rest, content, th);
     for line in &lines {
@@ -413,10 +427,11 @@ fn item_cell(out: &mut Out, ui: &Ui, e: &Editor, view: QaView, c: R, icon: Icon,
             }
         }
         None => {
-            let (s, x) = LIST_ICON;
-            out.icon(R::new(c.x + x, c.y + (c.h - s) / 2.0, s, s), icon, s * 0.75, ink);
+            let phone = ui.mobile_shown() && view == QaView::ListMedium;
+            let ((s, x), from) = if phone { (PHONE_ICON, PHONE_WORDS) } else { (LIST_ICON, LIST_WORDS) };
+            out.icon(R::new(c.x + x, c.y + (c.h - s) / 2.0, s, s), icon, if phone { s } else { s * 0.75 }, ink);
             out.text(
-                R::new(c.x + LIST_WORDS, c.y, (c.w - LIST_WORDS - 4.0).max(0.0), c.h),
+                R::new(c.x + from, c.y, (c.w - from - 4.0).max(0.0), c.h),
                 label,
                 super::layout::TEXT,
                 words,
@@ -843,7 +858,7 @@ mod tests {
         // second row 60 px under, the next group's top 125 px under the group's
         let gs = stock_sets()[0].groups.clone();
         let r = R::new(0.0, 0.0, 1085.0 / 1.5, 1000.0);
-        let (items, lines) = place(QaView::ListMedium, None, &gs, r);
+        let (items, lines) = place(QaView::ListMedium.cell(), None, &gs, r);
         let px = |v: f32| (v * 1.5).round();
         // undo, redo | clear, cut, copy / paste
         assert_eq!(
@@ -854,12 +869,12 @@ mod tests {
         assert_eq!(px(lines[1].y) - px(lines[0].y), 125.0);
         // List small 41 px a group of one row, Tile small 80, Tile large 245
         for (view, step) in [(QaView::ListSmall, 41.0), (QaView::TileSmall, 80.0), (QaView::TileLarge, 245.0)] {
-            let (_, lines) = place(view, None, &[vec!["a".into()], vec!["b".into()]], r);
+            let (_, lines) = place(view.cell(), None, &[vec!["a".into()], vec!["b".into()]], r);
             assert_eq!(px(lines[1].y) - px(lines[0].y), step, "{view:?}");
         }
         // a column count shares the width
         let (items, _) =
-            place(QaView::TileMedium, Some(4), &[vec!["a".into(), "b".into()]], R::new(0.0, 0.0, 400.0, 400.0));
+            place(QaView::TileMedium.cell(), Some(4), &[vec!["a".into(), "b".into()]], R::new(0.0, 0.0, 400.0, 400.0));
         assert_eq!(items[1].2.x, 100.0);
     }
 

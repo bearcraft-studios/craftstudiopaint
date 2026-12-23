@@ -22,15 +22,15 @@ use crate::touch::Touches;
 /// shadow fading up over what shows there (13 px).
 pub const TOP: f32 = px(79.0);
 const SHADOW: f32 = px(13.0);
-/// The words' sizes and the marks' are ours, fitted to the measured ink (the words 180 px across for
+/// The words' sizes and the marks' are ours, fitted on the phone to the measured ink (the words 181 px across for
 /// "Return to Home", capitals 19 px; the chevron's ink 16 x 30 px, the close button's 37 px).
 /// The title row (measured 77 px), its words (capitals 20 px), its close button (ink 37 px, its middle
 /// 50 px in from the right), a submenu's back arrow (ink 23 x 41 px, its middle 28 px in) and the
 /// parent's name after it (from 66 px in, capitals 16 px).
 pub const TITLE: f32 = px(77.0);
-const TITLE_TEXT: f32 = px(23.4);
+const TITLE_TEXT: f32 = px(24.7);
 const CLOSE: (f32, f32) = (px(50.0), px(46.0));
-const BACK: (f32, f32) = (px(28.0), px(41.0));
+const BACK: (f32, f32) = (px(28.0), px(72.0));
 const PARENT: (f32, f32) = (px(66.0), px(18.7));
 /// The rows (measured: 77 px tall, 27 px in from either side, 26 px apart and 51 px between groups,
 /// the first 27 px under the title row): the picture's middle 88 px into the row (50 px of ink), the
@@ -41,7 +41,7 @@ pub const SIDE: f32 = px(27.0);
 pub const GAP: f32 = px(26.0);
 pub const GROUP_GAP: f32 = px(51.0);
 const PICTURE: (f32, f32) = (px(88.0), px(50.0));
-const WORDS: (f32, f32) = (px(176.0), px(21.9));
+const WORDS: (f32, f32) = (px(176.0), px(25.7));
 const CHEVRON: (f32, f32) = (px(28.5), px(54.0));
 const TICK: (f32, f32) = (px(29.0), px(18.0));
 
@@ -137,7 +137,7 @@ pub fn top_items(ui: &Ui, e: &Editor) -> Vec<Item> {
         }
         let sub = match (top.menu, top.action) {
             (Some(m), _) => build::menu_items(ui, e, m as u8),
-            (None, None) => menus::logo_items(),
+            (None, None) => menus::phone_app_items(),
             _ => Vec::new(),
         };
         let enabled = top.action.is_some() || sub.iter().any(|s| s.enabled);
@@ -324,6 +324,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         }
     }
     out.unclip();
+    super::late_bars(out, ui);
 }
 
 /// A command row's quick access mark at the right of `r`, doing `action`.

@@ -64,6 +64,46 @@ pub const CHEVRON: [f32; 4] = [16.9, 11.2, 5.6, 1.6];
 /// colour round a `#6D6D6D` face, its corners rounded about 1.6; it runs on past the screen's edge.
 pub const BAR: [f32; 4] = [6.0, 32.0, 2.0, 1.6];
 pub const BAR_FILL: u32 = 0xFF6D_6D6D;
+/// The column lies over the canvas on a phone, a twentieth of what is under it showing through
+/// (measured in the light interface: `#D1D1D1` over `#C7C7C7`, `#D4D4D4` over white).
+const PHONE_CELL_ALPHA: u32 = 0xF2;
+/// The touch keys' names are bold (measured on both): set twice, this far apart.
+const TOUCH_BOLD: f32 = 0.35;
+
+/// The column's and the button's colours, `0xAARRGGBB`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub cell: u32,
+    pub line: u32,
+    pub latched: u32,
+    pub ground: u32,
+    pub name_under: u32,
+    pub ring: u32,
+    pub bar: u32,
+}
+
+/// The dark interface's (measured on the tablet).
+pub(crate) const DARK: Look = Look {
+    cell: CELL_FILL,
+    line: CELL_LINE,
+    latched: LATCHED_CELL,
+    ground: COLUMN_FILL,
+    name_under: NAME_UNDER_COLOUR,
+    ring: BUTTON_RING_COLOUR,
+    bar: BAR_FILL,
+};
+
+/// The light interface's (measured on the phone; a latched key's square GUESS: the chosen rows').
+pub(crate) const LIGHT: Look = Look {
+    cell: 0xFFD2_D2D2,
+    line: 0xFF88_8888,
+    latched: 0xFFB3_CBE0,
+    ground: 0xFFD2_D2D2,
+    name_under: 0xFF33_3333,
+    ring: 0xFF33_3333,
+    bar: 0x554F_4F4F,
+};
+
 /// How far a finger moves the button before it is a drag rather than a tap.
 const DRAG_SLOP: f32 = 6.0;
 
@@ -148,6 +188,10 @@ pub struct EdgeKeyboard {
     /// The modifier keys latched on (set to toggle).
     latched: HeldKeys,
     pub drag: Option<ButtonDrag>,
+    /// A key's square's side: [`CELL`], on whole pixels ([`EdgeKeyboard::on`]).
+    pub cell: f32,
+    /// The phone's: the column over the canvas, which stays where it is.
+    pub phone: bool,
 }
 
 impl Default for EdgeKeyboard {
@@ -159,6 +203,8 @@ impl Default for EdgeKeyboard {
             held: Vec::new(),
             latched: HeldKeys::default(),
             drag: None,
+            cell: CELL,
+            phone: false,
         }
     }
 }
@@ -184,6 +230,13 @@ fn is_set(keys: HeldKeys, key: EdgeKey) -> bool {
 }
 
 impl EdgeKeyboard {
+    /// Laid out on a screen of `px` pixels a dp, a phone's or a tablet's: each key's square a whole
+    /// number of pixels (measured: 132 on a phone of 2.056 px a dp).
+    pub(crate) fn on(&mut self, px: f32, phone: bool) {
+        self.cell = if px.is_finite() && px > 0.0 { (CELL * px).round().max(1.0) / px } else { CELL };
+        self.phone = phone;
+    }
+
     /// The button in `area`: on its right edge, half of it past the edge, the key column showing or
     /// not (measured: it stays over the column); kept within the area's height.
     pub fn button(&self, area: R) -> R {
@@ -199,11 +252,12 @@ impl EdgeKeyboard {
         if !self.open {
             return Vec::new();
         }
-        let fit = (area.h / CELL).floor().max(0.0) as usize;
+        let c = self.cell;
+        let fit = (area.h / c + 1e-3).floor().max(0.0) as usize;
         EdgeKey::all()
             .take(fit)
             .enumerate()
-            .map(|(i, k)| (k, R::new(area.right() - CELL, area.y + i as f32 * CELL, CELL, CELL)))
+            .map(|(i, k)| (k, R::new(area.right() - c, area.y + i as f32 * c, c, c)))
             .collect()
     }
 
@@ -293,16 +347,23 @@ impl EdgeKeyboard {
         self.latched = HeldKeys::default();
     }
 
-    pub fn draw(&self, out: &mut Out, area: R) {
+    /// Draws the column and the button in `lk`'s colours, a pixel `pixel` across.
+    pub(crate) fn draw(&self, out: &mut Out, area: R, lk: &Look, pixel: f32) {
+        let keys = self.keys(area);
+        // (over the canvas it shows a little of what is under it)
+        let through = |c: u32| if self.phone { (PHONE_CELL_ALPHA << 24) | (c & 0xFF_FFFF) } else { c };
         if self.open {
-            out.rect_a(R::new(area.right() - CELL, area.y, CELL, area.h), COLUMN_FILL, 0.0);
+            let c = self.cell;
+            let from = if self.phone { keys.last().map_or(area.y, |(_, r)| r.bottom()) } else { area.y };
+            out.rect_a(R::new(area.right() - c, from, c, (area.bottom() - from).max(0.0)), through(lk.ground), 0.0);
         }
-        for (key, cell) in self.keys(area) {
+        for (key, cell) in keys {
             let latched = is_set(self.latched, key);
-            out.rect_a(cell, if latched { LATCHED_CELL } else { CELL_FILL }, 0.0);
-            let l = CELL_LINE_WIDTH;
-            edge(out, R::new(cell.x + l / 2.0, cell.y + l / 2.0, cell.w - l, cell.h - l), CELL_LINE, l, 0.0);
-            draw_key(out, key, cell, self.mode, latched);
+            out.rect_a(cell, through(if latched { lk.latched } else { lk.cell }), 0.0);
+            // (the phone's lines a whole pixel along the square's sides: measured)
+            let (l, i) = if self.phone { (pixel, 0.0) } else { (CELL_LINE_WIDTH, CELL_LINE_WIDTH / 2.0) };
+            edge(out, cell.inset(i), lk.line, l, 0.0);
+            draw_key(out, key, cell, self.mode, latched, lk);
         }
         let b = self.button(area);
         let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
@@ -311,18 +372,18 @@ impl EdgeKeyboard {
             x: cx,
             y: cy,
             r: BUTTON / 2.0 - BUTTON_RING / 2.0,
-            colour: BUTTON_RING_COLOUR,
+            colour: lk.ring,
             width: BUTTON_RING,
         });
         // the key column as a tall bar at the edge, and a chevron pointing the way it will go
         let [left, tall, line, radius] = BAR;
         let bar = R::new(cx - left, cy - tall / 2.0, 2.0 * left, tall);
-        out.rect_a(bar, BAR_FILL, radius);
-        edge(out, bar, BUTTON_RING_COLOUR, line, radius);
+        out.rect_a(bar, lk.bar, radius);
+        edge(out, bar, lk.ring, line, radius);
         let [tip, ends, reach, width] = CHEVRON;
-        let (point, open) = if self.open { (cx - ends, cx - tip) } else { (cx - tip, cx - ends) };
+        let (point, open) = if self.open && !self.phone { (cx - ends, cx - tip) } else { (cx - tip, cx - ends) };
         for dy in [-reach, reach] {
-            out.line_a(open, cy + dy, point, cy, BUTTON_RING_COLOUR, width);
+            out.line_a(open, cy + dy, point, cy, lk.ring, width);
         }
     }
 }
@@ -333,7 +394,7 @@ fn edge(out: &mut Out, r: R, argb: u32, width: f32, radius: f32) {
 }
 
 /// The key's face (and its second line when set to toggle), then its name or mark.
-fn draw_key(out: &mut Out, key: EdgeKey, cell: R, mode: ModifierMode, latched: bool) {
+fn draw_key(out: &mut Out, key: EdgeKey, cell: R, mode: ModifierMode, latched: bool, lk: &Look) {
     let [fx, fy, fw, fh] = if matches!(key, EdgeKey::Touch(_)) { SQUARE } else { WIDE };
     let mut face = R::new(cell.x + fx, cell.y + fy, fw, fh);
     let toggles = key.modifier() && mode == ModifierMode::Toggle;
@@ -353,7 +414,7 @@ fn draw_key(out: &mut Out, key: EdgeKey, cell: R, mode: ModifierMode, latched: b
         (false, EdgeKey::Touch(_)) => TOUCH_LABEL,
         _ => LABEL,
     };
-    let (cx, cy) = (cell.x + CELL / 2.0, cell.y + CELL / 2.0);
+    let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
     match key {
         EdgeKey::Shift => {
             // an arrow up, 12 wide and 14 tall, in outline (measured)
@@ -381,28 +442,31 @@ fn draw_key(out: &mut Out, key: EdgeKey, cell: R, mode: ModifierMode, latched: b
             out.shapes.push(Shape::Text {
                 x: cell.x,
                 y: cell.y + NAME_UNDER.0,
-                w: CELL,
+                w: cell.w,
                 h: NAME_UNDER.1,
                 text: key.name(),
                 size: NAME_UNDER_SIZE,
-                colour: NAME_UNDER_COLOUR,
+                colour: lk.name_under,
                 align: Align::Centre,
                 scale_x: None,
             });
         }
         _ => {
-            let size = if matches!(key, EdgeKey::Touch(_)) { TOUCH_LABEL_SIZE } else { LABEL_SIZE };
-            out.shapes.push(Shape::Text {
-                x: face.x,
-                y: face.y,
-                w: face.w,
-                h: face.h,
-                text: key.name(),
-                size,
-                colour: ink,
-                align: Align::Centre,
-                scale_x: None,
-            });
+            let touch = matches!(key, EdgeKey::Touch(_));
+            let bold: &[f32] = if touch { &[-TOUCH_BOLD / 2.0, TOUCH_BOLD / 2.0] } else { &[0.0] };
+            for dx in bold {
+                out.shapes.push(Shape::Text {
+                    x: face.x + dx,
+                    y: face.y,
+                    w: face.w,
+                    h: face.h,
+                    text: key.name(),
+                    size: if touch { TOUCH_LABEL_SIZE } else { LABEL_SIZE },
+                    colour: ink,
+                    align: Align::Centre,
+                    scale_x: None,
+                });
+            }
         }
     }
 }
@@ -428,7 +492,7 @@ mod tests {
         assert!((px(b.y) - 1882.0).abs() <= 1.0 && (px(b.bottom()) - 2007.0).abs() <= 1.0, "{b:?}");
         assert!((b.x * 2.5 - 1537.0).abs() <= 1.0, "{b:?}");
         let mut out = Out::default();
-        k.draw(&mut out, area());
+        k.draw(&mut out, area(), &DARK, 1.0);
         assert!(out.shapes.iter().any(|s| matches!(s, Shape::Ring { colour, width, .. }
             if *colour == 0xFFDA_DADA && (*width * 2.5 - 5.0).abs() < 1e-3)));
         // its chevron: the point 42 px left of the middle, the arms' ends 28 px left and 14 px up
@@ -543,7 +607,7 @@ mod tests {
     fn a_key_face_and_its_name_sit_where_measured() {
         let mut k = EdgeKeyboard { open: true, ..EdgeKeyboard::default() };
         let mut out = Out::default();
-        k.draw(&mut out, area());
+        k.draw(&mut out, area(), &DARK, 1.0);
         let faces: Vec<R> = out
             .shapes
             .iter()
@@ -570,7 +634,7 @@ mod tests {
         // a latched key's square is tinted, its face lets it through and its name is white
         k.press(1, EdgeKey::Ctrl);
         let mut out = Out::default();
-        k.draw(&mut out, area());
+        k.draw(&mut out, area(), &DARK, 1.0);
         assert!(out.shapes.iter().any(|s| matches!(s, Shape::Rect { colour: LATCHED_FACE, .. })));
         assert!(out.shapes.iter().any(|s| matches!(s, Shape::Rect { colour: LATCHED_CELL, .. })));
         assert!(

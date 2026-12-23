@@ -97,7 +97,10 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     form::ground(out, a, title, close, th);
     form::foot(out, a, &[("Close", close)], &lk, th);
     if page == ToolPage::Properties {
+        let from = out.shapes.len();
         palettes::draw(out, ui, e, t, Palette::ToolSettings, settings_panel(a), th);
+        super::small_words(&mut out.shapes, from);
+        super::late_bars(out, ui);
         return;
     }
     let (column, divider, subs) = panels(a);
@@ -125,6 +128,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
         out.round(R::new(cx - DOT / 2.0, cy + k * DOT_STEP - DOT / 2.0, DOT, DOT), th.icon, DOT / 2.0);
     }
     palettes::draw(out, ui, e, t, Palette::ToolGroup, subs, th);
+    super::late_bars(out, ui);
 }
 
 /// Where a sub tool dragged to `x`, `y` lands among the cells: before the one whose left half holds `x`

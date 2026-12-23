@@ -29,6 +29,7 @@ mod mobile2;
 mod mobile3;
 mod mobile4;
 mod mobile5;
+mod mobile6;
 mod new1;
 mod palettes1;
 mod pointers1;

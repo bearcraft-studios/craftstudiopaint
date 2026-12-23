@@ -169,18 +169,23 @@ impl Bar {
     }
 
     /// This bar's groups of buttons as shown.
-    pub(crate) fn groups(self, desktop: bool, p: &crate::prefs::Prefs) -> Vec<Vec<super::build::CommandButton>> {
+    pub(crate) fn groups(
+        self,
+        desktop: bool,
+        phone: bool,
+        p: &crate::prefs::Prefs,
+    ) -> Vec<Vec<super::build::CommandButton>> {
         match self {
             Bar::Command => super::build::command_groups(desktop, self.kept(p)),
-            Bar::Launcher => super::build::launcher_groups(self.kept(p)),
+            Bar::Launcher => super::build::launcher_groups(self.kept(p), phone),
             // (a set may hold a command twice: nothing to leave out)
             Bar::QuickAccess => Vec::new(),
         }
     }
 
     /// This bar's layout as shown, each button by its key.
-    pub fn layout(self, desktop: bool, p: &crate::prefs::Prefs) -> Vec<Vec<String>> {
-        self.groups(desktop, p).iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect()
+    pub fn layout(self, desktop: bool, phone: bool, p: &crate::prefs::Prefs) -> Vec<Vec<String>> {
+        self.groups(desktop, phone, p).iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect()
     }
 
     /// The bar's name in Restore default layout's question (read: the question names the bar it
@@ -274,7 +279,7 @@ pub(crate) fn line_key(ui: &Ui, e: &Editor, d: &BarSettings, path: &[u16]) -> Op
         found = Some(it);
     }
     let key = super::build::button_key(found?.action?)?;
-    let groups = d.bar.groups(ui.desktop, e.prefs());
+    let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
     (!groups.iter().flatten().any(|b| b.key == key)).then_some(key)
 }
 
@@ -512,7 +517,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // the bar lacks; Delete and Add Separator lit with a bar button chosen (Add Separator not after a
     // group's last); the rest greyed (not built); Restore default layout lit (measured lit with the bar
     // as made)
-    let groups = d.bar.groups(ui.desktop, e.prefs());
+    let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
     let adds = adding(ui, e, d).is_some();
     let chosen = d.button.filter(|(g, i)| groups.get(usize::from(*g)).is_some_and(|g| usize::from(*i) < g.len()));
     let splits = chosen.is_some_and(|(g, i)| groups.get(usize::from(g)).is_some_and(|g| usize::from(i) + 1 < g.len()));

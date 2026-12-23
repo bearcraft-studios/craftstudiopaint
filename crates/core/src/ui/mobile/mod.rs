@@ -18,7 +18,7 @@ pub(super) mod slider;
 pub(super) mod tool_page;
 
 use super::Ui;
-use super::draw::{Align, Out, R};
+use super::draw::{Align, Out, R, Shape};
 use super::hits::{Action, Hit, SliderId};
 use super::icons::Icon;
 use super::layout::Palette;
@@ -106,6 +106,15 @@ pub const STRIP_MARK: [f32; 4] = [px(25.0), px(22.0), px(4.0), px(7.0)];
 pub const GRAB: (f32, f32) = (px(324.0), px(9.0));
 pub const PIN_IN: f32 = px(50.0);
 pub const PIN_ICON: f32 = px(32.0);
+/// A bubble of a tool without a size or an opacity (measured).
+const BUBBLE_OFF: u32 = 0x959595;
+/// The strip's grey running down a palette's right (measured: 25 px from the palette bar's line up).
+pub const POPUP_SIDE: f32 = px(25.0);
+/// A popped up palette's words (measured by their ink, 101 px of "Brush Size" and 160 of "Default color
+/// set", in our face; laid out for the tablet they are a third larger): every word this size or larger
+/// than [`PALETTE_WORDS_FROM`] drawn so.
+pub const PALETTE_WORDS: f32 = px(20.6);
+const PALETTE_WORDS_FROM: f32 = 10.0;
 /// A fitted canvas's gap on the side that binds, screen pixels (measured: the paper 9 and 10 px from
 /// the canvas window's top and foot after Reset Display; the tablet app's 10).
 pub const FIT_MARGIN_PX: f32 = 10.0;
@@ -352,7 +361,15 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     // a work's page: its crop marks; its page manager: its own tab over the canvas window
     ui.draw_page_marks(out, e, f.canvas);
     ui.draw_story_phone(out, th);
-    if !ui.mobile.work_only {
+    // while a text is typed on the canvas only the canvas shows, where it stood, the bars' places in the
+    // surround's grey (measured)
+    let typing = e.editing_text().is_some();
+    if typing && !ui.mobile.work_only {
+        for bar in [f.edit_bar, f.palette_bar, f.command_bar] {
+            out.rect(bar, th.surround);
+            out.hit(bar, Hit::Block);
+        }
+    } else if !ui.mobile.work_only {
         edit_bar(out, ui, e, f.edit_bar, th, &lk);
         palette_bar(out, ui, e, f.palette_bar, th);
         command_bar(out, ui, e, t, f.command_bar, th);
@@ -361,12 +378,14 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     // the work only button at the canvas window's top right
     let [right, down, w, h] = WORK_ONLY;
     let b = R::new(f.canvas.right() - right - w, f.canvas.y + down, w, h);
-    out.rect_a(b, WORK_ONLY_FILL, 0.0);
-    out.icon(b, Icon::WorkOnly, WORK_ONLY_ICON, th.icon);
-    out.hit(b, Hit::Act(Action::WorkOnly));
+    if !typing {
+        out.rect_a(b, WORK_ONLY_FILL, 0.0);
+        out.icon(b, Icon::WorkOnly, WORK_ONLY_ICON, th.icon);
+        out.hit(b, Hit::Act(Action::WorkOnly));
+    }
     // with several canvases open, their list's button at the top left (read: the phone has one, in a
     // corner of the canvas; its corner and picture GUESS), as large as the work only button
-    if ui.doc_count() > 1 {
+    if ui.doc_count() > 1 && !typing {
         let b = R::new(f.canvas.x + right, b.y, w, h);
         out.rect_a(b, WORK_ONLY_FILL, 0.0);
         out.icon(b, Icon::ImageList, WORK_ONLY_ICON, th.icon);
@@ -404,14 +423,10 @@ fn edit_bar(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk: &Loo
     out.hit(bar, Hit::Block);
     out.rect(R::new(bar.right() - l, bar.y, l, bar.h), th.splitter);
     let inside = R::new(bar.x, bar.y, (bar.w - l).max(0.0), bar.h);
-    // the main menu, in its own lighter box
+    // the main menu, in its own lighter box (measured: the same while the menu shows)
     let menu = edit_rect(inside, 0);
     let [bx, by, bw, bh] = MENU_BOX;
     out.rect(R::new(inside.x + bx, inside.y + by, bw, bh), lk.menu_box);
-    let lit = ui.mobile.menu.as_ref().is_some_and(|s| s.menu.is_none());
-    if lit {
-        out.rect(R::new(inside.x + bx, inside.y + by, bw, bh), lk.tool_square);
-    }
     out.icon(menu, Icon::Menu, EDIT_ICON, th.icon);
     out.hit(menu, Hit::Act(Action::MainMenu));
     // the switch: the tool in hand and the eraser trading places
@@ -453,7 +468,8 @@ fn sliders_drawn(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk:
         out.text(row(BUBBLE_LINE), bottom, BUBBLE_TEXT, th.readout_text, Align::Centre);
     };
     // the brush size (only a tool that draws has one: a plain grey bubble else, measured)
-    let draws = palettes::slot_mode(ui.slot) == ToolMode::Draw && e.tools().tool().is_some();
+    // (a selection by hand, a fill, a line's figure: the same grey, measured with the lasso)
+    let draws = palettes::slot_mode(ui.slot) == ToolMode::Draw && palettes::paints(e);
     if draws {
         let size = e.settings().size_px();
         out.disc(cx, y0, BUBBLE, lk.bubble);
@@ -484,7 +500,14 @@ fn sliders_drawn(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk:
         out.disc(cx, ky, KNOB, th.track_fill);
         out.hit(R::new(bar.x, opacity_track.y, bar.w, opacity_track.h), Hit::Slider(SliderId::Opacity));
     } else {
-        out.disc(cx, y0, BUBBLE, th.icon_disabled);
+        // (measured: both bubbles plain, the tracks without a knob, the size's empty)
+        let off = if ui.theme == ThemeKind::Light { BUBBLE_OFF } else { th.icon_disabled };
+        out.disc(cx, y0, BUBBLE, off);
+        out.disc(cx, y1, BUBBLE, off);
+        out.round(R::new(cx - GROOVE / 2.0, size_track.y, GROOVE, size_track.h), th.track, GROOVE / 2.0);
+        let id = super::images::ROUND_OPACITY_TRACK;
+        let v = ui.images.want(id, opacity_track.w, opacity_track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
+        out.image(opacity_track, id, v);
     }
 }
 
@@ -516,12 +539,15 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     // the bar as shipped, then the commands Command Bar Settings' Add put on the bar (ours: after the
     // phone's own, each lit while on as on the other layouts' bar, GUESS)
     let added = super::build::added_commands(ui, e);
+    // (while a transform is on its button is lit and all the others greyed: measured)
+    let transforming = e.transforming();
     for (i, (icon, a)) in COMMAND_BUTTONS.iter().chain(added.iter()).enumerate() {
         let r = button_rect(bar, i);
         if r.x >= bar.right() {
             break;
         }
         let enabled = match a {
+            _ if transforming => false,
             Action::Save => true,
             Action::Paste => e.can_paste(),
             _ => super::build::command_enabled(ui, e, *a),
@@ -529,8 +555,12 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
         if i >= COMMAND_BUTTONS.len() && super::build::button_lit(ui, e, t, *a) {
             out.rect(r, th.chosen);
         }
+        let on = transforming && *a == Action::Transform(0);
+        if on {
+            out.rect(r, th.chosen_row);
+        }
         let size = if *icon == Icon::ChevronLeft { BACK_ICON } else { BAR_ICON };
-        out.icon(r, *icon, size, if enabled { th.icon } else { th.icon_disabled });
+        out.icon(r, *icon, size, if enabled || on { th.icon } else { th.icon_disabled });
         if enabled {
             out.hit(r, Hit::Act(*a));
         }
@@ -593,8 +623,67 @@ fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, b: BarButton, r: R
     out.icon(pin, Icon::Pin, PIN_ICON, if ui.mobile.pinned { th.focus } else { th.icon });
     out.hit(pin, Hit::Act(Action::PinPalette));
     match p {
-        Some(p) => palettes::draw(out, ui, e, t, p, body, th),
+        Some(p) => {
+            // the strip's grey down the palette's right, the palette beside it (measured)
+            let (side, body) = body.split_right(POPUP_SIDE.min(body.w));
+            out.rect(side, th.header);
+            let from = out.shapes.len();
+            palettes::draw(out, ui, e, t, p, body, th);
+            small_words(&mut out.shapes, from);
+        }
         None => super::timeline::draw(out, ui, e, body, th),
+    }
+    late_bars(out, ui);
+}
+
+/// The words among `shapes` from `from` on as small as the phone's palettes have them.
+pub(crate) fn small_words(shapes: &mut [Shape], from: usize) {
+    for s in shapes.iter_mut().skip(from) {
+        match s {
+            Shape::Text { size, scale_x, .. } if *size >= PALETTE_WORDS_FROM => {
+                *size = PALETTE_WORDS;
+                *scale_x = None;
+            }
+            Shape::TextUp { size, .. } if *size >= PALETTE_WORDS_FROM => *size = PALETTE_WORDS,
+            _ => {}
+        }
+    }
+}
+
+/// The bars over the canvas in the light interface, and their grip (measured).
+pub(crate) const LAUNCHER: u32 = 0xF2F2F2;
+pub(crate) const LAUNCHER_GRIP: u32 = 0xE5E5E5;
+/// The transform's bar on the phone (measured: 485 x 74 px, 120 px under the box): its size and gap.
+pub(crate) const TRANSFORM_BAR: [f32; 3] = [px(485.0), px(74.0), px(120.0)];
+
+/// Draws it in `r`: a cross and Cancel, a line, a tick in a ring and OK, each half taking the press.
+pub(crate) fn transform_bar(out: &mut Out, r: R, th: &Theme) {
+    let half = px(242.0);
+    let light = th.text == super::theme::LIGHT.text;
+    out.round(r, if light { LAUNCHER } else { th.launcher }, px(3.0));
+    out.rect(R::new(r.x + half, r.y + px(3.0), px(1.0), r.h - px(6.0)), th.splitter);
+    let cy = r.y + r.h / 2.0;
+    let w = px(3.6);
+    let (x, k) = (r.x + px(73.5), px(16.5));
+    out.line(x - k, cy - k, x + k, cy + k, th.icon, w);
+    out.line(x + k, cy - k, x - k, cy + k, th.icon, w);
+    let x = r.x + px(344.5);
+    out.ring(x, cy, px(19.0), th.icon, px(2.6));
+    out.line(x - px(9.0), cy, x - px(1.5), cy + px(7.0), th.icon, w);
+    out.line(x - px(1.5), cy + px(7.0), x + px(14.0), cy - px(7.5), th.icon, w);
+    for (from, width, words, action) in
+        [(134.0, half, "Cancel", Action::TransformCancel), (415.0, r.w - half, "OK", Action::TransformOk)]
+    {
+        out.text(R::new(r.x + px(from), r.y, px(100.0), r.h), words, PALETTE_WORDS, th.text, Align::Left);
+        let left = if action == Action::TransformOk { r.x + half } else { r.x };
+        out.hit(R::new(left, r.y, width, r.h), Hit::Act(action));
+    }
+}
+
+/// The scroll bars of the lists drawn so far, over them.
+pub(super) fn late_bars(out: &mut Out, ui: &mut Ui) {
+    for b in std::mem::take(&mut ui.late_bars) {
+        out.rect_a(b, palettes::PHONE_BAR_INK, b.w / 2.0);
     }
 }
 

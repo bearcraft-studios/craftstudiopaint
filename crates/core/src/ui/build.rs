@@ -11,7 +11,7 @@ use super::hits::{Action, FieldId, Hit, ScrollId, SliderId};
 use super::icons::Icon;
 use super::layout::{self, Column, LayoutKind, Palette, Side};
 use super::menus::{self, Item};
-use super::theme::Theme;
+use super::theme::{Theme, ThemeKind};
 use super::{
     APP_MENU, APPROX_MENU, BLEND_MENU, COLOUR_SET_MENU, DOC_MENU, FileKind, GROUP_MENU, HISTORY_MENU, INFO_MENU,
     LAYER_MENU, LOGO_MENU, OVERFLOW_MENU, OpenMenu, SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
@@ -647,7 +647,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         // (laid out in its own units, the phone layout's larger)
         let k = ui.edge_scale();
         let mut keys = Out::default();
-        ui.edge.draw(&mut keys, ui.edge_area().scaled(1.0 / k));
+        ui.edge_laid();
+        let lk = if ui.theme == super::theme::ThemeKind::Light { &super::edge::LIGHT } else { &super::edge::DARK };
+        ui.edge.draw(&mut keys, ui.edge_area().scaled(1.0 / k), lk, 1.0 / (ui.density * k).max(0.01));
         for mut s in keys.shapes {
             s.scale(k);
             out.shapes.push(s);
@@ -2820,7 +2822,7 @@ fn every_button() -> impl Iterator<Item = &'static CommandButton> {
 
 /// The selection launcher's groups: the kept `layout` (each button by its key; unknown keys and
 /// emptied groups left out), or the launcher as made.
-pub(crate) fn launcher_groups(layout: Option<&[Vec<String>]>) -> Vec<Vec<CommandButton>> {
+pub(crate) fn launcher_groups(layout: Option<&[Vec<String>]>, phone: bool) -> Vec<Vec<CommandButton>> {
     let known = |key: &str| every_button().find(|b| b.key == key && b.list.is_none()).copied();
     match layout {
         Some(layout) => layout
@@ -2828,6 +2830,11 @@ pub(crate) fn launcher_groups(layout: Option<&[Vec<String>]>) -> Vec<Vec<Command
             .map(|g| g.iter().filter_map(|k| known(k)).collect::<Vec<_>>())
             .filter(|g| !g.is_empty())
             .collect(),
+        // the phone's as shipped: the first five and its settings, no line between (measured)
+        None if phone => {
+            let settings = LAUNCHER_KEYS[1].iter();
+            vec![LAUNCHER_KEYS[0].iter().take(5).chain(settings).filter_map(|k| known(k)).collect()]
+        }
         None => LAUNCHER_KEYS.iter().map(|g| g.iter().filter_map(|k| known(k)).collect()).collect(),
     }
 }
@@ -3196,7 +3203,7 @@ pub(crate) fn bar_drop_at(
         super::bar_settings::Bar::QuickAccess => return None,
         super::bar_settings::Bar::Launcher => {
             let bar = launcher_rect(ui, e, ui.canvas_rect())?;
-            let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+            let groups = launcher_groups(e.prefs().selection_launcher.as_deref(), ui.mobile_shown());
             (bar, launcher_layout(&groups, bar).0)
         }
     };
@@ -3274,7 +3281,7 @@ fn launcher_picks(out: &mut Out, ui: &Ui, e: &Editor, d: &super::bar_settings::B
     out.rect(r, th.launcher_rim);
     out.rect(r.inset(1.0 / 1.5), th.launcher);
     out.hit(r, Hit::Block);
-    let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+    let groups = launcher_groups(e.prefs().selection_launcher.as_deref(), ui.mobile_shown());
     let (buttons, lines) = launcher_layout(&groups, r);
     for x in lines {
         out.vline(x, r.y + 4.0, r.bottom() - 4.0, th.hover);
@@ -3590,7 +3597,7 @@ pub(crate) fn launcher_layout(groups: &[Vec<CommandButton>], r: R) -> (Vec<(usiz
 /// window (see `LAUNCHER_GAP`); with no selection, while Selection Launcher Settings shows, at
 /// the canvas window's top middle (ours).
 pub(crate) fn launcher_rect(ui: &Ui, e: &Editor, canvas: R) -> Option<R> {
-    let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+    let groups = launcher_groups(e.prefs().selection_launcher.as_deref(), ui.mobile_shown());
     let w = launcher_width(groups.iter().map(Vec::len).sum(), groups.len()).min(canvas.w);
     let full = launcher_width(groups.iter().map(Vec::len).sum(), groups.len());
     // Simple Mode's controls float over the canvas: the launcher keeps clear of them
@@ -3766,16 +3773,22 @@ struct BoxMarks {
     pivot: Option<Vec2>,
 }
 
-fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], marks: BoxMarks, canvas: R, th: &Theme) {
+fn transform_box(out: &mut Out, ui: &Ui, corners: &[Vec2; 4], marks: BoxMarks, canvas: R, th: &Theme) {
+    let d = ui.density;
     box_marks(out, d, corners, marks, canvas);
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
     // the bar, centred under the box, kept in the canvas window
     let bottom = p.iter().fold(f32::NEG_INFINITY, |a, q| a.max(q.1));
     let (x0, x1) = p.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), q| (a.min(q.0), b.max(q.0)));
-    let w = 112.0;
+    let phone = ui.mobile_shown();
+    let [w, h, gap] = if phone { super::mobile::TRANSFORM_BAR } else { [112.0, 28.0, TEXT_BAR_GAP] };
     let x = ((x0 + x1) / 2.0 - w / 2.0).clamp(canvas.x, (canvas.right() - w).max(canvas.x));
-    let y = (bottom + TEXT_BAR_GAP).clamp(canvas.y, (canvas.bottom() - 30.0).max(canvas.y));
+    let y = (bottom + gap).clamp(canvas.y, (canvas.bottom() - h - 2.0).max(canvas.y));
     if !(x.is_finite() && y.is_finite()) {
+        return;
+    }
+    if phone {
+        super::mobile::transform_bar(out, R::new(x, y, w, h), th);
         return;
     }
     let bar = R::new(x, y, w, 28.0);
@@ -4459,7 +4472,7 @@ fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         let marks = BoxMarks { turn, ring: e.transform_ring(), pivot: e.transform_pivot() };
         match e.transform_puppet_screen() {
             Some((sides, pins)) => puppet_marks(out, d, &sides, &pins, e.transform_pin_knob(), canvas),
-            None => transform_box(out, d, &corners, marks, canvas, th),
+            None => transform_box(out, ui, &corners, marks, canvas, th),
         }
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {
             mesh_grid(out, d, cols, rows, &pts, canvas);
@@ -4676,9 +4689,13 @@ fn dashes(out: &mut Out, a: (f32, f32), b: (f32, f32), density: f32, phase: f32,
 /// groups.
 fn launcher(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.launcher_rim);
-    out.rect(r.inset(1.0 / 1.5), th.launcher);
+    // (measured on the phone: the light interface's ground #F2F2F2, its grip #E5E5E5)
+    let light = ui.mobile_shown() && ui.theme() == ThemeKind::Light;
+    let (ground, grip_ink) =
+        if light { (super::mobile::LAUNCHER, super::mobile::LAUNCHER_GRIP) } else { (th.launcher, th.launcher_grip) };
+    out.rect(r.inset(1.0 / 1.5), ground);
     out.hit(r, Hit::Block);
-    let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+    let groups = launcher_groups(e.prefs().selection_launcher.as_deref(), ui.mobile_shown());
     let (buttons, lines) = launcher_layout(&groups, r);
     for x in lines {
         out.vline(x, r.y + 4.0, r.bottom() - 4.0, th.hover);
@@ -4704,7 +4721,7 @@ fn launcher(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
     }
     // the grip under it
     let grip = R::new(r.x + r.w / 2.0 - 70.0 / 3.0, r.bottom() + 16.0 / 1.5, 140.0 / 3.0, 8.0 / 1.5);
-    out.round(grip, th.launcher_grip, grip.h / 2.0);
+    out.round(grip, grip_ink, grip.h / 2.0);
 }
 
 /// Where the zoom sits along the zoom wedge, 0..1 (log scale over the zoom steps).

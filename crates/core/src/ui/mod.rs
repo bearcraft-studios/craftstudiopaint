@@ -722,6 +722,8 @@ pub struct Ui {
     insets: [f32; 4],
     /// The tablet app's on-screen edge keyboard (not on the desktop).
     pub(crate) edge: edge::EdgeKeyboard,
+    /// The phone's scroll bars, drawn over their lists once those are.
+    pub(crate) late_bars: Vec<R>,
     /// Whether this is the desktop app (it has a Quit, and the touch option).
     pub(crate) desktop: bool,
     /// The interface's sizes chosen (the desktop layout's; the tablet's are always touch).
@@ -982,6 +984,7 @@ impl Ui {
             window: NO_WINDOW,
             insets: [0.0; 4],
             edge: edge::EdgeKeyboard::default(),
+            late_bars: Vec::new(),
             desktop,
             size: InterfaceSize::Touch,
             ants: 0,
@@ -1442,14 +1445,19 @@ impl Ui {
     }
 
     /// The area the interface is laid out in: the whole area, less the edge keyboard's key column
-    /// while it shows (measured: the interface is laid out again beside it) and Simple Mode's title bar.
+    /// while it shows (measured on the tablet: the interface is laid out again beside it; on the phone
+    /// the column lies over it, nothing moving) and Simple Mode's title bar.
     fn interface_area(&self) -> R {
         let a = self.whole_area();
         if let Some(title) = self.simple_title() {
             return a.split_top(title.h).1;
         }
-        let cell = edge::CELL * self.edge_scale();
-        if self.edge_shown() && self.edge.open { R::new(a.x, a.y, (a.w - cell).max(1.0), a.h) } else { a }
+        let cell = self.edge.cell * self.edge_scale();
+        if self.edge_shown() && self.edge.open && !self.mobile_shown() {
+            R::new(a.x, a.y, (a.w - cell).max(1.0), a.h)
+        } else {
+            a
+        }
     }
 
     /// The edge keyboard's area: the whole area under the system's bars.
@@ -1461,6 +1469,12 @@ impl Ui {
     /// (measured: its button 50 dp across on the phone too), the phone layout's units being larger.
     pub(crate) fn edge_scale(&self) -> f32 {
         if self.mobile_shown() { 1.0 / (mobile::UNIT_DP * self.dialog_k) } else { 1.0 }
+    }
+
+    /// The edge keyboard told the screen it is on (its squares on whole pixels, the phone's own places).
+    pub(crate) fn edge_laid(&mut self) {
+        let (px, phone) = (self.density * self.edge_scale(), self.mobile_shown());
+        self.edge.on(px, phone);
     }
 
     /// The pixels of one of the interface's units with no dialog fitted.
@@ -1489,8 +1503,7 @@ impl Ui {
         let (w, h) = d.size_on(true);
         let base = self.app_density * self.zoom();
         let a = self.whole_area_at(base);
-        let cell = if self.edge.open && !self.simple { edge::CELL / mobile::UNIT_DP } else { 0.0 };
-        let k = ((a.w - cell).max(1.0) / w.max(1.0)).min(a.h / h.max(1.0));
+        let k = (a.w / w.max(1.0)).min(a.h / h.max(1.0));
         if k.is_finite() { k.clamp(0.25, most) } else { 1.0 }
     }
 
@@ -1531,10 +1544,7 @@ impl Ui {
         } else if self.simple {
             self.whole_area_at(d)
         } else {
-            let a = self.whole_area_at(d);
-            let cell = if self.edge.open { edge::CELL / mobile::UNIT_DP } else { 0.0 };
-            let a = R::new(a.x, a.y, (a.w - cell).max(1.0), a.h);
-            mobile::frame(a, self.mobile.work_only, 1.0 / d).canvas
+            mobile::frame(self.whole_area_at(d), self.mobile.work_only, 1.0 / d).canvas
         };
         let bar = if self.ruler_bar && !self.simple { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
@@ -1678,6 +1688,13 @@ impl Ui {
             n.screen = [self.window.0, self.window.1].map(|v| v.round().max(1.0) as u32);
             // the phone's own stock presets, the first at first: a canvas of the screen's size (measured)
             n.phone = self.on_phone();
+            // the phone's whole screen, under the system's bars too (measured: 1080 x 2340), as it is held
+            if n.phone
+                && let Some(d) = self.layouts.device.as_ref().filter(|d| d.width > 0 && d.height > 0)
+            {
+                let (short, long) = (d.width.min(d.height), d.width.max(d.height));
+                n.screen = if self.window.0 > self.window.1 { [long, short] } else { [short, long] };
+            }
             if n.phone && self.last_new.is_none() {
                 n.set_preset(0);
             }
@@ -5021,7 +5038,7 @@ impl Ui {
                 let Some((g, i)) = b.button.take() else { return };
                 // the bar as shown, by its buttons' keys
                 let bar = b.bar;
-                let mut layout = bar.layout(self.desktop, e.prefs());
+                let mut layout = bar.layout(self.desktop, self.mobile_shown(), e.prefs());
                 let (g, i) = (usize::from(g), usize::from(i));
                 let changed = if a == Action::BarDelete {
                     bar_settings::delete_button(&mut layout, g, i)
@@ -5038,7 +5055,7 @@ impl Ui {
                 let Some(key) = bar_settings::adding(self, e, b) else { return };
                 let at = b.button.map(|(g, i)| (usize::from(g), usize::from(i)));
                 let bar = b.bar;
-                let mut layout = bar.layout(self.desktop, e.prefs());
+                let mut layout = bar.layout(self.desktop, self.mobile_shown(), e.prefs());
                 bar_settings::add_button(&mut layout, key, at);
                 e.set_prefs(bar.keep(e.prefs(), Some(layout)));
                 e.mark_settings_changed();
@@ -6180,7 +6197,7 @@ impl Ui {
         let bar = b.bar;
         let dialog = d.rect_on(self.area, self.dialog_lift(), self.work.app);
         let Some((g, i, _)) = build::bar_drop_at(self, e, bar, dialog, x, y) else { return };
-        let mut layout = bar.layout(self.desktop, e.prefs());
+        let mut layout = bar.layout(self.desktop, self.mobile_shown(), e.prefs());
         bar_settings::insert_button(&mut layout, key, g, i);
         e.set_prefs(bar.keep(e.prefs(), Some(layout)));
         e.mark_settings_changed();
@@ -6425,6 +6442,7 @@ impl Ui {
     /// up and down) or a key (held, or latched; Esc acts at once). True when it took the event.
     fn edge_pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent, x: f32, y: f32) -> bool {
         // (in the edge keyboard's own units)
+        self.edge_laid();
         let k = self.edge_scale();
         let area = self.edge_area().scaled(1.0 / k);
         let (x, y) = (x / k, y / k);
@@ -6436,7 +6454,7 @@ impl Ui {
                 }
                 // the key column's ground below its last key takes the press too
                 let Some(key) = self.edge.key_at(area, x, y) else {
-                    return self.edge.open && x >= area.right() - edge::CELL;
+                    return self.edge.open && x >= area.right() - self.edge.cell;
                 };
                 if self.edge.press(ev.id, key) == edge::Pressed::Escape {
                     self.key_event(e, t, "Escape", false, false, false);

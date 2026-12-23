@@ -190,7 +190,7 @@ pub(crate) struct Layouts {
     /// the layout it started the interface in stands in for it).
     class: Option<DeviceClass>,
     start: LayoutKind,
-    device: Option<DeviceFacts>,
+    pub(crate) device: Option<DeviceFacts>,
     aside: Vec<Workspace>,
 }
 

@@ -33,6 +33,8 @@ pub const PICK_AXIS_BAR: u64 = 21;
 pub const NAVIGATOR: u64 = 3;
 /// The tool settings palette's stroke preview of the sub tool in hand.
 pub const SETTINGS_PREVIEW: u64 = 4;
+/// The phone's of the same: its wave runs over most of the band (measured).
+pub const PHONE_PREVIEW: u64 = 34;
 /// The advanced tool settings' stroke (its left half on light grey, measured).
 pub const ADVANCED_PREVIEW: u64 = 12;
 /// The opacity slider's track: the main colour fading out over a checker.
@@ -91,6 +93,8 @@ pub const MASK_THUMBNAIL: u64 = 1 << 56;
 /// GUESS).
 pub const THUMB_AREA: u8 = 1;
 pub const THUMB_FLAT: u8 = 2;
+/// A sub tool row's stroke drawn dark, for the light interface's rows (measured on the phone).
+pub const ROW_DARK: u8 = 4;
 
 /// A picture for the interface: straight (not premultiplied) RGBA, row by row.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -368,6 +372,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         PICK_VALUE => value_bar(width, height, (w.value / 1000.0).floor(), (w.value % 1000.0) / 999.0),
         NAVIGATOR => navigator(e, width, height),
         SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
+        PHONE_PREVIEW => stroke_preview(e.settings(), width, height, w.value, PHONE_BAND_STROKE, 0x000000, None),
         ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
         CHECKER_DISC => checker_disc(width, height, (CHECKER_LIGHT, CHECKER_DARK), 6.0),
@@ -408,7 +413,8 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
             let k = id - PREVIEW;
             let (t, g, s) = ((k >> 16) as usize & 0xFF, (k >> 8) as usize & 0xFF, k as usize & 0xFF);
             let sub = e.tools().tools.get(t)?.groups.get(g)?.sub_tools.get(s)?;
-            stroke_preview(&sub.settings, width, height, w.value, ROW_STROKE, row_colour(&sub.settings), None)
+            let colour = if w.flags & ROW_DARK != 0 { 0x000000 } else { row_colour(&sub.settings) };
+            stroke_preview(&sub.settings, width, height, w.value, ROW_STROKE, colour, None)
         }
         _ => return None,
     })
@@ -961,6 +967,9 @@ pub const BAND_STROKE: PreviewShape = PreviewShape {
     spray_plain_particles: false,
     mixing: false,
 };
+/// The phone's band's stroke (measured: from 116 to 878 px of a band 976 px wide, 2.57 px a unit), its
+/// wave as many times over as the band's.
+pub const PHONE_BAND_STROKE: PreviewShape = PreviewShape { half: 148.2, period: 243.6, ..BAND_STROKE };
 /// A sub tool row's preview area, units: 191 x 35 px at 150 % (measured: the preview cache's area,
 /// in pixels; the strokes are cut there).
 pub const ROW_AREA: (f32, f32) = (191.0 / 1.5, 35.0 / 1.5);

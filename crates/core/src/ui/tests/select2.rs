@@ -13,7 +13,7 @@ fn selected(r: &mut Rig) {
 
 /// The launcher's buttons by key, group by group, as shown.
 fn launcher_keys(r: &Rig) -> Vec<Vec<&'static str>> {
-    build::launcher_groups(r.e.prefs().selection_launcher.as_deref())
+    build::launcher_groups(r.e.prefs().selection_launcher.as_deref(), false)
         .iter()
         .map(|g| g.iter().map(|b| b.key).collect())
         .collect()
