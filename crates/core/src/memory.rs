@@ -294,6 +294,25 @@ mod tests {
         assert!(held(&s) > UNDO_LEAST / 2, "not below what any device has room for");
     }
 
+    /// The app asks every 5 seconds while the system is low.
+    #[test]
+    fn a_system_low_on_memory_for_a_while_takes_half_the_undo_once_a_minute() {
+        let s = Session::for_app(LayoutKind::Tablet, false);
+        s.with_editor(|e| *e = Editor::new(Document::new(2000, 2000, 72)));
+        s.set_device_memory(6 * GB);
+        fills(&s, 25);
+        let before = held(&s);
+        for k in 0..12 {
+            s.with(|st| st.memory_low(100.0 + 5.0 * f64::from(k)));
+        }
+        let minute = held(&s);
+        println!("{} MB of undo, {} MB after a minute of low memory", before >> 20, minute >> 20);
+        assert!(before > 5 * UNDO_LEAST, "{before}");
+        assert!(minute <= before / 2 && minute > before * 2 / 5, "{minute} of {before}");
+        s.with(|st| st.memory_low(161.0));
+        assert!(held(&s) <= minute / 2);
+    }
+
     #[test]
     fn the_systems_files_are_read() {
         let info = "MemTotal:       3906250 kB\nMemFree:          1024 kB\nMemAvailable:     976562 kB\n";

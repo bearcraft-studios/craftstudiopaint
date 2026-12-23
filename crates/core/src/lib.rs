@@ -179,6 +179,8 @@ pub(crate) struct State {
     /// all that isn't saved was last kept for want of memory.
     weighed: Option<(u64, usize)>,
     kept_for_memory: Option<f64>,
+    /// When half of the undo steps last went for want of memory.
+    undo_halved: Option<f64>,
     /// The pens and mice that are down, and when the system called all that is down off, until one of them
     /// tells of itself again.
     pens: Vec<u64>,
@@ -357,13 +359,18 @@ impl State {
     }
 
     /// The system is short of memory and may end the app: half of what the undo steps hold goes, and
-    /// what isn't saved is kept for the next start now, not in some minutes (once a minute at most).
+    /// what isn't saved is kept for the next start now, not in some minutes. Each once a minute at most:
+    /// the app asks every few seconds while the system says so.
     fn memory_low(&mut self, now: f64) {
-        if !self.editor.stroking() {
+        let due = |last: Option<f64>| last.is_none_or(|t| now - t >= 60.0);
+        if due(self.undo_halved) && !self.editor.stroking() {
             let held = self.ui.undo_bytes(&mut self.editor);
-            self.ui.hold_undo_to(&mut self.editor, (held / 2).max(memory::UNDO_LEAST));
+            if held > memory::UNDO_LEAST {
+                self.undo_halved = Some(now);
+                self.ui.hold_undo_to(&mut self.editor, (held / 2).max(memory::UNDO_LEAST));
+            }
         }
-        if self.kept_for_memory.is_none_or(|t| now - t >= 60.0) && !self.ui.pressing() && !self.editor.stroking() {
+        if due(self.kept_for_memory) && !self.ui.pressing() && !self.editor.stroking() {
             self.kept_for_memory = Some(now);
             self.mind_recovery(now, true);
         }
@@ -1003,6 +1010,7 @@ impl Session {
             recovery_opened: None,
             weighed: None,
             kept_for_memory: None,
+            undo_halved: None,
             pens: Vec::new(),
             called_off: None,
             sub_tool_files: std::collections::HashMap::new(),
