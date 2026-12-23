@@ -32,6 +32,7 @@ mod mobile5;
 mod mobile6;
 mod mobile7;
 mod mobile8;
+mod model3d1;
 mod new1;
 mod palettes1;
 mod palettes2;
@@ -12151,8 +12152,9 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
     // (six more: File > Export animation's five lines and Window > Timeline; one more: View >
-    // Crop marks/Inner border; fourteen more: Window > Quick Access, Material's ten and Palette dock's three)
-    assert_eq!(addable.len(), 230);
+    // Crop marks/Inner border; fourteen more: Window > Quick Access, Material's ten and Palette dock's three;
+    // seven more: the 3D layer and its six primitives)
+    assert_eq!(addable.len(), 237);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

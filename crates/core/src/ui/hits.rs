@@ -204,6 +204,10 @@ pub enum Action {
     InvertSelection,
     /// Layer › New Layer › Frame Border folder (its dialog).
     NewFrameFolder,
+    /// Layer › New Layer › 3D layer.
+    New3dLayer,
+    /// A 3D primitive added to the chosen 3D layer (or a new one).
+    AddPrimitive(craftstudiopaint_engine::scene3d::Primitive),
     /// Layer › Ruler/Frame › Create Perspective Ruler (its dialog).
     NewPerspectiveRuler,
     /// The Expand / Shrink selected area dialogs.

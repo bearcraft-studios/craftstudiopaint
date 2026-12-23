@@ -77,6 +77,15 @@ impl Writer {
             }
     }
 
+    /// A 3D layer of ours keeps its space as JSON in a column of its own (other readers see the
+    /// layer as its picture); another app's space is kept whole with its row.
+    fn put_scene(&mut self, id: i64, l: &Layer) {
+        if let Some(s) = l.scene.as_deref().filter(|s| !s.foreign) {
+            let json = crate::scene_json::scene_json(s).to_string();
+            self.put_extra(id, SCENE_COLUMN, "BLOB", Value::Blob(json.into_bytes()));
+        }
+    }
+
     fn put_extra(&mut self, id: i64, name: &'static str, kind: &'static str, v: Value) {
         self.extra.entry(id).or_default().push((name, kind, v));
     }
@@ -191,6 +200,7 @@ impl Writer {
                     self.put_extra(id, "ResizableOriginalMipmap", "INTEGER", Value::Int(original));
                 }
             }
+            LayerKind::Model3D => self.put_scene(id, l),
             _ => {}
         }
         // a layer of the file read keeps the effects this app doesn't (its blob's other words), with
@@ -321,6 +331,20 @@ pub(super) fn text_layer(t: &Rows, row: &[Value]) -> bool {
 /// Whether folder row `row` is a frame folder.
 pub(super) fn frame_folder(t: &Rows, row: &[Value]) -> bool {
     t.int(row, "LayerFolder") & 1 == 1 && set(t, row, "ComicFrameLineMipmap")
+}
+
+/// The layer column holding a 3D layer's space of ours.
+pub(super) const SCENE_COLUMN: &str = "CraftScene3D";
+
+/// Layer row `row`'s space: ours read from its column; another app's 3D layer (its objects not
+/// known) kept as a foreign space shown by its picture; none for other layers.
+pub(super) fn read_scene(t: &Rows, row: &[Value]) -> Option<craftstudiopaint_engine::scene3d::Scene> {
+    let ours = t
+        .get(row, SCENE_COLUMN)
+        .and_then(Value::as_bytes)
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+        .and_then(|v| crate::scene_json::scene_from(&v));
+    ours.or_else(|| super::set(t, row, "FirstLayerObject").then(craftstudiopaint_engine::scene3d::Scene::foreign))
 }
 
 /// Reads what text layer row `row` keeps into `l` (a text layer, or a balloon layer when its list

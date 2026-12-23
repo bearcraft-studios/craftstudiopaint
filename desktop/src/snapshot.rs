@@ -1306,6 +1306,27 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     if scene == "frame-dialog" {
         act(Action::NewFrameFolder);
     }
+    if scene == "3d" || scene == "3d-camera" {
+        // a 3D layer of our primitives, the object tool in hand, the cube picked with its
+        // manipulator; or the same seen from the high-angle preset
+        use craftstudiopaint_core::engine::scene3d::{Primitive, V3};
+        for (p, at) in [
+            (Primitive::Prism, V3::new(-130.0, 0.0, -40.0)),
+            (Primitive::Sphere, V3::new(130.0, 0.0, -20.0)),
+            (Primitive::Pyramid, V3::new(0.0, 0.0, -200.0)),
+            (Primitive::Cube, V3::new(0.0, 0.0, 60.0)),
+        ] {
+            act(Action::AddPrimitive(p));
+            session.with_editor(|e| e.set_picked_position(at));
+        }
+        session.with_ui(|ui, e, t| {
+            if scene == "3d-camera" {
+                e.camera_preset(6);
+            }
+            let slot = craftstudiopaint_core::ui::operation_slot();
+            ui.take_slot(e, t, slot as u8);
+        });
+    }
     if scene == "perspective" || scene == "perspective-dialog" {
         // a one-point perspective ruler and strokes along its ways, or the dialog
         if scene == "perspective-dialog" {

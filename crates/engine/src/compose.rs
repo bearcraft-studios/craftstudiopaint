@@ -957,7 +957,8 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<A
         | LayerKind::Text
         | LayerKind::Balloon
         | LayerKind::Streams
-        | LayerKind::Image => own_pixels(layer, tx, ty, map),
+        | LayerKind::Image
+        | LayerKind::Model3D => own_pixels(layer, tx, ty, map),
         LayerKind::Folder => {
             let mut buf = vec![[0.0; 4]; TILE_PX];
             lay_skins(layer, &mut buf, tx, ty, dpi, quick, map);
@@ -1134,6 +1135,7 @@ fn pixels_alone(layer: &Layer) -> bool {
                 | LayerKind::Balloon
                 | LayerKind::Streams
                 | LayerKind::Image
+                | LayerKind::Model3D
         )
 }
 

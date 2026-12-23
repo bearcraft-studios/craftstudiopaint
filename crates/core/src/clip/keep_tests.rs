@@ -933,3 +933,37 @@ fn the_apps_files_saved_back_lose_nothing() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn another_apps_3d_layer_shows_its_picture_and_goes_back_whole() {
+    let d = every_kind();
+    let (mut tables, mut chunks) = keep::tests_parse(&foreign(&write(&d, d.layers[0].id)));
+    let layers = tab(&mut tables, "Layer");
+    let painted = |t: &keep::Table, r: &[Value]| r[at(t, "LayerName")] == words("Painted");
+    put(layers, "FirstLayerObject", "INTEGER", |t, r| painted(t, r).then(|| int(7)));
+    put(layers, "Manager3D", "INTEGER", |t, r| painted(t, r).then(|| int(1)));
+    let scene = table(
+        "_PW_ID INTEGER MainId INTEGER CanvasId INTEGER SceneData BLOB",
+        vec![vec![int(1), int(1), int(1), Value::Blob(named(0x3D0))]],
+    );
+    tables.push(("Manager3DOd".into(), scene));
+    chunks.insert(named(0x3D0), (0..200u8).collect());
+    let source = keep::tests_build(&tables, &chunks);
+
+    let (doc, chosen, _) = read(&source).unwrap();
+    let id = id_of(&doc, "Painted");
+    let l = doc.layer(id).unwrap();
+    assert_eq!(l.kind, LayerKind::Model3D);
+    assert!(l.scene.as_ref().is_some_and(|s| s.foreign), "its space isn't known");
+    let was = d.all().into_iter().find(|l| l.name == "Painted").unwrap();
+    assert!(!was.pixels.is_clear() && l.pixels == was.pixels, "its picture shows");
+    // back as it was: every table, row, value and chunk, hidden and renamed too
+    assert_eq!(losses(&doc), NONE);
+    assert_eq!(differences(&source, &write(&doc, chosen)), SAME);
+    let mut hidden = doc.clone();
+    hidden.layer_mut(id).unwrap().visible = false;
+    assert_eq!(losses(&hidden), NONE);
+    // the canvas turned, the space can't go with it: told
+    let turned = turned(&doc, Turn::Clockwise);
+    assert!(losses(&turned).contains(&Loss::Unread(id, "its 3D objects")), "{:?}", losses(&turned));
+}

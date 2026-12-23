@@ -3,6 +3,7 @@
 //! open over them (a menu, a list, a dialog).
 
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::scene3d::Primitive;
 
 use super::adjust::AdjustKind;
 use super::animation::AnimAction;
@@ -2751,6 +2752,13 @@ const ADDABLE: &[CommandButton] = &[
     button("newToneLayer", Icon::NewToneLayer, Action::Layer(LayerAction::NewTone)),
     button("newTextLayer", Icon::NewTextLayer, Action::Layer(LayerAction::NewText)),
     button("newFrameFolder", Icon::NewFrameFolder, Action::NewFrameFolder),
+    button("new3dLayer", Icon::New3dLayer, Action::New3dLayer),
+    button("cube3d", Icon::Cube3d, Action::AddPrimitive(Primitive::Cube)),
+    button("sphere3d", Icon::Sphere3d, Action::AddPrimitive(Primitive::Sphere)),
+    button("prism3d", Icon::Prism3d, Action::AddPrimitive(Primitive::Prism)),
+    button("pyramid3d", Icon::Pyramid3d, Action::AddPrimitive(Primitive::Pyramid)),
+    button("plane3d", Icon::Plane3d, Action::AddPrimitive(Primitive::Plane)),
+    button("polygon3d", Icon::Polygon3d, Action::AddPrimitive(Primitive::Polygon)),
     button("perspectiveRuler", Icon::PerspectiveRuler, Action::NewPerspectiveRuler),
     button("groupLayer", Icon::GroupLayer, Action::Layer(LayerAction::Group)),
     button("ungroupLayer", Icon::UngroupLayer, Action::Layer(LayerAction::Ungroup)),
@@ -4422,6 +4430,10 @@ fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             {
                 out.line(a.0, a.1, b.0, b.1, PERSPECTIVE_HANDLE, 1.0);
             }
+        }
+        // the chosen 3D layer's ground grid, the picked object's box and its manipulator
+        if let Some(m) = e.manipulator_3d() {
+            super::draw3d::manipulator(out, &m, d);
         }
         // a frame folder chosen (measured): each frame's corners as small squares framed red, a
         // blue disc on each side's middle, a pale yellow wedge outside it pointing out

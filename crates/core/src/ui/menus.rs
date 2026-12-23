@@ -763,6 +763,14 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                     item("Tone", "", Action::Layer(LayerAction::NewTone), true),
                     item("Text", "", Action::Layer(LayerAction::NewText), true),
                     item("Frame Border folder...", "", Action::NewFrameFolder, true),
+                    item("3D layer", "", Action::New3dLayer, true),
+                    sub(
+                        "3D primitive",
+                        craftstudiopaint_engine::scene3d::Primitive::ALL
+                            .iter()
+                            .map(|&p| item(p.name(), "", Action::AddPrimitive(p), true))
+                            .collect(),
+                    ),
                 ],
             ),
             sub(

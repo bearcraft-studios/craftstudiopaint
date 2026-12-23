@@ -29,6 +29,8 @@ mod vector;
 pub(crate) mod keep_tests;
 #[cfg(test)]
 mod kinds_tests;
+#[cfg(test)]
+mod scene_tests;
 
 use std::collections::{HashMap, HashSet};
 
@@ -2672,6 +2674,10 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
             m.enabled = t.int(row, "LayerVisibility") & 2 != 0;
             m.linked = t.int(row, "LayerSelect") & 256 != 0;
             l.mask = Some(m);
+        }
+        if let Some(s) = kinds::read_scene(t, row) {
+            l.kind = LayerKind::Model3D;
+            l.scene = Some(Box::new(s));
         }
         Some(l)
     }

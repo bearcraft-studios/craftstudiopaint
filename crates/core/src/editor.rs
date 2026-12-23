@@ -35,6 +35,7 @@ pub mod keying;
 mod layering;
 pub mod liquifying;
 mod made_up;
+pub mod model3d;
 pub mod object;
 mod ops;
 mod perspective;
@@ -256,6 +257,7 @@ pub struct Editor {
     object_move_all: bool,
     /// The tool settings' Transform rows of a keyed layer shown.
     key_rows_open: bool,
+    drag3d: Option<model3d::Drag3d>,
     comic_pick: Option<comic_edit::ComicPick>,
     comic_drag: Option<comic_edit::ComicDrag>,
     /// The perspective ruler's vanishing points and guides the object tool picked.
@@ -420,6 +422,7 @@ impl Editor {
             picked: None,
             object_drag: None,
             waiting: Waiting::default(),
+            drag3d: None,
             comic_pick: None,
             comic_drag: None,
             perspective_picks: None,

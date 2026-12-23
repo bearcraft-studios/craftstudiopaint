@@ -920,14 +920,27 @@ impl Touches {
         {
             match (sub, ev.phase) {
                 (0, Phase::Down) if self.operating.is_none() => {
-                    self.operating = e.object_press(at).then_some(ev.id);
+                    // a 3D layer's objects and camera first
+                    let took = e.object_press_3d(at, self.buttons) || e.object_press(at);
+                    self.operating = took.then_some(ev.id);
                 }
                 (1, Phase::Down) => {
                     if let Some(p) = e.screen_to_canvas(at) {
                         e.pick_layer_with(p, modkeys::extra(held));
                     }
                 }
-                (_, Phase::Move) if self.operating == Some(ev.id) => e.object_to(at),
+                (_, Phase::Move) if self.operating == Some(ev.id) => {
+                    if !e.object_to_3d(at) {
+                        e.object_to(at);
+                    }
+                }
+                (_, Phase::Up | Phase::Cancel) if self.operating == Some(ev.id) && e.dragging_3d() => {
+                    if ev.phase == Phase::Up {
+                        e.object_to_3d(at);
+                    }
+                    e.object_release_3d();
+                    self.operating = None;
+                }
                 (_, Phase::Up | Phase::Cancel) if self.operating == Some(ev.id) => {
                     if ev.phase == Phase::Up {
                         e.object_to(at);
@@ -963,6 +976,15 @@ impl Touches {
         if held == Process::ShowMenu {
             self.menu = Some((ev.id, Vec2::new(ev.x, ev.y)));
             return true;
+        }
+        // the object tool keeps the right and middle buttons for itself (as shipped): on a 3D layer
+        // they move the camera
+        if self.mode == ToolMode::Operation(0)
+            && self.buttons & (modkeys::RIGHT_CLICK | modkeys::MIDDLE_CLICK) != 0
+            && matches!(held, Process::None | Process::Reserved)
+            && e.scene_editable()
+        {
+            return false;
         }
         self.buttons != 0 && !matches!(held, Process::Tool(_) | Process::BrushSize | Process::View(_))
     }

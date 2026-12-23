@@ -14,6 +14,7 @@ pub mod canvas_menu;
 pub mod dialog;
 pub(crate) mod docking;
 pub mod draw;
+mod draw3d;
 pub mod edge;
 pub(crate) mod export_colour;
 pub(crate) mod export_look;
@@ -4387,6 +4388,12 @@ impl Ui {
             }
             Action::NewPerspectiveRuler => {
                 self.dialog = Some(Dialog::Perspective { points: 3, new_layer: true });
+            }
+            Action::New3dLayer => {
+                e.add_3d_layer();
+            }
+            Action::AddPrimitive(p) => {
+                e.add_primitive(p);
             }
             Action::NewFrameFolder => {
                 self.dialog = Some(Dialog::FrameFolder(dialog::FrameFolder {

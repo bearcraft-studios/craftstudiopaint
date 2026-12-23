@@ -39,6 +39,7 @@ pub mod puppet;
 pub mod random;
 pub mod raster;
 pub mod rulers;
+pub mod scene3d;
 pub mod selection;
 pub mod shapefind;
 pub mod stroke;

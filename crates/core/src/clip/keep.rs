@@ -46,7 +46,8 @@ const NAMING: [&str; 6] = [
 ];
 /// Layer columns saying what its kind holds (how their names start): a changed layer's are written
 /// from what it holds now.
-const CONTENTS: [&str; 21] = [
+const CONTENTS: [&str; 22] = [
+    "CraftScene3D",
     "TextLayer",
     "VectorNormal",
     "MixSubColor",

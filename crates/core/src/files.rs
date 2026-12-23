@@ -298,6 +298,7 @@ fn kind_name(k: LayerKind) -> &'static str {
         LayerKind::Balloon => "balloon",
         LayerKind::Streams => "lines",
         LayerKind::Image => "image",
+        LayerKind::Model3D => "3d",
     }
 }
 
@@ -607,6 +608,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>, brus
         "balloons": l.balloons.iter().map(balloon_json).collect::<Vec<_>>(),
         "streams": l.streams.as_ref().map(streams_json),
         "material": material,
+        "scene": l.scene.as_deref().map(crate::scene_json::scene_json),
     })
 }
 
@@ -861,6 +863,7 @@ fn kind_from(s: &str) -> Option<LayerKind> {
         "balloon" => LayerKind::Balloon,
         "lines" => LayerKind::Streams,
         "image" => LayerKind::Image,
+        "3d" => LayerKind::Model3D,
         _ => return None,
     })
 }
@@ -1320,6 +1323,9 @@ fn layer_from(
         material.tile_direction =
             craftstudiopaint_engine::image_layer::TileDirection::from_index(index("tileDirection"));
         l.material = Some(material);
+    }
+    if kind == LayerKind::Model3D {
+        l.scene = v.get("scene").and_then(crate::scene_json::scene_from).map(Box::new);
     }
     if kind == LayerKind::Folder {
         l.children = v

@@ -89,6 +89,8 @@ pub enum LayerKind {
     Streams,
     /// An image material: a picture kept as it was, drawn placed (moved, scaled, turned).
     Image,
+    /// A 3D space (objects, a camera, lights); its pixels are drawn from it.
+    Model3D,
 }
 
 impl LayerKind {
@@ -105,13 +107,22 @@ impl LayerKind {
             LayerKind::Balloon => "balloon",
             LayerKind::Streams => "lines",
             LayerKind::Image => "image",
+            LayerKind::Model3D => "3d",
         }
     }
 
     /// Whether the layer's pixels are drawn from what it keeps (lines, text, balloons, focus
     /// and speed lines) rather than painted.
     pub fn drawn(self) -> bool {
-        matches!(self, LayerKind::Vector | LayerKind::Text | LayerKind::Balloon | LayerKind::Streams | LayerKind::Image)
+        matches!(
+            self,
+            LayerKind::Vector
+                | LayerKind::Text
+                | LayerKind::Balloon
+                | LayerKind::Streams
+                | LayerKind::Image
+                | LayerKind::Model3D
+        )
     }
 }
 
@@ -224,6 +235,8 @@ pub struct Layer {
     pub streams: Option<crate::comic::Streams>,
     /// An image material layer's picture and placing.
     pub material: Option<crate::image_layer::ImageMaterial>,
+    /// A 3D layer's space.
+    pub scene: Option<Box<crate::scene3d::Scene>>,
     /// Its palette colour (`0xRRGGBB`): the layer palette marks its row with it (none: no colour).
     pub palette: Option<u32>,
     /// Its palette colour shows on the folder holding it, and over the canvas.
@@ -303,6 +316,7 @@ impl Layer {
             balloons: Vec::new(),
             streams: None,
             material: None,
+            scene: None,
             palette: None,
             palette_in_folder: false,
             palette_on_canvas: false,
@@ -569,7 +583,9 @@ impl Document {
         let (dx, dy) = (rect.x0 as f32, rect.y0 as f32);
         let (w, h) = (rect.width().max(1), rect.height().max(1));
         let mut layers = cut(&self.layers, rect);
-        crate::canvas::map_shapes(&mut layers, &|p| crate::geom::Vec2::new(p.x - dx, p.y - dy), 1.0);
+        let shift = |p: crate::geom::Vec2| crate::geom::Vec2::new(p.x - dx, p.y - dy);
+        crate::canvas::map_shapes(&mut layers, &shift, 1.0);
+        crate::canvas::map_spaces(&mut layers, (self.width, self.height), &shift, 1.0);
         let mut out = Document::from_parts(w, h, self.dpi, self.paper, layers);
         out.basic = self.basic;
         out.kept = self.kept.as_ref().map(Kept::reshaped);
@@ -698,6 +714,7 @@ impl Document {
             LayerKind::Correction => "Correction",
             LayerKind::Balloon => "Balloon",
             LayerKind::Raster | LayerKind::Vector | LayerKind::Text | LayerKind::Streams | LayerKind::Image => "Layer",
+            LayerKind::Model3D => "3D layer",
         };
         let mut names = Vec::new();
         visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
@@ -933,6 +950,14 @@ impl Document {
         self.place_above(above, l)
     }
 
+    /// Adds a 3D layer above `above` holding `scene`; its pixels drawn (GUESS: named "3D layer n").
+    pub fn add_3d(&mut self, above: Option<LayerId>, scene: crate::scene3d::Scene) -> LayerId {
+        let mut l = self.make(LayerKind::Model3D);
+        l.pixels = scene.render(self.width, self.height);
+        l.scene = Some(Box::new(scene));
+        self.place_above(above, l)
+    }
+
     /// Draws a vector, text, balloon or lines layer's pixels again from what it keeps.
     pub fn redraw(&mut self, id: LayerId) {
         let (w, h, dpi) = (self.width, self.height, self.dpi);
@@ -962,6 +987,12 @@ impl Document {
                 LayerKind::Image => {
                     if let Some(m) = &l.material {
                         l.pixels = m.render(w, h);
+                    }
+                }
+                // a space read but not known keeps the file's picture
+                LayerKind::Model3D => {
+                    if let Some(s) = l.scene.as_ref().filter(|s| !s.foreign) {
+                        l.pixels = s.render(w, h);
                     }
                 }
                 _ => {}

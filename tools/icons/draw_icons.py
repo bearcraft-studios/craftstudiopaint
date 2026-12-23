@@ -2111,6 +2111,40 @@ def new_frame_folder():
     return pic([frame_panels(), cube()])
 
 
+def new_3d_layer():
+    """A box seen from above a corner, and the plus of a new layer."""
+    rim = [(11.0, 3.6), (18.6, 7.4), (18.6, 15.2), (11.0, 19.0), (3.4, 15.2), (3.4, 7.4)]
+    return pic([path(rim, 1.1, True), path([(3.4, 7.4), (11.0, 11.2), (18.6, 7.4)], 1.0), rod((11.0, 11.2), (11.0, 19.0), 1.0), plus_disc((18.55, 18.55), clear=1.0)])
+
+
+def cube_3d():
+    top = [(12.0, 3.4), (20.0, 7.4), (12.0, 11.4), (4.0, 7.4)]
+    return pic([poly(top), path([(4.0, 7.4), (4.0, 16.4), (12.0, 20.5), (20.0, 16.4), (20.0, 7.4)], 1.1), rod((12.0, 11.4), (12.0, 20.4), 1.1)])
+
+
+def sphere_3d():
+    c = (12.0, 12.0)
+    belt = [(12.0 + 8.0 * math.cos(math.radians(a)), 12.0 + 2.9 * math.sin(math.radians(a))) for a in range(0, 181, 12)]
+    return pic([ring(c, 8.4, 1.1), path(belt, 1.0), dot((8.9, 7.8), 1.3)])
+
+
+def prism_3d():
+    top = [(7.6, 3.8), (16.4, 3.8), (20.2, 6.6), (16.4, 9.4), (7.6, 9.4), (3.8, 6.6)]
+    return pic([path(top, 1.0, True), path([(3.8, 6.6), (3.8, 17.2), (7.6, 20.2), (16.4, 20.2), (20.2, 17.2), (20.2, 6.6)], 1.0), rod((7.6, 9.4), (7.6, 20.0), 1.0), rod((16.4, 9.4), (16.4, 20.0), 1.0)])
+
+
+def pyramid_3d():
+    return pic([path([(12.0, 3.6), (20.6, 16.2), (13.6, 20.4), (3.4, 16.8)], 1.1, True), poly([(12.0, 4.4), (13.4, 19.6), (4.4, 16.6)])])
+
+
+def plane_3d():
+    return pic([poly([(6.4, 4.6), (17.6, 7.2), (17.6, 20.0), (6.4, 16.6)])])
+
+
+def polygon_3d():
+    return pic([path([(12.0 + 8.6 * math.sin(math.radians(a)), 12.0 - 8.6 * math.cos(math.radians(a))) for a in range(0, 360, 60)], 1.2, True)])
+
+
 def perspective_ruler():
     square = [poly(corners([(2.85, 2.85), (12.15, 2.85), (12.15, 3.8), (3.9, 12.15), (2.85, 12.15)], [1.2, 0, 0, 0, 0])), cut([tri((4.95, 5.1), (8.7, 4.7), (4.85, 8.45))])]
     web = [rod((15.05, 2.9), (5.85, 12.1), 1.1), tri((5.2, 12.7), (7.9, 10.0), (8.0, 13.1)), rod((6.9, 11.9), (13.3, 18.4), 1.1), rod((11.4, 6.3), (16.0, 11.0), 1.1), rod((16.3, 11.8), (6.9, 21.1), 1.1),
@@ -3541,6 +3575,8 @@ ICONS = [
     ('NewGradientLayer', new_gradient_layer), ('NewFillLayer', new_fill_layer),
     ('NewToneLayer', new_tone_layer), ('NewTextLayer', new_text_layer),
     ('NewFrameFolder', new_frame_folder), ('PerspectiveRuler', perspective_ruler),
+    ('New3dLayer', new_3d_layer), ('Cube3d', cube_3d), ('Sphere3d', sphere_3d), ('Prism3d', prism_3d),
+    ('Pyramid3d', pyramid_3d), ('Plane3d', plane_3d), ('Polygon3d', polygon_3d),
     ('GroupLayer', group_layer), ('UngroupLayer', layer_menu), ('DeleteEmpty', delete_command),
     ('DeleteHidden', delete_command), ('HideDrafts', hide_drafts), ('MaskOutside', mask_command),
     ('MaskSelection', mask_command), ('EditMask', edit_mask), ('LayerName', layer_menu),

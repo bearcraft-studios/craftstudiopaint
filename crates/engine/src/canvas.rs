@@ -147,6 +147,17 @@ pub fn resample_raster(r: &Raster, w: u32, h: u32, interp: Interp) -> Raster {
     crate::transform::place(r, &Raster::new(w, h), &p, interp)
 }
 
+/// The 3D layers' views (on a canvas of `w` x `h`) moved with the canvas by `f` (see
+/// [`crate::scene3d::Scene::canvas_mapped`]).
+pub fn map_spaces(list: &mut [Layer], (w, h): (u32, u32), f: &dyn Fn(Vec2) -> Vec2, scale: f32) {
+    for l in list {
+        if let Some(s) = l.scene.as_mut() {
+            s.canvas_mapped(w, h, f, scale);
+        }
+        map_spaces(&mut l.children, (w, h), f, scale);
+    }
+}
+
 /// Every shape the layers keep (vector lines, gradients, text boxes, rulers, frames) moved by
 /// `f`, sizes (lines' widths, text sizes, frame lines) times `scale`.
 pub fn map_shapes(list: &mut [Layer], f: &dyn Fn(Vec2) -> Vec2, scale: f32) {
@@ -284,7 +295,8 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
     let (sx, sy) = (width as f32 / doc.width.max(1) as f32, height as f32 / doc.height.max(1) as f32);
     fn pictures(list: &mut [Layer], w: u32, h: u32, interp: Interp) {
         for l in list {
-            if l.frame.is_none() && !l.kind.drawn() {
+            // (a space read but not known has only its picture)
+            if l.frame.is_none() && (!l.kind.drawn() || l.scene.as_ref().is_some_and(|s| s.foreign)) {
                 l.pixels = resample_raster(&l.pixels, w, h, interp);
             } else {
                 l.pixels = Raster::new(w, h);
@@ -300,6 +312,7 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
     map_shapes(&mut layers, &|p| Vec2::new(p.x * sx, p.y * sy), (sx * sy).sqrt());
     // (a point is more pixels at a higher resolution: the text grows with the canvas alone)
     text_points(&mut layers, doc.dpi.max(1) as f32 / dpi.max(1) as f32);
+    map_spaces(&mut layers, (doc.width, doc.height), &|p| Vec2::new(p.x * sx, p.y * sy), (sx * sy).sqrt());
     let mut out = Document::from_parts(width, height, dpi, doc.paper, layers);
     out.basic = doc.basic;
     out.kept = doc.kept.as_ref().map(crate::document::Kept::reshaped);
@@ -351,6 +364,7 @@ pub fn turned(doc: &Document, turn: Turn) -> Document {
     let mut layers = doc.layers.clone();
     pictures(&mut layers, turn);
     map_shapes(&mut layers, &|p| turn.point(p, w, h), 1.0);
+    map_spaces(&mut layers, (doc.width, doc.height), &|p| turn.point(p, w, h), 1.0);
     let (nw, nh) = if turn.swaps() { (doc.height, doc.width) } else { (doc.width, doc.height) };
     let mut out = Document::from_parts(nw, nh, doc.dpi, doc.paper, layers);
     out.basic = doc.basic;

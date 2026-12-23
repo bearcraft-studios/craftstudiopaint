@@ -39,6 +39,7 @@ pub mod prefs;
 pub mod prefs_more;
 pub mod recovery;
 pub mod saving;
+pub mod scene_json;
 pub mod settings;
 pub mod spaces;
 pub mod story;
