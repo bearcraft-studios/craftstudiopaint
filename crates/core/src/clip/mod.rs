@@ -42,6 +42,7 @@ use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::raster::{OFF_REACH, Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
+use crate::memory::Room;
 use sqlite::Value;
 use sqlitewrite::NewTable;
 
@@ -2156,12 +2157,57 @@ fn picture(off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, id: i64) -> Option<Pict
     Some(Picture { w, h, plane, blocks, init_shown, whole: whole && known })
 }
 
-/// The full-size picture of pyramid `mipmap`.
-fn full_level(mip: &Rows, info: &Rows, off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, mipmap: i64) -> Option<Picture> {
-    let m = mip.main(mipmap)?;
-    let base = mip.int(m, "BaseMipmapInfo");
-    let i = info.main(base)?;
-    picture(off, chunks, info.int(i, "Offscreen"))
+/// The full-size picture of pyramid `mipmap`, if `room` has as much as it takes unpacked.
+fn full_level(
+    mip: &Rows,
+    info: &Rows,
+    off: &Rows,
+    chunks: &HashMap<Vec<u8>, &[u8]>,
+    mipmap: i64,
+    room: &Room,
+) -> Option<Picture> {
+    let id = full_offscreen(mip, info, mipmap)?;
+    let (stays, passing) = weight(off, chunks, id);
+    if !room.take(stays, passing) {
+        return None;
+    }
+    picture(off, chunks, id)
+}
+
+/// The offscreen of pyramid `mipmap`'s full size.
+fn full_offscreen(mip: &Rows, info: &Rows, mipmap: i64) -> Option<i64> {
+    let base = mip.int(mip.main(mipmap)?, "BaseMipmapInfo");
+    Some(info.int(info.main(base)?, "Offscreen"))
+}
+
+/// The bytes offscreen `id` takes unpacked: its tiles', and its blocks' they are made from. Its records are
+/// only counted.
+fn weight(off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, id: i64) -> (u64, u64) {
+    let Some(row) = off.main(id) else { return (0, 0) };
+    let attribute = off.get(row, "Attribute").and_then(Value::as_bytes).and_then(read_attribute);
+    let payload = off.get(row, "BlockData").and_then(Value::as_bytes).and_then(|n| chunks.get(n));
+    let (Some((.., plane, _, _)), Some(payload)) = (attribute, payload) else { return (0, 0) };
+    let (mut at, mut blocks) = (0usize, 0u64);
+    // (a record's length, and whether pixels are stored with it: see `read_blocks`)
+    while let Some(rec) = u32_at(payload, at).and_then(|len| payload.get(at..at + len as usize)) {
+        blocks += u64::from(u32_at(rec, 4 + 4 + 2 * 19 + 16).is_some_and(|has| has != 0));
+        at += rec.len().max(4);
+    }
+    (blocks * u64::from(BLOCK) * u64::from(BLOCK) * 4, blocks * plane.block_len() as u64)
+}
+
+/// The bytes the pictures of all of a file's painted layers take unpacked: known before the first is.
+fn painted_weight(t: &Rows, mip: &Rows, info: &Rows, off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>) -> u64 {
+    let painted = |row: &&Vec<Value>| {
+        t.int(row, "LayerFolder") & 1 == 0
+            && t.int(row, "TimeLineLayerKeyFrameEnabled") == 0
+            && !vector_layer(t, row)
+            && !kinds::text_layer(t, row)
+            && ["GradationFillInfo", "ResizableImageInfo"].iter().all(|c| !set(t, row, c))
+    };
+    let pictures =
+        t.rows.iter().filter(painted).filter_map(|r| full_offscreen(mip, info, t.int(r, "LayerRenderMipmap")));
+    pictures.fold(0u64, |sum, id| sum.saturating_add(weight(off, chunks, id).0))
 }
 
 /// Sets pixel (`x`, `y`) of raster `r`, inside it, to `px` as [`Raster::set_pixel`] does, keeping
@@ -2302,17 +2348,24 @@ fn put_mask(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
     let bw = p.w.div_ceil(BLOCK).max(1);
     let (w, h) = (i64::from(r.width()), i64::from(r.height()));
     if !p.init_shown {
-        // unstored blocks hide: everything hidden first
+        // unstored blocks hide: everything hidden first, by one tile standing at every place (one more for
+        // each size at the right and lower edges): a tile each would take as much as a layer painted all over
+        let mut made: HashMap<(u32, u32), std::sync::Arc<Tile>> = HashMap::new();
         let (cols, rows) = r.grid();
         for ty in 0..rows {
             for tx in 0..cols {
-                let (tw, th) = ((r.width() - tx * TILE).min(TILE), (r.height() - ty * TILE).min(TILE));
-                let Some(tile) = r.tile_mut(tx, ty) else { continue };
-                for row in tile.px.as_chunks_mut::<{ (TILE * 4) as usize }>().0.iter_mut().take(th as usize) {
-                    for p in row.as_chunks_mut::<4>().0.iter_mut().take(tw as usize) {
-                        *p = [0, 0, 0, 255];
+                let size = ((r.width() - tx * TILE).min(TILE), (r.height() - ty * TILE).min(TILE));
+                let tile = made.entry(size).or_insert_with(|| {
+                    let mut tile = Tile::transparent();
+                    tile.version = craftstudiopaint_engine::raster::next_version();
+                    for row in tile.px.as_chunks_mut::<{ (TILE * 4) as usize }>().0.iter_mut().take(size.1 as usize) {
+                        for p in row.as_chunks_mut::<4>().0.iter_mut().take(size.0 as usize) {
+                            *p = [0, 0, 0, 255];
+                        }
                     }
-                }
+                    std::sync::Arc::new(tile)
+                });
+                r.set_tile(tx, ty, Some(std::sync::Arc::clone(tile)));
             }
         }
     }
@@ -2563,6 +2616,12 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
 /// [`read`] from a file already in hand: the document keeps it as it is, not a copy (a large one isn't
 /// held twice).
 pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, bool), String> {
+    read_within(file, &Room::any())
+}
+
+/// [`read_from`], refused once it takes more than `room` has.
+pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result<(Document, LayerId, bool), String> {
+    let no_room = || room.refused().map_or(Ok(()), |why| Err(why.to_owned()));
     let bytes = file.as_slice();
     if !is_clip(bytes) {
         return Err("This isn't a .clip file.".to_owned());
@@ -2600,6 +2659,9 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
     let mip = Rows::of(&db, "Mipmap");
     let info = Rows::of(&db, "MipmapInfo");
     let off = Rows::of(&db, "Offscreen");
+    room.canvas(width, height);
+    room.all(painted_weight(&layers, &mip, &info, &off, &chunks));
+    no_room()?;
     let vectors = Rows::of(&db, "VectorObjectList");
     let styles = brush_styles(&Rows::of(&db, "BrushStyle"), &effector_graphs(&Rows::of(&db, "BrushEffectorGraphData")));
     let base = Document::new(width, height, dpi.round() as u32);
@@ -2613,7 +2675,7 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         let Some(prow) = ctx.layers.main(parent) else { return out };
         let mut id = ctx.layers.int(prow, "LayerFirstChildIndex");
         let mut seen = std::collections::HashSet::new();
-        while id != 0 && seen.insert(id) && depth < 32 {
+        while id != 0 && seen.insert(id) && depth < 32 && !ctx.room.full() {
             let Some(row) = ctx.layers.main(id).cloned() else { break };
             let next = ctx.layers.int(&row, "LayerNextIndex");
             if let Some(l) = layer_of(&row, id, depth, ctx) {
@@ -2642,6 +2704,7 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         broken: HashSet<i64>,
         /// The rows whose picture or mask lies further past the canvas's edges than is kept.
         past: HashSet<i64>,
+        room: &'a Room,
     }
     fn layer_of(row: &[Value], main: i64, depth: usize, ctx: &mut Ctx) -> Option<Layer> {
         let t = ctx.layers;
@@ -2775,7 +2838,7 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         } else if let Some(m) = t
             .get(row, "ResizableImageInfo")
             .and_then(Value::as_bytes)
-            .zip(full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "ResizableOriginalMipmap")))
+            .zip(full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "ResizableOriginalMipmap"), ctx.room))
             .and_then(|(blob, p)| {
                 // an image material: its own picture and its placing (its picture drawn from them)
                 let mut picture = Raster::new(p.w.max(1), p.h.max(1));
@@ -2786,9 +2849,12 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         {
             l.kind = LayerKind::Image;
             l.material = Some(m);
-        } else if let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "LayerRenderMipmap"))
+        } else if let Some(p) = Some(t.int(row, "LayerRenderMipmap"))
             .filter(|_| t.int(row, "TimeLineLayerKeyFrameEnabled") == 0)
-            .or_else(|| full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "TimeLineOriginalMipmap")))
+            .and_then(|m| full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, m, ctx.room))
+            .or_else(|| {
+                full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "TimeLineOriginalMipmap"), ctx.room)
+            })
         {
             // (a keyed layer's pixels before its keys move them: the app keeps no picture of it
             // as shown, described)
@@ -2820,7 +2886,8 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
             l.frame = kinds::read_frame(&kinds::balloon_shapes(t, row, ctx.vectors, ctx.chunks, offset));
         }
         let mask = t.int(row, "LayerLayerMaskMipmap");
-        let masking = if mask != 0 && !frame { full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, mask) } else { None };
+        let masking =
+            if mask != 0 && !frame { full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, mask, ctx.room) } else { None };
         if mask != 0 && !frame && masking.as_ref().is_none_or(|p| !p.whole || p.plane != Plane::Alpha) {
             ctx.broken.insert(main);
         }
@@ -2863,8 +2930,10 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         uuids: HashMap::new(),
         broken: HashSet::new(),
         past: HashSet::new(),
+        room,
     };
     let tree = list(root, 0, &mut ctx);
+    no_room()?;
     let uuids = std::mem::take(&mut ctx.uuids);
     let broken = std::mem::take(&mut ctx.broken);
     let past = std::mem::take(&mut ctx.past);
@@ -2883,6 +2952,8 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         .collect();
     for id in drawn {
         doc.redraw(id);
+        room.take(doc.layer(id).map_or(0, |l| l.pixels.held_bytes()), 0);
+        no_room()?;
     }
     let framed: Vec<LayerId> = doc.all().iter().filter(|l| l.frame.is_some()).map(|l| l.id).collect();
     for id in framed {
@@ -3278,6 +3349,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A mask that hides all it doesn't store takes no more for that than one that shows it: at 10,000 px a tile
+    /// at each place was 377 MB a masked layer.
+    #[test]
+    fn a_mask_that_hides_what_it_doesnt_store_takes_one_tile_for_all_of_it() {
+        let blocks = vec![None; 40 * 40];
+        let p = Picture { w: 10_000, h: 10_000, plane: Plane::Alpha, blocks, init_shown: false, whole: true };
+        let mut m = Raster::new(10_000, 10_000);
+        put_mask(&mut m, &p, 0, 0);
+        assert!((0..10_000).step_by(999).all(|i| m.pixel(i, 9_999 - i) == [0, 0, 0, 255]));
+        let mut tiles: Vec<*const Tile> = Vec::new();
+        for ty in 0..157 {
+            tiles.extend((0..157).filter_map(|tx| m.tile(tx, ty)).map(std::sync::Arc::as_ptr));
+        }
+        assert_eq!(tiles.len(), 157 * 157);
+        tiles.sort_unstable();
+        tiles.dedup();
+        assert!(tiles.len() <= 4, "{}", tiles.len());
     }
 
     /// Writing and reading a page timed: the quick ways against the ones a block and a pixel at a

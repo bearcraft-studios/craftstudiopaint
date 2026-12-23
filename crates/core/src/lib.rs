@@ -34,6 +34,8 @@ pub mod matlib;
 pub mod memory;
 pub mod modkeys;
 pub mod numbers;
+#[cfg(test)]
+mod open_tests;
 pub mod panels;
 pub mod pdf;
 pub mod prefs;
@@ -562,6 +564,97 @@ impl Session {
         let writing = ui::Writing::of(t.doc, t.edits, &t.document, kind, &bytes);
         self.with(|st| st.ui.writing(writing));
         Ok(bytes)
+    }
+}
+
+impl Session {
+    /// What a file opened now may take of the memory.
+    fn room(&self) -> memory::Room {
+        let (total, desktop) = self.look(|st| (st.ui.device_memory, st.ui.desktop));
+        memory::Room::of(total, desktop)
+    }
+
+    /// The bytes of the file at `path`; none, the user told why, when it can't be read or is larger than
+    /// `room` has.
+    fn read_handed(&self, name: &str, path: &str, room: &memory::Room) -> Option<Vec<u8>> {
+        let size = std::fs::metadata(path).map_or(0, |m| m.len());
+        if !room.take(size, 0) {
+            self.tell(room.refused().unwrap_or_default().to_owned());
+            return None;
+        }
+        std::fs::read(path).map_err(|e| self.tell(format!("{name} couldn't be read: {e}"))).ok()
+    }
+
+    /// `open_file_at`, refused when it takes more than `room` has.
+    fn open_within(&self, name: String, location: String, bytes: Vec<u8>, room: &memory::Room) -> bool {
+        // what kind of file and how big: never its name
+        let kind = applog::private::kind_of(&name);
+        applog::actions::remember(&format!("opened {kind} of {} KB", bytes.len() >> 10));
+        let began = Instant::now();
+        // a work's management file: the work's pages read from its folder
+        if story::is_cmc(&bytes) {
+            self.with(|st| st.ui.open_work_file(&name, &location, &bytes));
+            return true;
+        }
+        let location = Some(location).filter(|l| !l.is_empty());
+        let seen = ui::Seen::of(&bytes, None);
+        let bytes = std::sync::Arc::new(bytes);
+        // a project file not all of which could be read isn't written over
+        let mut damaged = false;
+        // what the file is, and whether saving goes back to it in its own format (a .clip's parts
+        // this app doesn't read are kept with the document and go back with it)
+        let read = match imports::format_of(&bytes) {
+            _ if clip::is_clip(&bytes) => clip::read_within(&bytes, room).map(|(d, chosen, _)| {
+                let kept = d.kept.is_some();
+                ((d, chosen), kept, FileKind::Clip)
+            }),
+            Some(imports::Format::Png) => {
+                imports::read_png_within(&name, &bytes, room).map(|d| (d, false, FileKind::Project))
+            }
+            Some(imports::Format::Psd) => {
+                imports::read_psd_within(&name, &bytes, room).map(|d| (d, false, FileKind::Project))
+            }
+            Some(imports::Format::Jpeg) => {
+                imports::read_jpeg_within(&name, &bytes, room).map(|d| (d, false, FileKind::Project))
+            }
+            _ => files::read_project_within(&bytes, room)
+                .map(|(d, chosen, whole)| {
+                    damaged = !whole;
+                    ((d, chosen), whole, FileKind::Project)
+                })
+                .map_err(|e| e.to_string()),
+        };
+        let took = applog::short(began.elapsed().as_secs_f64() * 1000.0);
+        match &read {
+            Ok(((d, _), ..)) => applog::tell(
+                "open",
+                &format!("{kind} read in {took} ms: {}\u{d7}{} px, {} layers", d.width, d.height, d.layers.len()),
+            ),
+            Err(e) => {
+                let why = applog::private::without_name(e, &name);
+                applog::tell("open", &format!("{kind} couldn't be read ({took} ms): {why}"));
+            }
+        }
+        self.with(|st| match read {
+            Ok(((doc, chosen), ours, format)) => {
+                st.ui.open_document(&mut st.editor, doc, chosen, &name, ours, format, location);
+                if ours {
+                    st.ui.saw(seen);
+                }
+                if damaged {
+                    log::warn!("a project file opened that isn't whole");
+                    let name: String = name.chars().take(60).collect();
+                    st.ui.tell(format!(
+                        "\u{201C}{name}\u{201D} is damaged. What could be read of it is open; saving it makes a new file."
+                    ));
+                }
+                true
+            }
+            Err(e) => {
+                st.ui.tell(e);
+                false
+            }
+        })
     }
 }
 
@@ -1586,68 +1679,43 @@ impl Session {
     /// unknown): as `open_file`, the document opening beside the others (a new tab); our own
     /// project files are saved back there, and File › Recent lists it.
     pub fn open_file_at(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
-        // what kind of file and how big: never its name
-        let kind = applog::private::kind_of(&name);
-        applog::actions::remember(&format!("opened {kind} of {} KB", bytes.len() >> 10));
-        let began = Instant::now();
-        // a work's management file: the work's pages read from its folder
-        if story::is_cmc(&bytes) {
-            self.with(|st| st.ui.open_work_file(&name, &location, &bytes));
-            return true;
-        }
-        let location = Some(location).filter(|l| !l.is_empty());
-        let seen = ui::Seen::of(&bytes, None);
-        let bytes = std::sync::Arc::new(bytes);
-        // a project file not all of which could be read isn't written over
-        let mut damaged = false;
-        // what the file is, and whether saving goes back to it in its own format (a .clip's parts
-        // this app doesn't read are kept with the document and go back with it)
-        let read = match imports::format_of(&bytes) {
-            _ if clip::is_clip(&bytes) => clip::read_from(&bytes).map(|(d, chosen, _)| {
-                let kept = d.kept.is_some();
-                ((d, chosen), kept, FileKind::Clip)
-            }),
-            Some(imports::Format::Png) => imports::read_png(&name, &bytes).map(|d| (d, false, FileKind::Project)),
-            Some(imports::Format::Psd) => imports::read_psd(&name, &bytes).map(|d| (d, false, FileKind::Project)),
-            Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes).map(|d| (d, false, FileKind::Project)),
-            _ => files::read_project_told(&bytes)
-                .map(|(d, chosen, whole)| {
-                    damaged = !whole;
-                    ((d, chosen), whole, FileKind::Project)
-                })
-                .map_err(|e| e.to_string()),
-        };
-        let took = applog::short(began.elapsed().as_secs_f64() * 1000.0);
-        match &read {
-            Ok(((d, _), ..)) => applog::tell(
-                "open",
-                &format!("{kind} read in {took} ms: {}\u{d7}{} px, {} layers", d.width, d.height, d.layers.len()),
-            ),
-            Err(e) => {
-                let why = applog::private::without_name(e, &name);
-                applog::tell("open", &format!("{kind} couldn't be read ({took} ms): {why}"));
-            }
-        }
-        self.with(|st| match read {
-            Ok(((doc, chosen), ours, format)) => {
-                st.ui.open_document(&mut st.editor, doc, chosen, &name, ours, format, location);
-                if ours {
-                    st.ui.saw(seen);
-                }
-                if damaged {
-                    log::warn!("a project file opened that isn't whole");
-                    let name: String = name.chars().take(60).collect();
-                    st.ui.tell(format!(
-                        "\u{201C}{name}\u{201D} is damaged. What could be read of it is open; saving it makes a new file."
-                    ));
-                }
-                true
-            }
-            Err(e) => {
-                st.ui.tell(e);
-                false
-            }
-        })
+        let room = self.room();
+        self.open_within(name, location, bytes, &room)
+    }
+
+    /// As `open_file_at`, the file read by the core from `path` (the file itself, or the shell's own copy
+    /// of it, which can go once this returns): a large one doesn't pass through the shell's own memory,
+    /// where it may not fit.
+    pub fn open_file_from(&self, name: String, location: String, path: String) -> bool {
+        let room = self.room();
+        self.read_handed(&name, &path, &room).is_some_and(|bytes| self.open_within(name, location, bytes, &room))
+    }
+
+    /// As `drop_file`, the file read by the core from `path` (see `open_file_from`).
+    pub fn drop_file_from(&self, name: String, location: String, path: String) -> bool {
+        let room = self.room();
+        self.read_handed(&name, &path, &room).is_some_and(|bytes| self.drop_file(name, location, bytes))
+    }
+
+    /// As `document_looked_at`, the file read by the core from `path` (see `open_file_from`).
+    pub fn document_looked_at_from(&self, doc: u64, path: String) -> bool {
+        std::fs::read(&path).is_ok_and(|bytes| self.document_looked_at(doc, bytes))
+    }
+
+    /// As `looked_at`, the file read by the core from `path` (see `open_file_from`).
+    pub fn looked_at_from(&self, name: String, path: String) -> bool {
+        std::fs::read(&path).is_ok_and(|bytes| self.looked_at(name, bytes))
+    }
+
+    /// As `import_page`, the file read by the core from `path` (see `open_file_from`).
+    pub fn import_page_from(&self, name: String, path: String) -> bool {
+        let room = self.room();
+        self.read_handed(&name, &path, &room).is_some_and(|bytes| self.import_page(name, bytes))
+    }
+
+    /// As `read_in_folder`, the file read by the core from `path` (see `open_file_from`).
+    pub fn read_in_folder_from(&self, name: String, path: String) {
+        self.read_in_folder(name, std::fs::read(&path).ok());
     }
 
     /// Sub tool file `name` brought in (`UiRequest::ImportSubTool`, or dropped on the window): the

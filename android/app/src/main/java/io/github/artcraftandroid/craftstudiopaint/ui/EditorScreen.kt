@@ -631,13 +631,8 @@ private fun openInTurn(context: Context, vm: CanvasViewModel, uri: Uri) {
 
 private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
     val name = displayName(context, uri)
-    val bytes = withContext(Dispatchers.IO) {
-        tellTime(context, vm, uri)
-        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-    }
-    if (bytes == null) {
-        vm.session.tell("$name couldn't be read.")
-    } else {
+    withContext(Dispatchers.IO) { tellTime(context, vm, uri) }
+    copiedOrTold(context, vm, uri, name) { path ->
         // kept readable (and writable) for File > Recent and saving back
         runCatching {
             context.contentResolver.takePersistableUriPermission(
@@ -645,9 +640,48 @@ private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         }
-        withContext(Dispatchers.Default) { vm.session.openFileAt(name, uri.toString(), bytes) }
+        withContext(Dispatchers.Default) { vm.session.openFileFrom(name, uri.toString(), path) }
     }
     vm.changed()
+}
+
+/** Whether the copies an earlier run left (it was stopped while one was read) are gone. */
+private var copiesCleared = false
+
+/**
+ * The file at [uri] as a file the core can read itself: copied in pieces into the app's cache, as one of a few
+ * hundred MB doesn't fit the app's own memory. [use] gets the copy's path and what it gives is given back
+ * (null: the file couldn't be read, or [room] says there isn't the storage for its copy); the copy goes then.
+ * Called one after another ([filing]).
+ */
+private suspend fun <T : Any> copied(context: Context, uri: Uri, room: (Boolean) -> Unit = {}, use: suspend (String) -> T): T? {
+    val copy = withContext(Dispatchers.IO) {
+        val folder = java.io.File(context.cacheDir, "opening")
+        if (!copiesCleared) {
+            folder.deleteRecursively()
+            copiesCleared = true
+        }
+        folder.mkdirs()
+        room((fileNow(context, uri)?.size ?: 0) < folder.usableSpace)
+        val file = runCatching { java.io.File.createTempFile("file", null, folder) }.getOrNull() ?: return@withContext null
+        val whole = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { from -> file.outputStream().use { from.copyTo(it, 1 shl 16) } } != null
+        }.getOrDefault(false)
+        if (whole) file else null.also { file.delete() }
+    } ?: return null
+    return try {
+        use(copy.absolutePath)
+    } finally {
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { copy.delete() }
+    }
+}
+
+/** [copied], the user told when the file ([name]) couldn't be read. */
+private suspend fun copiedOrTold(context: Context, vm: CanvasViewModel, uri: Uri, name: String, use: suspend (String) -> Any) {
+    var room = true
+    if (copied(context, uri, { room = it }, use) == null) {
+        vm.session.tell(if (room) "$name couldn't be read." else "There isn't enough storage free to open $name.")
+    }
 }
 
 /**
@@ -764,7 +798,7 @@ private fun tellTime(context: Context, vm: CanvasViewModel, uri: Uri) = vm.sessi
  * Whether another program changed the document at [uri] (the one shown's own, or a work's [name])
  * since it was read or written here: the core asks what to do then, and it isn't written over.
  */
-private fun changedOutside(context: Context, vm: CanvasViewModel, uri: Uri, name: String, doc: ULong? = null): Boolean {
+private suspend fun changedOutside(context: Context, vm: CanvasViewModel, uri: Uri, name: String, doc: ULong? = null): Boolean {
     val now = fileNow(context, uri) ?: return false
     val size = now.size?.toULong()
     val check = if (doc == null) {
@@ -775,20 +809,10 @@ private fun changedOutside(context: Context, vm: CanvasViewModel, uri: Uri, name
     return when (check) {
         FileCheck.SAME -> false
         FileCheck.CHANGED -> true
-        FileCheck.READ -> {
-            val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-            when {
-                bytes == null -> false
-                doc == null -> vm.session.lookedAt(name, bytes)
-                else -> vm.session.documentLookedAt(doc, bytes)
-            }
-        }
+        FileCheck.READ -> copied(context, uri) { path ->
+            if (doc == null) vm.session.lookedAtFrom(name, path) else vm.session.documentLookedAtFrom(doc, path)
+        } ?: false
     }
-}
-
-/** Reads a file another app hands over (picked or dropped), off the main thread. */
-private suspend fun readBytes(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
-    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
 }
 
 /** The app's own folder for the whole copies of saves being written (see [writeWhole]). */
@@ -1005,8 +1029,9 @@ internal fun openSharedFiles(context: Context, vm: CanvasViewModel, uris: List<U
 private suspend fun importPages(context: Context, vm: CanvasViewModel, uris: List<Uri>) {
     for (uri in uris) {
         val name = displayName(context, uri)
-        val bytes = readBytes(context, uri)
-        if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.importPage(name, bytes)
+        copiedOrTold(context, vm, uri, name) { path ->
+            withContext(Dispatchers.Default) { vm.session.importPageFrom(name, path) }
+        }
     }
     vm.changed()
 }
@@ -1044,7 +1069,6 @@ private fun dropped(context: Context, vm: CanvasViewModel, e: android.view.DragE
                 for (uri in uris) {
                     val name = displayName(context, uri)
                     withContext(Dispatchers.IO) { tellTime(context, vm, uri) }
-                    val bytes = readBytes(context, uri)
                     // most dropped files are lent for now only: those aren't in File > Recent, nor saved back to
                     val lasting = runCatching {
                         context.contentResolver.takePersistableUriPermission(
@@ -1052,10 +1076,8 @@ private fun dropped(context: Context, vm: CanvasViewModel, e: android.view.DragE
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                         )
                     }.isSuccess
-                    if (bytes == null) {
-                        vm.session.tell("$name couldn't be read.")
-                    } else {
-                        withContext(Dispatchers.Default) { vm.session.dropFile(name, if (lasting) uri.toString() else "", bytes) }
+                    copiedOrTold(context, vm, uri, name) { path ->
+                        withContext(Dispatchers.Default) { vm.session.dropFileFrom(name, if (lasting) uri.toString() else "", path) }
                     }
                 }
                 vm.changed()
@@ -1268,15 +1290,13 @@ private suspend fun removeInFolder(context: Context, tree: Uri, name: String) {
 
 /** A work's file read from the folder the user picked, handed to the core (null when unread). */
 private suspend fun readInFolder(context: Context, vm: CanvasViewModel, tree: Uri, name: String) {
-    val bytes = withContext(Dispatchers.IO) {
-        runCatching {
-            documentIn(context, tree, name, false)?.let { uri ->
-                tellTime(context, vm, uri)
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }
-        }.getOrNull()
+    val uri = withContext(Dispatchers.IO) {
+        runCatching { documentIn(context, tree, name, false) }.getOrNull()?.also { tellTime(context, vm, it) }
     }
-    vm.session.readInFolder(name, bytes)
+    val read = uri?.let {
+        copied(context, it) { path -> withContext(Dispatchers.Default) { vm.session.readInFolderFrom(name, path) } }
+    }
+    if (read == null) vm.session.readInFolder(name, null)
     vm.changed()
 }
 

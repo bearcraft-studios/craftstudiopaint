@@ -4,6 +4,10 @@
 //! The shares are ours (nothing of the reference's is known here but its Preferences' share of the
 //! memory, which the undo steps' follows).
 
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
+
 /// What the undo steps of all open documents may hold where the device's memory isn't known.
 const UNDO_UNKNOWN: u64 = 2 << 30;
 
@@ -45,6 +49,137 @@ pub(crate) fn too_large(total: Option<u64>, desktop: bool, width: u32, height: u
         gb(pixels * PIXEL),
         gb(total)
     ))
+}
+
+/// What a file being opened may take of the memory. Every painted tile of a document is held unpacked: a
+/// file of a few hundred MB may come to ten times that, more than the device has, and the system ends an
+/// app that takes it. So the readers ask before they unpack each layer, and a file too large is refused
+/// with words.
+pub(crate) struct Room {
+    /// The device's memory (none: not known, nothing is refused by it).
+    total: Option<u64>,
+    /// The most a document read may hold.
+    most: u64,
+    /// The memory now, where the system tells it.
+    now: fn(u64) -> Option<Memory>,
+    /// How often, a tenth of a second apart, it is asked again when too little is free: the system makes
+    /// room by ending apps out of sight.
+    patience: u32,
+    held: AtomicU64,
+    /// What was held when the memory was asked for last.
+    asked: AtomicU64,
+    /// What comes after the reading: the picture of all the layers.
+    later: AtomicU64,
+    refused: OnceLock<String>,
+}
+
+/// The memory is asked for again each time this much more was taken.
+const ASK_EVERY: u64 = 64 << 20;
+
+impl Room {
+    /// Room for anything: what was open here before (the recovery data, a work's pages), and the checks.
+    pub(crate) fn any() -> Room {
+        Room::with(None, u64::MAX, |_| None, 0)
+    }
+
+    /// A device's: half its memory, on a PC (which puts what isn't used on its disk) three quarters, and
+    /// no more than is free as the file is read.
+    pub(crate) fn of(total: Option<u64>, desktop: bool) -> Room {
+        let total = total.or_else(|| Memory::now().map(|m| m.total));
+        let most = total.map_or(u64::MAX, |t| if desktop { t / 4 * 3 } else { t / 2 });
+        Room::with(total, most, if desktop { |_| None } else { |_| Memory::now() }, 15)
+    }
+
+    fn with(total: Option<u64>, most: u64, now: fn(u64) -> Option<Memory>, patience: u32) -> Room {
+        let none = || AtomicU64::new(0);
+        Room { total, most, now, patience, held: none(), asked: none(), later: none(), refused: OnceLock::new() }
+    }
+
+    /// The canvas read is `width` x `height`: the picture of all its layers, and one more while one is
+    /// worked on, are held beside the layers. Whether there is room for it.
+    pub(crate) fn canvas(&self, width: u32, height: u32) -> bool {
+        let picture = u64::from(width) * u64::from(height) * 4;
+        self.later.store(picture, Relaxed);
+        self.all(0) && self.take(0, 0)
+    }
+
+    /// What the file says all its layers take, known before the first is unpacked. Whether there is room.
+    pub(crate) fn all(&self, layers: u64) -> bool {
+        let rest = self.later.load(Relaxed).saturating_mul(2);
+        if self.held.load(Relaxed).saturating_add(layers).saturating_add(rest) > self.most {
+            self.refuse(Some(layers).filter(|l| *l > 0));
+        }
+        !self.full()
+    }
+
+    /// `stays` more bytes are about to be held for good, `passing` more only while they are made. Whether
+    /// there is room for them (once there was none, never again: the reader gives up).
+    pub(crate) fn take(&self, stays: u64, passing: u64) -> bool {
+        if self.full() {
+            return false;
+        }
+        let held = self.held.fetch_add(stays, Relaxed).saturating_add(stays);
+        if held.saturating_add(self.later.load(Relaxed).saturating_mul(2)) > self.most {
+            self.refuse(None);
+            return false;
+        }
+        let asked = self.asked.load(Relaxed);
+        if stays.saturating_add(passing) < ASK_EVERY && held.saturating_sub(asked) < ASK_EVERY && asked > 0 {
+            return true;
+        }
+        self.asked.store(held.max(1), Relaxed);
+        for again in 0..=self.patience {
+            let Some(m) = (self.now)(held) else { return true };
+            // (left to the system: a thirty-second part, about where it starts ending apps)
+            let left = (m.total / 32).max(128 << 20).saturating_add(self.later.load(Relaxed));
+            if m.available >= left.saturating_add(stays).saturating_add(passing) {
+                return true;
+            }
+            if again < self.patience {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        let _ = self.refused.set(
+            "There isn't enough memory free to open this file. Close other documents and apps, then open it again."
+                .to_owned(),
+        );
+        false
+    }
+
+    fn refuse(&self, layers: Option<u64>) {
+        let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64);
+        let rest = self.later.load(Relaxed).saturating_mul(2);
+        let much = match layers {
+            Some(l) => format!("about {}", gb(l.saturating_add(rest))),
+            None => format!("more than {}", gb(self.most)),
+        };
+        let _ = self.refused.set(format!(
+            "This file takes {much} of memory once open, too much for this device's {}. It wasn't opened.",
+            gb(self.total.unwrap_or(self.most))
+        ));
+    }
+
+    /// Whether there was no room.
+    pub(crate) fn full(&self) -> bool {
+        self.refused.get().is_some()
+    }
+
+    /// Why the file isn't opened, once there was no room.
+    pub(crate) fn refused(&self) -> Option<&str> {
+        self.refused.get().map(String::as_str)
+    }
+
+    /// What was taken so far.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> u64 {
+        self.held.load(Relaxed)
+    }
+
+    /// A device of `total` bytes, the memory now as `now` tells it of what was taken.
+    #[cfg(test)]
+    pub(crate) fn test(total: u64, now: fn(u64) -> Option<Memory>) -> Room {
+        Room::with(Some(total), total / 2, now, 0)
+    }
 }
 
 /// The memory as the system tells it, bytes.

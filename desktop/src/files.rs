@@ -261,25 +261,17 @@ fn changed_outside(session: &Session, path: &Path, file: Own<'_>) -> bool {
     }
 }
 
-/// Reads the file at `path` and opens it (beside the documents open).
+/// Opens the file at `path` (beside the documents open), read by the core.
 fn open_path(session: &Session, path: &Path) {
-    match read_file(session, path) {
-        Ok(bytes) => {
-            session.open_file_at(file_name(path), path.to_string_lossy().into_owned(), bytes);
-        }
-        Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(path))),
-    }
+    session.file_time(std::fs::metadata(path).ok().as_ref().and_then(changed_at));
+    session.open_file_from(file_name(path), place(path), place(path));
 }
 
-/// Reads a file dropped on the window and hands it to the core (a sub tool file is brought in,
+/// Hands a file dropped on the window to the core, which reads it (a sub tool file is brought in,
 /// anything else opens beside the documents).
 fn drop_path(session: &Session, path: &Path) {
-    match read_file(session, path) {
-        Ok(bytes) => {
-            session.drop_file(file_name(path), path.to_string_lossy().into_owned(), bytes);
-        }
-        Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(path))),
-    }
+    session.file_time(std::fs::metadata(path).ok().as_ref().and_then(changed_at));
+    session.drop_file_from(file_name(path), place(path), place(path));
 }
 
 /// Reads the files at `paths` and hands them together to the core's sub tool import (one notice tells
@@ -461,8 +453,8 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                     .pick_files();
                 // (in their order: one after another)
                 for path in picked.unwrap_or_default() {
-                    state.files.read(session, path, |s, name, bytes| {
-                        s.import_page(name, bytes);
+                    state.files.run(session, Some((false, place(&path))), move |s| {
+                        s.import_page_from(file_name(&path), place(&path));
                     });
                 }
             }

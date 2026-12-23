@@ -13,6 +13,8 @@ use craftstudiopaint_engine::gradmap::GradientMap;
 use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
+use crate::memory::Room;
+
 /// What a file is, by its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -83,15 +85,29 @@ fn check_size(w: u32, h: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Room for a picture of one layer: its tiles, and its pixels twice over while they are made of them.
+fn flat_picture(w: u32, h: u32, room: &Room) -> Result<(), String> {
+    let layer = u64::from(w) * u64::from(h) * 4;
+    room.canvas(w, h);
+    room.take(layer, layer * 2);
+    room.refused().map_or(Ok(()), |why| Err(why.to_owned()))
+}
+
 // ---- PNG ----
 
 /// A PNG as a document: one raster layer named after the file `name`, no paper.
 pub fn read_png(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String> {
+    read_png_within(name, bytes, &Room::any())
+}
+
+/// [`read_png`], refused when it takes more than `room` has.
+pub(crate) fn read_png_within(name: &str, bytes: &[u8], room: &Room) -> Result<(Document, LayerId), String> {
     let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
     d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = d.read_info().map_err(|e| format!("The PNG couldn't be read ({e})."))?;
     let (w, h) = (reader.info().width, reader.info().height);
     check_size(w, h)?;
+    flat_picture(w, h, room)?;
     let dpi = reader
         .info()
         .pixel_dims
@@ -123,11 +139,17 @@ pub fn read_png(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
 /// A JPEG as a document, as a PNG opens: one raster layer named after the file, no paper, at its
 /// resolution (72 dpi without one).
 pub fn read_jpeg(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String> {
+    read_jpeg_within(name, bytes, &Room::any())
+}
+
+/// [`read_jpeg`], refused when it takes more than `room` has.
+pub(crate) fn read_jpeg_within(name: &str, bytes: &[u8], room: &Room) -> Result<(Document, LayerId), String> {
     let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
     let px = d.decode().map_err(|e| format!("The JPEG couldn't be read ({e})."))?;
     let info = d.info().ok_or("The JPEG couldn't be read.")?;
     let (mut w, mut h) = (u32::from(info.width), u32::from(info.height));
     check_size(w, h)?;
+    flat_picture(w, h, room)?;
     // four inks from a file no Adobe marker says keeps them turned over, as they are (the decoder
     // turns every one over)
     let plain = adobe_transform(bytes).is_none();
@@ -1593,6 +1615,12 @@ fn record(rd: &mut Rd, kept: Kept) -> Option<Record> {
 
 /// A PSD as a document: its layers, no paper.
 pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String> {
+    read_psd_within(name, bytes, &Room::any())
+}
+
+/// [`read_psd`], refused once it takes more than `room` has.
+pub(crate) fn read_psd_within(name: &str, bytes: &[u8], room: &Room) -> Result<(Document, LayerId), String> {
+    let no_room = || room.refused().map_or(Ok(()), |why| Err(why.to_owned()));
     let bad = |what: &str| format!("The PSD couldn't be read ({what}).");
     let mut rd = Rd { b: bytes, at: 0 };
     if rd.take(4) != Some(b"8BPS".as_slice()) {
@@ -1618,6 +1646,8 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
         return Err(bad("only RGB, CMYK, Lab, greyscale, bitmap, duotone, indexed and multichannel are read"));
     }
     check_size(w, h)?;
+    room.canvas(w, h);
+    no_room()?;
     let cm = rd.u32().ok_or_else(|| bad("its colours"))? as usize;
     let table = rd.take(cm).ok_or_else(|| bad("its colours"))?;
     if mode == 2 && table.len() < 768 {
@@ -1704,6 +1734,9 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
         for rec in recs {
             let (left, top, right, bottom) = rec.rect;
             let (lw, lh) = ((right - left).max(0) as usize, (bottom - top).max(0) as usize);
+            // (its channels, the canvas they are laid on)
+            room.take(0, lw as u64 * lh as u64 * 4 + u64::from(w) * u64::from(h) * 4);
+            no_room()?;
             let mut planes: Vec<(i16, Option<Vec<u8>>)> = Vec::new();
             let (mut mask, mut real) = (None, None);
             for &(id, len) in &rec.channels {
@@ -1747,6 +1780,8 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
                 (Some(vector), Some(user)) => Some(both_masks(&vector, user)),
                 (vector, user) => user.or(vector),
             };
+            room.take(pic.held_bytes() + mask.as_ref().map_or(0, |m| m.hidden.held_bytes()), 0);
+            no_room()?;
             list.push((rec, pic, mask));
         }
     }

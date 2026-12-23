@@ -211,6 +211,11 @@ impl Raster {
         }
     }
 
+    /// The bytes of the tiles this picture holds (as [`Raster::bytes_not_in`] counts them).
+    pub fn held_bytes(&self) -> u64 {
+        self.bytes_not_in(&Raster::new(self.width, self.height))
+    }
+
     /// The bytes of the tiles this picture holds and `other` doesn't share at the same places (one tile
     /// standing at many, as in an even fill, counts once a run of them).
     pub fn bytes_not_in(&self, other: &Raster) -> u64 {

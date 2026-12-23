@@ -33,6 +33,7 @@ use craftstudiopaint_engine::vector::{CurveKind, VectorStroke};
 use serde_json::{Value, json};
 
 use crate::brushfile::Brushes;
+use crate::memory::Room;
 
 /// The project file's extension and its first bytes.
 pub const EXTENSION: &str = "craft";
@@ -49,6 +50,8 @@ pub enum FileError {
     NotOurs,
     Newer(u32),
     Damaged(&'static str),
+    /// More than the device's memory holds: why, in words.
+    TooLarge(String),
 }
 
 impl std::fmt::Display for FileError {
@@ -57,6 +60,7 @@ impl std::fmt::Display for FileError {
             FileError::NotOurs => write!(f, "This isn't a {} file.", crate::APP_NAME),
             FileError::Newer(v) => write!(f, "This file was saved by a newer version (format {v})."),
             FileError::Damaged(what) => write!(f, "This file is damaged ({what})."),
+            FileError::TooLarge(why) => f.write_str(why),
         }
     }
 }
@@ -748,8 +752,111 @@ fn colour(v: Option<&Value>, default: Rgba) -> Rgba {
 }
 
 /// Tiles back into a raster `width` × `height` (what doesn't fit is left out), and whether all of it was
-/// there: of a picture cut short, the tiles that are.
-fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> (Raster, bool) {
+/// there: of a picture cut short, the tiles that are. They are laid as they are unpacked, so that a large
+/// picture is never held twice; `room` is asked as they come (none left: the rest isn't unpacked).
+fn raster_from(blob: Option<&[u8]>, width: u32, height: u32, room: &Room) -> (Raster, bool) {
+    const RECORD: usize = TILE_BYTES + 8;
+    /// The tiles `room` is asked for at a time (1 MB).
+    const TILES: usize = 64;
+    let mut r = Raster::new(width, height);
+    let Some(blob) = blob else { return (r, false) };
+    let (cols, rows) = r.grid();
+    let mut left = cols as usize * rows as usize + OFF_TILES;
+    let mut lay = |tx: u32, ty: u32, px: &[u8]| {
+        let tile = Tile { px: px.into(), version: craftstudiopaint_engine::raster::next_version() };
+        if tx < cols && ty < rows {
+            r.set_tile(tx, ty, Some(Arc::new(tile)));
+        } else if let (Ok(tx), Ok(ty)) = (i32::try_from(tx), i32::try_from(ty))
+            && (tx.min(ty)) > OFF_PLACE / 2
+        {
+            r.set_off_tile(tx - OFF_PLACE, ty - OFF_PLACE, tile);
+        }
+    };
+    // (a canvas's tiles are kept row by row and those off it after them, column by column: one out of its
+    // turn is laid once the picture is known to be whole, else it is no tile's)
+    let mut last = None;
+    let mut strays: Vec<(u32, u32, Box<[u8]>)> = Vec::new();
+    let mut tiles = 0usize;
+    let mut record = |rec: &[u8], strays: &mut Vec<(u32, u32, Box<[u8]>)>| {
+        let mut rd = Reader { b: rec, at: 0 };
+        let (Some(tx), Some(ty), Some(px)) = (rd.u32(), rd.u32(), rd.bytes(TILE_BYTES)) else { return };
+        let place = if tx < cols && ty < rows { (false, ty, tx) } else { (true, tx, ty) };
+        if !strays.is_empty() || last.is_some_and(|l| place <= l) {
+            strays.push((tx, ty, px.into()));
+        } else {
+            last = Some(place);
+            lay(tx, ty, px);
+        }
+    };
+    let mut part: Vec<u8> = Vec::with_capacity(RECORD);
+    let mut whole = unpack(blob, |mut piece| {
+        while !piece.is_empty() {
+            let (now, rest) = piece.split_at((RECORD - part.len()).min(piece.len()));
+            part.extend_from_slice(now);
+            piece = rest;
+            if part.len() == RECORD {
+                if tiles == TILES {
+                    tiles = 0;
+                    if !room.take((TILES * TILE_BYTES) as u64, 0) {
+                        return false;
+                    }
+                }
+                if left == 0 {
+                    return false;
+                }
+                (left, tiles) = (left - 1, tiles + 1);
+                record(&part, &mut strays);
+                part.clear();
+            }
+        }
+        true
+    });
+    room.take((tiles * TILE_BYTES) as u64, 0);
+    // (of a tile cut short, its rows that are there)
+    if part.len() >= 8 {
+        whole = false;
+        part.truncate(8 + (part.len() - 8) / 4 * 4);
+        part.resize(RECORD, 0);
+        record(&part, &mut strays);
+    }
+    if whole {
+        for (tx, ty, px) in strays {
+            lay(tx, ty, &px);
+        }
+    }
+    (r, whole)
+}
+
+/// Unpacks `packed` a piece at a time, each handed to `each` (false: that was enough). Whether all of it was
+/// there and taken.
+fn unpack(packed: &[u8], mut each: impl FnMut(&[u8]) -> bool) -> bool {
+    use miniz_oxide::inflate::TINFLStatus;
+    use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
+    // (what was unpacked last is looked back at, 32 KB of it at most)
+    let mut out = vec![0u8; 1 << 16];
+    let mut state = Box::<DecompressorOxide>::default();
+    let (mut from, mut at) = (0usize, 0usize);
+    loop {
+        let rest = packed.get(from..).unwrap_or_default();
+        let (status, used, made) =
+            decompress(&mut state, rest, &mut out, at, inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER);
+        from += used;
+        if !each(out.get(at..at + made).unwrap_or_default()) {
+            return false;
+        }
+        at = (at + made) % out.len();
+        match status {
+            TINFLStatus::Done => return true,
+            TINFLStatus::HasMoreOutput if used + made > 0 => {}
+            _ => return false,
+        }
+    }
+}
+
+/// [`raster_from`] as it was, all of the picture unpacked before its tiles were laid: what it is checked
+/// against.
+#[cfg(test)]
+fn raster_from_long(blob: Option<&[u8]>, width: u32, height: u32) -> (Raster, bool) {
     let mut r = Raster::new(width, height);
     let Some(blob) = blob else { return (r, false) };
     let (cols, rows) = r.grid();
@@ -801,10 +908,11 @@ struct Pictures<'a> {
     ready: RefCell<Vec<Option<Raster>>>,
     width: u32,
     height: u32,
+    room: &'a Room,
 }
 
 impl<'a> Pictures<'a> {
-    fn new(blobs: Vec<&'a [u8]>, layers: Option<&Value>, width: u32, height: u32) -> Self {
+    fn new(blobs: Vec<&'a [u8]>, layers: Option<&Value>, width: u32, height: u32, room: &'a Room) -> Self {
         // which pictures the layers' pixels and masks name; others (an image layer's) are left
         fn mark(layers: Option<&Value>, wanted: &mut [bool]) {
             for l in layers.and_then(Value::as_array).into_iter().flatten() {
@@ -823,7 +931,7 @@ impl<'a> Pictures<'a> {
         let mut wanted = vec![false; blobs.len()];
         mark(layers, &mut wanted);
         let jobs: Vec<usize> = wanted.iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect();
-        let made = crate::par::map(&jobs, |&i| raster_from(blobs.get(i).copied(), width, height));
+        let made = crate::par::map(&jobs, |&i| raster_from(blobs.get(i).copied(), width, height, room));
         let damaged = Cell::new(made.iter().any(|m| !m.1));
         let mut ready: Vec<Option<Raster>> = blobs.iter().map(|_| None).collect();
         for (i, r) in jobs.into_iter().zip(made) {
@@ -831,7 +939,7 @@ impl<'a> Pictures<'a> {
                 *slot = Some(r.0);
             }
         }
-        Pictures { blobs, brushes: Vec::new(), damaged, ready: RefCell::new(ready), width, height }
+        Pictures { blobs, brushes: Vec::new(), damaged, ready: RefCell::new(ready), width, height, room }
     }
 
     /// The picture `at` names, `width` × `height`: the one unpacked ahead when it is the
@@ -843,7 +951,7 @@ impl<'a> Pictures<'a> {
         {
             return r;
         }
-        let (r, whole) = raster_from(i.and_then(|i| self.blobs.get(i).copied()), width, height);
+        let (r, whole) = raster_from(i.and_then(|i| self.blobs.get(i).copied()), width, height, self.room);
         if at.is_some_and(|a| !a.is_null()) && !whole {
             self.damaged.set(true);
         }
@@ -1345,6 +1453,12 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
 /// The same, and whether all of it was there: a file cut short or damaged opens with what could be
 /// read, and isn't to be written over.
 pub fn read_project_told(bytes: &[u8]) -> Result<(Document, u64, bool), FileError> {
+    read_project_within(bytes, &Room::any())
+}
+
+/// [`read_project_told`], refused once it takes more than `room` has.
+pub(crate) fn read_project_within(bytes: &[u8], room: &Room) -> Result<(Document, u64, bool), FileError> {
+    let no_room = || room.refused().map_or(Ok(()), |why| Err(FileError::TooLarge(why.to_owned())));
     if bytes.get(..8) != Some(MAGIC.as_slice()) {
         return Err(FileError::NotOurs);
     }
@@ -1383,13 +1497,17 @@ pub fn read_project_told(bytes: &[u8]) -> Result<(Document, u64, bool), FileErro
     let shell = Document::from_parts(clamp(width), clamp(height), clamp(dpi).min(100_000), paper, Vec::new());
     let set = ToolSet::defaults();
     let brushes = crate::brushfile::read(&head, &blobs);
-    let pictures = Pictures { brushes, ..Pictures::new(blobs, head.get("layers"), shell.width, shell.height) };
+    room.canvas(shell.width, shell.height);
+    no_room()?;
+    let pictures = Pictures { brushes, ..Pictures::new(blobs, head.get("layers"), shell.width, shell.height, room) };
+    no_room()?;
     let mut count = 0;
     let layers: Vec<Layer> = head
         .get("layers")
         .and_then(Value::as_array)
         .map(|l| l.iter().filter_map(|l| layer_from(&shell, &set, l, &pictures, 0, &mut count)).collect())
         .unwrap_or_default();
+    no_room()?;
     let mut doc = Document::from_parts(shell.width, shell.height, shell.dpi, shell.paper, layers);
     if doc.layers.is_empty() {
         doc = Document::from_parts(shell.width, shell.height, shell.dpi, shell.paper, Vec::new());
@@ -1405,6 +1523,8 @@ pub fn read_project_told(bytes: &[u8]) -> Result<(Document, u64, bool), FileErro
     let redraw: Vec<u64> = doc.all().iter().filter(|l| l.kind.drawn()).map(|l| l.id).collect();
     for id in redraw {
         doc.redraw(id);
+        room.take(doc.layer(id).map_or(0, |l| l.pixels.held_bytes()), 0);
+        no_room()?;
     }
     // an animation work's timelines (each folder's track by its layer's id)
     let saved = |id: u64| doc.layer(id).map_or(1.0, |l| l.opacity);
@@ -2886,17 +3006,25 @@ mod tests {
             assert_eq!(v.len(), layers.len());
             for (v, l) in v.iter().zip(layers) {
                 if l.kind == LayerKind::Raster {
-                    assert!(same(&l.pixels, &raster_from(blob(&v["pixels"]), size.0, size.1).0), "layer {}", l.id);
+                    assert!(
+                        same(&l.pixels, &raster_from(blob(&v["pixels"]), size.0, size.1, &Room::any()).0),
+                        "layer {}",
+                        l.id
+                    );
                     *seen += 1;
                 }
                 if let Some(m) = &l.mask {
-                    assert!(same(&m.hidden, &raster_from(blob(&v["mask"]["blob"]), size.0, size.1).0), "mask {}", l.id);
+                    assert!(
+                        same(&m.hidden, &raster_from(blob(&v["mask"]["blob"]), size.0, size.1, &Room::any()).0),
+                        "mask {}",
+                        l.id
+                    );
                     *seen += 1;
                 }
                 if let Some(m) = &l.material {
                     let (mw, mh) = (m.picture.width(), m.picture.height());
                     assert_eq!((mw, mh), (90, 500));
-                    assert!(same(&m.picture, &raster_from(blob(&v["material"]["blob"]), mw, mh).0));
+                    assert!(same(&m.picture, &raster_from(blob(&v["material"]["blob"]), mw, mh, &Room::any()).0));
                     *seen += 1;
                 }
                 check(&v["children"], &l.children, blobs, size, seen);
@@ -3304,6 +3432,36 @@ mod tests {
         assert!(!any_text);
     }
 
+    /// The tiles laid as they are unpacked are those laid from the whole picture unpacked first, however it is cut
+    /// short, damaged or out of order.
+    #[test]
+    fn a_picture_unpacked_piece_by_piece_is_the_one_unpacked_at_once() {
+        let mut r = Raster::new(700, 300);
+        for i in 0..9_000u32 {
+            let (x, y) = ((i * 7_919 % 900) as i32 - 100, (i * 104_729 % 420) as i32 - 60);
+            r.set_pixel_at(x, y, [(i % 251) as u8, (i * 31 % 253) as u8, (i % 7) as u8, 255]);
+        }
+        let blob = tiles_blob(&r);
+        let same = |blob: &[u8], what: &str| {
+            let (now, was) = (raster_from(Some(blob), 700, 300, &Room::any()), raster_from_long(Some(blob), 700, 300));
+            assert_eq!(now.1, was.1, "{what}: whole");
+            assert_eq!(now.0, was.0, "{what}");
+            now.1
+        };
+        assert!(same(&blob, "whole"));
+        for cut in [0, 1, 2, 40, blob.len() / 3, blob.len() / 2, blob.len() - 5, blob.len() - 1] {
+            assert!(!same(&blob[..cut], &format!("cut at {cut}")));
+        }
+        // a checksum that doesn't match, and tiles that stand in another order than ours are written in
+        let mut bad = blob.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(!same(&bad, "its checksum"));
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&blob).unwrap();
+        let turned: Vec<u8> = raw.chunks_exact(TILE_BYTES + 8).rev().flatten().copied().collect();
+        assert!(same(&miniz_oxide::deflate::compress_to_vec_zlib(&turned, 6), "turned round"));
+        assert!(!same(&miniz_oxide::deflate::compress_to_vec_zlib(&raw[..raw.len() - 100], 6), "a tile short"));
+    }
+
     /// What lies off the canvas is kept column by column, the canvas row by row: a picture whose end is damaged
     /// gives all of both that is there.
     #[test]
@@ -3314,9 +3472,9 @@ mod tests {
             r.set_pixel_at(x, y, [i as u8 + 1, 0, 0, 255]);
         }
         let blob = tiles_blob(&r);
-        assert_eq!(raster_from(Some(&blob), 200, 200), (r.clone(), true));
+        assert_eq!(raster_from(Some(&blob), 200, 200, &Room::any()), (r.clone(), true));
         // (its checksum gone: everything is there, but it can't be told to be)
-        let (back, whole) = raster_from(Some(&blob[..blob.len() - 2]), 200, 200);
+        let (back, whole) = raster_from(Some(&blob[..blob.len() - 2]), 200, 200, &Room::any());
         assert!(!whole);
         for (i, (x, y)) in places.into_iter().enumerate() {
             assert_eq!(back.pixel_at(x, y), [i as u8 + 1, 0, 0, 255], "{x} {y}");
