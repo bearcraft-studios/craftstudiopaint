@@ -1,7 +1,7 @@
 //! The app's log: what the system's log gets, also written to a file in the app's own folder (a
 //! run's file, the run before's kept beside it), so a tester can share it from Help › Share Log.
-//! It holds times and the app's state only: never a drawing, and the user's home folder is left
-//! out of what is shared.
+//! It holds times and the app's state only: never a drawing, a file's name or a text typed, and the
+//! user's home folder and files' addresses are left out as a line is written ([`private`]).
 
 use std::fs::File;
 use std::io::Write;
@@ -11,8 +11,14 @@ use parking_lot::Mutex;
 
 pub(crate) mod actions;
 pub(crate) mod device;
+pub(crate) mod memory_told;
 pub(crate) mod native;
+pub(crate) mod private;
+pub(crate) mod runs;
 pub(crate) mod slow_frames;
+// (const already: the lint misreads the Android target's thread locals)
+#[allow(clippy::missing_const_for_thread_local)]
+pub mod stall;
 pub(crate) mod stroke_lag;
 pub(crate) mod worst;
 
@@ -20,8 +26,6 @@ pub(crate) mod worst;
 pub const LOG_FILE: &str = "craftstudiopaint.log";
 /// The run before's.
 pub const PREVIOUS_LOG_FILE: &str = "craftstudiopaint.previous.log";
-/// The file Share Log hands over (both runs' logs in one).
-pub const SHARED_LOG_FILE: &str = "craftstudiopaint-log.txt";
 /// The most a run's log file takes, bytes; past it one last line says so and the rest goes to the
 /// system's log alone.
 pub const LOG_FILE_MOST: u64 = 8 << 20;
@@ -106,7 +110,8 @@ impl log::Log for AppLogger {
         }
         let mut file = FILE.lock();
         if let Some((_, f)) = file.as_mut() {
-            f.line(&format!("{} {} {}: {}", clock(unix_now_ms()), record.level(), record.target(), record.args()));
+            let line = format!("{} {} {}: {}", clock(unix_now_ms()), record.level(), record.target(), record.args());
+            f.line(&private::scrub(&line));
         }
     }
 
@@ -201,7 +206,7 @@ pub(crate) fn short(ms: f64) -> String {
 
 /// Writes `text` into the log (information, under `target`); the tests read it back from this
 /// thread's list.
-pub(crate) fn tell(target: &str, text: &str) {
+pub fn tell(target: &str, text: &str) {
     log::info!(target: target, "{text}");
     #[cfg(test)]
     TOLD.with(|t| t.borrow_mut().push(format!("{target}: {text}")));
@@ -250,6 +255,9 @@ pub fn set_log_folder(dir: String) -> bool {
                 && let Some(said) = actions::run_before(last_lines(&String::from_utf8_lossy(&before), RUN_BEFORE_READ))
             {
                 f.line(&format!("{} INFO app: {said}", clock(now)));
+                if said.starts_with(actions::CRASHED) {
+                    runs::crashed();
+                }
             }
             *file = Some((dir, f));
             true
@@ -273,10 +281,10 @@ pub(crate) fn log_folder() -> Option<PathBuf> {
     FILE.lock().as_ref().map(|(dir, _)| dir.clone())
 }
 
-/// The name Share Log's file goes by.
+/// The name Share Log's file goes by: the app's and this build's (`craftstudiopaint-0.0.1-log.txt`).
 #[uniffi::export]
 pub fn shared_log_name() -> String {
-    SHARED_LOG_FILE.to_owned()
+    format!("craftstudiopaint-{}-log.txt", crate::build_name().replace('+', "-"))
 }
 
 /// What to tell the person when the log couldn't be made ready to share.
@@ -437,6 +445,13 @@ mod tests {
             assert_eq!(crate::named_build("0.0.1", unknown), "0.0.1", "{unknown:?}");
         }
         assert!(crate::build_name().starts_with(&crate::core_version()));
+    }
+
+    #[test]
+    fn the_shared_file_s_name_tells_the_app_and_its_version() {
+        let name = shared_log_name();
+        assert!(name.starts_with(&format!("craftstudiopaint-{}", crate::core_version())), "{name}");
+        assert!(name.ends_with("-log.txt") && !name.contains(['+', ' ', '/']), "{name}");
     }
 
     #[test]

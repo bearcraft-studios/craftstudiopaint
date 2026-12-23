@@ -213,6 +213,20 @@ pub struct PointerReport {
 }
 
 impl State {
+    /// The settings that say why the app looks and acts as it does, for the log.
+    fn settings_said(&self) -> String {
+        let p = self.editor.prefs();
+        let on = |b: bool| if b { "on" } else { "off" };
+        format!(
+            "{}; {} undo steps at most within {}% of the memory, drawing with fingers {}, recovery {}",
+            self.ui.interface_said(),
+            p.undo_levels,
+            p.more.memory_share,
+            on(self.touches.settings.finger_drawing),
+            on(p.more.recovery),
+        )
+    }
+
     /// A number that changes whenever what the kept settings hold may have changed.
     fn settings_key(&self) -> u64 {
         let e = &self.editor;
@@ -337,6 +351,8 @@ pub(crate) struct Shared {
     slow: Mutex<applog::slow_frames::SlowFrames>,
     /// The interface's slow frames told so far (taken without `state`).
     slow_ui: Mutex<applog::slow_frames::SlowFrames>,
+    /// The memory as last told (taken after `state`).
+    memory_told: Mutex<applog::memory_told::MemoryTold>,
 }
 
 impl Shared {
@@ -376,12 +392,7 @@ impl Shared {
         let frame = self.frame.lock().take();
         if let Some(g) = frame {
             // the tool's names if the session can be read without waiting
-            let tool = || {
-                self.state.try_lock().map(|st| {
-                    let tools = st.editor.tools();
-                    (tools.tool().map_or(String::new(), |t| t.name.clone()), tools.sub_tool().name.clone())
-                })
-            };
+            let tool = || self.state.try_lock().map(|st| applog::private::in_hand(st.editor.tools()));
             let ms = g.ms(now);
             applog::worst::offer(ms as f32, || g.doing(tool()));
             let seen = self.slow.lock().due(ms, now);
@@ -414,12 +425,12 @@ impl Shared {
             let tools = st.editor.tools();
             let about = format!(
                 "{kind}, \u{201c}{}\u{201d} at {} px",
-                tools.sub_tool().name,
+                applog::private::sub_tool(tools.sub_tool()),
                 applog::short(f64::from(tools.settings().size_px()))
             );
             told.extend(lag.began(ev.id, about, arrived, stamps));
         }
-        lag.taken(ev.id, arrived);
+        lag.taken(ev.id, ev.time, arrived);
         if !now_on {
             told.extend(lag.ended(self.now(), stamps));
         }
@@ -445,9 +456,44 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
+    /// The memory's line in the log, when one is due (`low`: the system says it runs short).
+    pub fn tell_memory(&self, m: &memory::Memory, low: bool) {
+        let now = self.shared.now();
+        let line = self.look(|st| {
+            if !self.shared.memory_told.lock().due(m, low, now) {
+                return None;
+            }
+            let undo = (!st.editor.stroking()).then(|| st.ui.undo_bytes(&mut st.editor));
+            Some(applog::memory_told::line(m, low, undo))
+        });
+        if let Some(l) = line {
+            applog::tell("memory", &l);
+        }
+    }
+
+    /// The line of a stroke whose last samples weren't seen shown, as the app goes away or its log is
+    /// shared.
+    fn tell_stroke(&self) {
+        let words = self.shared.lag.lock().told_now();
+        if let Some(w) = words {
+            applog::tell("stroke", &w);
+        }
+    }
+
     /// Document `doc` (none: the shown one) as a file of `kind`. It is taken as it stands and made into
     /// a file without holding up the canvas or the interface: a large one takes seconds.
     fn file_of(&self, kind: FileKind, doc: Option<u64>) -> Result<Vec<u8>, SessionError> {
+        let began = Instant::now();
+        let made = self.file_made(kind, doc);
+        let took = applog::short(began.elapsed().as_secs_f64() * 1000.0);
+        match &made {
+            Ok(b) => applog::tell("save", &format!("a {kind:?} file of {} KB made in {took} ms", b.len() >> 10)),
+            Err(e) => applog::tell("save", &format!("a {kind:?} file couldn't be made ({took} ms): {e}")),
+        }
+        made
+    }
+
+    fn file_made(&self, kind: FileKind, doc: Option<u64>) -> Result<Vec<u8>, SessionError> {
         struct Taken {
             doc: u64,
             edits: u64,
@@ -560,9 +606,8 @@ impl Session {
             ui::tool_materials::run_jobs(&mut st);
         }
         if tool_in_hand(&st.editor) != tool {
-            let tools = st.editor.tools();
-            let name = tools.tool().map_or("", |t| t.name.as_str());
-            applog::actions::remember(&format!("tool: {name} \u{203a} {}", tools.sub_tool().name));
+            let (tool, sub) = applog::private::in_hand(st.editor.tools());
+            applog::actions::remember(&format!("tool: {tool} \u{203a} {sub}"));
         }
         st.mind_undo();
         st.keep_if_changed(false);
@@ -583,6 +628,11 @@ impl Session {
             None
         } else {
             let out = st.touches.handle(&mut st.editor, event);
+            match out {
+                Some(TouchOutcome::Undo) => applog::actions::remember("undo by fingers"),
+                Some(TouchOutcome::Redo) => applog::actions::remember("redo by fingers"),
+                None => {}
+            }
             st.ui.canvas_menu_from(&mut st.touches);
             // what the press has to tell (a pin that can't be added)
             if let Some(m) = st.editor.take_notice() {
@@ -728,8 +778,10 @@ impl Session {
         applog::init_android_log();
         let document = Document::new(width, height, dpi);
         log::info!("session on a {}×{} canvas at {} dpi", document.width, document.height, document.dpi);
+        let editor = Editor::new(document);
+        applog::private::know_names(editor.tools());
         let state = State {
-            editor: Editor::new(document),
+            editor,
             ui: Ui::new(LayoutKind::Desktop, true),
             touches: touch::Touches::default(),
             window_size: (1, 1),
@@ -757,6 +809,7 @@ impl Session {
                 frame: Mutex::default(),
                 slow: Mutex::default(),
                 slow_ui: Mutex::default(),
+                memory_told: Mutex::default(),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -1065,6 +1118,7 @@ impl Session {
             }
             let (system, ours) = m.percents();
             self.set_memory_use(system, ours);
+            self.tell_memory(&m, low);
         }
         if low {
             let now = self.shared.now();
@@ -1126,6 +1180,10 @@ impl Session {
             st.settings_dir = Some(dir);
             st.kept = kept;
             st.kept_key = st.settings_key().wrapping_add(1);
+            applog::tell("settings", &st.settings_said());
+            if applog::runs::take_crashed() {
+                st.ui.offer_log();
+            }
         });
     }
 
@@ -1157,6 +1215,7 @@ impl Session {
             st.keep_if_changed(true);
             st.mind_recovery(now, true);
         });
+        self.tell_stroke();
     }
 
     /// Lists the system's fonts (folders the platform keeps them in; the app names them): the
@@ -1191,7 +1250,7 @@ impl Session {
         if let Some((name, bytes)) = open {
             self.open_file(name, bytes);
         }
-        self.with_canvas_state(|st| {
+        let asked = self.with_canvas_state(|st| {
             let asked = st.ui.take_requests();
             // (taken: no more to read than before they were asked)
             st.ui.requests_taken();
@@ -1200,7 +1259,11 @@ impl Session {
                 st.recovery.close();
             }
             asked
-        })
+        });
+        if asked.contains(&UiRequest::ShareLog) {
+            self.tell_stroke();
+        }
+        asked
     }
 
     /// Whether a text field is being typed in (its keys are the field's, not shortcuts).
@@ -1293,6 +1356,9 @@ impl Session {
     /// Document `doc` couldn't be written as `name` at `location` (`reason`): the user is told. `gone`:
     /// its file isn't there any more, or this app may no longer write it: its next save asks where.
     pub fn save_failed(&self, doc: u64, name: String, location: String, reason: String, gone: bool) {
+        let gone_said = if gone { " (its place is gone)" } else { "" };
+        let why = applog::private::without_name(&reason, &name);
+        applog::tell("save", &format!("{} couldn't be written{gone_said}: {why}", applog::private::kind_of(&name)));
         self.with(|st| st.ui.save_failed(doc, &name, &location, &reason, gone));
     }
 
@@ -1426,6 +1492,9 @@ impl Session {
 
     /// Something went wrong with a file: the user is told `reason`.
     pub fn tell(&self, reason: String) {
+        if let Some(said) = applog::private::notice(&reason) {
+            applog::tell("files", &said);
+        }
         self.with(|st| st.ui.tell(reason));
     }
 
@@ -1440,10 +1509,9 @@ impl Session {
     /// project files are saved back there, and File › Recent lists it.
     pub fn open_file_at(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
         // what kind of file and how big: never its name
-        let kind = name
-            .rsplit_once('.')
-            .map_or(String::new(), |(_, ext)| ext.chars().take(8).collect::<String>().to_lowercase());
-        applog::actions::remember(&format!("opened a .{kind} file of {} KB", bytes.len() >> 10));
+        let kind = applog::private::kind_of(&name);
+        applog::actions::remember(&format!("opened {kind} of {} KB", bytes.len() >> 10));
+        let began = Instant::now();
         // a work's management file: the work's pages read from its folder
         if story::is_cmc(&bytes) {
             self.with(|st| st.ui.open_work_file(&name, &location, &bytes));
@@ -1471,6 +1539,17 @@ impl Session {
                 })
                 .map_err(|e| e.to_string()),
         };
+        let took = applog::short(began.elapsed().as_secs_f64() * 1000.0);
+        match &read {
+            Ok(((d, _), ..)) => applog::tell(
+                "open",
+                &format!("{kind} read in {took} ms: {}\u{d7}{} px, {} layers", d.width, d.height, d.layers.len()),
+            ),
+            Err(e) => {
+                let why = applog::private::without_name(e, &name);
+                applog::tell("open", &format!("{kind} couldn't be read ({took} ms): {why}"));
+            }
+        }
         self.with(|st| match read {
             Ok(((doc, chosen), ours, format)) => {
                 st.ui.open_document(&mut st.editor, doc, chosen, &name, ours, format, location);

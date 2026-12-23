@@ -159,8 +159,10 @@ pub(crate) fn batch(st: &mut State, items: Vec<(String, Vec<u8>)>, unread: Vec<S
     if !placed.is_empty() {
         st.ui.bump_revision();
     }
+    // (why alone: a problem begins with the file's name)
     for p in &problems {
-        log::warn!("sub tool import: {p}");
+        let why = p.rsplit_once(": ").map_or("a file was left", |(_, why)| why);
+        crate::applog::tell("sub tool import", why);
     }
     st.ui.tell(report(&placed, &problems));
     !placed.is_empty()

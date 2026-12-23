@@ -112,6 +112,8 @@ pub enum Action {
     Licences,
     /// Help's Share Log: the app's log handed to another app (or saved, on the desktop).
     ShareLog,
+    /// The offer of a crashed run's log: taken up, or put away.
+    LogOffer(bool),
     /// The Preferences dialog's page `n` shown.
     PreferencesPage(u8),
     /// The Preferences' scale list's row `n` (from its top) chosen.

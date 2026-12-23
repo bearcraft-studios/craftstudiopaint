@@ -313,6 +313,7 @@ fn excuse(dir: &Path, ended_ms: i64, reason: i32, status: i32) {
 /// and before the first window is handed over.
 #[uniffi::export]
 pub fn run_before_ended(ended_ms: i64, reason: i32, status: i32) {
+    crate::applog::runs::ended_with(reason);
     if let Some(dir) = crate::applog::log_folder() {
         excuse(&dir, ended_ms, reason, status);
     }

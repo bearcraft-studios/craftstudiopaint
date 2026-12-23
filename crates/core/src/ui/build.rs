@@ -628,6 +628,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     if let Some(words) = ui.filing_words() {
         super::filing::draw(&mut out, f.canvas, words, th);
     }
+    super::log_offer::draw(&mut out, ui, th);
     // the tooltip over everything
     if ui.tip_shown
         && let Some(t) = ui.tip

@@ -12,6 +12,9 @@ pub const ACTIONS_MOST: usize = 30;
 /// The log's target for an action's line.
 const ACTION: &str = "action";
 
+/// How [`run_before`] begins for a run that crashed.
+pub(crate) const CRASHED: &str = "the run before crashed";
+
 /// One action: when (ms since 1970), what, and how many times in a row.
 type Entry = (i64, String, u32);
 
@@ -57,6 +60,11 @@ pub(crate) fn remember(what: &str) {
     }
 }
 
+/// The last thing done, if any (never waits).
+pub(crate) fn last() -> Option<String> {
+    with_ring(|ring| ring.back().map(|(_, what, _)| what.clone())).flatten()
+}
+
 /// The ring for a crash's text: `the last N things the person did, the oldest first:` and one
 /// line each (empty when nothing was done yet).
 pub(crate) fn actions_block() -> String {
@@ -94,6 +102,7 @@ pub(crate) fn run_before(log: &str) -> Option<String> {
     if log.trim().is_empty() || (!native && last_app.is_some() && last_app >= last_doing) {
         return None;
     }
+    let uncaught = log.lines().any(|l| l.contains(super::runs::UNCAUGHT));
     let crashed = log.lines().any(|l| l.contains(" crash: panic: "));
     let mut done: Vec<String> = log
         .lines()
@@ -107,6 +116,8 @@ pub(crate) fn run_before(log: &str) -> Option<String> {
         "crashed in native code (its log says where)"
     } else if crashed {
         "crashed (its log has the panic)"
+    } else if uncaught {
+        "crashed (its log has the exception)"
     } else {
         "ended without closing"
     };
@@ -173,6 +184,11 @@ mod tests {
         assert_eq!(
             run_before(crashed).unwrap(),
             "the run before crashed (its log has the panic); the last 1 things done in it, the oldest first:\n  10:00:00.000 menu: Save"
+        );
+        let uncaught = "10:00:00.000 INFO action: Save\n10:00:01.000 ERROR crash: uncaught on the thread \"main\": x\n";
+        assert!(run_before(uncaught).unwrap().starts_with("the run before crashed (its log has the exception); "));
+        assert!(
+            run_before(crashed).unwrap().starts_with(CRASHED) && run_before(uncaught).unwrap().starts_with(CRASHED)
         );
         assert_eq!(
             run_before("10:00:00.000 INFO stroke: pen\n").unwrap(),

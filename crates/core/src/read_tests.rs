@@ -473,3 +473,57 @@ fn the_log_is_shared_from_simple_mode_and_on_phones_too() {
         assert!(matches!(app.s.take_requests().as_slice(), [UiRequest::ShareLog]), "{name}");
     }
 }
+
+/// After a crash each layout offers the log over the canvas: Share Log hands it over, and it goes when
+/// pressed, or by itself; a dialog hides it and nothing waits for it.
+#[test]
+fn a_crashed_run_s_log_is_offered_in_every_layout() {
+    let screens = [
+        ("desktop", LayoutKind::Desktop, false, TABLET),
+        ("tablet", LayoutKind::Tablet, false, TABLET),
+        ("tablet, simple", LayoutKind::Tablet, true, TABLET),
+        ("phone", LayoutKind::Mobile, false, PHONE),
+        ("phone, simple", LayoutKind::Mobile, true, PHONE),
+    ];
+    for (name, kind, simple, screen) in screens {
+        for (label, asked) in [("Share Log...", true), ("Close", false)] {
+            let mut app = App::new(kind, simple, screen);
+            app.s.with_ui(|ui, _, _| ui.offer_log());
+            app.read();
+            let (x, y) = find_text(&mut app, screen, label);
+            for phase in [Phase::Down, Phase::Up] {
+                app.s.pointer_now(1, phase, PointerKind::Touch, x, y, 1.0, 20.0);
+            }
+            assert_eq!(app.s.take_requests().contains(&UiRequest::ShareLog), asked, "{name}: {label}");
+            assert!(app.s.with_ui(|ui, _, _| ui.log_offer.is_none()), "{name}: {label}");
+        }
+    }
+    let s = Session::for_app(LayoutKind::Tablet, false);
+    s.with_ui(|ui, _, _| {
+        ui.offer_log();
+        ui.set_clock(10.0);
+        ui.tell("a dialog".to_owned());
+        ui.set_clock(100.0);
+        assert!(ui.log_offer.is_some());
+        ui.dialog = None;
+        ui.set_clock(101.0);
+        ui.set_clock(130.0);
+        assert!(ui.log_offer.is_some());
+        ui.set_clock(131.0);
+        assert!(ui.log_offer.is_none());
+    });
+}
+
+/// The next start after a crash has the offer, one after a run that ended well not.
+#[test]
+fn a_start_after_a_crash_offers_the_log_once() {
+    let dir = std::env::temp_dir().join(format!("csp-log-offer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::applog::runs::crashed();
+    for offered in [true, false] {
+        let s = Session::for_app(LayoutKind::Tablet, false);
+        s.use_settings_folder(dir.to_string_lossy().into_owned());
+        assert_eq!(s.with_ui(|ui, _, _| ui.log_offer.is_some()), offered);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

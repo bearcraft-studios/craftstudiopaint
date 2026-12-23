@@ -120,7 +120,7 @@ pub(crate) fn gpu_said(w: &craftstudiopaint_gpu::Work) -> String {
 }
 
 /// The filters and effects worked out, the slowest [`EFFECTS_NAMED`] named: `filters and effects
-/// worked out: Tone Curve on layer "Shadows" 42 ms (96 tiles), ..., and 3 more (0.3 ms)`; none when
+/// worked out: Tone Curve on layer 2: 42 ms (96 tiles), ..., and 3 more (0.3 ms)`; none when
 /// there were none.
 pub(crate) fn effects_said(c: &ComposeTimes) -> Option<String> {
     if c.effects.is_empty() {
@@ -132,7 +132,7 @@ pub(crate) fn effects_said(c: &ComposeTimes) -> Option<String> {
     let mut parts: Vec<String> = sorted
         .iter()
         .take(EFFECTS_NAMED)
-        .map(|e| format!("{} on layer {:?} {} ms ({})", e.what, e.name, ms(e.took), tiles(e.tiles as usize)))
+        .map(|e| format!("{} on layer {}: {} ms ({})", e.what, e.layer, ms(e.took), tiles(e.tiles as usize)))
         .collect();
     let rest = sorted.get(EFFECTS_NAMED..).unwrap_or_default();
     if !rest.is_empty() {
@@ -181,9 +181,9 @@ mod tests {
             "slow frame (3 so far): 84 ms, 61 ms of it working the canvas out (58 ms of that compositing, 96 tiles \
              worked out again), 23 ms drawing and showing it; Pen \u{203a} G-pen in hand, a stroke under way, a \
              2894\u{d7}4093 px canvas of 12 layers at 37%; filters and effects worked out: Tone Curve on layer \
-             \"Shadows\" 42 ms (96 tiles), Border effect on layer \"Ink \\\"2\\\"\" 12 ms (40 tiles), Tone on layer \
-             \"Dots\" 2.0 ms (1 tile), Gradient map on layer \"Mood\" 1.5 ms (96 tiles), Expression color on layer \
-             \"Sketch\" 0.3 ms (9 tiles), and 2 more (0.3 ms)"
+             2: 42 ms (96 tiles), Border effect on layer 3: 12 ms (40 tiles), Tone on layer \
+             4: 2.0 ms (1 tile), Gradient map on layer 6: 1.5 ms (96 tiles), Expression color on layer \
+             5: 0.3 ms (9 tiles), and 2 more (0.3 ms)"
         );
         // none worked out: none said
         let plain = gathered(Vec::new());
@@ -230,7 +230,7 @@ mod tests {
         assert!((200.0..60_000.0).contains(&ms), "{line}");
         assert!(line.contains(" ms of that compositing, 16 tiles worked out again), "), "{line}");
         assert!(line.contains(" in hand, a 256\u{d7}256 px canvas of "), "{line}");
-        assert!(line.contains("; filters and effects worked out: Reverse Gradient on layer \""), "{line}");
+        assert!(line.contains("; filters and effects worked out: Reverse Gradient on layer "), "{line}");
         assert!(line.contains(" ms (16 tiles)"), "{line}");
     }
 

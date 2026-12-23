@@ -30,6 +30,7 @@ pub mod layout;
 pub(crate) mod layouts;
 mod licences_dialog;
 pub mod linetone;
+pub(crate) mod log_offer;
 pub mod materials;
 pub mod menus;
 pub mod mobile;
@@ -824,6 +825,8 @@ pub struct Ui {
     pub(crate) tip: Option<tips::Tip>,
     clock: f64,
     pub(crate) tip_shown: bool,
+    /// The log of the run before, which crashed, is offered.
+    pub(crate) log_offer: Option<log_offer::LogOffer>,
     /// Edit › Pick screen color under way.
     pub(crate) screen_pick: Option<ScreenPick>,
     /// Where the pointer was last (units).
@@ -910,6 +913,7 @@ impl Ui {
             tip: None,
             clock: 0.0,
             tip_shown: false,
+            log_offer: None,
             screen_pick: None,
             pointer_at: (0.0, 0.0),
             mobile: mobile::Mobile::default(),
@@ -1109,6 +1113,7 @@ impl Ui {
             self.fade_clock(now);
             self.collect_export_look();
             self.refresh_tip();
+            self.mind_log_offer();
         }
     }
 
@@ -1280,7 +1285,10 @@ impl Ui {
         let fade = self.fade_wake();
         // the export preview's file being written
         let export = self.export_look.working().then_some(0.05);
-        [export, ants, tip, hold, self.popup_wake(now), work, play, fade].into_iter().flatten().reduce(f64::min)
+        [export, ants, tip, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
     }
 
     /// Whether the Information palette shows, with its work time.
@@ -3982,6 +3990,12 @@ impl Ui {
             Action::About => self.dialog = Some(Dialog::about()),
             Action::Licences => self.dialog = Some(Dialog::Licences),
             Action::ShareLog => self.requests.push(UiRequest::ShareLog),
+            Action::LogOffer(share) => {
+                self.log_offer = None;
+                if share {
+                    self.requests.push(UiRequest::ShareLog);
+                }
+            }
             // (where the system closes the apps, a keyboard's Ctrl+Q leaves this one open)
             Action::Quit if !self.desktop => {}
             Action::Quit => self.quit(e),
