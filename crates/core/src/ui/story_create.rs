@@ -16,6 +16,7 @@ use super::story::{StoryAction, StoryDialog, TabKind, field_box, frame, label, o
 use super::theme::Theme;
 use super::{Dialog, Ui, UiRequest};
 use crate::editor::Editor;
+use crate::pagefile::PageFile;
 use crate::story::{Binding, PageSetup, Side, Work};
 
 /// The dialog's size, units (GUESS).
@@ -60,7 +61,7 @@ pub struct PageIn {
     pub binding: Binding,
     pub start: Side,
     pub webtoon: bool,
-    pub bytes: Vec<u8>,
+    pub file: PageFile,
     pub then: StoryAction,
 }
 
@@ -146,10 +147,10 @@ impl Ui {
             return;
         }
         e.flush();
-        let bytes = crate::clip::write_with(e.document(), e.layer(), e.quick_mask_layer());
+        let file = PageFile::page(e.document_to_keep(), e.layer(), e.quick_mask_layer(), None);
         let setup = PageSetup::of_document(e.document());
         self.place_page(
-            PageIn { name: c.name, setup, binding: c.binding, start: c.start, webtoon: c.webtoon, bytes, then: c.then },
+            PageIn { name: c.name, setup, binding: c.binding, start: c.start, webtoon: c.webtoon, file, then: c.then },
             folder,
         );
         self.bump();
@@ -161,7 +162,7 @@ impl Ui {
         if !matches!(self.story.shown, TabKind::Document) {
             return;
         }
-        let mut work = Work::from_page(&name, p.setup, p.binding, p.start, p.bytes);
+        let mut work = Work::from_page(&name, p.setup, p.binding, p.start, p.file);
         work.webtoon = p.webtoon;
         work.folder = Some(folder);
         work.sub = Some(name);

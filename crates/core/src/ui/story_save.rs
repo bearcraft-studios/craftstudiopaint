@@ -14,6 +14,7 @@ use super::story::{After, FolderJob, Job, NewComic, PAGES_OPEN_TEXT, StoryState,
 use super::{Pending, Ui, UiRequest};
 use crate::clip::losses::{self, Loss, losses, project_keeps};
 use crate::editor::Editor;
+use crate::pagefile::PageFile;
 use crate::story::{self, Binding, Work};
 
 /// What a work's question goes on with ([`Dialog::WorkAsk`]).
@@ -73,11 +74,10 @@ const NEW_WORK_ASK: &str = "Save the whole work as a new one?";
 const PAGE_ANYWAY_ASK: &str = "Save the page all the same?";
 pub(super) const MANAGEMENT_TEXT: &str =
     "Parts of the work's management file can't be kept. Save the whole work as a new one?";
-const NOT_WHOLE_TEXT: &str = "The page's file wouldn't come out whole, so it was left as it was.";
 
 impl FolderJob {
     /// File `name` of work `id` to write into `folder`.
-    fn of_work(id: u64, folder: String, name: String, bytes: Arc<Vec<u8>>, after: After) -> FolderJob {
+    fn of_work(id: u64, folder: String, name: String, bytes: PageFile, after: After) -> FolderJob {
         FolderJob { work: Some(id), ..FolderJob::new(folder, name, Job::Bytes(bytes), after) }
     }
 }
@@ -189,7 +189,7 @@ impl Ui {
         if let Some((bytes, _)) = cmc {
             w.work.unwritten = false;
             w.work.keep_cmc(&bytes);
-            files.push((format!("{}.{}", w.work.name, story::MANAGEMENT_EXTENSION), Arc::new(bytes)));
+            files.push((format!("{}.{}", w.work.name, story::MANAGEMENT_EXTENSION), PageFile::other(bytes)));
         }
         let files: Vec<_> = files.into_iter().map(|(f, b)| (path_in(&w.work, &f), b)).collect();
         for (name, bytes) in files {
@@ -287,18 +287,13 @@ impl Ui {
         e.flush();
         // (a transform under way isn't in the file: it may still be called off)
         let doc = e.document_to_keep();
-        let bytes = crate::clip::write_with(&doc, e.layer(), e.quick_mask_layer());
-        // over the page's file only what comes out whole: else it stays as it was
-        if !crate::clip::sound(&doc, &bytes) {
-            log::error!("a page written over its file wouldn't come out whole: not written");
-            self.tell(NOT_WHOLE_TEXT.to_owned());
-            return true;
-        }
         let (edits, lost) = (e.edits(), losses(&doc));
         let Some(w) = self.story.work_mut(work) else { return false };
         let Some(i) = w.work.pages.iter().position(|p| p.file == file) else { return false };
         let Some(folder) = w.work.folder.clone() else { return false };
-        w.work.set_page(i, bytes);
+        // (its file is made when the app asks for it to be written, without the interface waiting)
+        let before = w.work.pages.get(i).and_then(|p| p.preview.clone());
+        w.work.set_page(i, PageFile::page(doc, e.layer(), e.quick_mask_layer(), before));
         let name = path_in(&w.work, &file);
         let bytes = w.work.pages.get_mut(i).map(|p| {
             p.unwritten = false;
@@ -447,7 +442,10 @@ impl Ui {
         let job = self.story.jobs.get_mut(k).ok_or(none)?;
         job.taken = true;
         match job.job.clone() {
-            Job::Bytes(b) => Ok(Box::new(move || Ok(b.to_vec()))),
+            Job::Bytes(b) => {
+                let folder = self.page_store.clone();
+                Ok(Box::new(move || b.bytes_in(folder.as_ref().map(|f| f.folder())).map(Arc::unwrap_or_clone)))
+            }
             Job::Strip { work, settings, parts } => self.strip_making(e, work, settings, parts),
             Job::Export { work, item, kind, options, range } => {
                 let page = self.export_page(e, work, item, &options, range)?;
@@ -516,7 +514,19 @@ impl Ui {
             && w.work.folder.as_ref() == Some(&job.folder)
             && path_in(&w.work, plain(name)) == name
         {
-            w.seen.insert(plain(name).to_owned(), Seen::of(b, time));
+            w.seen.insert(plain(name).to_owned(), b.seen(time));
+        }
+        // a page saved is its file from now on, unless it was saved again since
+        if let (Some(id), Job::Bytes(b)) = (job.work, &job.job)
+            && let Some(made) = b.settled()
+            && let Some(w) = self.story.work_mut(id)
+            && let Some(i) = w.work.pages.iter().position(|p| p.bytes.same(b))
+        {
+            let unwritten = w.work.pages.get(i).is_some_and(|p| p.unwritten);
+            w.work.set_page(i, made);
+            if let Some(p) = w.work.pages.get_mut(i) {
+                p.unwritten = unwritten;
+            }
         }
         match job.after {
             After::PageSaved { work, file, edits, lost } => {

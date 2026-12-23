@@ -55,6 +55,11 @@ impl Seen {
         Seen { size: bytes.len() as u64, time, hash: hash(bytes) }
     }
 
+    /// The same, last changed at `time`.
+    pub(crate) fn at(self, time: Option<i64>) -> Seen {
+        Seen { time, ..self }
+    }
+
     /// Its size, time and contents' number, and the same put together again.
     pub(super) fn parts(&self) -> (u64, Option<i64>, Option<u64>) {
         (self.size, self.time, self.hash)

@@ -270,6 +270,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.SaveInFolder -> inTurn(vm) { saveInFolder(context, vm, r.folder.toUri(), r.name, r.kind) }
                 is UiRequest.WriteInFolder -> inTurn(vm) { writeInFolder(context, vm, r.folder.toUri(), r.name) }
                 is UiRequest.RemoveInFolder -> inTurn(vm) { removeInFolder(context, r.folder.toUri(), r.name) }
+                is UiRequest.ReadPage -> inTurn(vm) {
+                    withContext(Dispatchers.Default) { vm.session.readPage(r.work, r.file, r.newTab) }
+                    vm.changed()
+                }
                 is UiRequest.ReadInFolder -> inTurn(vm) { readInFolder(context, vm, r.folder.toUri(), r.name) }
                 is UiRequest.ChooseExport -> {
                     exportKind = r.kind

@@ -374,7 +374,7 @@ fn pages_holding_more_than_this_app_reads_ask_before_they_become_one() {
     // pages 2 and 3 share a spread: page 2's file one from another app
     let id = r.ui.story.shown_work().unwrap();
     if let Some(w) = r.ui.story.work_mut(id) {
-        w.work.set_page(1, files[0].1.clone());
+        w.work.set_page(1, crate::pagefile::PageFile::new(files[0].1.clone()));
     }
     press(&mut r, 1);
     act(&mut r, StoryAction::Combine);
@@ -410,7 +410,7 @@ fn a_page_brought_in_from_a_clip_file_is_that_file() {
     s.with_ui(|ui, _, _| {
         let w = &ui.story.works[0].work;
         assert_eq!(w.pages.len(), 3);
-        assert!(*w.pages[1].bytes == file, "byte for byte");
+        assert!(*w.pages[1].bytes.bytes().unwrap() == file, "byte for byte");
     });
 }
 

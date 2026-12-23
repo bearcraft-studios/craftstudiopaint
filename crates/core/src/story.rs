@@ -12,6 +12,7 @@ use craftstudiopaint_engine::fills::Expression;
 
 use crate::clip::sqlite::{self, Value};
 use crate::clip::sqlitewrite::{self, NewTable};
+use crate::pagefile::PageFile;
 
 mod book;
 pub mod folio;
@@ -187,9 +188,6 @@ impl Preview {
     }
 }
 
-/// A blank page's file and its picture.
-type Blank = (Arc<Vec<u8>>, Option<Arc<Preview>>);
-
 /// One file of a work: a page, or a two-page spread.
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -197,7 +195,7 @@ pub struct Page {
     pub file: String,
     pub spread: bool,
     /// The file as last saved (or made).
-    pub bytes: Arc<Vec<u8>>,
+    pub bytes: PageFile,
     /// Its picture for the page manager (made from the file's own preview).
     pub preview: Option<Arc<Preview>>,
     /// Changed since it was written to the work's folder.
@@ -208,14 +206,14 @@ pub struct Page {
 }
 
 impl Page {
-    fn new(file: String, spread: bool, bytes: Arc<Vec<u8>>) -> Page {
-        let preview = Preview::of_file(&bytes).map(Arc::new);
+    fn new(file: String, spread: bool, bytes: PageFile) -> Page {
+        let preview = bytes.preview();
         Page { file, spread, bytes, preview, unwritten: true, nodes: Vec::new() }
     }
 
     /// A new blank page of the work's (its file and picture shared with the other blank pages).
-    fn blank(file: String, spread: bool, blank: &Blank) -> Page {
-        Page { file, spread, bytes: blank.0.clone(), preview: blank.1.clone(), unwritten: true, nodes: Vec::new() }
+    fn blank(file: String, spread: bool, blank: &PageFile) -> Page {
+        Page::new(file, spread, blank.clone())
     }
 }
 
@@ -299,20 +297,19 @@ pub struct Work {
     /// Counts every change (the page manager's pictures follow it).
     pub version: u64,
     /// A blank page's file and picture, made once (a single page's, a spread's).
-    blanks: [Option<Blank>; 2],
+    blanks: [Option<PageFile>; 2],
     /// Its management file as read or last written (none for a work made here).
     book: Option<Book>,
 }
 
 impl Work {
     /// A blank page's file and picture (a spread's when `spread`).
-    fn blank_page(&mut self, spread: bool) -> Blank {
+    fn blank_page(&mut self, spread: bool) -> PageFile {
         let k = usize::from(spread);
         if let Some(Some(b)) = self.blanks.get(k) {
             return b.clone();
         }
-        let bytes = Arc::new(self.setup.blank(spread));
-        let made = (bytes.clone(), Preview::of_file(&bytes).map(Arc::new));
+        let made = PageFile::new(self.setup.blank(spread));
         if let Some(slot) = self.blanks.get_mut(k) {
             *slot = Some(made.clone());
         }
@@ -387,11 +384,11 @@ impl Work {
         w
     }
 
-    /// A work of one page, the file `bytes` (an open illustration the story's commands turn into
+    /// A work of one page, `file` (an open illustration the story's commands turn into
     /// a work), named `name`.
-    pub fn from_page(name: &str, setup: PageSetup, binding: Binding, start: Side, bytes: Vec<u8>) -> Work {
+    pub fn from_page(name: &str, setup: PageSetup, binding: Binding, start: Side, file: PageFile) -> Work {
         let mut w = Work::new(name, setup, binding, start, 1, false);
-        w.set_page(0, bytes);
+        w.set_page(0, file);
         w
     }
 
@@ -579,10 +576,10 @@ impl Work {
     /// A page made from `bytes` (a document's file) put after file `after` (at the end when none),
     /// a new file; a blank page after it when a spread after would start on the wrong side (as
     /// Add Page). Gives its place.
-    pub fn insert_page(&mut self, after: Option<usize>, bytes: Vec<u8>) -> usize {
+    pub fn insert_page(&mut self, after: Option<usize>, bytes: PageFile) -> usize {
         let at = after.map_or(self.pages.len(), |a| (a + 1).min(self.pages.len()));
         let f = self.next_file();
-        self.pages.insert(at, Page::new(page_file(f), false, Arc::new(bytes)));
+        self.pages.insert(at, Page::new(page_file(f), false, bytes));
         let mut end = at + 1;
         if !self.aligned() {
             let single = self.blank_page(false);
@@ -705,7 +702,7 @@ impl Work {
         };
         let doc = combined(first, second, self.binding, drop_empty, width);
         let chosen = doc.layers.last().map_or(0, |l| l.id);
-        let bytes = Arc::new(crate::clip::write(&doc, chosen));
+        let bytes = PageFile::new(crate::clip::write(&doc, chosen));
         let file = self.pages.get(b).map(|p| p.file.clone()).ok_or(Refused::Nothing)?;
         // its row in the management file, then the other's (its notes go along)
         let nodes = [b, a].iter().filter_map(|k| self.pages.get(*k)).flat_map(|p| p.nodes.clone()).collect();
@@ -725,7 +722,7 @@ impl Work {
             return Err(Refused::Nothing);
         }
         let (first, second) = halves(doc, self.binding);
-        let write = |d: &Document| Arc::new(crate::clip::write(d, d.layers.last().map_or(0, |l| l.id)));
+        let write = |d: &Document| PageFile::new(crate::clip::write(d, d.layers.last().map_or(0, |l| l.id)));
         let file = self.pages.get(i).map(|p| p.file.clone()).unwrap_or_default();
         let f = self.next_file();
         if let Some(p) = self.pages.get_mut(i) {
@@ -739,10 +736,10 @@ impl Work {
     }
 
     /// File `i` saved: its new bytes (and picture).
-    pub fn set_page(&mut self, i: usize, bytes: Vec<u8>) {
+    pub fn set_page(&mut self, i: usize, bytes: PageFile) {
         if let Some(p) = self.pages.get_mut(i) {
-            p.preview = Preview::of_file(&bytes).map(Arc::new);
-            p.bytes = Arc::new(bytes);
+            p.preview = bytes.preview();
+            p.bytes = bytes;
             p.unwritten = true;
         }
         self.version += 1;
@@ -1272,7 +1269,7 @@ impl Work {
     /// A work from its management file's listing and its pages' files (`files`: each page's
     /// bytes, in the listing's order). The highest file number goes on from the names when the
     /// listing's is lower.
-    pub fn from_listing(name: &str, l: Listing, files: Vec<Vec<u8>>) -> Work {
+    pub fn from_listing(name: &str, l: Listing, files: Vec<PageFile>) -> Work {
         let mut w = Work {
             name: name.to_owned(),
             binding: l.binding,
@@ -1297,7 +1294,7 @@ impl Work {
             if let Some(n) = file.strip_prefix("page").and_then(|s| s.get(..4)).and_then(|s| s.parse::<u32>().ok()) {
                 w.max_file = w.max_file.max(n);
             }
-            let mut p = Page::new(file, spread, Arc::new(bytes));
+            let mut p = Page::new(file, spread, bytes);
             p.unwritten = false;
             p.nodes = vec![node];
             w.pages.push(p);
@@ -1307,9 +1304,7 @@ impl Work {
 
     /// File `i`'s document (read from its file); the layer chosen in it.
     pub fn document(&self, i: usize) -> Result<(Document, LayerId), String> {
-        let p = self.pages.get(i).ok_or("There is no such page.")?;
-        let (doc, chosen, _) = crate::clip::read_from(&p.bytes)?;
-        Ok((doc, chosen))
+        self.pages.get(i).ok_or("There is no such page.")?.bytes.document()
     }
 }
 
@@ -1437,9 +1432,9 @@ mod tests {
         assert_eq!((s.trim, s.inner), (s.canvas, s.canvas));
         assert_eq!(s.pixels(false), (2100, 2970));
         let bytes = crate::clip::write(&doc, doc.layers.last().map_or(0, |l| l.id));
-        let w = Work::from_page("Study", s, Binding::Left, Side::Right, bytes.clone());
+        let w = Work::from_page("Study", s, Binding::Left, Side::Right, PageFile::new(bytes.clone()));
         assert_eq!((w.count(), w.pages[0].file.as_str()), (1, "page0001.clip"));
-        assert_eq!(*w.pages[0].bytes, bytes);
+        assert_eq!(*w.pages[0].bytes.bytes().unwrap(), bytes);
         assert!(w.pages[0].unwritten);
     }
 
@@ -1560,7 +1555,7 @@ mod tests {
         let made = w.duplicate_selected().unwrap();
         assert_eq!(made, vec![2]);
         assert_eq!(w.pages[2].file, "page0004.clip");
-        assert!(Arc::ptr_eq(&w.pages[2].bytes, &w.pages[1].bytes));
+        assert!(w.pages[2].bytes.same(&w.pages[1].bytes));
         // moving page 1 to the end
         let mut w = work(4);
         w.press(0, false, false);
@@ -1661,7 +1656,7 @@ mod tests {
         assert_eq!(l.max_file, 9);
         let names: Vec<(String, bool)> = w.pages.iter().map(|p| (p.file.clone(), p.spread)).collect();
         assert_eq!(l.pages, names);
-        let files = w.pages.iter().map(|p| p.bytes.to_vec()).collect();
+        let files = w.pages.iter().map(|p| p.bytes.clone()).collect();
         let back = Work::from_listing("Comic", l, files);
         assert_eq!(back.count(), 4);
         assert!(!back.unwritten && back.pages.iter().all(|p| !p.unwritten));
@@ -1753,11 +1748,11 @@ mod tests {
                 doc.layer_mut(layer).unwrap().pixels.set_pixel(x, y, [255, 0, 0, 255]);
             }
         }
-        w.set_page(0, crate::clip::write(&doc, chosen));
+        w.set_page(0, PageFile::new(crate::clip::write(&doc, chosen)));
         let folder = std::path::Path::new(&dir).join("Sample work");
         std::fs::create_dir_all(&folder).unwrap();
         for p in &w.pages {
-            std::fs::write(folder.join(&p.file), &*p.bytes).unwrap();
+            std::fs::write(folder.join(&p.file), &*p.bytes.bytes().unwrap()).unwrap();
         }
         std::fs::write(folder.join("Sample work.cmc"), w.cmc_bytes()).unwrap();
     }
@@ -1855,7 +1850,7 @@ mod tests {
         assert!(w.delete_selected().is_ok());
         assert_eq!(w.count(), 8);
         // a page imported: a blank one with it
-        w.insert_page(Some(2), w.pages[0].bytes.to_vec());
+        w.insert_page(Some(2), w.pages[0].bytes.clone());
         assert_eq!(w.count() % 2, 0);
         // not below four
         let mut small_one = covered(4, Binding::Left, false);

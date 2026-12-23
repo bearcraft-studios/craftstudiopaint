@@ -18,6 +18,7 @@ use super::theme::Theme;
 use super::{Dialog, FileKind, Ui, UiRequest, folio, webtoon};
 use crate::clip::losses::{self, Loss};
 use crate::editor::Editor;
+use crate::pagefile::PageFile;
 use crate::story::{self, Binding, PageSetup, Range, Side, Work};
 use craftstudiopaint_engine::document::{Document, LayerId};
 
@@ -134,8 +135,8 @@ pub struct OpenWork {
 /// What a file written into a folder holds.
 #[derive(Clone, Debug)]
 pub enum Job {
-    /// These bytes.
-    Bytes(Arc<Vec<u8>>),
+    /// This file of the work's.
+    Bytes(PageFile),
     /// A page's export (`range`: the export settings' Export range).
     Export { work: u64, item: story::ExportItem, kind: FileKind, options: Box<crate::files::ExportOptions>, range: u8 },
     /// One file of the work's pages as a strip.
@@ -188,7 +189,7 @@ pub struct Reading {
     pub name: String,
     pub folder: String,
     pub listing: Option<story::Listing>,
-    pub files: Vec<Option<Vec<u8>>>,
+    pub files: Vec<Option<PageFile>>,
     /// Each file read, as it was.
     pub(super) seen: HashMap<String, Seen>,
 }
@@ -214,6 +215,8 @@ pub struct StoryState {
     pub reorder_ctrl: bool,
     pub jobs: Vec<FolderJob>,
     pub reading: Option<Reading>,
+    /// The page being read to be opened: its work and file.
+    asked: Option<(u64, String)>,
     /// The last press on a page: its work, file and time (a second soon after opens it).
     last_press: Option<(u64, usize, f64)>,
     /// A page dragged in the manager: the file pressed and where the pointer is.
@@ -252,6 +255,7 @@ impl Default for StoryState {
             reorder_ctrl: false,
             jobs: Vec::new(),
             reading: None,
+            asked: None,
             last_press: None,
             page_drag: None,
             batch: None,
@@ -285,6 +289,17 @@ impl StoryState {
     }
 
     /// A work opened, its files as `seen`: its number.
+    /// The place among work `id`'s pages of the one being read to be opened.
+    fn page_asked(&self, id: u64) -> Option<usize> {
+        let (_, file) = self.asked.as_ref().filter(|(w, _)| *w == id)?;
+        self.work(id)?.work.pages.iter().position(|p| p.file == *file)
+    }
+
+    /// Whether page `file` of work `id` is still the one to open (another was asked for since).
+    pub(crate) fn still_asked(&self, id: u64, file: &str) -> bool {
+        self.asked.as_ref().is_some_and(|(w, f)| *w == id && f == file)
+    }
+
     pub(super) fn add(&mut self, work: Work, seen: HashMap<String, Seen>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -1224,14 +1239,14 @@ pub struct MenuState {
 /// Where a page's document comes from.
 pub(crate) enum PageSource {
     Open(Box<Document>),
-    File(Arc<Vec<u8>>),
+    File(PageFile),
 }
 
 impl PageSource {
     pub(crate) fn document(&self) -> Option<Document> {
         match self {
             PageSource::Open(d) => Some((**d).clone()),
-            PageSource::File(bytes) => crate::clip::read_from(bytes).ok().map(|(d, ..)| d),
+            PageSource::File(file) => file.document().ok().map(|d| d.0),
         }
     }
 }
@@ -1400,7 +1415,7 @@ impl Ui {
         for (i, p) in w.work.pages.iter().enumerate() {
             let pid = PAGE_THUMB + (id << 16) + i as u64;
             let (pw, ph) = sizes.get(i).copied().unwrap_or((1.0, 1.0));
-            let version = w.work.version ^ (Arc::as_ptr(&p.bytes) as u64).rotate_left(17);
+            let version = w.work.version ^ p.bytes.id().rotate_left(17);
             let v = self.images.want(pid, pw, ph, self.density, version, 0.0);
             if let Some(pre) = &p.preview {
                 self.images.set_page(pid, pre.clone());
@@ -1663,6 +1678,8 @@ impl Ui {
             StoryAction::First | StoryAction::Previous | StoryAction::Next | StoryAction::Last => {
                 if let Some(id) = id {
                     let count = self.story.work(id).map_or(0, |w| w.work.pages.len());
+                    // (from the page still being read, where one is)
+                    let chosen = self.story.page_asked(id).or(chosen);
                     let to = match a {
                         StoryAction::First => Some(0),
                         StoryAction::Previous => chosen.and_then(|i| i.checked_sub(1)),
@@ -1980,9 +1997,42 @@ impl Ui {
             self.after_page_shown(e, id, i);
             return;
         }
+        let Some(page) = self.story.work(id).and_then(|w| w.work.pages.get(i)).map(|p| p.bytes.clone()) else {
+            return;
+        };
+        // (its file read, and the page made of it, while the interface goes on)
+        if self.page_store.is_some() && !page.at_hand() {
+            self.story.asked = Some((id, file.clone()));
+            self.requests.push(UiRequest::ReadPage { work: id, file, new_tab });
+            return;
+        }
+        self.page_read(e, id, &file, new_tab, stored, page.document());
+    }
+
+    /// Page `file` of work `id` as its file reads, opened as [`Ui::open_page`] asked (`stored`: the page shown
+    /// was saved for it).
+    pub(crate) fn page_read(
+        &mut self,
+        e: &mut Editor,
+        id: u64,
+        file: &str,
+        new_tab: bool,
+        stored: bool,
+        read: Result<(Document, LayerId), String>,
+    ) {
+        self.story.asked = None;
+        // (the work may have changed since it was asked for)
         let Some(w) = self.story.work(id) else { return };
-        let name = w.work.tab_name(i);
-        let doc = match w.work.document(i) {
+        let Some(i) = w.work.pages.iter().position(|p| p.file == file) else { return };
+        let (name, file) = (w.work.tab_name(i), file.to_owned());
+        let kind = TabKind::Page { work: id, file: file.clone() };
+        if let Some(t) = self.tab_of(&kind) {
+            self.switch_doc(e, t);
+            self.story.shown = kind;
+            self.after_page_shown(e, id, i);
+            return;
+        }
+        let doc = match read {
             Ok((doc, _)) => doc,
             Err(reason) => {
                 self.tell(reason);
@@ -2062,12 +2112,13 @@ impl Ui {
 
     /// A document brought in by Import Page(s): a new page after the chosen one (each import after
     /// the last; the manual: the file copied into the work's folder as a page, the original left).
+    #[cfg(test)]
     pub(crate) fn import_page(&mut self, doc: &craftstudiopaint_engine::document::Document, chosen: LayerId) {
-        self.import_page_file(crate::clip::write(doc, chosen));
+        self.import_page_file(PageFile::new(crate::clip::write(doc, chosen)));
     }
 
-    /// [`Ui::import_page`] of a `.clip` file's own bytes.
-    pub(crate) fn import_page_file(&mut self, bytes: Vec<u8>) {
+    /// The same of a page's file.
+    pub(crate) fn import_page_file(&mut self, bytes: PageFile) {
         let Some(id) = self.story.shown_work() else { return };
         let after = self.story_page();
         let Some(w) = self.story.work_mut(id) else { return };
@@ -2241,7 +2292,13 @@ impl Ui {
     }
 
     /// A file asked for by `UiRequest::ReadInFolder` (none: it couldn't be read).
+    #[cfg(test)]
     pub fn read_in_folder(&mut self, e: &mut Editor, name: &str, bytes: Option<Vec<u8>>) {
+        self.folder_file(e, name, bytes.map(|b| PageFile::taken(b, None)));
+    }
+
+    /// The same, the file taken in already.
+    pub(crate) fn folder_file(&mut self, e: &mut Editor, name: &str, bytes: Option<PageFile>) {
         let time = self.file_time.take();
         if self.strip_answer(e, name, bytes.is_some()) || self.place_answer(e, name, bytes.is_some()) {
             return;
@@ -2251,9 +2308,9 @@ impl Ui {
             self.tell(format!("{name} couldn't be read."));
             return;
         };
-        r.seen.insert(name.to_owned(), Seen::of(&bytes, time));
+        r.seen.insert(name.to_owned(), bytes.seen(time));
         if r.listing.is_none() {
-            match story::read_cmc(&bytes) {
+            match bytes.bytes().and_then(|b| story::read_cmc(&b)) {
                 Ok(l) => {
                     for (f, _) in &l.pages {
                         self.requests.push(UiRequest::ReadInFolder { folder: r.folder.clone(), name: f.clone() });

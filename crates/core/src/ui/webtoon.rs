@@ -316,7 +316,7 @@ impl Ui {
             } else {
                 self.tabs.iter().find(|t| t.kind == kind).and_then(|t| t.editor.as_ref()).map(|e| e.document())
             };
-            open.map(|d| (d.width, d.height)).or_else(|| crate::clip::canvas_size(&p.bytes))
+            open.map(|d| (d.width, d.height)).or_else(|| p.bytes.canvas_size())
         };
         w.work.pages.iter().map(size).collect()
     }

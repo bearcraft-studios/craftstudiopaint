@@ -478,6 +478,9 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                     }
                 });
             }
+            UiRequest::ReadPage { work, file, new_tab } => {
+                state.files.run(session, None, move |s| s.read_page(work, file, new_tab));
+            }
             UiRequest::ReadInFolder { folder, name } => {
                 let path = Path::new(&folder).join(&name);
                 state.files.run(session, Some((false, place(&path))), move |s| {

@@ -250,6 +250,13 @@ pub enum UiRequest {
         folder: String,
         name: String,
     },
+    /// A page of a work is asked for (`work`, `file`): `Session::read_page` with the same, off the thread the
+    /// interface is on, after what was asked before it.
+    ReadPage {
+        work: u64,
+        file: String,
+        new_tab: bool,
+    },
     /// Read the file `name` from `folder` and hand it to `Session::read_in_folder` (none when it
     /// couldn't be read).
     ReadInFolder {
@@ -690,6 +697,9 @@ pub struct Ui {
     pub(crate) memory: Option<(u8, u8)>,
     /// The device's memory, bytes (none: not told).
     pub(crate) device_memory: Option<u64>,
+    /// Where the works' pages' files are put, so that they aren't all in memory; with it a page asked for is
+    /// read off the interface's thread (`UiRequest::ReadPage`). None in a session without a settings folder.
+    pub(crate) page_store: Option<Arc<crate::pagefile::Store>>,
     /// The session's clock when the shown document opened (its work time counts from it).
     pub(crate) work_from: f64,
     /// The window draws its own title bar and frame (the desktop on Windows), and is maximised.
@@ -999,6 +1009,7 @@ impl Ui {
             info_shows: [true; 4],
             memory: None,
             device_memory: None,
+            page_store: None,
             work_from: 0.0,
             own_title_bar: false,
             window_maximised: false,

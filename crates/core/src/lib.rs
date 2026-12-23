@@ -38,6 +38,9 @@ pub mod modkeys;
 pub mod numbers;
 #[cfg(test)]
 mod open_tests;
+#[cfg(test)]
+mod page_tests;
+mod pagefile;
 pub mod panels;
 pub mod pdf;
 pub mod prefs;
@@ -683,6 +686,12 @@ impl Session {
             "a file is made with the session held"
         );
         making().map_err(|reason| SessionError::File { reason })
+    }
+
+    /// A page's file `bytes`, taken in without the session held (see `pagefile`).
+    fn page_taken(&self, bytes: Vec<u8>) -> pagefile::PageFile {
+        let store = self.look(|st| st.ui.page_store.clone());
+        pagefile::PageFile::taken(bytes, store.as_ref().map(|s| s.folder()))
     }
 
     /// [`Session::ui_frame`] when it may show something else than when it was last read; none: the one
@@ -1333,6 +1342,7 @@ impl Session {
     pub fn use_settings_but_tools(&self, path: String) {
         let dir = std::path::PathBuf::from(path);
         let kept = settings::load(&dir).map(std::sync::Arc::new);
+        let pages = pagefile::Store::new(&dir).map(std::sync::Arc::new);
         self.with(|st| {
             st.tools_due = true;
             if let Some(v) = &kept {
@@ -1341,6 +1351,7 @@ impl Session {
                 settings::apply_watermark(&mut st.ui, v, &dir);
                 crate::ui::materials::put_back(&mut st.ui, v, &dir);
             }
+            st.ui.page_store = pages;
             st.settings_dir = Some(dir);
             st.kept = kept;
             st.kept_key = st.settings_key().wrapping_add(1);
@@ -1632,10 +1643,10 @@ impl Session {
     pub fn import_page(&self, name: String, bytes: Vec<u8>) -> bool {
         if clip::is_clip(&bytes) {
             // its own bytes become the page's file, all they hold with them
-            let read = clip::read(&bytes);
+            let read = clip::read(&bytes).map(|_| self.page_taken(bytes));
             return self.with(|st| match read {
-                Ok(_) => {
-                    st.ui.import_page_file(bytes);
+                Ok(file) => {
+                    st.ui.import_page_file(file);
                     true
                 }
                 Err(e) => {
@@ -1650,9 +1661,10 @@ impl Session {
             Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes),
             _ => Err(format!("{name} isn't a picture or a document that can be a page.")),
         };
+        let read = read.map(|(doc, chosen)| self.page_taken(clip::write(&doc, chosen)));
         self.with(|st| match read {
-            Ok((doc, chosen)) => {
-                st.ui.import_page(&doc, chosen);
+            Ok(file) => {
+                st.ui.import_page_file(file);
                 true
             }
             Err(e) => {
@@ -1700,7 +1712,21 @@ impl Session {
 
     /// The file `UiRequest::ReadInFolder` asked for: its bytes, or none when it couldn't be read.
     pub fn read_in_folder(&self, name: String, bytes: Option<Vec<u8>>) {
-        self.with(|st| st.ui.read_in_folder(&mut st.editor, &name, bytes));
+        let file = bytes.map(|b| self.page_taken(b));
+        self.with(|st| st.ui.folder_file(&mut st.editor, &name, file));
+    }
+
+    /// The page `UiRequest::ReadPage` names, read and opened (off the thread the interface is on).
+    pub fn read_page(&self, work: u64, file: String, new_tab: bool) {
+        // (another was asked for since: that one opens instead)
+        let asked = self.look(|st| {
+            let page = st.ui.story.work(work)?.work.pages.iter().find(|p| p.file == file)?.bytes.clone();
+            (new_tab || st.ui.story.still_asked(work, &file)).then_some(page)
+        });
+        let Some(page) = asked else { return };
+        let room = self.room();
+        let read = subimport::guarded(|| page.document_within(&room));
+        self.with(|st| st.ui.page_read(&mut st.editor, work, &file, new_tab, false, read));
     }
 
     /// The file asked for by `UiRequest::SaveInFolder` was written (`ok`), or not.
