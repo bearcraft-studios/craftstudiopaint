@@ -94,6 +94,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.statusBarColour
 import io.github.artcraftandroid.craftstudiopaint.core.textsKept
 import io.github.artcraftandroid.craftstudiopaint.core.keepSave
 import io.github.artcraftandroid.craftstudiopaint.core.logProblem
+import io.github.artcraftandroid.craftstudiopaint.core.keptSaveContinues
 import io.github.artcraftandroid.craftstudiopaint.core.keptSavePath
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaves
 import io.github.artcraftandroid.craftstudiopaint.core.saveDone
@@ -873,8 +874,8 @@ private fun writeKept(context: Context, uri: Uri, kept: ULong): String? {
 
 /**
  * The saves an earlier run left cut short (their whole copies still kept): each is written to its
- * document again. One that can't be written is opened from its copy when it is a document, and
- * the user is told either way.
+ * document again, unless another program changed that since. One that can't be written is opened from
+ * its copy when it is a document, and the user is told either way.
  */
 private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
     val folder = keptFolder(context)
@@ -883,7 +884,11 @@ private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
         val name = k.name.ifEmpty { "A file" }
         val copy = java.io.File(keptSavePath(folder, k.id))
         if (withContext(Dispatchers.IO) { copy.canRead() }) {
-            val written = withContext(Dispatchers.IO) {
+            // changed by another program since: it stays as it is (null: it can't be read, nor written then)
+            val changed = copied(context, k.location.toUri()) { now ->
+                withContext(Dispatchers.IO) { !keptSaveContinues(folder, k.id, now) }
+            } ?: false
+            val written = !changed && withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(k.location.toUri(), "wt")
                         ?.use { to -> copy.inputStream().use { it.copyTo(to, 1 shl 16) } } != null
@@ -894,6 +899,11 @@ private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
                 withContext(Dispatchers.Default) { vm.session.openKeptAt(k.name, copy.absolutePath) }
             when {
                 written -> vm.session.tell("$name wasn't saved whole last time. Its save is finished now.")
+                opened && changed -> vm.session.tell(
+                    "$name wasn't saved whole last time and was changed by another program since: that file is as it was. " +
+                        "What was being saved is open from the copy kept: save it as a file of its own.",
+                )
+                changed -> vm.session.tell("$name wasn't saved whole last time. It was changed by another program since and is as it was.")
                 opened ->
                     vm.session.tell("$name wasn't saved whole last time. It is open from the copy kept: save it again.")
                 else -> vm.session.tell("$name wasn't saved whole last time.")

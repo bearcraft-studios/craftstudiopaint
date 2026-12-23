@@ -10,7 +10,7 @@
 //!   still there at the next start is a save that was cut short: `kept_saves` hands each out once,
 //!   to be written again or opened.
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
@@ -213,6 +213,34 @@ pub fn kept_save_path(folder: String, id: u64) -> String {
     copy_path(Path::new(&folder), id).to_string_lossy().into_owned()
 }
 
+/// Whether kept save `id` may be written to its document without asking: `path` is that document as it is
+/// now (a copy of it). The write cut short left the beginning of the save there, or nothing; anything else
+/// another program put there since (or it is as it was before the save), and isn't written over.
+#[uniffi::export]
+pub fn kept_save_continues(folder: String, id: u64, path: String) -> bool {
+    let begins = |now: std::io::Result<std::fs::File>, kept: std::io::Result<std::fs::File>| {
+        let (mut now, mut kept) = (std::io::BufReader::new(now?), std::io::BufReader::new(kept?));
+        loop {
+            let a = now.fill_buf()?;
+            if a.is_empty() {
+                return Ok(true);
+            }
+            let b = kept.fill_buf()?;
+            let n = a.len().min(b.len());
+            if n == 0 || a.get(..n) != b.get(..n) {
+                return Ok(false);
+            }
+            now.consume(n);
+            kept.consume(n);
+        }
+    };
+    let kept = std::fs::File::open(copy_path(Path::new(&folder), id));
+    begins(std::fs::File::open(&path), kept).unwrap_or_else(|e: std::io::Error| {
+        log::warn!("comparing a kept save with its document: {e}");
+        false
+    })
+}
+
 /// Kept save `id`'s contents (none when they can't be read).
 #[uniffi::export]
 pub fn kept_save_bytes(folder: String, id: u64) -> Option<Vec<u8>> {
@@ -222,6 +250,32 @@ pub fn kept_save_bytes(folder: String, id: u64) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_save_goes_over_what_its_write_left_and_nothing_else() {
+        let dir = temp("continues");
+        let bytes: Vec<u8> = (0..300_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        let id = keep(&dir, "content://a/1", "Page.clip", true, &bytes).unwrap();
+        let now = dir.join("now");
+        let goes = |file: &[u8]| {
+            std::fs::write(&now, file).unwrap();
+            kept_save_continues(dir.to_string_lossy().into_owned(), id, now.to_string_lossy().into_owned())
+        };
+        // emptied, cut short, whole
+        assert!(goes(b"") && goes(&bytes[..1]) && goes(&bytes[..700_001]) && goes(&bytes));
+        // saved from another program meanwhile, longer, or changed at its end
+        let mut other = bytes.clone();
+        assert!(!goes(b"something else"));
+        other.push(0);
+        assert!(!goes(&other));
+        other.truncate(700_001);
+        *other.last_mut().unwrap() ^= 1;
+        assert!(!goes(&other));
+        let gone = dir.join("gone").to_string_lossy().into_owned();
+        assert!(!kept_save_continues(dir.to_string_lossy().into_owned(), id, gone));
+        done(&dir, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A batch's export goes from the core to the file it is copied from, never as bytes the app holds.
     #[test]
