@@ -432,7 +432,12 @@ pub(crate) fn tree(ui: &Ui, e: &Editor, source: usize) -> Vec<Item> {
     for (i, title) in menus::TITLES.iter().enumerate() {
         let label = if ui.desktop { (*title).to_owned() } else { menus::tablet_words(title) };
         let index = u8::try_from(i).unwrap_or(u8::MAX);
-        v.push(branch(label, super::build::menu_items(ui, e, index)));
+        let mut lines = super::build::menu_items(ui, e, index);
+        // (Palette dock's lines for the docks as they are now have no button to add: ours)
+        for line in &mut lines {
+            line.sub.retain(|s| !matches!(s.action, Some(Action::PopUp(..))));
+        }
+        v.push(branch(label, lines));
     }
     v
 }

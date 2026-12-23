@@ -327,6 +327,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         }
         // the floating palettes over the docks (`docking`)
         super::docking::draw_floats(&mut out, ui, e, t, th);
+        super::strip_pop::draw(&mut out, ui, e, t, th);
         // the Sub View's image list hangs over the palettes under it
         if ui.sub_view.list_open
             && let Some(anchor) = ui.sub_list_at
@@ -780,6 +781,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         APPROX_MENU => approx_menu(e),
         INFO_MENU => info_menu(ui),
         super::QUICK_MENU => super::quick_access::menu(ui),
+        super::ICON_MENU => super::strip_pop::icon_menu(ui),
         m if (super::MATERIAL_MENU..super::MATERIAL_MENU + layout::MATERIAL_PALETTES.len() as u8).contains(&m) => {
             super::materials::menu(ui, m - super::MATERIAL_MENU)
         }
@@ -1305,6 +1307,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         story: ui.story_menu(),
         dock: [ui.work.fixed_width, ui.work.fixed_height, ui.work.locked],
         workspaces: ui.workspaces.names(),
+        booths: super::strip_pop::booth_lines(&ui.work),
     }
 }
 

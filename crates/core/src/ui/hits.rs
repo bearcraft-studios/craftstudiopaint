@@ -93,6 +93,9 @@ pub enum Action {
     /// Window › Palette dock's ticks: Fix the width of palette dock (0), Lock palette height (1), Lock
     /// palette position (2).
     PaletteDock(u8),
+    /// The icons of the booth holding this palette open their palettes alone, as a pop-up (true), or with
+    /// the whole dock (Window › Palette dock, and the icon's own menu).
+    PopUp(super::layout::Palette, bool),
     /// The Intermediate Color palette's menu: how its grid is divided.
     BlendGrid(crate::colours::BlendGrid),
     /// The Intermediate Color palette's menu's Show grid.

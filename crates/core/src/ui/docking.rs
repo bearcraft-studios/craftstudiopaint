@@ -43,14 +43,14 @@ pub const LEAST: (f32, f32) = (60.0, 40.0);
 /// Its title bar's marks, from the window's top left and right (measured): the menu mark 15 px in and
 /// 10 px down, three bars 13 px across; the fold mark a 13 x 2 px bar centred 41.5 px from the right,
 /// its foot 19 px down; the close cross 11 px across centred 19.5 px from the right and 14 px down.
-const MENU_X: f32 = 15.0 / 1.5;
-const MENU_Y: f32 = 10.0 / 1.5;
+pub(super) const MENU_X: f32 = 15.0 / 1.5;
+pub(super) const MENU_Y: f32 = 10.0 / 1.5;
 const FOLD_X: f32 = 41.5 / 1.5;
 const FOLD_FOOT: f32 = 19.0 / 1.5;
 const CLOSE_X: f32 = 19.5 / 1.5;
 const CLOSE_Y: f32 = 14.0 / 1.5;
 /// The menu mark's grey, the fold mark's and the cross's (measured).
-const MENU_MARK: u32 = 0x5F5F5F;
+pub(super) const MENU_MARK: u32 = 0x5F5F5F;
 const FOLD_MARK: u32 = 0xAFAFAF;
 const CLOSE_MARK: u32 = 0xB2B2B2;
 /// A floating window shown in a drag: half see-through (measured).
@@ -428,7 +428,7 @@ pub fn spot_at(ui: &Ui, what: Dragged, x: f32, y: f32) -> Option<(Spot, Mark)> {
             if let Some(strip) = strip_room(col, *r, side, &m)
                 && strip.contains(x, y)
             {
-                return strip_spot(ui, what, side, k as u8, strip, x, y);
+                return strip_spot(ui, what, side, k as u8, strip, y);
             }
             let booths = w.booth_rects(&frame, side, k as u8);
             let shown: Vec<usize> = (0..booths.len()).filter(|i| col.booth_shown(*i)).collect();
@@ -535,7 +535,7 @@ fn strip_room(col: &Column, r: R, side: Side, m: &layout::Metrics) -> Option<R> 
 /// `strip`: on an icon, before or after it in its booth; elsewhere the booth nearest; on a strip of a
 /// side without booths, a new column beside it (GUESS: a folded column wasn't measured). What is
 /// dragged let go on its own icon stays where it is.
-fn strip_spot(ui: &Ui, what: Dragged, side: Side, col: u8, strip: R, x: f32, y: f32) -> Option<(Spot, Mark)> {
+fn strip_spot(ui: &Ui, what: Dragged, side: Side, col: u8, strip: R, y: f32) -> Option<(Spot, Mark)> {
     let whole = Mark::Room(strip.inset(INSET.min(strip.w / 4.0)));
     let middle = |r: &R| (r.x + r.w / 2.0, r.y + r.h / 2.0);
     let mut near: Option<(f32, R, u8, u8, u8)> = None;
@@ -628,6 +628,9 @@ pub fn content_rect(ui: &Ui, f: &Float) -> R {
 /// floating window's), and its left.
 pub(super) fn room_of(ui: &Ui, p: Palette) -> Option<R> {
     let w = &ui.work;
+    if w.pop == Some(p) {
+        return ui.pop_at.map(super::strip_pop::room);
+    }
     if let Some((f, _)) = w.find_float(p) {
         return w.floats.get(f).map(|f| content_rect(ui, f));
     }
@@ -763,6 +766,7 @@ impl Ui {
         let (x, y) = d.at;
         let spot = d.spot.map(|s| s.0);
         let float = (x - d.grab_x - FRAME, y - DROP_UP);
+        self.work.pop = None;
         let moved = self.work.dock(d.what, spot, d.size, float);
         if moved {
             self.sync_viewport(e);

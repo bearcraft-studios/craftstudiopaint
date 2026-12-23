@@ -248,6 +248,7 @@ impl State {
     /// shows is read again then).
     fn fingers_held(&mut self, now: f64) {
         self.touches.settle(&mut self.editor);
+        self.ui.held_menu(&mut self.editor, now);
         if self.touches.hold(&mut self.editor, now) {
             self.ui.bump_revision();
         }

@@ -775,6 +775,9 @@ pub enum Dialog {
     DeleteLayerAsk {
         never: bool,
     },
+    /// Merge with layer below onto a layer with a mask: whether the mask is worked into it first or stays
+    /// a mask over the two (read).
+    MergeMaskAsk,
     /// View › Print size with no display resolution set: whether to set it now (measured).
     PrintSizeAsk,
     /// The print size question's OK: Display resolution settings, the screen's dots per inch.
@@ -2761,6 +2764,7 @@ impl Dialog {
             | Dialog::WorkAsk { .. }
             | Dialog::ChangedOutside { .. }
             | Dialog::DeleteLayerAsk { .. }
+            | Dialog::MergeMaskAsk
             | Dialog::PrintSizeAsk => crate::APP_NAME,
         }
     }
@@ -2794,6 +2798,10 @@ impl Dialog {
                 (why.clone(), None, vec![over, cancel, elsewhere])
             }
             Dialog::PrintSizeAsk => (PRINT_SIZE_LINES.join(" "), None, vec![cancel, ok("OK")]),
+            Dialog::MergeMaskAsk => {
+                let [apply, keep, cancel] = MERGE_MASK_BUTTONS;
+                (MERGE_MASK_TEXT.to_owned(), None, vec![keep, cancel, apply])
+            }
             _ => return None,
         })
     }
@@ -2889,6 +2897,10 @@ impl Dialog {
             // (ours: the same box)
             Dialog::SaveElsewhere { why, .. } | Dialog::WorkAsk { why, .. } | Dialog::ChangedOutside { why, .. } => {
                 let text = super::build::text_width(why, TEXT);
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
+            }
+            Dialog::MergeMaskAsk => {
+                let text = super::build::text_width(MERGE_MASK_TEXT, TEXT);
                 ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
             }
             // measured: 726 × 150 px at 150 %
@@ -3061,6 +3073,10 @@ impl Dialog {
         }
         if let Dialog::ChangedOutside { why, work } = self {
             prompt_buttons(out, r, why, &changed_buttons(*work), th);
+            return;
+        }
+        if let Dialog::MergeMaskAsk = self {
+            prompt_buttons(out, r, MERGE_MASK_TEXT, &MERGE_MASK_BUTTONS, th);
             return;
         }
         if let Dialog::DeleteLayerAsk { never } = self {
@@ -3767,6 +3783,7 @@ impl Dialog {
             | Dialog::WorkAsk { .. }
             | Dialog::ChangedOutside { .. }
             | Dialog::DeleteLayerAsk { .. }
+            | Dialog::MergeMaskAsk
             | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)
             | Dialog::BatchExport(_)
@@ -3833,6 +3850,14 @@ pub fn prompt_text(name: &str) -> String {
 
 /// Revert's question (our own words).
 const REVERT_TEXT: &str = "Go back to the file as last saved? The changes since then are lost.";
+
+/// The question before a merge onto a layer with a mask (our own words), and its answers.
+const MERGE_MASK_TEXT: &str = "The layer below has a mask. Work it into the layer, or keep it as a mask over both?";
+const MERGE_MASK_BUTTONS: [(&str, Action, bool); 3] = [
+    ("Apply", Action::DialogOk, true),
+    ("Keep", Action::DialogDiscard, false),
+    ("Cancel", Action::DialogCancel, false),
+];
 
 /// The question before the canvas is turned with text layers in it (our own words).
 const TURN_TEXT: &str = "Text layers will be made raster layers first. Go on?";

@@ -318,6 +318,9 @@ pub struct FileInfo {
     pub dock: [bool; 3],
     /// The registered workspaces and the one loaded last (Window › Workspace).
     pub workspaces: crate::ui::workspaces::MenuNames,
+    /// Its lines under them, one a booth: the palette that stands for it, the names it is told by and
+    /// whether its icons open a pop-up.
+    pub booths: Vec<(crate::ui::layout::Palette, String, bool)>,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -1237,21 +1240,21 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 item("Hide All Palettes", "Tab", Action::HidePalettes, true),
                 item("Hide Title Bar(J)", "Shift+Tab", Action::HideTitleBar, true),
                 checked("Always Show Tab in Canvas(K)", "", Action::AlwaysTabs, true, files.always_tabs),
-                // measured: three ticks, then a line a booth to show it as a pop-up (not built)
-                sub(
-                    "Palette dock",
-                    vec![
+                // measured: three ticks, then a line a booth to show it as a pop-up (read: as a tab again
+                // once it is one)
+                sub("Palette dock", {
+                    let mut v = vec![
                         checked("Fix the width of palette dock", "", Action::PaletteDock(0), true, files.dock[0]),
                         checked("Lock palette height", "", Action::PaletteDock(1), true, files.dock[1]),
                         checked("Lock palette position(D)", "", Action::PaletteDock(2), true, files.dock[2]),
                         sep(),
-                        off("Display Tool as pop-up", ""),
-                        off("Display Color Set / Color History as pop-up", ""),
-                        off("Display Tool Group / Tool Settings / ... as pop-up", ""),
-                        off("Display Tool Sliders as pop-up", ""),
-                        off("Display Navigator / Sub View / ... as pop-up", ""),
-                    ],
-                ),
+                    ];
+                    v.extend(files.booths.iter().map(|(p, names, pops)| {
+                        let way = if *pops { "tab" } else { "pop-up" };
+                        item(&format!("Display {names} as {way}"), "", Action::PopUp(*p, !*pops), true)
+                    }));
+                    v
+                }),
             ]
         }
         9 => vec![

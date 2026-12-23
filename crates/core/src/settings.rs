@@ -278,6 +278,7 @@ pub(crate) fn workspace_json(w: &Workspace) -> Value {
         "fixedWidth": w.fixed_width,
         "fixedHeight": w.fixed_height,
         "stripMaterials": w.strip_materials,
+        "popUp": w.as_pop_up.iter().map(|p| p.name()).collect::<Vec<_>>(),
     })
 }
 
@@ -304,6 +305,11 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
         for k in crate::ui::layout::STRIP_MATERIALS {
             w.keep_strip_material(k, list.iter().any(|n| n.as_u64() == Some(u64::from(k))));
         }
+    }
+    // the palettes whose icons open them alone
+    if let Some(list) = v.get("popUp").and_then(Value::as_array) {
+        let names = list.iter().filter_map(Value::as_str);
+        w.as_pop_up = names.filter_map(crate::ui::layout::Palette::named).collect();
     }
     // kept as a whole tree (palettes moved, floating): read back as it is
     if crate::ui::docking::apply_tree(w, v) {

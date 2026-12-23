@@ -54,6 +54,7 @@ mod simple1;
 mod story1;
 mod story2;
 mod story3;
+mod strip_pop1;
 mod text1;
 mod tools10;
 mod tools2;
@@ -6103,13 +6104,17 @@ fn simple_modes_layer_settings_scroll_to_their_last_rows() {
     // the last row shows cut by the card's foot
     let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
     assert!((lock.bottom() - card.bottom()).abs() < 1e-3 && lock.h < simple::LAYER_ROW.1, "{lock:?} {card:?}");
-    // a finger dragged up the card brings it in whole, 12 over the foot, without pressing a row
+    // a finger dragged up the card brings it in whole, the last row (Merge with Layer Below, greyed on
+    // the lowest layer) 12 over the foot, without pressing a row
     let (x, y) = middle(r.rect(Hit::Act(Action::Clear)));
     let edits = r.e.edits();
-    r.drag((x, y), (x, y - 120.0));
+    r.drag((x, y), (x, y - 200.0));
     assert!(r.e.edits() == edits && r.ui.card == simple::Card::Layer);
     let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
-    assert!(close((lock.h, lock.bottom()), (simple::LAYER_ROW.1, card.bottom() - 12.0)), "{lock:?}");
+    assert!(
+        close((lock.h, lock.bottom()), (simple::LAYER_ROW.1, card.bottom() - 12.0 - simple::LAYER_ROW.1)),
+        "{lock:?}"
+    );
     r.click(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
     assert_eq!(r.e.document().layer(chosen).map(|l| l.lock_alpha), Some(true));
     // opened again, it starts at its top

@@ -1526,6 +1526,75 @@ impl Document {
         true
     }
 
+    /// What layer `upper` merged into `lower` under it stays when it can still be edited: vector lines
+    /// onto lines, balloons and texts together with a balloon among them (read), where neither has a
+    /// mask, an effect or an opacity to work in and the upper lies on it by Normal (GUESS: else the
+    /// picture would change); none: a raster layer.
+    fn joined_kind(upper: &Layer, lower: &Layer) -> Option<LayerKind> {
+        let bare = |l: &Layer| {
+            crate::compose::plain(l)
+                && l.shown_opacity() >= 1.0
+                && l.mask.as_ref().is_none_or(|m| !m.enabled)
+                && l.moved.is_none()
+                && !l.keyed
+        };
+        let on_top = upper.blend == LayerBlend::Mode(BlendMode::Normal) && (lower.clip || !upper.clip);
+        if !(bare(upper) && bare(lower) && on_top) {
+            return None;
+        }
+        match (upper.kind, lower.kind) {
+            (LayerKind::Vector, LayerKind::Vector) => Some(LayerKind::Vector),
+            (LayerKind::Balloon, LayerKind::Balloon | LayerKind::Text) | (LayerKind::Text, LayerKind::Balloon) => {
+                Some(LayerKind::Balloon)
+            }
+            _ => None,
+        }
+    }
+
+    /// Layer `id` merged into the one under it (Merge with layer below): the lower's name, blending
+    /// mode, clip, transparency lock, reference mark and palette colour stay (read), at 100 %
+    /// (measured), the rulers of both on it (read); lines, balloons and texts as
+    /// [`Document::joined_kind`]. The lower's mask is worked into its picture first, or with
+    /// `keep_mask` stays a mask, over the two (read).
+    pub fn merge_down(&mut self, id: LayerId, keep_mask: bool) -> bool {
+        let (Some(upper), Some(lower)) = (self.layer(id).cloned(), self.below(id).cloned()) else { return false };
+        let into = lower.id;
+        if let Some(kind) = Document::joined_kind(&upper, &lower) {
+            let _ = self.take(id);
+            let Some(l) = self.layer_mut(into) else { return false };
+            l.kind = kind;
+            l.strokes.extend(upper.strokes);
+            l.balloons.extend(upper.balloons);
+            l.rulers.extend(upper.rulers);
+            // the texts in their order, the last the layer's own
+            l.texts.extend(l.text.take());
+            l.texts.extend(upper.texts);
+            l.text = upper.text.or_else(|| l.texts.pop());
+            self.drop_keys(&[id]);
+            self.redraw(into);
+            return true;
+        }
+        let mask = if keep_mask { self.layer_mut(into).and_then(|l| l.mask.take()) } else { None };
+        let done = self.merge(&[into, id], into, false);
+        let Some(l) = self.layer_mut(into) else { return done };
+        if mask.is_some() {
+            l.mask = mask;
+        }
+        if done {
+            if let LayerBlend::Mode(_) = lower.blend {
+                l.blend = lower.blend;
+            }
+            l.clip = lower.clip;
+            l.lock_alpha = lower.lock_alpha;
+            l.palette = lower.palette;
+            l.palette_in_folder = lower.palette_in_folder;
+            l.palette_on_canvas = lower.palette_on_canvas;
+            l.rulers = lower.rulers;
+            l.rulers.extend(upper.rulers);
+        }
+        done
+    }
+
     /// Takes layer `id` out wherever it is (the last raster layer too: the caller keeps another).
     fn take(&mut self, id: LayerId) -> Option<Layer> {
         let place = self.place(id)?;

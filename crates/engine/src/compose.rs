@@ -926,7 +926,7 @@ fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32, map: Option<Affine>)
 }
 
 /// Whether a layer has no effect of its own (a tone or a layer colour).
-fn plain(layer: &Layer) -> bool {
+pub(crate) fn plain(layer: &Layer) -> bool {
     layer.tone.is_none()
         && !layer.colour.on
         && !layer.border.on

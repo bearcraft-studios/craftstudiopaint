@@ -53,6 +53,7 @@ mod spws;
 pub mod story;
 pub mod story_create;
 mod story_save;
+mod strip_pop;
 pub mod theme;
 pub mod timeline;
 mod tips;
@@ -510,6 +511,8 @@ pub(crate) const SETTINGS_MENU: u8 = 115;
 pub(crate) const CANVAS_MENU: u8 = 116;
 /// The Quick Access palette's menu, and the material palettes' (this plus the palette's number).
 pub(crate) const QUICK_MENU: u8 = 119;
+/// A folded dock's icon's own menu (`strip_pop`).
+pub(crate) const ICON_MENU: u8 = 117;
 pub(crate) const MATERIAL_MENU: u8 = 120;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
@@ -799,6 +802,10 @@ pub struct Ui {
     pub(crate) show_category: bool,
     /// A sub tool being dragged along its list: which, and where the pointer is.
     pub(crate) reorder: Option<(usize, f32, f32)>,
+    /// Where the palette open as a pop-up beside its icon stands, as last laid out (`strip_pop`).
+    pub(crate) pop_at: Option<R>,
+    /// The palette whose icon's own menu is open.
+    pub(crate) icon_menu: Option<Palette>,
     /// A tool or a tool group being dragged towards the command bar.
     pub(crate) bar_tool: Option<bar_settings::BarDrag>,
     /// View › Selection Launcher and Text launcher: the bars under a selection and under the text
@@ -1039,6 +1046,8 @@ impl Ui {
             show_category: false,
             reorder: None,
             bar_tool: None,
+            pop_at: None,
+            icon_menu: None,
             selection_launcher: true,
             selection_border: true,
             text_launcher: true,
@@ -1296,6 +1305,7 @@ impl Ui {
             let next = (self.ants + 1) as f64 * build::ANTS_STEP;
             (next - now).clamp(0.01, build::ANTS_STEP)
         });
+        let held_menu = self.held_menu_in(now);
         // a spin arrow held: its next repeat
         let hold = self.spin_hold.map(|h| match h.since {
             Some(since) => (since + spin_repeat_at(h.done) - now).clamp(0.01, SPIN_HOLD_DELAY),
@@ -1308,7 +1318,7 @@ impl Ui {
         let fade = self.fade_wake();
         // the export preview's file being written
         let export = self.export_look.working().then_some(0.05);
-        [export, ants, tip, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
+        [export, ants, tip, held_menu, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -2574,6 +2584,10 @@ impl Ui {
                 };
                 // the mouse's right and middle buttons work the canvas alone (GUESS: nothing on
                 // the interface); the lift goes nowhere
+                // (a palette's row or a folded dock's icon opens its own menu: read)
+                if t.buttons & crate::modkeys::RIGHT_CLICK != 0 && self.own_menu(e, hit, (x, y)) {
+                    return true;
+                }
                 if t.buttons & (crate::modkeys::RIGHT_CLICK | crate::modkeys::MIDDLE_CLICK) != 0 {
                     let start = (x, y);
                     let at = self.now;
@@ -2666,6 +2680,11 @@ impl Ui {
                         self.press = None;
                     }
                     Hit::Backdrop => {
+                        // (a palette open as a pop-up closes by a press outside it: read; the menu or
+                        // list over it first)
+                        if self.menu.is_none() && self.popup.is_none() {
+                            self.work.pop = None;
+                        }
                         self.menu = None;
                         self.keep_list_focus();
                         self.popup = None;
@@ -2804,6 +2823,10 @@ impl Ui {
                 let Some(p) = self.press else { return false };
                 if p.id != ev.id {
                     return false;
+                }
+                // (held long enough, the clock not read since)
+                if self.held_menu(e, self.now) {
+                    return true;
                 }
                 self.press = None;
                 self.release = (x, y);
@@ -3451,8 +3474,12 @@ impl Ui {
                     e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
                 }
             }
+            // (the desktop's strip beside a folded dock: its tabs open the dock, or their palette alone,
+            // as the dock's own icons do)
+            Hit::StripIcon { .. } | Hit::Tab { .. } if self.pop_from_icon(hit) => {}
             Hit::Tab { side, col, booth, tab } => {
                 if let Some(c) = self.work.column_mut(side, col) {
+                    c.collapsed = false;
                     // a tab of a booth not on the page shown (the strip's): the column's own booths back
                     if c.page.is_some_and(|p| p != booth) {
                         c.page = None;
@@ -3999,7 +4026,9 @@ impl Ui {
             Action::TakeTool(key) => self.take_bar_tool(e, t, key),
             Action::ShowMaterial(k) => {
                 let palette = Palette::Material(k);
-                if self.work.shows(palette) {
+                if self.pop_from_button(palette) {
+                    self.bump();
+                } else if self.work.shows(palette) {
                     self.work.hide(palette);
                     self.sync_viewport(e);
                 } else {
@@ -4008,6 +4037,7 @@ impl Ui {
             }
             Action::Material(k, a) => self.material_action(e, t, k, a),
             Action::Quick(a) => self.quick_action(e, t, a),
+            Action::PopUp(p, on) => self.set_pop_up(p, on),
             Action::PaletteDock(k) => {
                 let w = &mut self.work;
                 let flag = match k {
@@ -4349,6 +4379,10 @@ impl Ui {
                         layers::layer_action(e, LayerAction::Delete);
                     }
                 }
+            }
+            // onto a layer with a mask it asks what becomes of the mask (read)
+            Action::Layer(LayerAction::MergeDown) if e.merge_asks_mask() => {
+                self.dialog = Some(Dialog::MergeMaskAsk);
             }
             Action::Layer(l) => {
                 layers::layer_action(e, l);
@@ -4772,6 +4806,9 @@ impl Ui {
                 match self.dialog.take() {
                     Some(Dialog::SavePrompt { then, .. }) => self.proceed(e, then),
                     Some(Dialog::ChangedOutside { work, .. }) => self.overwrite_changed(e, work),
+                    Some(Dialog::MergeMaskAsk) => {
+                        e.merge_down_keeping(true);
+                    }
                     _ => {}
                 }
             }
@@ -5299,6 +5336,9 @@ impl Ui {
         }
         let Some(d) = self.dialog.take() else { return };
         match d {
+            Dialog::MergeMaskAsk => {
+                e.merge_down();
+            }
             Dialog::DeleteLayerAsk { never } => {
                 if never {
                     e.set_prefs(crate::prefs::Prefs { ask_delete_layer: false, ..e.prefs().clone() });

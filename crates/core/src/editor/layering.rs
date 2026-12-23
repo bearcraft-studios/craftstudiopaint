@@ -2,7 +2,7 @@
 //! a new place, the layer under a press picked, merging, rasterizing, masks made from the
 //! selection and worked into their layers.
 
-use craftstudiopaint_engine::document::{Drop, LayerId, LayerKind, Mask};
+use craftstudiopaint_engine::document::{Drop, Layer, LayerId, LayerKind, Mask};
 use craftstudiopaint_engine::raster::Raster;
 
 use super::Editor;
@@ -104,6 +104,11 @@ impl Editor {
         let d = &self.document;
         let Some(l) = d.layer(self.layer) else { return false };
         let quick = |id: LayerId| self.quick_mask.is_some_and(|(q, _)| q == id);
+        // (read: hidden layers and folders with nothing in them can't be merged)
+        let empty = |l: &Layer| l.is_folder() && l.children.is_empty();
+        if !l.visible || empty(l) {
+            return false;
+        }
         if self.paper_below() {
             // GUESSES: greyed with the paper hidden or locked, as a layer below would be
             return d.paper.shows()
@@ -116,6 +121,7 @@ impl Editor {
         }
         d.below(self.layer).is_some_and(|b| {
             b.visible
+                && !empty(b)
                 && !b.locked
                 && !l.locked
                 && !matches!(b.kind, LayerKind::Correction)
@@ -127,11 +133,30 @@ impl Editor {
         })
     }
 
-    /// The chosen layer merged into the one under it: one layer named after the lower, 100 %
-    /// Normal, looking as the two did (measured). Two selection layers make one selection layer,
+    /// Whether merging down has to ask first what becomes of the lower layer's mask: worked into its
+    /// picture, or kept over the two (read).
+    pub fn merge_asks_mask(&self) -> bool {
+        self.can_merge_down()
+            && !self.paper_below()
+            && !self.on_selection_layer()
+            && self
+                .document
+                .below(self.layer)
+                .is_some_and(|b| b.frame.is_none() && b.mask.as_ref().is_some_and(|m| m.enabled))
+    }
+
+    /// The chosen layer merged into the one under it, that one's mask worked into its picture (see
+    /// [`Editor::merge_down_keeping`]).
+    pub fn merge_down(&mut self) -> bool {
+        self.merge_down_keeping(false)
+    }
+
+    /// The chosen layer merged into the one under it: one layer named after the lower, at 100 % in the
+    /// lower's mode, looking as the two did (measured, both Normal; see
+    /// [`craftstudiopaint_engine::document::Document::merge_down`]); the lower's mask kept with `keep_mask`. Two selection layers make one selection layer,
     /// the lower's, its pixels the two's selected areas together (read: they may be merged; GUESS
     /// how: each at its full opacity, the lower's opacity and colour kept).
-    pub fn merge_down(&mut self) -> bool {
+    pub fn merge_down_keeping(&mut self, keep_mask: bool) -> bool {
         if !self.can_merge_down() {
             return false;
         }
@@ -153,7 +178,6 @@ impl Editor {
             });
         }
         let Some(lower) = self.document.below(self.layer).map(|l| l.id) else { return false };
-        let ids = [lower, self.layer];
         if self.on_selection_layer() {
             let upper = self.layer;
             return self.edit_document(None, |e| {
@@ -177,8 +201,9 @@ impl Editor {
                 true
             });
         }
+        let upper = self.layer;
         self.edit_document(None, |e| {
-            let done = e.document.merge(&ids, lower, false);
+            let done = e.document.merge_down(upper, keep_mask);
             if done {
                 e.layer = lower;
                 e.on_mask = false;
@@ -195,22 +220,32 @@ impl Editor {
             && self.document.place(self.layer).is_some_and(|p| p.parent.is_none() && p.index == 0)
     }
 
-    /// Whether several layers are selected to merge.
-    pub fn can_merge_selected(&self) -> bool {
-        self.selected_layers().len() > 1
+    /// The layers selected that show (read: Merge selected layers leaves the hidden ones hidden).
+    fn merging_selected(&self) -> Vec<LayerId> {
+        let shown = |id: &LayerId| self.document.layer(*id).is_some_and(|l| l.visible);
+        self.selected_layers().into_iter().filter(shown).collect()
     }
 
-    /// The layers selected merged into one named after the chosen layer, in its place (measured).
+    /// Whether several layers are selected to merge.
+    pub fn can_merge_selected(&self) -> bool {
+        self.merging_selected().len() > 1
+    }
+
+    /// The layers selected merged into one named after the chosen layer, in its place (measured); the
+    /// hidden ones stay as they are, and the merged one is neither locked nor a draft nor a reference
+    /// layer (read). With the chosen one hidden, the topmost shown takes its part (GUESS).
     pub fn merge_selected(&mut self) -> bool {
-        let ids = self.selected_layers();
-        if ids.len() < 2 {
-            return false;
-        }
-        let keep = self.layer;
+        let ids = self.merging_selected();
+        let Some(&top) = ids.last().filter(|_| ids.len() > 1) else { return false };
+        let keep = if ids.contains(&self.layer) { self.layer } else { top };
         self.name_step("Merge selected layers");
         self.edit_document(None, |e| {
             let done = e.document.merge(&ids, keep, false);
             if done {
+                if let Some(l) = e.document.layer_mut(keep) {
+                    (l.locked, l.draft, l.reference) = (false, false, false);
+                }
+                e.layer = keep;
                 e.on_mask = false;
                 e.others.clear();
             }

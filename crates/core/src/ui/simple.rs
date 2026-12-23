@@ -304,7 +304,8 @@ pub fn layer_menu() -> Vec<(&'static str, Option<Action>, bool)> {
         ("Add folder", Some(Action::Layer(LayerAction::NewFolder)), false),
         ("Add from images", None, true),
         ("Take photo and add", None, false),
-        ("Add merged layer", None, false),
+        // (every shown layer's picture on a new layer, as Studio Mode's Merge visible to new layer)
+        ("Add merged layer", Some(Action::Layer(LayerAction::MergeVisibleNew)), false),
     ]
 }
 
@@ -1416,7 +1417,7 @@ pub struct CardRow {
 
 /// The layer settings card's action rows for the chosen layer, top to bottom: shown or hidden,
 /// cleared, deleted (greyed where the layer can't go), clipped to the layer below, its
-/// transparent pixels locked (measured: the first four, more under them).
+/// transparent pixels locked, merged into the layer below (measured: the first four, more under them).
 pub fn layer_rows(e: &Editor) -> Vec<CardRow> {
     let id = e.layer();
     let Some(layer) = e.document().layer(id) else { return Vec::new() };
@@ -1436,6 +1437,11 @@ pub fn layer_rows(e: &Editor) -> Vec<CardRow> {
             Hit::Act(Action::Layer(LayerAction::LockAlpha)),
             layer.lock_alpha,
         ),
+        // (GUESS: its place, under the captured rows)
+        CardRow {
+            hit: e.can_merge_down().then_some(Hit::Act(Action::Layer(LayerAction::MergeDown))),
+            ..row(Icon::MergeDown, "Merge with Layer Below", Hit::Block, false)
+        },
     ]
 }
 

@@ -629,6 +629,11 @@ pub struct Workspace {
     /// The material palettes with a button of their own on the right strip (their numbers): the four
     /// shipped, less the ones hidden from the Window menu or by their own menu.
     pub strip_materials: Vec<u8>,
+    /// The palettes whose icon in a folded dock opens them alone, as a pop-up, instead of the whole dock
+    /// (a booth's together; none as shipped, measured).
+    pub as_pop_up: Vec<Palette>,
+    /// The palette open as a pop-up now (not kept).
+    pub pop: Option<Palette>,
 }
 
 /// A palette (or palettes framed together) floating in a window of its own (measured: the window's
@@ -789,6 +794,8 @@ impl Workspace {
                 fixed_width: false,
                 fixed_height: false,
                 strip_materials: STRIP_MATERIALS.to_vec(),
+                as_pop_up: Vec::new(),
+                pop: None,
             },
             LayoutKind::Tablet => {
                 let mut group = tool_group_column(209.0);
@@ -826,6 +833,8 @@ impl Workspace {
                     fixed_width: false,
                     fixed_height: false,
                     strip_materials: STRIP_MATERIALS.to_vec(),
+                    as_pop_up: Vec::new(),
+                    pop: None,
                 }
             }
             // its bars are its own (`super::mobile`), its palettes pop up one at a time
@@ -848,6 +857,8 @@ impl Workspace {
                 fixed_width: false,
                 fixed_height: false,
                 strip_materials: STRIP_MATERIALS.to_vec(),
+                as_pop_up: Vec::new(),
+                pop: None,
             },
         }
     }
@@ -983,6 +994,9 @@ impl Workspace {
     /// nothing gives its room to the others and a column left with nothing goes (measured: the Tool
     /// palette's). False when it wasn't shown.
     pub fn hide(&mut self, palette: Palette) -> bool {
+        if self.pop == Some(palette) {
+            self.pop = None;
+        }
         if let Some(t) = self.find_foot(palette) {
             self.foot.tabs.remove(t);
             self.foot.front = 0;
@@ -1051,6 +1065,9 @@ impl Workspace {
     /// Whether `palette` shows now (its column open, its booth on the page shown and it in front; or
     /// floating in front of its window).
     pub fn shows(&self, palette: Palette) -> bool {
+        if self.pop == Some(palette) {
+            return true;
+        }
         if let Some(t) = self.find_foot(palette) {
             return self.foot.front == t;
         }

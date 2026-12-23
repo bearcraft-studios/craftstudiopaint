@@ -35,6 +35,8 @@ pub mod keying;
 mod layering;
 pub mod liquifying;
 mod made_up;
+#[cfg(test)]
+mod merge_tests;
 pub mod model3d;
 pub mod object;
 mod ops;
