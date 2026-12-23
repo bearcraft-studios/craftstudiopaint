@@ -1,13 +1,24 @@
-# Test builds of every platform, run by hand (Actions › Release › Run workflow, or
-# `gh workflow run release.yml --ref main`): builds the chosen commit and keeps what it makes as
-# the run's artifacts for a week, releasing nothing (no tag, no GitHub release). <stem> is
-# craftstudiopaint-test-<commit date>-<commit> (packaging/build-name.sh).
+# Release pipeline. Pushing a tag test-release-<n> (test-release-1) builds every platform as
+# "<version>, test release <n>" (<version> in android/gradle.properties) and makes a DRAFT
+# pre-release titled "Test release #<n>", its notes from packaging/RELEASE_NOTES.md, with every
+# file below and one SHA256SUMS.txt: read it on GitHub and publish it. <stem> is
+# craftstudiopaint-test-release-<n>. Tags v* are kept for real versions: v<version> drafts the same
+# under the version's name, v<version>-nightly.<YYYYMMDD>.<n> a nightly with notes written by the
+# run (packaging/nightly-notes.sh). packaging/build-name.sh checks the tag
+# (packaging/release-test.sh tests it). Windows on ARM, Linux on ARM and the Mac failing leaves
+# their files out rather than holding up the release.
+#
+# A run by hand (Actions › Release › Run workflow, or `gh workflow run release.yml --ref main`) is
+# a test build: it keeps what it makes as the run's artifacts for a week and releases nothing.
+# There <stem> is craftstudiopaint-test-<commit date>-<commit>.
 #
 # Which download to pick (the run page's Artifacts list):
 #
 #   Android tablet     <stem>-android-arm64.apk                 almost every tablet (64-bit ARM)
 #                      <stem>-android-legacy-armeabi-v7a.apk    older 32-bit ARM tablets, only if
 #                                                               the arm64 one won't install
+#   Chromebook         <stem>-android-x86_64.apk                Chromebooks with an Intel or AMD
+#                                                               chip, and emulators
 #   Windows PC         <stem>-windows-x64.msi                   the installer: Start menu entry,
 #                                                               uninstalled in Settings › Apps
 #                      <stem>-windows-x64-portable(.zip)        no install: a zip that opens to
@@ -25,19 +36,20 @@
 #   Mac                <stem>-macos-universal.dmg               Apple silicon and Intel, macOS 11 or
 #                                                               newer (packaging/macos): signed with
 #                                                               a Developer ID and notarized when
-#                                                               the APPLE_* secrets exist, else ad
-#                                                               hoc
+#                                                               the APPLE_* secrets exist, else
+#                                                               unsigned (ad hoc)
 #   SHA256SUMS.txt     each file's SHA-256 (a portable folder's files under the folder's name)
 #
-# The files download as they are, with no zip around them, except the portable Windows folders:
-# GitHub zips a folder, and that zip is the portable build. The .tar.gz keeps the executable bit,
+# A test build's files download as they are, with no zip around them, except the portable Windows
+# folders: GitHub zips a folder, and that zip is the portable build (a release carries the .zip). The .tar.gz keeps the executable bit,
 # which a downloaded AppImage loses. Every desktop build carries the licences, NOTICE,
 # ATTRIBUTION.md, Inter-OFL.txt and the icon sets' LICENSE-<set>.txt (packaging/*/package.*).
 #
 # The APKs are signed with the organisation's release key (the CRAFTSTUDIOPAINT_KEY* secrets), so
-# a test build installs over the one before it and keeps its documents; it also sits beside a
-# debug build (a different package). Without the secrets (a fork) each run signs with a throwaway
-# key, and an earlier test build has to be uninstalled first, its documents with it. The desktop
+# a build installs over the one before it and keeps its documents; it also sits beside a debug
+# build (a different package). Without the secrets (a fork) a test build is signed with a
+# throwaway key (an earlier one has to be uninstalled first, its documents with it) and a tag
+# fails: a release is never signed with such a key. A test build's desktop
 # packages carry the version <app version>-test.<commit time>, so each test build's installer and
 # .deb replace the one before. The Windows installers aren't code-signed (SmartScreen asks first).
 #
@@ -47,10 +59,12 @@
 name: Release
 
 on:
+  push:
+    tags: ['test-release-*', 'v*']
   workflow_dispatch:
     inputs:
       android:
-        description: Android APKs (arm64 and 32-bit ARM)
+        description: Android APKs (arm64, 32-bit ARM and x86_64)
         type: boolean
         default: true
       windows:
@@ -83,7 +97,7 @@ env:
 jobs:
   apk:
     name: Android (APKs)
-    if: ${{ inputs.android }}
+    if: ${{ github.event_name == 'push' || inputs.android }}
     runs-on: ubuntu-24.04
     # a cold build (no cache yet) of both takes the longest; this only stops one that hangs
     timeout-minutes: 100
@@ -104,7 +118,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: aarch64-linux-android, armv7-linux-androideabi
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -137,6 +151,10 @@ jobs:
             } >>"$GITHUB_ENV"
             exit 0
           fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::No release key: a release is never signed with a throwaway key"
+            exit 1
+          fi
           echo "::warning::No release key (a fork?): this build is signed with a throwaway key"
           pass="$(openssl rand -hex 24)"
           echo "::add-mask::$pass"
@@ -153,17 +171,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      # one APK per ABI: 64-bit ARM, then 32-bit ARM (named to list after it); each has its own
+      # one APK per ABI: 64-bit ARM, 32-bit ARM (named to list after it) and x86_64; each has its own
       # version code (app/build.gradle.kts: the ABI's digit last), so each installs over the
       # build before it on its own kind of tablet
       - name: Build
         working-directory: android
         env:
           STEM: ${{ steps.name.outputs.stem }}
+          VERSION: ${{ steps.name.outputs.app_version }}
+          BUILD: ${{ steps.name.outputs.build }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          for build in arm64-v8a:arm64 armeabi-v7a:legacy-armeabi-v7a; do
-            ./gradlew --no-daemon :app:assembleRelease "-Pcraftstudiopaint.abis=${build%:*}"
+          for build in arm64-v8a:arm64 armeabi-v7a:legacy-armeabi-v7a x86_64:x86_64; do
+            ./gradlew --no-daemon :app:assembleRelease "-Pcraftstudiopaint.abis=${build%:*}" "-Pcraftstudiopaint.version=$VERSION" "-Pcraftstudiopaint.build=$BUILD"
             cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/$STEM-android-${build#*:}.apk"
           done
 
@@ -172,7 +192,7 @@ jobs:
           STEM: ${{ steps.name.outputs.stem }}
         run: |
           tools="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
-          for build in arm64-v8a:arm64 armeabi-v7a:legacy-armeabi-v7a; do
+          for build in arm64-v8a:arm64 armeabi-v7a:legacy-armeabi-v7a x86_64:x86_64; do
             apk="dist/$STEM-android-${build#*:}.apk"
             certs="$("${tools}apksigner" verify --print-certs "$apk")"
             # each holds its own ABI's library alone
@@ -189,12 +209,12 @@ jobs:
               echo
             } >>"$GITHUB_STEP_SUMMARY"
           done
-          # Android's 16 KB pages: the 64-bit library aligned for them
-          "${tools}zipalign" -c -P 16 -v 4 "dist/$STEM-android-arm64.apk" >/dev/null
+          # Android's 16 KB pages: the 64-bit libraries aligned for them
+          for abi in arm64 x86_64; do "${tools}zipalign" -c -P 16 -v 4 "dist/$STEM-android-$abi.apk" >/dev/null; done
           if [ "$KEY_KIND" = release ]; then
-            echo "The release key: they install over an earlier test build and keep its documents." >>"$GITHUB_STEP_SUMMARY"
+            echo "The release key: they install over an earlier build and keep its documents." >>"$GITHUB_STEP_SUMMARY"
           else
-            echo "A throwaway key: over an earlier test build, \`adb uninstall io.github.artcraftandroid.craftstudiopaint\` first." >>"$GITHUB_STEP_SUMMARY"
+            echo "A throwaway key: over an earlier build, \`adb uninstall io.github.artcraftandroid.craftstudiopaint\` first." >>"$GITHUB_STEP_SUMMARY"
           fi
 
       - id: sums
@@ -221,13 +241,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ steps.name.outputs.stem }}-android-x86_64.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      # for the release job
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' }}
+        with:
+          name: release-android
+          path: |
+            dist/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Remove the key
         if: always()
         run: rm -f "$RUNNER_TEMP/release.p12" "$RUNNER_TEMP/test.p12"
 
   windows:
     name: Windows (x64)
-    if: ${{ inputs.windows }}
+    if: ${{ github.event_name == 'push' || inputs.windows }}
     runs-on: windows-2025
     timeout-minutes: 90
     outputs:
@@ -267,6 +304,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          CRAFTSTUDIOPAINT_APP_VERSION: ${{ steps.name.outputs.app_version }}
         run: ./packaging/windows/package.ps1
 
       - id: sums
@@ -303,10 +341,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # for the release job
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' }}
+        with:
+          name: release-windows-x64
+          path: |
+            dist/*.msi
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
   # Windows on ARM: cross-built on the x64 runner, which has Visual Studio's ARM64 build tools
   windows-arm64:
     name: Windows (ARM64)
-    if: ${{ inputs.windows }}
+    continue-on-error: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' || inputs.windows }}
     runs-on: windows-2025
     timeout-minutes: 90
     outputs:
@@ -346,6 +396,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          CRAFTSTUDIOPAINT_APP_VERSION: ${{ steps.name.outputs.app_version }}
         run: ./packaging/windows/package.ps1
 
       - id: sums
@@ -379,9 +430,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # for the release job
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' }}
+        with:
+          name: release-windows-arm64
+          path: |
+            dist/*.msi
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+
   linux:
     name: Linux (x86_64)
-    if: ${{ inputs.linux }}
+    if: ${{ github.event_name == 'push' || inputs.linux }}
     # an older Ubuntu, so the binary runs on any distro with glibc 2.35 or newer
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -415,6 +478,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          CRAFTSTUDIOPAINT_APP_VERSION: ${{ steps.name.outputs.app_version }}
         run: bash packaging/linux/package.sh
 
       - id: sums
@@ -452,11 +516,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # for the release job
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' }}
+        with:
+          name: release-linux-x86_64
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   # Linux on 64-bit ARM, on GitHub's ARM runner (a public repository's); an older Ubuntu, as for
   # x86_64, for glibc 2.35 or newer
   linux-aarch64:
     name: Linux (aarch64)
-    if: ${{ inputs.linux }}
+    continue-on-error: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' || inputs.linux }}
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 60
     outputs:
@@ -489,6 +566,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          CRAFTSTUDIOPAINT_APP_VERSION: ${{ steps.name.outputs.app_version }}
         run: bash packaging/linux/package.sh
 
       - id: sums
@@ -522,16 +600,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # for the release job
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' }}
+        with:
+          name: release-linux-aarch64
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   # the Mac: Apple silicon and Intel in one app, in a .dmg. Signed with the team's Developer ID and
   # notarized when the APPLE_* secrets exist, else ad hoc.
   macos:
     name: macOS (universal)
-    if: ${{ inputs.macos }}
+    continue-on-error: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' || inputs.macos }}
     runs-on: macos-15
     # a first notarization can wait for hours; this only stops one that hangs
     timeout-minutes: 330
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
+      signed: ${{ steps.sums.outputs.signed }}
     env:
       DIST: ${{ github.workspace }}/dist
     steps:
@@ -555,7 +647,7 @@ jobs:
           cache-on-failure: true
 
       - name: Set up Developer ID signing and notarization
-        # without the secrets the app stays signed ad hoc, not notarized
+        # without the secrets the app stays unsigned (ad hoc), not notarized
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -568,25 +660,36 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          CRAFTSTUDIOPAINT_APP_VERSION: ${{ steps.name.outputs.app_version }}
         run: bash packaging/macos/package.sh
 
       - name: Remove the signing keychain and key
         if: always()
         run: bash packaging/macos/signing.sh --cleanup
 
+      # how the .dmg made above is signed, for the summary and the release's notes
       - id: sums
         name: Checksums
         run: |
+          signed=unsigned
+          if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
+            signed=signed
+            # package.sh notarizes and staples with the key, and fails if it can't
+            if [ -n "${APPLE_API_KEY_PATH:-}" ]; then signed=notarized; fi
+          fi
           {
             echo 'sums<<EOF'
             (cd dist && shasum -a 256 -b -- *.dmg | sed 's/ \*/  /')
             echo EOF
+            echo "signed=$signed"
           } >>"$GITHUB_OUTPUT"
           {
             (cd dist && for f in *.dmg; do echo "**$f** ($(du -h "$f" | cut -f1))"; echo; done)
-            if [ -z "${APPLE_SIGN_IDENTITY:-}" ]; then
-              echo "Ad hoc signed: open it once by System Settings › Privacy & Security › Open Anyway (or \`xattr -dr com.apple.quarantine \"/Applications/Craft Studio Paint.app\"\`)."
-            fi
+            case "$signed" in
+              notarized) echo "Signed with a Developer ID, notarized and stapled." ;;
+              signed) echo "Signed with a Developer ID, not notarized (no APPLE_API_KEY_* secrets)." ;;
+              *) echo "Unsigned (no Developer ID, ad hoc only): open it once by System Settings › Privacy & Security › Open Anyway (or \`xattr -dr com.apple.quarantine \"/Applications/Craft Studio Paint.app\"\`)." ;;
+            esac
           } >>"$GITHUB_STEP_SUMMARY"
 
       # the .dmg itself, not zipped again
@@ -597,11 +700,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # for the release job
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' }}
+        with:
+          name: release-macos
+          path: |
+            dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
   # every file's SHA-256 in one list, from what each job built (a job left out or failed adds none)
   checksums:
     name: SHA256SUMS.txt
     needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.ref_type != 'tag' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -636,3 +749,80 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 7
+
+  release:
+    name: GitHub Release (draft)
+    needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos]
+    # Windows on ARM, Linux on ARM and the Mac may have failed, their files left out
+    if: >-
+      ${{ github.ref_type == 'tag' && !cancelled() && needs.apk.result == 'success' &&
+      needs.windows.result == 'success' && needs.linux.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # a nightly's notes name the tag before it: the history and the tags, no files' history
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: tree:0
+
+      - id: name
+        name: Name
+        run: bash packaging/build-name.sh "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Checksums
+        run: (cd dist && sha256sum -- * >SHA256SUMS.txt && cat SHA256SUMS.txt >>"$GITHUB_STEP_SUMMARY")
+
+      - name: Draft the release
+        env:
+          STEM: ${{ steps.name.outputs.stem }}
+          TITLE: ${{ steps.name.outputs.title }}
+          NIGHTLY: ${{ steps.name.outputs.nightly }}
+          MAC: ${{ needs.macos.outputs.signed }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          # the files' names: VERSION in the notes
+          VERSION="${STEM#craftstudiopaint-}"
+          # what the notes say of the Mac app: nothing once notarized, or when there is no .dmg
+          case "$MAC" in
+            unsigned) mac="The Mac app isn't signed: allow it in System Settings › Privacy & Security." ;;
+            signed) mac="The Mac app isn't notarized: allow it in System Settings › Privacy & Security." ;;
+            *) mac= ;;
+          esac
+          if ! ls dist/*.dmg >/dev/null 2>&1; then mac=; fi
+          if [ "$NIGHTLY" = true ]; then
+            bash packaging/nightly-notes.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" >"$notes"
+            if [ -n "$mac" ]; then printf '\n%s\n' "$mac" >>"$notes"; fi
+          else
+            sed "s/VERSION/$VERSION/g" packaging/RELEASE_NOTES.md | while IFS= read -r line; do
+              case "$line" in
+                '- `'*)
+                  # a download's line goes when its file wasn't built
+                  file="${line#- \`}"
+                  [ -e "dist/${file%%\`*}" ] || continue
+                  ;;
+                "- The Mac app "*)
+                  [ -z "$mac" ] || printf -- '- %s\n' "$mac"
+                  continue
+                  ;;
+              esac
+              printf '%s\n' "$line"
+            done >"$notes"
+          fi
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease --latest=false --verify-tag --title "$TITLE" --notes-file "$notes" -- dist/*
+          {
+            echo "Draft pre-release **$GITHUB_REF_NAME** is ready: read it and publish it."
+            echo
+            ls dist
+          } >>"$GITHUB_STEP_SUMMARY"
