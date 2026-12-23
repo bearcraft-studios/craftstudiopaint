@@ -967,6 +967,21 @@ impl Editor {
         true
     }
 
+    /// The document as a file or the recovery data keeps it. A transform under way or a filter being set
+    /// isn't in it: its layer is kept as it was before, as calling it off leaves it (what it shows is the
+    /// document's only once it is confirmed, which counts as a change to save).
+    pub(crate) fn document_to_keep(&self) -> craftstudiopaint_engine::document::Document {
+        let mut d = self.document.clone();
+        let moved = self.transform.as_ref();
+        let moved = moved.and_then(|t| t.before.document.layer(t.layer).map(|l| (t.layer, &l.pixels)));
+        for (id, was) in moved.into_iter().chain(self.adjusted()) {
+            if let Some(l) = d.layer_mut(id) {
+                l.pixels = was.clone();
+            }
+        }
+        d
+    }
+
     /// The box's corners and the turning handle on the screen (screen pixels): top left, top
     /// right, bottom right, bottom left, then the turning handle.
     pub fn transform_frame(&self) -> Option<([Vec2; 4], Vec2)> {

@@ -56,7 +56,7 @@ impl Ui {
                     _ => place.clone().filter(|_| on_disk).map(|l| (l, seen.clone())),
                 };
                 let (location, seen) = page.map_or((None, None), |(l, s)| (Some(l), s));
-                let (document, chosen) = (ed.document().clone(), ed.layer());
+                let (document, chosen) = (ed.document_to_keep(), ed.layer());
                 Unsaved { doc, edits: ed.edits(), name: name.clone(), format, location, seen, document, chosen }
             })
             .collect()

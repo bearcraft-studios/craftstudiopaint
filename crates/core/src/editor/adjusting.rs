@@ -120,6 +120,12 @@ impl Editor {
         true
     }
 
+    /// The layer a change being set shows its work on, and its picture before (none for a correction
+    /// layer's: its picture isn't touched).
+    pub(super) fn adjusted(&self) -> Option<(LayerId, &Raster)> {
+        self.preview.as_ref().filter(|p| p.correction_layer.is_none()).map(|p| (p.layer, &p.original))
+    }
+
     /// Whether a change is being set.
     pub fn adjusting(&self) -> bool {
         self.preview.is_some()

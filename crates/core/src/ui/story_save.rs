@@ -285,14 +285,16 @@ impl Ui {
     fn write_page(&mut self, e: &mut Editor) -> bool {
         let TabKind::Page { work, file } = self.story.shown.clone() else { return false };
         e.flush();
-        let bytes = crate::clip::write_with(e.document(), e.layer(), e.quick_mask_layer());
+        // (a transform under way isn't in the file: it may still be called off)
+        let doc = e.document_to_keep();
+        let bytes = crate::clip::write_with(&doc, e.layer(), e.quick_mask_layer());
         // over the page's file only what comes out whole: else it stays as it was
-        if !crate::clip::sound(e.document(), &bytes) {
+        if !crate::clip::sound(&doc, &bytes) {
             log::error!("a page written over its file wouldn't come out whole: not written");
             self.tell(NOT_WHOLE_TEXT.to_owned());
             return true;
         }
-        let (edits, lost) = (e.edits(), losses(e.document()));
+        let (edits, lost) = (e.edits(), losses(&doc));
         let Some(w) = self.story.work_mut(work) else { return false };
         let Some(i) = w.work.pages.iter().position(|p| p.file == file) else { return false };
         let Some(folder) = w.work.folder.clone() else { return false };

@@ -532,7 +532,7 @@ impl Session {
             Ok(Taken {
                 doc: doc.unwrap_or_else(|| st.ui.shown_document()),
                 edits: e.edits(),
-                document: e.document().clone(),
+                document: e.document_to_keep(),
                 chosen: e.layer(),
                 quick_mask: e.quick_mask_layer(),
                 over: st.ui.saving_over() || !shown,
@@ -2312,6 +2312,36 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    #[test]
+    fn a_file_made_while_a_transform_is_under_way_keeps_the_layer_as_it_was_before_it() {
+        let s = Session::with_canvas(400, 300, 72);
+        // a 200 × 100 box from (100, 100), its transform moved 50 px down and not confirmed
+        s.with_editor(|e| {
+            e.select_all();
+            e.shrink_selection(100.0, false, true);
+            e.fill_layer(Rgba::BLACK);
+            e.deselect();
+            assert!(e.transform_begin((false, false)));
+            e.transform_set(|p, _, _| p.offset = engine::geom::Vec2::new(0.0, 50.0));
+        });
+        let bytes = s.file_bytes(FileKind::Project).unwrap();
+        s.saved("Box.craft".into(), FileKind::Project);
+        // called off: the document counts as saved, and its file holds it, not what the box showed
+        s.with_editor(|e| assert!(e.transform_cancel()));
+        assert!(!s.unsaved());
+        let (doc, chosen) = files::read_project(&bytes).unwrap();
+        let painted = doc.layer(chosen).unwrap().pixels.painted_bounds();
+        assert_eq!(painted, engine::geom::IRect::new(100, 100, 300, 200));
+        // nor is what a filter's or a correction's dialog shows before its OK
+        s.with_editor(|e| {
+            assert!(e.adjust_begin());
+            e.adjust_show(Some(&editor::adjusting::Change::Correction(engine::adjust::Correction::Reverse)));
+            assert_eq!(e.document().layer(chosen).unwrap().pixels.pixel(150, 150), [255; 4]);
+        });
+        let (doc, chosen) = files::read_project(&s.file_bytes(FileKind::Project).unwrap()).unwrap();
+        assert_eq!(doc.layer(chosen).unwrap().pixels.pixel(150, 150), [0, 0, 0, 255]);
     }
 
     #[test]
