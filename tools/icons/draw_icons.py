@@ -2838,6 +2838,47 @@ def reset_layout():
     return pic([window(), cut([dot(d, 5.6)]), path([(17.6, 13.2)] + bent(d, 4.4, -90, 182, 20), 0.95), dot(d, 1.45), path([d, (17.6, 13.2)], 0.9), dot((15.1, 13.9), 0.5), dot((13.7, 15.5), 0.5)])
 
 
+def workspace(badge=None, clear=5.4):
+    # a window with a palette's column down its left: Window > Workspace's pictures, a badge at the foot
+    return [window(), rod((9.4, 7.0), (9.4, 19.4), 0.9)] + ([cut([dot((17.6, 17.6), clear)])] + badge if badge else [])
+
+
+def workspace_register():
+    return pic(workspace([rod((17.6, 13.8), (17.6, 21.4)), rod((13.8, 17.6), (21.4, 17.6))]))
+
+
+def workspace_manage():
+    return pic([window(), [[dot((7.7, y), 1.0), rod((10.6, y), (16.6, y), 1.1)] for y in (9.9, 13.2, 16.5)]])
+
+
+def workspace_import_settings():
+    ticks = [[edge(6.7, y - 1.9, 10.5, y + 1.9, 0.5), rod((12.7, y), (17.0, y), 1.1)] for y in (10.1, 15.7)]
+    return pic([window(), ticks, path([(7.5, 10.0), (8.4, 11.0), (9.9, 9.0)], 0.9), path([(7.5, 15.6), (8.4, 16.6), (9.9, 14.6)], 0.9)])
+
+
+def workspace_reload():
+    d = (17.6, 17.6)
+    return pic(workspace([path(bent(d, 3.7, -30, 250, 20), 1.1), tri((17.9, 11.4), (17.9, 16.4), (14.6, 13.6))]))
+
+
+def workspace_import():
+    return pic(workspace([rod((17.6, 12.6), (17.6, 18.4)), tri((14.4, 17.6), (20.8, 17.6), (17.6, 21.6))]))
+
+
+def workspace_export():
+    return pic(workspace([rod((17.6, 21.4), (17.6, 16.0)), tri((14.4, 16.8), (20.8, 16.8), (17.6, 12.8))]))
+
+
+def workspace_illustration():
+    # two columns at the left, a picture on the canvas
+    return pic([window(), rod((7.6, 7.0), (7.6, 19.4), 0.9), rod((10.6, 7.0), (10.6, 19.4), 0.9), dot((16.6, 10.1), 1.3), tri((11.6, 18.2), (15.0, 12.6), (18.4, 18.2))])
+
+
+def workspace_comic():
+    # a column at each side, a page's frames on the canvas
+    return pic([window(), rod((7.4, 7.0), (7.4, 19.4), 0.9), rod((16.6, 7.0), (16.6, 19.4), 0.9), box(9.2, 8.7, 14.8, 12.2), box(9.2, 13.6, 11.5, 17.9), box(12.7, 13.6, 14.8, 17.9)])
+
+
 def layout_desktop():
     return pic([edge(3.5, 4.5, 20.5, 16.0, 1.3), rod((12, 16.0), (12, 19.4), 1.6), rod((7.8, 19.5), (16.2, 19.5))])
 
@@ -3563,6 +3604,11 @@ ICONS = [
     ('About', about), ('ShareLog', share_log), ('SimpleMode', simple_mode),
     ('ResetLayout', reset_layout), ('LayoutDesktop', layout_desktop),
     ('LayoutTablet', layout_tablet), ('CommandBar', command_bar),
+    # Window > Workspace's lines
+    ('WorkspaceRegister', workspace_register), ('WorkspaceManage', workspace_manage),
+    ('WorkspaceImportSettings', workspace_import_settings), ('WorkspaceReload', workspace_reload),
+    ('WorkspaceImport', workspace_import), ('WorkspaceExport', workspace_export),
+    ('WorkspaceIllustration', workspace_illustration), ('WorkspaceComic', workspace_comic),
     ('AdvancedSettings', advanced_settings), ('HideTitleBar', hide_title_bar),
     ('AlwaysTabs', always_tabs), ('ShowTools', show_tools), ('ShowToolSliders', tool_sliders),
     ('ShowBrushSize', show_brush_size),

@@ -347,6 +347,16 @@ pub enum Action {
     ColourSetsDuplicate,
     ColourSetsDelete,
     ColourSetsRename,
+    /// Window › Workspace: a dialog, a file, or one of its dialogs' buttons (`super::workspaces`).
+    WorkspaceRegister,
+    WorkspaceManage,
+    WorkspaceImportSettings,
+    WorkspaceReload,
+    WorkspaceLoad(super::workspaces::Which),
+    WorkspaceImport,
+    WorkspaceExport,
+    WorkspaceDelete,
+    WorkspaceRename,
     /// View › Snap › Snap to rulers on or off.
     SnapRulers,
     /// View › Snap › Snap to special rulers on or off.
@@ -739,6 +749,8 @@ pub enum ToggleId {
     DialogPaper,
     /// The tablet's Delete question's "Do not show again".
     DoNotAsk,
+    /// A tick of Workspace import settings (`super::workspaces::TICK_BAR` and on).
+    Workspace(u8),
     TabletLayout,
     /// A check on a Preferences page (see `dialog::PREF_FOLDERS_THROUGH`).
     Pref(u8),
@@ -972,6 +984,8 @@ pub enum Hit {
     ApproxCell(u16),
     /// A set's row in the Edit color sets dialog.
     ColourSetRow(u8),
+    /// A workspace's row in the Manage Workspace dialog.
+    WorkspaceRow(u8),
     /// A row of Command Bar Settings' tree, by its place among the rows shown.
     BarRow(u16),
     /// A command bar button while Command Bar Settings shows (it chooses the button), by its group

@@ -1303,6 +1303,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         revert: ui.location.is_some(),
         story: ui.story_menu(),
         dock: [ui.work.fixed_width, ui.work.fixed_height, ui.work.locked],
+        workspaces: ui.workspaces.names(),
     }
 }
 
@@ -2693,6 +2694,18 @@ const ADDABLE: &[CommandButton] = &[
     button("resetLayout", Icon::ResetLayout, Action::ResetLayout),
     button("desktopLayout", Icon::LayoutDesktop, Action::Layout(LayoutKind::Desktop)),
     button("tabletLayout", Icon::LayoutTablet, Action::Layout(LayoutKind::Tablet)),
+    button("registerWorkspace", Icon::WorkspaceRegister, Action::WorkspaceRegister),
+    button("manageWorkspace", Icon::WorkspaceManage, Action::WorkspaceManage),
+    button("workspaceImportSettings", Icon::WorkspaceImportSettings, Action::WorkspaceImportSettings),
+    button("reloadWorkspace", Icon::WorkspaceReload, Action::WorkspaceReload),
+    button("importWorkspace", Icon::WorkspaceImport, Action::WorkspaceImport),
+    button("exportWorkspace", Icon::WorkspaceExport, Action::WorkspaceExport),
+    button(
+        "illustrationWorkspace",
+        Icon::WorkspaceIllustration,
+        Action::WorkspaceLoad(super::workspaces::Which::Stock(0)),
+    ),
+    button("comicWorkspace", Icon::WorkspaceComic, Action::WorkspaceLoad(super::workspaces::Which::Stock(1))),
     button("commandBar", Icon::CommandBar, Action::CommandBar),
     button("advancedToolSettings", Icon::AdvancedSettings, Action::Advanced),
     button("hideTitleBar", Icon::HideTitleBar, Action::HideTitleBar),

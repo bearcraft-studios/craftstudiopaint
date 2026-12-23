@@ -167,6 +167,12 @@ fun EditorScreen(vm: CanvasViewModel) {
     val exportColourSet = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportColourSet(context, vm, uri) }
     }
+    val importWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.viewModelScope.launch { importWorkspace(context, vm, uri) }
+    }
+    val exportWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { exportWorkspace(context, vm, uri) }
+    }
     val exportSubTool = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportSubTool(context, vm, uri) }
     }
@@ -255,6 +261,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))
                 is UiRequest.ImportPages -> importPages.launch(arrayOf("*/*"))
                 is UiRequest.ExportColourSet -> exportColourSet.launch(r.name)
+                is UiRequest.ImportWorkspace -> importWorkspace.launch(arrayOf("*/*"))
+                is UiRequest.ExportWorkspace -> exportWorkspace.launch(r.name)
                 is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
                 is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
                 is UiRequest.ExportSubTools -> exportSubTools.launch(null)
@@ -815,22 +823,62 @@ private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
     if (kept.isNotEmpty()) vm.changed()
 }
 
-/** A swatch file the user picked (the Color Set palette's Import color set). */
+/** The most a colour file may be: what the core takes (COLOUR_FILE_LIMIT). */
+private const val COLOUR_FILE_LIMIT = 8L * 1024 * 1024
+
+/** A colour set or swatch file the user picked (the Color Set palette's Import color set). */
 private suspend fun importColourSet(context: Context, vm: CanvasViewModel, uri: Uri) {
     val name = displayName(context, uri)
-    val bytes = readBytes(context, uri)
-    if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.importColourSet(name, bytes)
+    val read = readLimited(context, uri, COLOUR_FILE_LIMIT)
+    val bytes = read.bytes
+    when {
+        bytes != null -> vm.session.importColourSet(name, bytes)
+        read.tooLarge -> vm.session.tell("$name is larger than a color set file can be.")
+        else -> vm.session.tell("$name couldn't be read.")
+    }
     vm.changed()
 }
 
-/** The shown colour set written to the swatch file the user picked (Export color set). */
+/** The shown colour set written to the file the user picked, of the kind its name says (Export color set). */
 private suspend fun exportColourSet(context: Context, vm: CanvasViewModel, uri: Uri) {
     val error = withContext(Dispatchers.IO) {
         try {
-            val bytes = vm.session.colourSetFile()
+            val bytes = vm.session.colourSetFile(displayName(context, uri))
             writeWhole(context, uri, displayName(context, uri), false, bytes)
         } catch (e: SessionException) {
             e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: RuntimeException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("${displayName(context, uri)} couldn't be saved: $error")
+    vm.changed()
+}
+
+/** The most a workspace file may be: what the core takes (WORKSPACE_FILE_LIMIT). */
+private const val WORKSPACE_FILE_LIMIT = 4L * 1024 * 1024
+
+/** A workspace file the user picked (Window, Workspace, Import workspace file). */
+private suspend fun importWorkspace(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val name = displayName(context, uri)
+    val read = readLimited(context, uri, WORKSPACE_FILE_LIMIT)
+    val bytes = read.bytes
+    when {
+        bytes != null -> vm.session.importWorkspace(name, bytes)
+        read.tooLarge -> vm.session.tell("$name is larger than a workspace file can be.")
+        else -> vm.session.tell("$name couldn't be read.")
+    }
+    vm.changed()
+}
+
+/** The workspace as it stands written to the file the user picked (Export workspace file). */
+private suspend fun exportWorkspace(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val name = displayName(context, uri)
+            writeWhole(context, uri, name, false, vm.session.workspaceFile(name))
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {

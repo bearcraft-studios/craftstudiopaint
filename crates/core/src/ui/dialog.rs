@@ -734,6 +734,8 @@ pub enum Dialog {
     },
     /// The colour sets being edited (OK keeps them, Cancel drops the changes).
     ColourSets(ColourSets),
+    /// Window › Workspace's dialogs.
+    Workspace(super::workspaces::WorkspaceDialog),
     /// A new frame folder: its name, whether its border is drawn and the line's width.
     FrameFolder(FrameFolder),
     /// Create Perspective Ruler: how many vanishing points and whether on a new layer (measured:
@@ -1911,6 +1913,7 @@ impl Dialog {
                     k => n.get(k).map_or(String::new(), |v| v.to_string()),
                 }
             }
+            (Dialog::Workspace(d), FieldId::DialogName) => d.field(),
             (Dialog::ColourSets(d), FieldId::DialogName) => d.colours.set().map_or(String::new(), |s| s.name.clone()),
             _ => String::new(),
         }
@@ -2020,6 +2023,10 @@ impl Dialog {
             if let Some(v) = crate::numbers::number(text) {
                 a.set(usize::from(i), v as f32);
             }
+            return;
+        }
+        if let (Dialog::Workspace(d), FieldId::DialogName) = (&mut *self, id) {
+            d.set_field(text);
             return;
         }
         if let (Dialog::ColourSets(d), FieldId::DialogName) = (&mut *self, id) {
@@ -2260,6 +2267,7 @@ impl Dialog {
         }
         match (self, id) {
             (Dialog::NewCanvas(n), ToggleId::DialogPaper) => n.paper = !n.paper,
+            (Dialog::Workspace(d), ToggleId::Workspace(k)) => d.toggle(k),
             (Dialog::DeleteLayerAsk { never }, ToggleId::DoNotAsk) => *never = !*never,
             (Dialog::Preferences { live, .. }, ToggleId::FingerTools) => {
                 live.fingers = Some(!live.fingers.unwrap_or(true))
@@ -2712,6 +2720,7 @@ impl Dialog {
             Dialog::ToolProps(t) if t.create => "Create custom tool",
             Dialog::ToolProps(_) => "Tool Properties",
             Dialog::ColourSets(_) => "Edit color sets",
+            Dialog::Workspace(d) => d.title(),
             Dialog::FrameFolder(_) => "New frame folder",
             Dialog::Perspective { .. } => "Create Perspective Ruler",
             Dialog::Resolution(_) => "Change Image Resolution",
@@ -2845,6 +2854,7 @@ impl Dialog {
             Dialog::Confirm { .. } => (377.3, 116.0),
             // measured: 571 × 494 px at 150 %
             Dialog::ColourSets(_) => (571.0 / 1.5, 494.0 / 1.5),
+            Dialog::Workspace(d) => d.size(),
             // measured: 681 × 227 px at 150 %
             Dialog::FrameFolder(_) => (681.0 / 1.5, 227.0 / 1.5),
             // measured: 486 × 257 px at 150 %
@@ -3064,6 +3074,10 @@ impl Dialog {
         }
         if let Dialog::ToolProps(t) = self {
             tool_props(out, r, t, self.title(), th, field);
+            return;
+        }
+        if let Dialog::Workspace(d) = self {
+            d.draw(out, r, th, field);
             return;
         }
         if let Dialog::ColourSets(d) = self {
@@ -3766,6 +3780,7 @@ impl Dialog {
             | Dialog::Licences
             | Dialog::BarSettings(_)
             | Dialog::ColourSets(_)
+            | Dialog::Workspace(_)
             | Dialog::NewCanvas(_)
             | Dialog::Preferences { .. } => {}
             Dialog::About => {

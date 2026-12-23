@@ -48,6 +48,7 @@ mod save_over;
 pub mod simple;
 pub mod size_dialogs;
 mod size_ring;
+mod spws;
 pub mod story;
 pub mod story_create;
 mod story_save;
@@ -55,6 +56,7 @@ pub mod theme;
 pub mod timeline;
 mod tips;
 pub(crate) mod tool_materials;
+pub mod workspaces;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -182,11 +184,20 @@ pub enum UiRequest {
     CopyPicture,
     /// Pick a sub tool file and hand its name and bytes to `Session::import_sub_tool`.
     ImportSubTool,
-    /// Pick a swatch file (`.aco`) and hand its name and bytes to `Session::import_colour_set`.
+    /// Pick a colour set file (`.cls`) or a swatch file (`.aco`) and hand its name and bytes to
+    /// `Session::import_colour_set`.
     ImportColourSet,
-    /// Write `Session::colour_set_file` to a file the user picks (a swatch file), named `name` to
-    /// start with.
+    /// Write `Session::colour_set_file` (given the picked file's name) to a file the user picks, a
+    /// colour set file (`.cls`) or a swatch file (`.aco`), named `name` to start with.
     ExportColourSet {
+        name: String,
+    },
+    /// Pick a workspace file (`.craftworkspace`, `.spws`) and hand its name and bytes to
+    /// `Session::import_workspace`.
+    ImportWorkspace,
+    /// Write `Session::workspace_file` (given the picked file's name) to a file the user picks, named
+    /// `name` to start with.
+    ExportWorkspace {
         name: String,
     },
     /// Write `Session::sub_tool_file` to a file the user picks, named `name` to start with.
@@ -543,6 +554,7 @@ pub struct Ui {
     pub(crate) work: Workspace,
     /// The layout chosen, and the palettes of those not shown.
     pub(crate) layouts: layouts::Layouts,
+    pub(crate) workspaces: workspaces::Workspaces,
     pub(crate) hover: Option<Hit>,
     press: Option<Press>,
     /// Where the last press was let go (units; a pop-up slider opens there: read).
@@ -876,6 +888,7 @@ impl Ui {
             theme: ThemeKind::Dark,
             work: Workspace::for_app(kind, InterfaceSize::Touch, desktop),
             layouts: layouts::Layouts::starting(kind, desktop),
+            workspaces: workspaces::Workspaces::default(),
             hover: None,
             press: None,
             release: (0.0, 0.0),
@@ -3596,6 +3609,11 @@ impl Ui {
                     }
                 }
             }
+            Hit::WorkspaceRow(i) => {
+                if let Some(Dialog::Workspace(d)) = self.dialog.as_mut() {
+                    d.choose(i);
+                }
+            }
             Hit::ColourSetRow(i) | Hit::ColourSetHandle(i) => {
                 if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
                     d.colours.show_set(usize::from(i));
@@ -4289,6 +4307,8 @@ impl Ui {
             }
             Action::ResetLayout => {
                 self.work = self.first_workspace(self.work.kind);
+                // (no registered one is shown any more: GUESS)
+                self.workspaces.current = None;
                 self.sync_viewport(e);
             }
             Action::Theme(k) => {
@@ -4951,7 +4971,8 @@ impl Ui {
             Action::ColourSetImport => self.requests.push(UiRequest::ImportColourSet),
             Action::ColourSetExport => {
                 if let Some(s) = e.colours().set() {
-                    self.requests.push(UiRequest::ExportColourSet { name: format!("{}.aco", s.name) });
+                    self.requests
+                        .push(UiRequest::ExportColourSet { name: format!("{}.{}", s.name, crate::cls::EXTENSION) });
                 }
             }
             Action::ColourReplace => {
@@ -4982,6 +5003,15 @@ impl Ui {
                 let (x, y) = self.pointer_at;
                 self.screen_pick_follow(e, x * self.density, y * self.density);
             }
+            Action::WorkspaceRegister
+            | Action::WorkspaceManage
+            | Action::WorkspaceImportSettings
+            | Action::WorkspaceReload
+            | Action::WorkspaceLoad(_)
+            | Action::WorkspaceImport
+            | Action::WorkspaceExport
+            | Action::WorkspaceDelete
+            | Action::WorkspaceRename => self.workspace_action(e, a),
             Action::ColourSetsDialog => {
                 self.dialog = Some(Dialog::ColourSets(dialog::ColourSets { colours: e.colours().clone(), drag: None }));
             }
@@ -5258,6 +5288,7 @@ impl Ui {
                     self.dialog = back.map(|b| *b);
                 }
             },
+            Dialog::Workspace(d) => self.workspace_ok(e, d),
             Dialog::ColourSets(d) => {
                 e.edit_colours(|c, _| {
                     let changed = *c != d.colours;
@@ -7246,6 +7277,7 @@ impl Ui {
             }
             ToggleId::DialogPaper
             | ToggleId::DoNotAsk
+            | ToggleId::Workspace(_)
             | ToggleId::TabletLayout
             | ToggleId::Pref(_)
             | ToggleId::TouchSize

@@ -316,6 +316,8 @@ pub struct FileInfo {
     /// Window › Palette dock's ticks: Fix the width of palette dock, Lock palette height, Lock palette
     /// position.
     pub dock: [bool; 3],
+    /// The registered workspaces and the one loaded last (Window › Workspace).
+    pub workspaces: crate::ui::workspaces::MenuNames,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -1132,8 +1134,39 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 off_sub("Canvas"),
                 sep(),
                 sub("Workspace", {
+                    use crate::ui::workspaces::{STOCK, Which};
+                    let w = &files.workspaces;
+                    let one =
+                        |name: &str, k: Which| checked(name, "", Action::WorkspaceLoad(k), true, w.current == Some(k));
+                    let reload = w.current_name().map(|n| format!("Reload \"{n}\""));
+                    // measured: these lines in this order (the two of materials not built), the
+                    // registered ones, then the shipped; the file lines are ours
                     let mut v = vec![
                         item("Reset to Default", "", Action::ResetLayout, true),
+                        sep(),
+                        item("Register Workspace...", "", Action::WorkspaceRegister, true),
+                        off("Register workspace as material...", ""),
+                        off("Search for workspace material(s)", ""),
+                        item("Manage Workspace...", "", Action::WorkspaceManage, !w.own.is_empty()),
+                        item("Workspace import settings...", "", Action::WorkspaceImportSettings, true),
+                        item(
+                            reload.as_deref().unwrap_or("Reload workspace"),
+                            "",
+                            Action::WorkspaceReload,
+                            reload.is_some(),
+                        ),
+                        sep(),
+                        item("Import workspace file...", "", Action::WorkspaceImport, true),
+                        item("Export workspace file...", "", Action::WorkspaceExport, true),
+                        sep(),
+                    ];
+                    v.extend(w.own.iter().enumerate().map(|(i, n)| one(n, Which::Own(i as u8))));
+                    if !w.own.is_empty() {
+                        v.push(sep());
+                    }
+                    v.extend(STOCK.iter().enumerate().map(|(i, n)| one(n, Which::Stock(i as u8))));
+                    v.extend([
+                        off("By category", ""),
                         sep(),
                         checked(
                             "Desktop layout",
@@ -1149,7 +1182,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                             true,
                             kind == LayoutKind::Tablet,
                         ),
-                    ];
+                    ]);
                     // the tablet app's switch is in its logo menu and floats at the canvas's corner
                     if desktop {
                         v.extend([sep(), item("Switch to Simple Mode", "", Action::SimpleMode(true), true)]);

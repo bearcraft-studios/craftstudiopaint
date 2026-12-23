@@ -909,6 +909,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("simpleSwitchAsks".into(), json!(ui.simple_switch_asks));
     m.insert("simpleRgb".into(), json!(ui.simple_rgb));
     crate::ui::layouts::keep(ui, &mut m);
+    crate::ui::workspaces::keep(ui, &mut m);
     crate::ui::materials::keep(ui, &mut m);
     crate::ui::quick_access::keep(ui, &mut m);
     m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
@@ -1119,6 +1120,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
         ui.scaling = s;
     }
     crate::ui::layouts::put_back(ui, v);
+    crate::ui::workspaces::put_back(ui, v);
     crate::ui::quick_access::put_back(ui, v);
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
         ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();

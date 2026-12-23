@@ -62,6 +62,7 @@ mod tools6;
 mod tools7;
 mod tools8;
 mod tools9;
+mod workspace1;
 
 struct Rig {
     e: Editor,
@@ -14276,7 +14277,7 @@ fn the_black_and_white_buttons_switch_what_a_monochrome_layer_shows() {
 }
 
 #[test]
-fn the_colour_sets_menu_imports_and_exports_swatch_files() {
+fn the_colour_sets_menu_imports_and_exports_colour_set_files() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.show_palette(&mut r.e, Palette::ColourSet);
     let items = build::menu_items(&r.ui, &r.e, super::COLOUR_SET_MENU);
@@ -14284,7 +14285,7 @@ fn the_colour_sets_menu_imports_and_exports_swatch_files() {
     assert_eq!((on("Import color set..."), on("Export color set...")), (Some(true), Some(true)));
     r.ui.act(&mut r.e, &mut r.t, Action::ColourSetImport);
     assert!(r.ui.take_requests().contains(&UiRequest::ImportColourSet));
-    let name = r.e.colours().set().map(|s| format!("{}.aco", s.name)).expect("set");
+    let name = r.e.colours().set().map(|s| format!("{}.cls", s.name)).expect("set");
     r.ui.act(&mut r.e, &mut r.t, Action::ColourSetExport);
     assert!(r.ui.take_requests().contains(&UiRequest::ExportColourSet { name }));
 }

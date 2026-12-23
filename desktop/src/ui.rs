@@ -909,8 +909,16 @@ fn requests(session: &Session, state: &mut UiState) {
                 import_sub_tool_paths(session, &paths);
             }
             UiRequest::ImportColourSet => {
-                let picked = rfd::FileDialog::new().add_filter("Swatch file", &["aco"]).pick_file();
+                let picked = rfd::FileDialog::new()
+                    .add_filter("All supported formats", &["cls", "aco"])
+                    .add_filter("Color set file", &["cls"])
+                    .add_filter("Swatch file", &["aco"])
+                    .pick_file();
                 let Some(path) = picked else { continue };
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() > craftstudiopaint_core::COLOUR_FILE_LIMIT) {
+                    session.tell(craftstudiopaint_core::cls::too_large(&file_name(&path)));
+                    continue;
+                }
                 match std::fs::read(&path) {
                     Ok(bytes) => {
                         session.import_colour_set(file_name(&path), bytes);
@@ -919,16 +927,45 @@ fn requests(session: &Session, state: &mut UiState) {
                 }
             }
             UiRequest::ExportColourSet { name } => {
-                let picked =
-                    rfd::FileDialog::new().add_filter("Swatch file", &["aco"]).set_file_name(&name).save_file();
+                let picked = rfd::FileDialog::new()
+                    .add_filter("Color set file", &["cls"])
+                    .add_filter("Swatch file", &["aco"])
+                    .set_file_name(&name)
+                    .save_file();
                 let Some(path) = picked else { continue };
-                match session.colour_set_file() {
+                match session.colour_set_file(file_name(&path)) {
                     Ok(bytes) => {
                         if let Err(e) = write_whole(&path, &bytes) {
                             session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
                         }
                     }
                     Err(e) => session.tell(e.to_string()),
+                }
+            }
+            UiRequest::ImportWorkspace => {
+                let picked =
+                    rfd::FileDialog::new().add_filter("Workspace file", &["craftworkspace", "spws"]).pick_file();
+                let Some(path) = picked else { continue };
+                let name = file_name(&path);
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() > craftstudiopaint_core::WORKSPACE_FILE_LIMIT) {
+                    session.tell(format!("{name} is larger than a workspace file can be."));
+                    continue;
+                }
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        session.import_workspace(name, bytes);
+                    }
+                    Err(e) => session.tell(format!("{name} couldn't be read: {e}")),
+                }
+            }
+            UiRequest::ExportWorkspace { name } => {
+                let picked = rfd::FileDialog::new()
+                    .add_filter("Workspace file", &["craftworkspace"])
+                    .set_file_name(&name)
+                    .save_file();
+                let Some(path) = picked else { continue };
+                if let Err(e) = write_whole(&path, &session.workspace_file(file_name(&path))) {
+                    session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
                 }
             }
             UiRequest::ExportSubTool { name } => {

@@ -351,7 +351,7 @@ pub(crate) fn layout_key(kind: LayoutKind) -> &'static str {
 /// Every layout, in the order the kept settings are read.
 const KINDS: [LayoutKind; 3] = [LayoutKind::Desktop, LayoutKind::Tablet, LayoutKind::Mobile];
 
-fn layout_named(key: &str) -> Option<LayoutKind> {
+pub(crate) fn layout_named(key: &str) -> Option<LayoutKind> {
     KINDS.into_iter().find(|k| layout_key(*k) == key)
 }
 

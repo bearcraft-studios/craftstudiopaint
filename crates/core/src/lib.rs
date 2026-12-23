@@ -16,6 +16,7 @@ pub mod animfile;
 pub mod applog;
 mod brushfile;
 pub mod clip;
+pub mod cls;
 pub mod colours;
 pub mod commands;
 pub mod detail;
@@ -54,6 +55,10 @@ mod zipread;
 
 /// The largest file the sub tool import takes (the apps read no larger).
 pub const SUB_TOOL_FILE_LIMIT: u64 = zipread::MAX_ARCHIVE as u64;
+/// The largest colour file the colour set import takes (the apps read no larger).
+pub const COLOUR_FILE_LIMIT: u64 = cls::MAX_FILE as u64;
+/// The largest workspace file taken.
+pub const WORKSPACE_FILE_LIMIT: u64 = ui::workspaces::MAX_FILE as u64;
 
 pub(crate) use craftstudiopaint_engine::par;
 #[cfg(target_os = "android")]
@@ -1671,11 +1676,12 @@ impl Session {
         })
     }
 
-    /// Swatch file `name` brought in (`UiRequest::ImportColourSet`): its colours a new set named
-    /// after the file, after the shown one and shown. False (the user told why) when it can't be
+    /// Colour set or swatch file `name` brought in (`UiRequest::ImportColourSet`): its colours a new
+    /// set, named as the file says (a swatch file has no name: after the file), after the shown one
+    /// and shown. False (the user told why) when it can't be
     /// read.
     pub fn import_colour_set(&self, name: String, bytes: Vec<u8>) -> bool {
-        let read = colours::read_aco(&name, &bytes);
+        let read = cls::read(&name, &bytes);
         self.with(|st| match read {
             Ok(set) => {
                 st.editor.edit_colours(|c, _| {
@@ -1692,15 +1698,30 @@ impl Session {
         })
     }
 
-    /// The shown colour set as a swatch file (`UiRequest::ExportColourSet`).
-    pub fn colour_set_file(&self) -> Result<Vec<u8>, SessionError> {
+    /// The shown colour set as the file `name` the user picked (`UiRequest::ExportColourSet`): a
+    /// swatch file when it ends in `.aco`, else a colour set file.
+    pub fn colour_set_file(&self, name: String) -> Result<Vec<u8>, SessionError> {
         self.with(|st| {
             st.editor
                 .colours()
                 .set()
-                .map(colours::write_aco)
+                .map(
+                    |s| if name.to_ascii_lowercase().ends_with(".aco") { colours::write_aco(s) } else { cls::write(s) },
+                )
                 .ok_or_else(|| SessionError::File { reason: "There is no color set to export.".to_owned() })
         })
+    }
+
+    /// Workspace file `name` brought in (`UiRequest::ImportWorkspace`): registered under its name and
+    /// shown, Workspace import settings asked first while they say so. False (the user told why) when
+    /// it can't be read.
+    pub fn import_workspace(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.with(|st| st.ui.import_workspace(&mut st.editor, &name, &bytes))
+    }
+
+    /// The workspace as it stands as the file `name` the user picked (`UiRequest::ExportWorkspace`).
+    pub fn workspace_file(&self, name: String) -> Vec<u8> {
+        self.with(|st| st.ui.workspace_file(&st.editor, &name))
     }
 
     /// The sub tool in hand as a sub tool file (`UiRequest::ExportSubTool`).
@@ -1720,8 +1741,8 @@ impl Session {
     }
 
     /// A file dropped on the window, read from `location` (a path, or the system's address for
-    /// it; empty when unknown): a sub tool file is brought in, anything else opens as File › Open
-    /// would.
+    /// it; empty when unknown): a sub tool file, a colour set or a workspace is brought in, anything
+    /// else opens as File › Open would.
     pub fn drop_file(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
         // an archive of brush files (what testers and sites hand out): opened, its tools taken
         if name.to_ascii_lowercase().ends_with(".zip") && zipread::looks_like_zip(&bytes) {
@@ -1733,6 +1754,10 @@ impl Session {
             || sut::is_brush_file(&bytes);
         if sub_tool {
             self.import_sub_tool_files(vec![name], vec![bytes], Vec::new())
+        } else if cls::is_colour_file(&name, &bytes) {
+            self.import_colour_set(name, bytes)
+        } else if ui::workspaces::is_workspace_file(&name) {
+            self.import_workspace(name, bytes)
         } else {
             self.open_file_at(name, location, bytes)
         }
