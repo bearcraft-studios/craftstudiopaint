@@ -14,6 +14,10 @@ use crate::clip::sqlite::{self, Value};
 use crate::clip::sqlitewrite::{self, NewTable};
 
 mod book;
+pub mod folio;
+pub mod webtoon;
+
+pub use folio::Folio;
 
 /// The management file's extension.
 pub const MANAGEMENT_EXTENSION: &str = "cmc";
@@ -273,6 +277,12 @@ pub struct Work {
     /// the side the binding doesn't lead from.
     pub cover: bool,
     pub setup: PageSetup,
+    /// How its pages are numbered.
+    pub folio: Folio,
+    /// The page manager shows its pages as a strip (View: Webtoon), its columns running from right
+    /// to left or from left to right (Webtoon reading direction).
+    pub webtoon: bool,
+    pub wrap_left: bool,
     pub pages: Vec<Page>,
     /// The highest number a page file has had (new files go on from it).
     pub max_file: u32,
@@ -330,6 +340,9 @@ impl Work {
             start,
             cover: false,
             setup,
+            folio: Folio::default(),
+            webtoon: false,
+            wrap_left: false,
             pages: Vec::new(),
             max_file: 0,
             folder: None,
@@ -453,6 +466,14 @@ impl Work {
             self.max_file += 1;
         }
         self.max_file
+    }
+
+    /// View: the strip or page by page; and Webtoon reading direction.
+    pub fn set_view(&mut self, webtoon: bool, wrap_left: bool) {
+        if (self.webtoon, self.wrap_left) != (webtoon, wrap_left) {
+            (self.webtoon, self.wrap_left) = (webtoon, wrap_left);
+            self.changed();
+        }
     }
 
     fn changed(&mut self) {
@@ -1001,23 +1022,19 @@ impl Work {
         let int = Value::Int;
         let real = Value::Real;
         let text = |t: &str| Value::Text(t.to_owned());
+        if let Some(v) = self.folio.value(column) {
+            return v;
+        }
         match column {
             "ProjectInternalVersion" => text("1.1.0"),
             "ProjectRootCanvasNode" => int(1),
             "ComicBindPosition" => int(i64::from(self.binding == Binding::Right)),
             "ComicStartPage" => int(i64::from(self.start == Side::Right)),
             "ComicCoverExist" => int(i64::from(self.cover)),
-            "ComicWebtoonWrapDirection" | "ComicStoryStoryIndex" | "ComicStoryStoryPosition" => int(1),
-            "ComicStoryAuthorPosition" | "ComicStoryNombreEdgeUnit" => int(2),
-            "ComicStoryPageNumberStart" | "ComicStoryNombreStart" => int(1),
-            "ComicStoryPageNumberPosition" => int(3),
-            "ComicStoryNombrePosition" => int(5),
-            "ComicStoryNombreFont" => text("Tahoma"),
-            "ComicStoryNombreFontSize" => real(9.0),
-            "ComicStoryNombreFontPostScriptName" => Value::Null,
-            "ComicStoryNombreEdgeWidth" => real(0.3),
-            "ComicStoryYPageNombreOffset" => real(5.0),
-            "ComicStoryYPageNombreOffsetUnit" | "ComicStoryXPageNombreOffsetUnit" => int(2),
+            "ComicShowStyle" => int(i64::from(self.webtoon)),
+            "ComicWebtoonWrapDirection" => int(i64::from(!self.wrap_left)),
+            "ComicStoryStoryIndex" | "ComicStoryStoryPosition" => int(1),
+            "ComicStoryAuthorPosition" => int(2),
             "DefaultPageUnit" => int(2),
             "DefaultPageWidth" => real(s.canvas.0),
             "DefaultPageHeight" => real(s.canvas.1),
@@ -1156,6 +1173,9 @@ pub struct Listing {
     pub start: Side,
     pub cover: bool,
     pub setup: PageSetup,
+    pub folio: Folio,
+    pub webtoon: bool,
+    pub wrap_left: bool,
     pub max_file: u32,
     pub pages: Vec<(String, bool)>,
     /// Each page's row in the file, and the file itself (what of it isn't read here goes back with
@@ -1236,6 +1256,11 @@ pub fn read_cmc(bytes: &[u8]) -> Result<Listing, String> {
         start: if int("ComicStartPage") == 1 { Side::Right } else { Side::Left },
         cover: int("ComicCoverExist") == 1,
         setup,
+        folio: Folio::read(get),
+        // (0 page by page, measured; 1 the strip: GUESS)
+        webtoon: int("ComicShowStyle") == 1,
+        // (a new work's is 1: GUESS from left to right, 0 the other way)
+        wrap_left: get("ComicWebtoonWrapDirection").and_then(Value::as_int) == Some(0),
         max_file: u32::try_from(int("MaxCanvasFileIndex")).unwrap_or(0),
         pages,
         nodes: page_nodes,
@@ -1254,6 +1279,9 @@ impl Work {
             start: l.start,
             cover: l.cover,
             setup: l.setup,
+            folio: l.folio,
+            webtoon: l.webtoon,
+            wrap_left: l.wrap_left,
             pages: Vec::new(),
             max_file: l.max_file,
             folder: None,

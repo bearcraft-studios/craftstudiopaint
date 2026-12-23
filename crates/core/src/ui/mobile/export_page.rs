@@ -5,9 +5,9 @@
 //! without a watermark.
 
 use super::super::dialog::{
-    self, Dialog, EXPORT_BACKGROUND, EXPORT_DPI, EXPORT_DRAFT, EXPORT_ICC, EXPORT_PIXELS, EXPORT_PREVIEW,
-    EXPORT_RANGE_LIST, EXPORT_RANGES, EXPORT_SCALE, EXPORT_TEXT, EXPORT_TRANSPARENCY, EXPORT_WEBP_QUALITY,
-    EXPORT_WEBP_SIZE, ExportSettings,
+    self, Dialog, EXPORT_BACKGROUND, EXPORT_DPI, EXPORT_DRAFT, EXPORT_FOLIO, EXPORT_ICC, EXPORT_PIXELS, EXPORT_PREVIEW,
+    EXPORT_RANGE_LIST, EXPORT_RANGES, EXPORT_SCALE, EXPORT_STORY, EXPORT_TEXT, EXPORT_TRANSPARENCY,
+    EXPORT_WEBP_QUALITY, EXPORT_WEBP_SIZE, ExportSettings,
 };
 use super::super::draw::{Align, Out, R};
 use super::super::export_presets::{self as ep, PresetPage};
@@ -121,13 +121,14 @@ fn settings(f: &mut Form<'_>, x: &ExportSettings) {
         _ => {}
     }
     f.plain_heading("Output image");
+    let pages = x.range.is_some();
     for (on, words, k) in [
         (o.draft, "Draft", Some(EXPORT_DRAFT)),
         (false, "Crop marks", None),
         (false, "Inner border", None),
         (o.text, "Text", Some(EXPORT_TEXT)),
-        (false, "Story Information", None),
-        (false, "Folio", None),
+        (pages && o.story, "Story Information", pages.then_some(EXPORT_STORY)),
+        (pages && o.folio, "Folio", pages.then_some(EXPORT_FOLIO)),
         (false, "Camera path", None),
         (false, "Safety margin", None),
     ] {

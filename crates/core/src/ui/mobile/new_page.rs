@@ -12,7 +12,7 @@ use super::super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
 use super::super::icons::Icon;
 use super::super::new_presets::{self, AddPreset};
 use super::super::story::{self, NewComic, StoryAction};
-use super::super::{Ui, export_presets};
+use super::super::{Ui, export_presets, folio};
 use super::form::{Form, GAP, RIM, ROW, STACKED, TICK, TIGHT, WORDS};
 use super::px;
 use crate::editor::Editor;
@@ -493,17 +493,30 @@ pub(super) fn comic(f: &mut Form<'_>, n: &NewComic) {
     number(f, 0.0, "Subtitle:", "", None, false);
     number(f, 0.0, "Author:", "", None, false);
     listed(f, "Place:", "Bottom", None);
-    f.lead = GAP;
-    f.check_row(0.0, false, "Page number", None);
+    number_rows(f, n, folio::phone::number_rows(n));
     f.lead = SECTION;
     section(f, "Folio", None);
-    number(f, 0.0, "Start number:", "1", None, false);
-    listed(f, "Color:", "Black", None);
-    f.lead = GAP;
-    for words in ["Put edges", "Folio", "Blind folio"] {
-        f.check_row(0.0, false, words, None);
-    }
+    number_rows(f, n, folio::phone::folio_rows(n));
     f.end_group(PANEL_IN, px(40.0));
+}
+
+/// The page numbers' rows.
+fn number_rows(f: &mut Form<'_>, n: &NewComic, rows: Vec<folio::phone::Row>) {
+    use folio::phone::Row;
+    for row in rows {
+        match row {
+            Row::Number(words, k, live) => {
+                let shown = folio::field_text(n, k).unwrap_or_default();
+                number(f, 0.0, words, &shown, Row::field(k, live), false);
+            }
+            Row::List(words, shown, k, live) => listed(f, words, &shown, Row::list(k, live)),
+            Row::Tick(words, on, k) => {
+                f.lead = GAP;
+                f.check_row(0.0, on, words, Some(Row::tick(k)));
+                f.lead = ROWS;
+            }
+        }
+    }
 }
 
 fn pages_list() -> ChoiceId {

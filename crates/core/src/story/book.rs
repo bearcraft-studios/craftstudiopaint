@@ -1,5 +1,5 @@
 //! A work's management file kept with the work: written again, everything in it this app doesn't
-//! read goes back as the file had it (the author, how page numbers look, the notes on the pages,
+//! read goes back as the file had it (the author, the story's name, the notes on the pages,
 //! entries of kinds it doesn't know, the registry), with only what the work changed put in. A file
 //! that can't go back whole isn't written over: the work is asked to be saved as a new one.
 
@@ -137,7 +137,8 @@ pub(super) fn written(w: &Work, file: &[u8]) -> Option<Vec<u8>> {
     let back = read_cmc(&out).ok()?;
     let pages = back.pages.iter().map(|(f, s)| (f.as_str(), *s));
     (pages.eq(w.pages.iter().map(|p| (p.file.as_str(), p.spread)))
-        && (back.binding, back.start, &back.setup) == (w.binding, w.start, &w.setup))
+        && (back.webtoon, back.wrap_left) == (w.webtoon, w.wrap_left)
+        && (back.binding, back.start, &back.setup, &back.folio) == (w.binding, w.start, &w.setup, &w.folio))
         .then_some(out)
 }
 

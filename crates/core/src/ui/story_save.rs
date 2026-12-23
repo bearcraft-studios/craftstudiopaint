@@ -29,6 +29,8 @@ pub enum Then {
     Split,
     /// The document written as a `.clip` all the same (`save_over`).
     Clip,
+    /// A strip's files written over those of that name (`webtoon`).
+    Strip,
 }
 
 /// A work on its way into a folder: a new one, or an open one saved as another (its number).
@@ -317,6 +319,7 @@ impl Ui {
             }
             (Then::NewWork, _) => self.work_elsewhere(),
             (Then::Clip, _) => self.save_clip_anyway(e),
+            (Then::Strip, _) => self.write_strip(e),
             (Then::Combine { drop_empty }, Some((id, i))) => self.combine_pages(e, id, i, drop_empty, true),
             (Then::Split, Some((id, i))) => self.split_page(e, id, i, true),
             _ => {}
@@ -391,6 +394,7 @@ impl Ui {
                 } else {
                     Work::new(&name, n.setup(), n.binding, n.start, n.pages, n.spreads)
                 };
+                work.folio = n.folio;
                 work.folder = Some(folder);
                 work.sub = Some(name);
                 let id = self.story.add(work, HashMap::new());
@@ -436,25 +440,16 @@ impl Ui {
         job.taken = true;
         match job.job.clone() {
             Job::Bytes(b) => Ok(b.to_vec()),
+            Job::Strip { work, settings, parts } => self.strip_bytes(e, work, &settings, &parts),
             Job::Export { work, item, kind, options, range } => {
-                let doc = self.page_document(e, work, item.file).ok_or("The page couldn't be read.")?;
-                let doc = story::export_document(&doc, item.half);
-                let doc = match self.story.work(work) {
-                    Some(w) => story::cropped(&doc, &w.work.setup, range),
-                    None => doc,
-                };
+                let doc = self.export_page(e, work, item, &options, range)?;
                 crate::files::export_bytes(&doc, kind, &options)
             }
             Job::Pdf { work, items, options, range } => {
                 let left = self.story.work(work).is_none_or(|w| w.work.binding == Binding::Left);
                 let mut pages = Vec::new();
                 for item in items {
-                    let doc = self.page_document(e, work, item.file).ok_or("The page couldn't be read.")?;
-                    let doc = story::export_document(&doc, item.half);
-                    let doc = match self.story.work(work) {
-                        Some(w) => story::cropped(&doc, &w.work.setup, range),
-                        None => doc,
-                    };
+                    let doc = self.export_page(e, work, item, &options, range)?;
                     let picture = crate::files::export_picture(&doc, &options);
                     pages.push(crate::pdf::page(&picture, options.out_dpi(doc.dpi), &options.pdf)?);
                 }
@@ -462,6 +457,22 @@ impl Ui {
                 Ok(crate::pdf::pdf_pages(&pages, &options.pdf, &profile, crate::APP_NAME, left))
             }
         }
+    }
+
+    /// A page of work `id` as an export takes it: its numbers on it, the half asked for, cut to the
+    /// export range.
+    pub(super) fn export_page(
+        &self,
+        e: &Editor,
+        id: u64,
+        item: story::ExportItem,
+        o: &crate::files::ExportOptions,
+        range: u8,
+    ) -> Result<craftstudiopaint_engine::document::Document, String> {
+        let doc = self.page_document(e, id, item.file).ok_or("The page couldn't be read.")?;
+        let Some(w) = self.story.work(id) else { return Ok(story::export_document(&doc, item.half)) };
+        let doc = w.work.numbered(item.file, &doc, o.folio, o.story);
+        Ok(story::cropped(&story::export_document(&doc, item.half), &w.work.setup, range))
     }
 
     /// A file asked for by `UiRequest::WriteInFolder` was written (`ok`) or not (it stays to be
@@ -502,6 +513,7 @@ impl Ui {
                 }
             }
             After::BatchDone => {
+                self.story.strip_page = None;
                 self.dialog = Some(Dialog::Message("The batch export is complete.".to_owned()));
             }
             After::Nothing => {}

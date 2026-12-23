@@ -84,7 +84,7 @@ impl ExportPreset {
         let mut out = o.clone();
         let held = |g: usize| self.groups.get(g).copied().unwrap_or(false);
         if held(G_OUTPUT) {
-            (out.draft, out.text) = (p.draft, p.text);
+            (out.draft, out.text, out.story, out.folio) = (p.draft, p.text, p.story, p.folio);
         }
         if held(G_COLOUR) {
             (out.colour, out.icc, out.transparency) = (p.colour, p.icc, p.transparency);
@@ -363,7 +363,7 @@ pub fn preset_json(p: &ExportPreset) -> Value {
         "name": p.name,
         "extension": p.kind.extension(),
         "groups": p.groups.to_vec(),
-        "draft": o.draft, "text": o.text,
+        "draft": o.draft, "text": o.text, "story": o.story, "folio": o.folio,
         "colour": ExpressionColour::ALL.iter().position(|c| *c == o.colour).unwrap_or(0),
         "icc": o.icc, "transparency": o.transparency,
         "layerTone": o.layer_tone, "toneByScale": o.tone_by_scale,
@@ -411,6 +411,8 @@ pub fn preset_of_with(
     let mut options = ExportOptions {
         draft: flag("draft", d.draft),
         text: flag("text", d.text),
+        story: flag("story", d.story),
+        folio: flag("folio", d.folio),
         colour: colour.unwrap_or(d.colour),
         icc: flag("icc", d.icc),
         transparency: flag("transparency", d.transparency),

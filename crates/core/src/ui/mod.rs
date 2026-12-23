@@ -24,6 +24,7 @@ pub(crate) mod export_presets;
 pub(crate) mod export_size;
 pub(crate) mod export_watermark;
 mod filing;
+pub mod folio;
 pub mod hits;
 mod icon_data;
 pub mod icons;
@@ -58,6 +59,7 @@ pub mod theme;
 pub mod timeline;
 mod tips;
 pub(crate) mod tool_materials;
+pub mod webtoon;
 pub mod workspaces;
 
 use std::cell::RefCell;
@@ -3321,6 +3323,9 @@ impl Ui {
         let n = text.chars().count() as u32;
         let from = if self.field_selected.as_ref() == self.field.as_ref() { 0 } else { n };
         // a phone page's box: its own fill and its numbers' size
+        // (a work's folio's words before and after its number)
+        let words =
+            matches!((id, &self.dialog), (FieldId::Adjust(k), Some(Dialog::Story(_))) if folio::takes_words(*k));
         let page =
             self.mobile.typed_fill.filter(|_| self.dialog.as_ref().is_some_and(|d| mobile::page::shows(self, d)));
         Some(TextField {
@@ -3337,7 +3342,7 @@ impl Ui {
                     | FieldId::FontSearch
                     | FieldId::MaterialSearch(_)
                     | FieldId::QuickSearch
-            ),
+            ) && !words,
             colour: theme::opaque(th.text),
             background: theme::opaque(page.unwrap_or(th.list)),
             caret: theme::opaque(th.text),
@@ -6164,14 +6169,15 @@ impl Ui {
         self.duplicating = None;
         self.story.placing = None;
         self.story.open_in = None;
+        self.story.strip = None;
         // (a dialog that asked for a folder goes on only once its OK is pressed again)
         match self.dialog.as_mut() {
             Some(Dialog::BatchExport(b)) => b.waiting = false,
-            Some(Dialog::Story(d)) => {
-                if let story::StoryDialog::New(n) = d.as_mut() {
-                    n.waiting = false;
-                }
-            }
+            Some(Dialog::Story(d)) => match d.as_mut() {
+                story::StoryDialog::New(n) => n.waiting = false,
+                story::StoryDialog::Webtoon(x) => x.waiting = false,
+                _ => {}
+            },
             _ => {}
         }
         self.bump();

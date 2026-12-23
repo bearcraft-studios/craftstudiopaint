@@ -12,6 +12,7 @@ use super::hits::{Action, FieldId, Hit, ScrollId, SliderId};
 use super::icons::Icon;
 use super::layout::{self, Column, LayoutKind, Palette, Side};
 use super::menus::{self, Item};
+use super::story::StoryAction;
 use super::theme::{Theme, ThemeKind};
 use super::{
     APP_MENU, APPROX_MENU, BLEND_MENU, COLOUR_SET_MENU, DOC_MENU, FileKind, GROUP_MENU, HISTORY_MENU, INFO_MENU,
@@ -256,6 +257,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         canvas_overlay(&mut out, ui, e, f.canvas, th);
         // a work's page: its crop marks; its page manager: its own tab over the canvas window, or
         // its strip beside a page
+        ui.make_page_numbers(e, f.canvas);
         ui.draw_page_marks(&mut out, e, f.canvas);
         ui.draw_story(&mut out, &f, th);
         ruler_bars(&mut out, ui, e, f.canvas);
@@ -2769,6 +2771,13 @@ const ADDABLE: &[CommandButton] = &[
     button("textLauncher", Icon::TextLauncher, Action::TextLauncher),
     button("gridSettings", Icon::GridSettings, Action::GridSettings),
     button("cropMarks", Icon::CropMarks, Action::Story(crate::ui::story::StoryAction::CropMarks)),
+    // View's Story Information, Story's View and Webtoon reading direction, File's Export webtoon
+    button("storyInformation", Icon::StoryInformation, Action::Story(StoryAction::Information)),
+    button("pageByPage", Icon::PageByPage, Action::Story(StoryAction::View(false))),
+    button("webtoonView", Icon::WebtoonView, Action::Story(StoryAction::View(true))),
+    button("webtoonRightToLeft", Icon::WebtoonRightToLeft, Action::Story(StoryAction::WebtoonWay(true))),
+    button("webtoonLeftToRight", Icon::WebtoonLeftToRight, Action::Story(StoryAction::WebtoonWay(false))),
+    button("exportWebtoon", Icon::ExportWebtoon, Action::Story(StoryAction::ExportWebtoon)),
     // Edit's last lines
     button("toDrawingColour", Icon::ToDrawingColour, Action::ToDrawingColour),
     button("brightnessToOpacity", Icon::BrightnessToOpacity, Action::BrightnessToOpacity),
@@ -3061,6 +3070,9 @@ fn ticked(files: &menus::FileInfo, e: &Editor, a: Action) -> bool {
         Action::SelectionLauncher => files.selection_launcher,
         Action::TextLauncher => files.text_launcher,
         Action::Story(crate::ui::story::StoryAction::CropMarks) => files.story.page_open && files.story.marks,
+        Action::Story(StoryAction::Information) => files.story.information == Some(true),
+        Action::Story(StoryAction::View(webtoon)) => files.story.work && files.story.webtoon == webtoon,
+        Action::Story(StoryAction::WebtoonWay(left)) => files.story.webtoon && files.story.wrap_left == left,
         Action::Layer(la) => {
             let layer = e.document().layer(e.layer());
             let mask = layer.and_then(|l| l.mask.as_ref());
@@ -3146,7 +3158,9 @@ pub(super) fn button_lit(ui: &Ui, e: &Editor, t: &Touches, a: Action) -> bool {
         | Action::SelectionBorder
         | Action::SelectionLauncher
         | Action::TextLauncher
-        | Action::Story(crate::ui::story::StoryAction::CropMarks) => ticked(&file_info(ui), e, a),
+        | Action::Story(
+            StoryAction::CropMarks | StoryAction::Information | StoryAction::View(_) | StoryAction::WebtoonWay(_),
+        ) => ticked(&file_info(ui), e, a),
         // the layer's switches lit while their menu lines are ticked (ours)
         Action::Layer(
             LayerAction::MaskOnOff
@@ -3196,6 +3210,9 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         Action::Story(crate::ui::story::StoryAction::CropMarks) => {
             matches!(ui.story.shown, crate::ui::story::TabKind::Page { .. })
         }
+        Action::Story(StoryAction::Information) => ui.story_menu().information.is_some(),
+        Action::Story(StoryAction::View(_)) => ui.story_menu().work,
+        Action::Story(StoryAction::WebtoonWay(_) | StoryAction::ExportWebtoon) => ui.story_menu().webtoon,
         Action::DivideEqually => e.document().frame_folder_of(e.layer()).is_some(),
         Action::Layer(LayerAction::MaskOnOff | LayerAction::ShowMaskArea | LayerAction::MaskLink) => {
             e.document().layer(e.layer()).is_some_and(|l| l.mask.is_some())

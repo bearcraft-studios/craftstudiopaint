@@ -3273,6 +3273,44 @@ def switch_arrows():
                 arc((12.0, 12.0), 8.0, 100, 162, w), poly([(4.1, 10.0), (1.6, 13.7), (6.6, 13.7)], 0.15)])
 
 
+def page_box(x0, y0, x1, y1, w=1.1, r=0.7):
+    """A page's outline standing alone (a work's page, or a strip of them)."""
+    return path(corners([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], r), w, True)
+
+
+def story_information():
+    """A page with a line of words and its number under it (what a work prints outside its pages)."""
+    return pic([page_box(5.0, 3.2, 19.3, 16.4), rod((5.0, 19.9), (12.8, 19.9), 1.4), slab(16.2, 18.4, 19.3, 21.5, 0.6)])
+
+
+def page_by_page():
+    """Two pages side by side (a work's pages shown one by one)."""
+    return pic([page_box(3.3, 6.0, 10.6, 18.2), page_box(13.7, 6.0, 21.0, 18.2)])
+
+
+def strip(x0, x1, y0=3.0, y1=21.2):
+    """Pages one under the other with only a line between them."""
+    third = (y1 - y0) / 3
+    return [tint_slab(x0, y0, x1, y1, 0.4, 0.7), page_box(x0, y0, x1, y1)] + [rod((x0, y0 + third * k), (x1, y0 + third * k), 0.9) for k in (1, 2)]
+
+
+def webtoon_view():
+    """A strip of pages (a webtoon's view)."""
+    return pic([strip(7.6, 16.7)])
+
+
+def export_webtoon():
+    """A strip of pages with an arrow out of it."""
+    return pic([strip(3.6, 11.2), rod((13.4, 12.1), (18.0, 12.1), 1.4), tri((17.4, 8.7), (21.6, 12.1), (17.4, 15.5))])
+
+
+def webtoon_way(left):
+    """Two strips with an arrow under them, the way they follow each other."""
+    a, b, c = (4.0, 8.2, 20.3) if left else (20.3, 16.1, 4.0)
+    return pic([page_box(4.4, 2.9, 10.4, 14.2), rod((4.4, 8.5), (10.4, 8.5), 0.9), page_box(13.9, 2.9, 19.9, 14.2), rod((13.9, 8.5), (19.9, 8.5), 0.9),
+                rod((b, 18.7), (c, 18.7), 1.4), tri((b, 15.9), (a, 18.7), (b, 21.5))])
+
+
 def split_list():
     """A round-cornered box cut across its middle, two short lines at the left of each half (a list
     in two panes)."""
@@ -3694,6 +3732,10 @@ ICONS = [
     ('SavePicture', save_picture), ('AppMark', app_mark), ('SplitList', split_list),
     # View > Crop marks/Inner border (no picture of its own: the View menu's)
     ('CropMarks', view_menu),
+    # View > Story Information, Story > View and Webtoon reading direction, File > Export webtoon
+    ('StoryInformation', story_information), ('PageByPage', page_by_page), ('WebtoonView', webtoon_view),
+    ('WebtoonRightToLeft', lambda: webtoon_way(True)), ('WebtoonLeftToRight', lambda: webtoon_way(False)),
+    ('ExportWebtoon', export_webtoon),
     # Window > Material's and Palette dock's lines on the command bar
     ('MaterialIllustration', material_illustration), ('MaterialCube', material_cube),
     ('DockWidth', dock_width), ('LockHeight', lock_height),

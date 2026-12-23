@@ -1232,6 +1232,35 @@ fn own_picture(doc: &Document, l: &Layer) -> Raster {
 
 /// The picture a `.clip` file keeps of itself (its preview, a PNG), when it has one.
 pub fn preview_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let db = description(bytes)?;
+    let t = Rows::of(&db, "CanvasPreview");
+    let row = t.rows.first()?;
+    t.get(row, "ImageData").and_then(Value::as_bytes).map(<[u8]>::to_vec)
+}
+
+/// A `.clip` file's canvas in pixels, without reading its layers.
+pub fn canvas_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let canvas = Rows::of(&description(bytes)?, "Canvas");
+    let c = canvas.rows.first()?;
+    let per_unit = canvas_unit(&canvas, c);
+    let px = |name: &str| (canvas.real(c, name) * per_unit).round().max(1.0) as u32;
+    Some((px("CanvasWidth"), px("CanvasHeight")))
+}
+
+/// How many pixels the unit a canvas's size is kept in has.
+fn canvas_unit(canvas: &Rows, c: &[Value]) -> f64 {
+    let dpi = canvas.real(c, "CanvasResolution").max(1.0);
+    match canvas.int(c, "CanvasUnit") {
+        1 => dpi / 2.54,
+        2 => dpi / 25.4,
+        3 => dpi,
+        5 => dpi / 72.0,
+        _ => 1.0,
+    }
+}
+
+/// The database a `.clip` file describes itself in.
+fn description(bytes: &[u8]) -> Option<sqlite::Database<'_>> {
     if !is_clip(bytes) {
         return None;
     }
@@ -1241,10 +1270,7 @@ pub fn preview_png(bytes: &[u8]) -> Option<Vec<u8>> {
         let len = usize::try_from(u64::from_be_bytes(len.try_into().ok()?)).ok()?;
         let body = bytes.get(at + 16..(at + 16).saturating_add(len))?;
         if tag == b"CHNKSQLi" {
-            let db = sqlite::open(body)?;
-            let t = Rows::of(&db, "CanvasPreview");
-            let row = t.rows.first()?;
-            return t.get(row, "ImageData").and_then(Value::as_bytes).map(<[u8]>::to_vec);
+            return sqlite::open(body);
         }
         at += 16 + len;
     }
@@ -2434,13 +2460,7 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
     let canvas = Rows::of(&db, "Canvas");
     let c = canvas.rows.first().ok_or("The file has no canvas.")?;
     let dpi = canvas.real(c, "CanvasResolution").max(1.0);
-    let per_unit = match canvas.int(c, "CanvasUnit") {
-        1 => dpi / 2.54,
-        2 => dpi / 25.4,
-        3 => dpi,
-        5 => dpi / 72.0,
-        _ => 1.0,
-    };
+    let per_unit = canvas_unit(&canvas, c);
     let width = (canvas.real(c, "CanvasWidth") * per_unit).round().max(1.0) as u32;
     let height = (canvas.real(c, "CanvasHeight") * per_unit).round().max(1.0) as u32;
     let root = canvas.int(c, "CanvasRootFolder");

@@ -415,6 +415,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     }
     super::build::canvas_overlay(out, ui, e, f.canvas, th);
     // a work's page: its crop marks; its page manager: its own tab over the canvas window
+    ui.make_page_numbers(e, f.canvas);
     ui.draw_page_marks(out, e, f.canvas);
     ui.draw_story_phone(out, th);
     // while a text is typed on the canvas only the canvas shows, where it stood, the bars' places in the

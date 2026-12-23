@@ -77,6 +77,10 @@ pub struct LineFix {
     pub dust_size: f32,
     /// The tool's size, screen pixels (synced to the view).
     pub size: f32,
+    /// Simplify's change of kind (`VectorChangeCurveKind` with `VectorCurveKindToChange`): the
+    /// touched lines become this kind. Off in the stock tool, so no row shows it; a line keeps its
+    /// kind then.
+    pub change_kind: Option<vector::CurveKind>,
 }
 
 impl LineFix {
@@ -92,6 +96,7 @@ impl LineFix {
         dust: false,
         dust_size: 5.0,
         size: 50.0,
+        change_kind: None,
     };
     /// Connect vector lines as stored: connect at level 10, no simplifying, smooth corners.
     pub const CONNECT: LineFix = LineFix { simplify: false, smooth_corner: true, connect: true, ..LineFix::SIMPLIFY };
@@ -436,7 +441,7 @@ fn fix_lines(lines: &[Arc<VectorStroke>], touched: &[Vec<bool>], s: &LineFix) ->
             }
         }
         let simpler = if s.simplify {
-            l.simplified(u32::from(s.level), s.smooth_corner, (!s.whole_line).then_some(span))
+            l.simplified_as(u32::from(s.level), s.smooth_corner, (!s.whole_line).then_some(span), s.change_kind)
         } else {
             None
         };
@@ -1782,6 +1787,37 @@ mod tests {
         // the control point tool in hand again: presses don't simplify
         e.set_correct_tool(Some(0));
         assert!(!e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
+    }
+
+    #[test]
+    fn simplify_vector_line_changes_the_kind_when_its_setting_names_one() {
+        let pts: Vec<(f32, f32)> =
+            (20..=180).map(|x| (x as f32, 100.0 + (x as f32 * std::f32::consts::PI / 10.0).sin())).collect();
+        let (mut e, id) = editor_with(vec![line_along(&pts)], SIMPLIFY_SUB);
+        let m = e.to_screen();
+        // the stock tool has no change of kind: the line keeps its kind
+        assert_eq!(e.line_fix(SIMPLIFY_SUB).change_kind, None);
+        let before = line(&e, id, 0).curve;
+        assert!(e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
+        e.fix_release();
+        assert_eq!(line(&e, id, 0).curve, before);
+        // with it set, the touched line becomes that kind in the same one step
+        assert!(e.undo());
+        let mut fix = e.line_fix(SIMPLIFY_SUB);
+        fix.change_kind = Some(vector::CurveKind::Cubic);
+        e.set_line_fix(SIMPLIFY_SUB, fix);
+        let steps = e.history_done();
+        assert!(e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
+        e.fix_release();
+        assert_eq!(line(&e, id, 0).curve, vector::CurveKind::Cubic);
+        assert_eq!(e.history_done(), steps + 1);
+        // a kind of its own on a line with nothing to merge still changes it
+        assert!(e.undo());
+        fix.change_kind = Some(vector::CurveKind::Polyline);
+        e.set_line_fix(SIMPLIFY_SUB, fix);
+        assert!(e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
+        e.fix_release();
+        assert_eq!(line(&e, id, 0).curve, vector::CurveKind::Polyline);
     }
 
     #[test]

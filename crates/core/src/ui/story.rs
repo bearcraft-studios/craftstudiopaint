@@ -15,7 +15,7 @@ use super::layout::TEXT;
 use super::outside::Seen;
 use super::story_save::{Placing, Then};
 use super::theme::Theme;
-use super::{Dialog, FileKind, Ui, UiRequest};
+use super::{Dialog, FileKind, Ui, UiRequest, folio, webtoon};
 use crate::clip::losses::{self, Loss};
 use crate::editor::Editor;
 use crate::story::{self, Binding, PageSetup, Range, Side, Work};
@@ -104,6 +104,16 @@ pub enum StoryAction {
     DropEmpty,
     /// View › Crop marks/Inner border.
     CropMarks,
+    /// View › Story Information.
+    Information,
+    /// A tick of the page numbers' rows (`folio`).
+    FolioTick(u8),
+    /// View: Webtoon (else page by page), and its reading direction (from right to left).
+    View(bool),
+    WebtoonWay(bool),
+    /// File › Export webtoon, and its dialog's buttons and ticks (`webtoon`).
+    ExportWebtoon,
+    WebtoonTick(u8),
 }
 
 /// An open work.
@@ -128,6 +138,8 @@ pub enum Job {
     Bytes(Arc<Vec<u8>>),
     /// A page's export (`range`: the export settings' Export range).
     Export { work: u64, item: story::ExportItem, kind: FileKind, options: Box<crate::files::ExportOptions>, range: u8 },
+    /// One file of the work's pages as a strip.
+    Strip { work: u64, settings: Arc<story::webtoon::Settings>, parts: Vec<story::webtoon::Part> },
     /// One PDF of the work's pages.
     Pdf { work: u64, items: Vec<story::ExportItem>, options: Box<crate::files::ExportOptions>, range: u8 },
 }
@@ -220,6 +232,13 @@ pub struct StoryState {
     /// View › Crop marks/Inner border: a page's marks shown over its canvas (measured: shown on a
     /// new work's pages; ticked at first and kept for the session: GUESS).
     pub marks: bool,
+    /// View › Story Information: a page's number outside its bleed shown (GUESS: ticked at first,
+    /// kept for the session).
+    pub information: bool,
+    /// An export of a strip asking whether its files are there already, and the page made last in
+    /// one under way.
+    pub(super) strip: Option<webtoon::WebtoonExport>,
+    pub(super) strip_page: webtoon::LastPage,
 }
 
 impl Default for StoryState {
@@ -241,6 +260,9 @@ impl Default for StoryState {
             open_in: None,
             placing: None,
             marks: true,
+            information: true,
+            strip: None,
+            strip_page: None,
         }
     }
 }
@@ -319,6 +341,9 @@ pub struct Placed {
 /// The manager's cells in `area` (units) for `work` at page height `zoom`, scrolled down `scroll`:
 /// each cell's box and its pages; and how tall they all are.
 pub fn lay_out(work: &Work, area: R, zoom: f32, scroll: f32, column: bool) -> (Vec<(R, Vec<Placed>)>, f32) {
+    if work.webtoon {
+        return webtoon::lay_strip(work, area, zoom, scroll, column);
+    }
     let (cw, ch) = work.setup.canvas;
     let aspect = if ch > 0.0 { (cw / ch) as f32 } else { 0.7 };
     let ph = zoom;
@@ -392,6 +417,9 @@ pub fn lay_out(work: &Work, area: R, zoom: f32, scroll: f32, column: bool) -> (V
 
 /// The zoom that fits the cells across `width` (Fit to Navigator), one to a row at most.
 pub fn fitted_zoom(work: &Work, width: f32) -> f32 {
+    if work.webtoon {
+        return webtoon::fitted(work, width).clamp(PM_ZOOM.0, PM_ZOOM.1);
+    }
     let (cw, ch) = work.setup.canvas;
     let aspect = if ch > 0.0 { (cw / ch) as f32 } else { 0.7 };
     let room = width - 2.0 * PM_MARGIN - 2.0 * PM_SIDE - PM_BETWEEN;
@@ -417,7 +445,7 @@ pub fn zoom_step(zoom: f32, up: bool) -> f32 {
 
 /// The page manager drawn in `area` (its foot bar inside it when `bar`): the cells, the pages'
 /// pictures (`pictures`: each file's image id and version), the chosen pages' ground, the open
-/// page's rim, the numbers, and the drop mark of a page being dragged.
+/// page's rim, the numbers, and the drop mark of a page being dragged; `density` pixels a unit.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_manager(
     out: &mut Out,
@@ -429,6 +457,7 @@ pub fn draw_manager(
     pictures: &[(u64, u64)],
     drag: Option<(usize, (f32, f32))>,
     bar: bool,
+    density: f32,
     th: &Theme,
 ) -> f32 {
     let (foot, view) = if bar { area.split_bottom(PM_BAR) } else { (R::new(area.x, area.bottom(), area.w, 0.0), area) };
@@ -442,11 +471,13 @@ pub fn draw_manager(
         if cell.bottom() < view.y || cell.y > view.bottom() {
             continue;
         }
-        // its line along the top and left, its shadow under and to the right
-        out.rect(R::new(cell.x - px, cell.y - px, cell.w + px, px), PM_LINE);
-        out.rect(R::new(cell.x - px, cell.y, px, cell.h), PM_LINE);
-        out.rect(R::new(cell.right(), cell.y + 2.0 * px, 4.0 * px, cell.h), PM_SHADOW);
-        out.rect(R::new(cell.x + 2.0 * px, cell.bottom(), cell.w, 4.0 * px), PM_SHADOW);
+        // its line along the top and left, its shadow under and to the right (a strip's join)
+        if !w.work.webtoon {
+            out.rect(R::new(cell.x - px, cell.y - px, cell.w + px, px), PM_LINE);
+            out.rect(R::new(cell.x - px, cell.y, px, cell.h), PM_LINE);
+            out.rect(R::new(cell.right(), cell.y + 2.0 * px, 4.0 * px, cell.h), PM_SHADOW);
+            out.rect(R::new(cell.x + 2.0 * px, cell.bottom(), cell.w, 4.0 * px), PM_SHADOW);
+        }
         out.rect(*cell, PM_CELL);
         for p in pages {
             if w.work.selected.contains(&p.file) {
@@ -455,14 +486,18 @@ pub fn draw_manager(
                     out.outline(p.ground, PM_OPEN_RIM, px, 0.0);
                 }
             }
-            out.rect(R::new(p.page.x - px, p.page.y - px, p.page.w + 2.0 * px, p.page.h + 2.0 * px), PM_LINE);
+            // (a strip's pages have theirs once all are drawn: the next page covered some)
+            if !w.work.webtoon {
+                out.rect(R::new(p.page.x - px, p.page.y - px, p.page.w + 2.0 * px, p.page.h + 2.0 * px), PM_LINE);
+            }
             out.rect(p.page, 0xFFFFFF);
             if let Some((id, version)) = pictures.get(p.file) {
                 out.image(p.page, *id, *version);
             }
             // its crop marks and inner border over its picture, a pixel wide (measured: drawn on
             // each page; the file's own preview is the page alone)
-            if let Some(page) = w.work.pages.get(p.file) {
+            // (a strip's pages without them: GUESS)
+            if let Some(page) = w.work.pages.get(p.file).filter(|_| !w.work.webtoon) {
                 let (pw, ph) = w.work.setup.pixels(page.spread);
                 let (sx, sy) = (p.page.w / pw.max(1) as f32, p.page.h / ph.max(1) as f32);
                 out.clip(p.page);
@@ -477,11 +512,21 @@ pub fn draw_manager(
             out.hit(p.ground, Hit::Page(p.file.min(u16::MAX as usize) as u16));
         }
     }
+    if w.work.webtoon {
+        for line in webtoon::joins(&cells, density) {
+            out.rect(line, PM_LINE);
+        }
+    }
     // where a dragged page would land: a line before the cell under the pointer (ours)
     if let Some((_, (x, y))) = drag
         && let Some((cell, _)) = cells.iter().find(|(c, _)| c.contains(x, y))
     {
-        out.rect(R::new(cell.x - PM_GAP / 2.0 - px, cell.y, 2.0 * px, cell.h), 0xD03030);
+        let line = if w.work.webtoon {
+            R::new(cell.x, cell.y - px, cell.w, 2.0 * px)
+        } else {
+            R::new(cell.x - PM_GAP / 2.0 - px, cell.y, 2.0 * px, cell.h)
+        };
+        out.rect(line, 0xD03030);
     }
     out.unclip();
     if bar {
@@ -587,6 +632,8 @@ pub struct NewComic {
     pub project: Option<u64>,
     /// How far its body is scrolled, units.
     pub scroll: f32,
+    /// The page numbers' rows.
+    pub folio: story::Folio,
 }
 
 impl NewComic {
@@ -606,6 +653,7 @@ impl NewComic {
             waiting: false,
             project: None,
             scroll: 0.0,
+            folio: story::Folio::default(),
         }
     }
 
@@ -662,6 +710,8 @@ pub enum StoryDialog {
     Delete,
     /// The Create story folder dialog (a single illustration turned into a work).
     Create(super::story_create::CreateStory),
+    /// File › Export webtoon.
+    Webtoon(webtoon::WebtoonExport),
 }
 
 impl StoryDialog {
@@ -675,6 +725,7 @@ impl StoryDialog {
             StoryDialog::Combine { .. } => "Combine Pages",
             StoryDialog::Delete => crate::APP_NAME,
             StoryDialog::Create(_) => "Create story folder",
+            StoryDialog::Webtoon(_) => "Export webtoon",
         }
     }
 
@@ -692,6 +743,7 @@ impl StoryDialog {
             StoryDialog::Combine { .. } => u(786.0, 249.0),
             StoryDialog::Delete => u(443.0, 164.0),
             StoryDialog::Create(_) => super::story_create::SIZE,
+            StoryDialog::Webtoon(_) => webtoon::SIZE,
         }
     }
 
@@ -699,9 +751,11 @@ impl StoryDialog {
         match (self, id) {
             (StoryDialog::New(n), FieldId::DialogName) => Some(n.name.clone()),
             (StoryDialog::Create(c), FieldId::DialogName) => Some(c.name.clone()),
+            (StoryDialog::Webtoon(x), id) => x.field_text(id),
             (StoryDialog::New(n), FieldId::DialogWidth) => Some(format!("{:.2}", n.trim.0)),
             (StoryDialog::New(n), FieldId::DialogHeight) => Some(format!("{:.2}", n.trim.1)),
             (StoryDialog::New(n), FieldId::DialogAmount) => Some(n.pages.to_string()),
+            (StoryDialog::New(n), FieldId::Adjust(k)) => folio::field_text(n, k),
             (StoryDialog::AddPages(a), FieldId::DialogAmount) => Some(a.count.to_string()),
             (StoryDialog::Specific(t, _), FieldId::DialogAmount) => Some(t.clone()),
             _ => None,
@@ -711,6 +765,7 @@ impl StoryDialog {
     /// A field typed: true when it was one of these.
     pub fn set_field(&mut self, id: FieldId, text: &str) -> bool {
         match (self, id) {
+            (StoryDialog::Webtoon(x), id) => return x.set_field(id, text),
             (StoryDialog::New(n), FieldId::DialogName) => {
                 let clean: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
                 n.name = clean.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
@@ -735,6 +790,7 @@ impl StoryDialog {
                     n.pages = (v.round() as i64).clamp(1, i64::from(MOST_PAGES)) as u32;
                 }
             }
+            (StoryDialog::New(n), FieldId::Adjust(k)) => return folio::set_field(n, k, text),
             (StoryDialog::AddPages(a), FieldId::DialogAmount) => {
                 if let Some(v) = crate::numbers::number(text) {
                     a.count = (v.round() as i64).clamp(1, i64::from(MOST_PAGES)) as u32;
@@ -749,6 +805,9 @@ impl StoryDialog {
     }
 
     pub fn choices(&self, id: ChoiceId) -> Option<(Vec<String>, Option<usize>)> {
+        if let (StoryDialog::Webtoon(x), ChoiceId::AdjustList(k)) = (self, id) {
+            return x.choices(k);
+        }
         let StoryDialog::New(n) = self else { return None };
         Some(match id {
             ChoiceId::AdjustList(SIZE_LIST) => (
@@ -767,11 +826,15 @@ impl StoryDialog {
             ChoiceId::AdjustList(PAGES_LIST) => {
                 (PAGE_COUNTS.iter().map(u32::to_string).collect(), PAGE_COUNTS.iter().position(|c| *c == n.pages))
             }
+            ChoiceId::AdjustList(k) => return folio::choices(&n.folio, k),
             _ => return None,
         })
     }
 
     pub fn choose(&mut self, id: ChoiceId, i: usize) -> bool {
+        if let (StoryDialog::Webtoon(x), ChoiceId::AdjustList(k)) = (&mut *self, id) {
+            return x.choose(k, i);
+        }
         let StoryDialog::New(n) = self else { return false };
         match id {
             ChoiceId::AdjustList(SIZE_LIST) => {
@@ -798,6 +861,7 @@ impl StoryDialog {
                     n.pages = *c;
                 }
             }
+            ChoiceId::AdjustList(k) => return folio::choose(&mut n.folio, k, i),
             _ => return false,
         }
         true
@@ -810,6 +874,7 @@ impl StoryDialog {
             StoryDialog::New(n) => new_comic(out, r, n, th, field, n.scroll),
             StoryDialog::AddPages(a) => add_pages(out, r, a, th, field),
             StoryDialog::Create(c) => super::story_create::draw(out, r, c, th, field),
+            StoryDialog::Webtoon(x) => x.draw(out, r, th, field),
             StoryDialog::Specific(t, count) => {
                 // (measured at 150 %: "Page:" ending at 107 px, its box 123-183 x 52-88, the range
                 // after it, OK and Cancel 288-407 at 51 and 97)
@@ -894,7 +959,7 @@ pub(super) fn field_box(out: &mut Out, b: R, text: String, id: Option<FieldId>, 
     out.hit(b, id.map_or(Hit::Block, Hit::Field));
 }
 
-fn list_box(out: &mut Out, b: R, text: &str, id: Option<u8>, th: &Theme) {
+pub(super) fn list_box(out: &mut Out, b: R, text: &str, id: Option<u8>, th: &Theme) {
     out.rect(b, th.field);
     out.outline(b, th.splitter, 1.0 / 1.5, 0.0);
     let ink = if id.is_some() { th.text } else { th.text_disabled };
@@ -908,7 +973,7 @@ fn list_box(out: &mut Out, b: R, text: &str, id: Option<u8>, th: &Theme) {
     out.hit(b, id.map_or(Hit::Block, |l| Hit::Choice(ChoiceId::AdjustList(l))));
 }
 
-fn check(out: &mut Out, b: R, on: bool, text: &str, action: Option<StoryAction>, th: &Theme) {
+pub(super) fn check(out: &mut Out, b: R, on: bool, text: &str, action: Option<StoryAction>, th: &Theme) {
     out.rect(b, th.field);
     let ink = if action.is_some() { th.text } else { th.text_disabled };
     if on {
@@ -1067,9 +1132,18 @@ fn new_comic(out: &mut Out, r: R, n: &NewComic, th: &Theme, field: Option<FieldI
     let start = |right: bool| (!n.cover).then_some(StoryAction::StartRight(right));
     radio(out, px(239.0), py(1269.0), n.start == Side::Left, "From left", start(false), th);
     radio(out, px(412.0), py(1269.0), n.start == Side::Right, "From right", start(true), th);
-    // the right column (not built: greyed as drawn)
+    // the right column (the story's name, its number, subtitle and author not built: greyed as drawn)
     out.vline(px(674.0), py(280.0), py(1300.0), th.separator);
     check(out, at(689.0, 279.0, 23.0, 23.0), n.cover, "Cover page", Some(StoryAction::CoverPage), th);
+    // Change project settings has a group before it, all under it 82 px lower (measured)
+    let lower = if project { 82.0 } else { 0.0 };
+    if project {
+        heading(out, px(689.0), py(638.0), px(1309.0), "Story Information/Folio", th);
+        check(out, at(704.0, 657.0, 23.0, 23.0), false, "Reset setting changes page by page", None, th);
+    }
+    let at = |x: f32, y: f32, w: f32, h: f32| at(x, y + lower, w, h);
+    let py = |v: f32| py(v + lower);
+    let lab = |out: &mut Out, right: f32, y: f32, text: &str, live: bool| lab(out, right, y + lower, text, live);
     heading(out, px(689.0), py(638.0), px(1309.0), "Story Information", th);
     for (y, text, w) in [(675.0, "Story name:", 288.0), (765.0, "Subtitle:", 288.0), (811.0, "Author:", 288.0)] {
         lab(out, 876.0, y, text, false);
@@ -1078,19 +1152,13 @@ fn new_comic(out: &mut Out, r: R, n: &NewComic, th: &Theme, field: Option<FieldI
     list_box(out, at(1181.0, 656.0, 135.0, 37.0), "Bottom left", None, th);
     list_box(out, at(1181.0, 792.0, 135.0, 37.0), "Bottom", None, th);
     check(out, at(689.0, 708.0, 23.0, 23.0), false, "Number of stories", None, th);
-    check(out, at(689.0, 843.0, 23.0, 23.0), false, "Page number", None, th);
     heading(out, px(689.0), py(900.0), px(1309.0), "Folio", th);
-    lab(out, 899.0, 937.0, "Start number:", false);
-    field_box(out, at(907.0, 918.0, 59.0, 37.0), "1".into(), None, field, th);
-    lab(out, 899.0, 982.0, "Color:", false);
-    list_box(out, at(907.0, 964.0, 104.0, 37.0), "Black", None, th);
-    check(out, at(1027.0, 971.0, 23.0, 23.0), false, "Put edges", None, th);
-    check(out, at(704.0, 1017.0, 23.0, 23.0), false, "Folio(P)", None, th);
-    check(out, at(704.0, 1157.0, 23.0, 23.0), false, "Blind folio(H)", None, th);
+    folio::rows(out, n, at, field, th);
     out.unclip();
     // Record timelapse under the body (not built)
     let foot = if project { 1231.0 } else { 1264.0 };
-    out.text(at(23.0, foot - 15.0 - dy, 200.0, 30.0), "Record timelapse:", TEXT, th.text, Align::Left);
+    let name = R::new(r.x + 23.0 / 1.5, r.y + (foot - 15.0) / 1.5, 200.0 / 1.5, 20.0);
+    out.text(name, "Record timelapse:", TEXT, th.text, Align::Left);
     let off = R::new(r.x + 338.0 / 1.5, r.y + (foot - 14.0) / 1.5, 269.0 / 1.5, 28.0 / 1.5);
     list_box(out, off, "Off", None, th);
 }
@@ -1144,6 +1212,11 @@ pub struct MenuState {
     /// A page is open in the shown tab (its crop marks can show), and whether they do.
     pub page_open: bool,
     pub marks: bool,
+    /// Whether the open page's story information shows (none: it has none).
+    pub information: Option<bool>,
+    /// The work's view is the webtoon one, its reading direction from right to left.
+    pub webtoon: bool,
+    pub wrap_left: bool,
     /// One single illustration shows and no work: the page commands that make a work are live.
     pub single: bool,
 }
@@ -1174,6 +1247,10 @@ impl Ui {
             auto_scroll: self.story.auto_scroll,
             reorder_ctrl: self.story.reorder_ctrl,
             page_open: matches!(self.story.shown, TabKind::Page { .. }),
+            information: (matches!(self.story.shown, TabKind::Page { .. }) && w.is_some_and(|w| w.folio.number))
+                .then_some(self.story.information),
+            webtoon: w.is_some_and(|w| w.webtoon),
+            wrap_left: w.is_some_and(|w| w.wrap_left),
             marks: self.story.marks,
             single: false,
         }
@@ -1316,7 +1393,21 @@ impl Ui {
             pictures.push((pid, v));
         }
         let scroll = self.scroll.get(&ScrollId::Pages).copied().unwrap_or(0.0);
-        let height = draw_manager(out, &w, area, scroll, column, open, &pictures, self.story.page_drag, true, th);
+        // the numbers on the pages in sight, over their pictures
+        let (view, _) = area.split_top((area.h - PM_BAR).max(0.0));
+        let mut numbers = Vec::new();
+        for p in lay_out(&w.work, view, w.zoom, scroll, column).0.iter().flat_map(|(_, pages)| pages) {
+            if !w.work.webtoon && p.page.bottom() > view.y && p.page.y < view.bottom() {
+                numbers.extend(self.thumb_numbers(id, p.file, p.page, view));
+            }
+        }
+        let drag = self.story.page_drag;
+        let height = draw_manager(out, &w, area, scroll, column, open, &pictures, drag, true, self.density, th);
+        out.clip(view);
+        for (r, id, version) in numbers {
+            out.image(r, id, version);
+        }
+        out.unclip();
         self.extents.insert(ScrollId::Pages, (height, (area.h - PM_BAR).max(0.0)));
     }
 
@@ -1357,10 +1448,12 @@ impl Ui {
         let column = !whole && matches!(self.story.layout, ManagerLayout::Left | ManagerLayout::Right);
         let scroll = self.scroll.get(&ScrollId::Pages).copied().unwrap_or(0.0);
         let Some(w) = self.story.work_mut(id) else { return };
-        let (cells, _) = lay_out(&w.work, area, w.zoom, scroll, column);
+        let (_, view) = area.split_bottom(PM_BAR);
+        let (cells, _) = lay_out(&w.work, view, w.zoom, scroll, column);
         let to = cells
             .iter()
-            .find(|(c, _)| c.contains(at.0, at.1) || (c.y <= at.1 && at.1 <= c.bottom() && at.0 < c.x))
+            .find(|(c, _)| c.contains(at.0, at.1))
+            .or_else(|| cells.iter().find(|(c, _)| c.y <= at.1 && at.1 <= c.bottom() && at.0 < c.x))
             .and_then(|(_, pages)| pages.iter().map(|p| p.file).min())
             .unwrap_or(w.work.pages.len());
         if !w.work.selected.contains(&from) {
@@ -1493,6 +1586,43 @@ impl Ui {
             }
             StoryAction::AutoScroll => self.story.auto_scroll = !self.story.auto_scroll,
             StoryAction::CropMarks => self.story.marks = !self.story.marks,
+            StoryAction::Information => self.story.information = !self.story.information,
+            StoryAction::View(webtoon) => {
+                if let Some(Dialog::Story(d)) = self.dialog.as_mut() {
+                    if let StoryDialog::Create(c) = d.as_mut() {
+                        c.webtoon = webtoon;
+                    }
+                } else if let Some(w) = id.and_then(|id| self.story.work_mut(id)) {
+                    let way = w.work.wrap_left;
+                    w.work.set_view(webtoon, way);
+                    let id = w.id;
+                    self.scroll.insert(ScrollId::Pages, 0.0);
+                    self.write_work(id, &[]);
+                }
+            }
+            StoryAction::WebtoonWay(left) => {
+                if let Some(w) = id.and_then(|id| self.story.work_mut(id)) {
+                    let webtoon = w.work.webtoon;
+                    w.work.set_view(webtoon, left);
+                    let id = w.id;
+                    self.write_work(id, &[]);
+                }
+            }
+            StoryAction::ExportWebtoon => self.ask_webtoon(e),
+            StoryAction::WebtoonTick(k) => {
+                if let Some(Dialog::Story(d)) = self.dialog.as_mut()
+                    && let StoryDialog::Webtoon(x) = d.as_mut()
+                {
+                    x.tick(k);
+                }
+            }
+            StoryAction::FolioTick(k) => {
+                if let Some(Dialog::Story(d)) = self.dialog.as_mut()
+                    && let StoryDialog::New(n) = d.as_mut()
+                {
+                    folio::toggle(&mut n.folio, k);
+                }
+            }
             StoryAction::Reorder(ctrl) => self.story.reorder_ctrl = ctrl,
             StoryAction::Zoom(up) => {
                 if let Some(w) = id.and_then(|id| self.story.work_mut(id)) {
@@ -1602,6 +1732,7 @@ impl Ui {
                     n.binding = w.work.binding;
                     n.start = w.work.start;
                     n.cover = w.work.cover;
+                    n.folio = w.work.folio.clone();
                     n.project = Some(id);
                     self.dialog = Some(Dialog::Story(Box::new(StoryDialog::New(n))));
                     self.scroll.insert(ScrollId::StoryDialog, 0.0);
@@ -1642,6 +1773,7 @@ impl Ui {
                 let Some(id) = n.project else { return };
                 let Some(w) = self.story.work_mut(id) else { return };
                 let backup = w.work.clone();
+                w.work.folio = n.folio.clone();
                 w.work.binding = n.binding;
                 w.work.start = n.start;
                 let covered = if n.cover == w.work.cover { Ok(()) } else { w.work.set_cover(n.cover, false) };
@@ -1702,6 +1834,7 @@ impl Ui {
                 if let Some(id) = n.project
                     && let Some(w) = self.story.work_mut(id)
                 {
+                    w.work.folio = n.folio;
                     w.work.binding = n.binding;
                     w.work.start = n.start;
                     w.work.add_pages(None, 1, false);
@@ -1723,6 +1856,7 @@ impl Ui {
                 }
             }
             StoryDialog::Create(c) => self.create_story_ok(e, c),
+            StoryDialog::Webtoon(x) => self.webtoon_ok(e, x),
         }
         self.bump();
     }
@@ -1745,6 +1879,16 @@ impl Ui {
                 if let Some(Dialog::Story(d)) = self.dialog.take() {
                     self.story_ok(e, *d);
                 }
+            }
+            self.bump();
+            return true;
+        }
+        if let StoryDialog::Webtoon(x) = d.as_mut() {
+            x.folder = Some((location.to_owned(), shown.to_owned()));
+            if std::mem::take(&mut x.waiting)
+                && let Some(Dialog::Story(d)) = self.dialog.take()
+            {
+                self.story_ok(e, *d);
             }
             self.bump();
             return true;
@@ -2084,7 +2228,7 @@ impl Ui {
     /// A file asked for by `UiRequest::ReadInFolder` (none: it couldn't be read).
     pub fn read_in_folder(&mut self, e: &mut Editor, name: &str, bytes: Option<Vec<u8>>) {
         let time = self.file_time.take();
-        if self.place_answer(e, name, bytes.is_some()) {
+        if self.strip_answer(e, name, bytes.is_some()) || self.place_answer(e, name, bytes.is_some()) {
             return;
         }
         let Some(mut r) = self.story.reading.take() else { return };
@@ -2233,6 +2377,7 @@ impl Ui {
     /// a work's pages, measured).
     pub(crate) fn draw_page_marks(&self, out: &mut Out, e: &Editor, canvas: R) {
         let TabKind::Page { work, .. } = &self.story.shown else { return };
+        self.draw_page_numbers(out, e, canvas);
         let Some(w) = self.story.work(*work).filter(|_| self.story.marks) else { return };
         let d = self.density.max(1e-3);
         let m = e.to_screen();
@@ -2456,7 +2601,7 @@ mod tests {
         let area = R::new(100.0, 50.0, 900.0, 600.0);
         let th = super::super::theme::ThemeKind::Dark.colours();
         let pictures: Vec<(u64, u64)> = (0..4).map(|i| (PAGE_THUMB + i, 7)).collect();
-        draw_manager(&mut out, &w, area, 0.0, false, None, &pictures, None, true, th);
+        draw_manager(&mut out, &w, area, 0.0, false, None, &pictures, None, true, 1.0, th);
         let rects = |c: u32| {
             out.shapes
                 .iter()
@@ -2495,7 +2640,7 @@ mod tests {
         let mut out = Out::default();
         let th = super::super::theme::ThemeKind::Dark.colours();
         let pictures: Vec<(u64, u64)> = (0..4).map(|i| (PAGE_THUMB + i, 7)).collect();
-        draw_manager(&mut out, &w, R::new(100.0, 50.0, 900.0, 600.0), 0.0, false, None, &pictures, None, true, th);
+        draw_manager(&mut out, &w, R::new(100.0, 50.0, 900.0, 600.0), 0.0, false, None, &pictures, None, true, 1.0, th);
         let pictures: Vec<R> = out
             .shapes
             .iter()

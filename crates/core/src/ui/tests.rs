@@ -54,6 +54,8 @@ mod simple1;
 mod story1;
 mod story2;
 mod story3;
+mod story4;
+mod story5;
 mod strip_pop1;
 mod text1;
 mod tools10;
@@ -12168,8 +12170,8 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     let addable = build::addable();
     // (six more: File > Export animation's five lines and Window > Timeline; one more: View >
     // Crop marks/Inner border; fourteen more: Window > Quick Access, Material's ten and Palette dock's three;
-    // seven more: the 3D layer and its six primitives)
-    assert_eq!(addable.len(), 237);
+    // seven more: the 3D layer and its six primitives; six more: Story Information, the webtoon view's)
+    assert_eq!(addable.len(), 243);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

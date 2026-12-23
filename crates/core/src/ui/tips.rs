@@ -168,6 +168,8 @@ fn named(a: Action) -> Option<&'static str> {
         Action::ColourReplace => "Replace color",
         Action::ColourAdd => "Add color",
         Action::ColourDelete => "Delete color",
+        // (its menu line is there in the webtoon view alone)
+        Action::Story(super::story::StoryAction::ExportWebtoon) => "Export webtoon",
         _ => return None,
     })
 }

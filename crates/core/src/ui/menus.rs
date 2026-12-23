@@ -384,8 +384,21 @@ pub fn story_items(st: &crate::ui::story::MenuState) -> Vec<Item> {
             ],
         ),
         sep(),
-        sub("View", vec![checked("Page-by-page", "", Action::Nothing, work, true), off("Webtoon", "")]),
-        off_sub("Webtoon reading direction(X)"),
+        sub(
+            "View",
+            vec![
+                checked("Page-by-page", "", a(S::View(false)), work, !st.webtoon),
+                checked("Webtoon", "", a(S::View(true)), work, st.webtoon),
+            ],
+        ),
+        // (GUESS: live in the webtoon view only)
+        sub(
+            "Webtoon reading direction(X)",
+            vec![
+                checked("Right-to-left", "", a(S::WebtoonWay(true)), st.webtoon, st.webtoon && st.wrap_left),
+                checked("Left-to-right", "", a(S::WebtoonWay(false)), st.webtoon, st.webtoon && !st.wrap_left),
+            ],
+        ),
         sep(),
         off("Apply layer comps(Q)...", ""),
         off_sub("Binding process(U)"),
@@ -398,7 +411,7 @@ pub fn story_items(st: &crate::ui::story::MenuState) -> Vec<Item> {
 /// are [`tablet_lines`], its Help without About and Version information (measured: they are in its
 /// logo menu).
 pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &FileInfo) -> Vec<Item> {
-    let v = lines(index, e, kind, desktop, files);
+    let v = webtoon_lines(lines(index, e, kind, desktop, files), files.story.webtoon);
     if desktop {
         return v;
     }
@@ -413,6 +426,17 @@ pub fn phone_app_items() -> Vec<Item> {
     // (the line that parted them from the rest parts them at the foot)
     v.rotate_left(1);
     v.extend(own);
+    v
+}
+
+/// File › Export webtoon, after Timelapse (read), in the webtoon view alone (GUESS: the menu read
+/// over other documents hasn't it).
+const EXPORT_WEBTOON: &str = "Export webtoon...";
+const WEBTOON: Action = Action::Story(crate::ui::story::StoryAction::ExportWebtoon);
+
+/// `v` without the lines that only show in the webtoon view, out of it.
+fn webtoon_lines(mut v: Vec<Item>, shown: bool) -> Vec<Item> {
+    v.retain(|it| shown || it.label != EXPORT_WEBTOON);
     v
 }
 
@@ -478,6 +502,7 @@ fn tablet_file(files: &FileInfo) -> Vec<Item> {
         off_sub("Special Export"),
         sep(),
         off_sub("Timelapse"),
+        item(EXPORT_WEBTOON, "", WEBTOON, files.story.webtoon),
         sep(),
         off_sub("Import"),
         off("Batch process...", ""),
@@ -633,6 +658,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 off_sub("Special Export(W)"),
                 sep(),
                 off_sub("Timelapse"),
+                item(EXPORT_WEBTOON, "", WEBTOON, files.story.webtoon),
                 sep(),
                 off_sub("Import"),
                 off("Batch process...", ""),
@@ -1058,7 +1084,14 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             off("Safety margin(4)", ""),
             off("On-screen area (webtoon)(5)", ""),
             off("On-screen area settings (webtoon)(6)...", ""),
-            off("Story Information(X)", ""),
+            // live over a page of a work that numbers its pages there (GUESS; its other parts not built)
+            checked(
+                "Story Information(X)",
+                "",
+                Action::Story(crate::ui::story::StoryAction::Information),
+                files.story.information.is_some(),
+                files.story.information == Some(true),
+            ),
             off_on("Paper(Y)", ""),
             off("Show Tone Area(J)", ""),
             off("Show vector paths(4)", ""),

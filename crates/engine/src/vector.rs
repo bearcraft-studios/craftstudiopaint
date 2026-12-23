@@ -99,6 +99,29 @@ impl CurveKind {
     pub fn simplified(self) -> CurveKind {
         if self == CurveKind::Plain { CurveKind::Spline } else { self }
     }
+
+    /// The kind Simplify's stored setting `VectorCurveKindToChange` names: 0 straight pieces,
+    /// 1 spline, 2 quadratic, 3 cubic; any other none.
+    pub fn to_change_to(setting: u32) -> Option<CurveKind> {
+        match setting {
+            0 => Some(CurveKind::Polyline),
+            1 => Some(CurveKind::Spline),
+            2 => Some(CurveKind::Quadratic),
+            3 => Some(CurveKind::Cubic),
+            _ => None,
+        }
+    }
+
+    /// How much more a line made this kind lets its simplifying tolerance grow when Simplify
+    /// changes the kind: x4 for cubic and straight pieces, x2 for quadratic, 1 for a spline
+    /// (GUESS: the spline's factor).
+    pub fn change_tolerance(self) -> f32 {
+        match self {
+            CurveKind::Cubic | CurveKind::Polyline => 4.0,
+            CurveKind::Quadratic => 2.0,
+            CurveKind::Spline | CurveKind::Plain => 1.0,
+        }
+    }
 }
 
 impl VectorStroke {
@@ -2228,11 +2251,30 @@ impl VectorStroke {
     /// them when none) may go. The line keeps its kept control points (it is `fitted`) and its
     /// path runs along their curves where something went. None when nothing went.
     pub fn simplified(&self, level: u32, smooth_corners: bool, span: Option<(usize, usize)>) -> Option<VectorStroke> {
+        self.simplified_as(level, smooth_corners, span, None)
+    }
+
+    /// [`VectorStroke::simplified`] with Simplify's change of kind: with `kind` the line becomes
+    /// that kind and the tolerance (and its fall) is [`CurveKind::change_tolerance`] times
+    /// larger. Straight pieces are laid straight between the kept control points. The line is
+    /// returned when only its kind changed (GUESS).
+    pub fn simplified_as(
+        &self,
+        level: u32,
+        smooth_corners: bool,
+        span: Option<(usize, usize)>,
+        kind: Option<CurveKind>,
+    ) -> Option<VectorStroke> {
         let start = self.controls();
         if start.len() <= 2 {
-            return None;
+            return kind.filter(|k| *k != self.curve).map(|k| self.with_kind(k));
         }
-        let (mut tolerance, passes, drop) = simplify_numbers(level);
+        let (mut tolerance, passes, mut drop) = simplify_numbers(level);
+        if let Some(k) = kind {
+            let f = k.change_tolerance();
+            tolerance *= f;
+            drop *= f;
+        }
         // the corners that stay: those set, and the sharp turns of the line's outline
         let mut corners: Vec<usize> = Vec::new();
         if !smooth_corners {
@@ -2276,11 +2318,11 @@ impl VectorStroke {
             tolerance -= drop;
         }
         if keep.len() == start.len() {
-            return None;
+            return kind.filter(|k| *k != self.curve).map(|k| self.with_kind(k));
         }
         let mut out = self.clone();
         out.fitted = true;
-        out.curve = self.curve.simplified();
+        out.curve = kind.unwrap_or_else(|| self.curve.simplified());
         let last = self.path.len().saturating_sub(1);
         out.pins = keep.iter().copied().filter(|i| *i != 0 && *i != last).collect();
         out.corners = keep.iter().copied().filter(|i| corners.contains(i) && *i != 0 && *i != last).collect();
@@ -2295,7 +2337,41 @@ impl VectorStroke {
                 out.reshape_span(&controls, k);
             }
         }
+        if out.curve == CurveKind::Polyline && kind.is_some() {
+            out.lay_straight();
+        }
         Some(out)
+    }
+
+    /// The same line made of kind `kind`; straight pieces lie straight between its control
+    /// points.
+    fn with_kind(&self, kind: CurveKind) -> VectorStroke {
+        let mut out = self.clone();
+        out.curve = kind;
+        if kind == CurveKind::Polyline {
+            // its control points kept as they are, then the pieces between laid straight
+            let last = out.path.len().saturating_sub(1);
+            out.pins = out.controls().into_iter().filter(|i| *i != 0 && *i != last).collect();
+            out.fitted = true;
+            out.lay_straight();
+        }
+        out
+    }
+
+    /// The path laid straight between each two control points, the widths and fades staying.
+    fn lay_straight(&mut self) {
+        let controls = self.controls();
+        for w in controls.windows(2) {
+            let [a, b] = w else { continue };
+            let (Some(pa), Some(pb)) = (self.path.get(*a).copied(), self.path.get(*b).copied()) else { continue };
+            for i in a + 1..*b {
+                let t = (i - a) as f32 / (b - a) as f32;
+                if let Some(p) = self.path.get_mut(i) {
+                    p.x = pa.x + (pb.x - pa.x) * t;
+                    p.y = pa.y + (pb.y - pa.y) * t;
+                }
+            }
+        }
     }
 
     /// The line run the other way round.
@@ -3099,6 +3175,83 @@ mod tests {
             all.map(wobbly),
             [CurveKind::Polyline, CurveKind::Quadratic, CurveKind::Cubic, CurveKind::Spline, CurveKind::Spline]
         );
+    }
+
+    #[test]
+    fn simplify_changes_the_kind_and_lets_the_tolerance_grow_with_it() {
+        let wave = |amp: f32, curve: CurveKind| {
+            let mut s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
+            for (i, p) in s.path.iter_mut().enumerate() {
+                p.y = ((i as f32) * 0.25).sin() * amp;
+            }
+            s.curve = curve;
+            s
+        };
+        // the stored kind codes of the change: 0 straight, 1 spline, 2 quadratic, 3 cubic
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(CurveKind::to_change_to),
+            [
+                Some(CurveKind::Polyline),
+                Some(CurveKind::Spline),
+                Some(CurveKind::Quadratic),
+                Some(CurveKind::Cubic),
+                None
+            ]
+        );
+        let mut wider = false;
+        for amp in [0.6f32, 0.9, 1.2, 1.6, 2.0, 3.0] {
+            let line = wave(amp, CurveKind::Quadratic);
+            let kept = line.simplified_as(10, false, None, None).map_or(line.controls().len(), |l| l.controls().len());
+            let cubic = line.simplified_as(10, false, None, Some(CurveKind::Cubic)).expect("changed");
+            // the line is what was asked for, and a x4 tolerance never keeps more points
+            assert_eq!(cubic.curve, CurveKind::Cubic);
+            assert!(cubic.controls().len() <= kept, "{amp}: {} of {kept}", cubic.controls().len());
+            wider |= cubic.controls().len() < kept;
+        }
+        assert!(wider, "a larger tolerance merged nothing more");
+        // a spline's factor is 1 (GUESS): the same points as without the change
+        let line = wave(1.2, CurveKind::Cubic);
+        let plain = line.simplified_as(10, false, None, None).expect("simplified");
+        let spline = line.simplified_as(10, false, None, Some(CurveKind::Spline)).expect("changed");
+        assert_eq!((spline.curve, spline.controls()), (CurveKind::Spline, plain.controls()));
+        assert_eq!(plain.curve, CurveKind::Cubic);
+        // nothing to merge: a line of two control points still takes the kind, and is not
+        // returned when the kind is its own
+        let two = VectorStroke { fitted: true, pins: Vec::new(), ..polyline(&[(0.0, 0.0), (50.0, 0.0)], 3.0) };
+        assert_eq!(two.controls().len(), 2);
+        assert_eq!(two.simplified_as(10, false, None, Some(CurveKind::Cubic)).map(|l| l.curve), Some(CurveKind::Cubic));
+        assert!(two.simplified_as(10, false, None, Some(two.curve)).is_none());
+        assert!(two.simplified_as(10, false, None, None).is_none());
+    }
+
+    #[test]
+    fn simplify_to_straight_pieces_lays_the_line_straight_between_its_points() {
+        let mut s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
+        for (i, p) in s.path.iter_mut().enumerate() {
+            p.y = ((i as f32) * 0.05).sin() * 20.0;
+        }
+        let out = s.simplified_as(10, false, None, Some(CurveKind::Polyline)).expect("changed");
+        assert_eq!(out.curve, CurveKind::Polyline);
+        let c = out.controls();
+        assert!(c.len() >= 3 && c.len() < s.controls().len(), "{} of {}", c.len(), s.controls().len());
+        // every sample lies on the straight piece between its control points
+        for w in c.windows(2) {
+            let [a, b] = w else { continue };
+            let (pa, pb) = (out.path[*a], out.path[*b]);
+            for i in *a..=*b {
+                let p = out.path[i];
+                let t = (p.x - pa.x) / (pb.x - pa.x).max(1e-3);
+                assert!((pa.y + (pb.y - pa.y) * t - p.y).abs() < 0.05, "sample {i} off its piece");
+            }
+        }
+        // its points and widths are kept: same count of samples
+        assert_eq!(out.path.len(), s.path.len());
+        // a line of two points only changes its kind, and stays where it lay
+        let mut two = polyline(&[(0.0, 0.0), (50.0, 10.0)], 3.0);
+        (two.fitted, two.pins, two.curve) = (true, Vec::new(), CurveKind::Cubic);
+        let flat = two.simplified_as(10, false, None, Some(CurveKind::Polyline)).expect("changed");
+        assert_eq!(flat.curve, CurveKind::Polyline);
+        assert!(flat.path.iter().zip(&two.path).all(|(a, b)| (a.y - b.y).abs() < 0.01));
     }
 
     #[test]

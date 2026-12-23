@@ -30,6 +30,8 @@ pub struct CreateStory {
     pub folder: Option<(String, String)>,
     pub binding: Binding,
     pub start: Side,
+    /// View: Webtoon (else page by page).
+    pub webtoon: bool,
     /// OK pressed before a folder was chosen: it goes on once one is.
     pub waiting: bool,
     pub then: StoryAction,
@@ -38,7 +40,7 @@ pub struct CreateStory {
 impl CreateStory {
     /// First values: left binding, the first page from the right (as New's comic page).
     pub fn new(name: String, folder: Option<(String, String)>, then: StoryAction) -> CreateStory {
-        CreateStory { name, folder, binding: Binding::Left, start: Side::Right, waiting: false, then }
+        CreateStory { name, folder, binding: Binding::Left, start: Side::Right, webtoon: false, waiting: false, then }
     }
 
     /// Save to's line: the work's own folder inside the one picked.
@@ -57,6 +59,7 @@ pub struct PageIn {
     pub setup: PageSetup,
     pub binding: Binding,
     pub start: Side,
+    pub webtoon: bool,
     pub bytes: Vec<u8>,
     pub then: StoryAction,
 }
@@ -89,16 +92,14 @@ pub fn draw(out: &mut Out, r: R, c: &CreateStory, th: &Theme, field: Option<Fiel
     out.rect(pick, th.field);
     out.icon(pick, Icon::Open, 14.0, th.icon);
     out.hit(pick, Hit::Act(Action::Story(StoryAction::SaveTo)));
-    // (only the page-by-page view is built)
-    label(out, at(0.0, 110.0, 100.0, 22.0), "View:", true, th);
-    radio(out, r.x + 124.0, r.y + 121.0, true, "Page-by-page", None, th);
-    radio(out, r.x + 270.0, r.y + 121.0, false, "Webtoon", None, th);
     let row = |out: &mut Out, y: f32, name: &str, on: [bool; 2], names: [&str; 2], acts: [StoryAction; 2]| {
         label(out, at(0.0, y - 11.0, 100.0, 22.0), name, true, th);
         for (k, ((on, name), act)) in on.into_iter().zip(names).zip(acts).enumerate() {
             radio(out, r.x + 124.0 + 146.0 * k as f32, r.y + y, on, name, Some(act), th);
         }
     };
+    let view = [StoryAction::View(false), StoryAction::View(true)];
+    row(out, 121.0, "View:", [!c.webtoon, c.webtoon], ["Page-by-page", "Webtoon"], view);
     let (left, right) = (c.binding == Binding::Left, c.start == Side::Left);
     let bind = [StoryAction::Bind(false), StoryAction::Bind(true)];
     row(out, 149.0, "Binding point:", [left, !left], ["Left binding", "Right binding"], bind);
@@ -148,7 +149,7 @@ impl Ui {
         let bytes = crate::clip::write_with(e.document(), e.layer(), e.quick_mask_layer());
         let setup = PageSetup::of_document(e.document());
         self.place_page(
-            PageIn { name: c.name, setup, binding: c.binding, start: c.start, bytes, then: c.then },
+            PageIn { name: c.name, setup, binding: c.binding, start: c.start, webtoon: c.webtoon, bytes, then: c.then },
             folder,
         );
         self.bump();
@@ -161,6 +162,7 @@ impl Ui {
             return;
         }
         let mut work = Work::from_page(&name, p.setup, p.binding, p.start, p.bytes);
+        work.webtoon = p.webtoon;
         work.folder = Some(folder);
         work.sub = Some(name);
         work.selected = [0].into_iter().collect();

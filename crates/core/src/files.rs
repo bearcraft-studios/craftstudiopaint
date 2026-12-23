@@ -1617,6 +1617,10 @@ pub struct ExportOptions {
     pub preview: bool,
     pub draft: bool,
     pub text: bool,
+    /// A work's pages: the story's information outside the bleed, and the folios (GUESS: both on at
+    /// first; what shows is the work's own settings).
+    pub story: bool,
+    pub folio: bool,
     pub colour: ExpressionColour,
     pub icc: bool,
     pub transparency: bool,
@@ -1656,6 +1660,8 @@ impl Default for ExportOptions {
             preview: true,
             draft: false,
             text: true,
+            story: true,
+            folio: true,
             colour: ExpressionColour::Auto,
             icc: true,
             transparency: true,
@@ -1814,16 +1820,28 @@ pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions
             crate::pdf::pdf_bytes(&picture, dpi, &o.pdf, &profile, crate::APP_NAME)
         }
         FileKind::Png | FileKind::Jpeg | FileKind::Bmp | FileKind::Tiff | FileKind::Tga | FileKind::Webp => {
-            let d = picture_document(export_picture(doc, o), dpi);
-            match kind {
-                FileKind::Png => png_export_bytes(&d, o.icc, o.png_level),
-                FileKind::Jpeg => jpeg_bytes_at(&d, o.quality),
-                FileKind::Bmp => Ok(bmp_bytes(&d)),
-                FileKind::Tiff => Ok(tiff_bytes(&d)),
-                FileKind::Tga => Ok(tga_bytes(&d)),
-                _ => webp_export_bytes(&d, o),
-            }
+            picture_bytes(export_picture(doc, o), dpi, kind, o)
         }
+    }
+}
+
+/// `picture` at `dpi` as `kind`'s file (the plain picture formats).
+pub(crate) fn picture_bytes(
+    picture: Raster,
+    dpi: u32,
+    kind: crate::ui::FileKind,
+    o: &ExportOptions,
+) -> Result<Vec<u8>, String> {
+    use crate::ui::FileKind;
+    let d = picture_document(picture, dpi);
+    match kind {
+        FileKind::Png => png_export_bytes(&d, o.icc, o.png_level),
+        FileKind::Jpeg => jpeg_bytes_at(&d, o.quality),
+        FileKind::Bmp => Ok(bmp_bytes(&d)),
+        FileKind::Tiff => Ok(tiff_bytes(&d)),
+        FileKind::Tga => Ok(tga_bytes(&d)),
+        FileKind::Webp => webp_export_bytes(&d, o),
+        _ => Err("not a single picture".to_owned()),
     }
 }
 

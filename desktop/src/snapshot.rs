@@ -1565,6 +1565,11 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     // Batch export over the pages
     if scene.starts_with("story") {
         use craftstudiopaint_core::ui::story::StoryAction;
+        if scene == "story-create" {
+            act(Action::Story(StoryAction::Add));
+            act(Action::Story(StoryAction::View(true)));
+            return;
+        }
         act(Action::New);
         act(Action::Story(StoryAction::Kind(2)));
         if scene != "story-new" {
@@ -1575,6 +1580,27 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 if let craftstudiopaint_core::UiRequest::ReadInFolder { name, .. } = r {
                     session.read_in_folder(name, None);
                 }
+            }
+        }
+        // its pages as a strip, and the strip's export
+        if scene.starts_with("story-webtoon") {
+            act(Action::Story(StoryAction::View(true)));
+            if scene == "story-webtoon-export" {
+                act(Action::Story(StoryAction::ExportWebtoon));
+            }
+        }
+        // its pages numbered: the settings' rows ticked, the page manager, an open page's foot
+        if scene.starts_with("story-folio") {
+            use craftstudiopaint_core::ui::folio;
+            act(Action::Story(StoryAction::ProjectSettings));
+            for t in [folio::T_SHOWN, folio::T_NUMBER, folio::T_BLIND] {
+                act(Action::Story(StoryAction::FolioTick(t)));
+            }
+            if scene != "story-folio-settings" {
+                act(Action::DialogOk);
+            }
+            if scene == "story-folio-page" {
+                act(Action::Story(StoryAction::First));
             }
         }
         if scene == "story-save-as" {

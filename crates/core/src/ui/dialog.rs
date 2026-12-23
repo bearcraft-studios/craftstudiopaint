@@ -1348,6 +1348,8 @@ pub const EXPORT_TEXT: u8 = 2;
 pub const EXPORT_ICC: u8 = 3;
 pub const EXPORT_TRANSPARENCY: u8 = 4;
 pub const EXPORT_BACKGROUND: u8 = 5;
+pub const EXPORT_STORY: u8 = 6;
+pub const EXPORT_FOLIO: u8 = 7;
 pub const EXPORT_SCALE: u8 = 10;
 pub const EXPORT_PIXELS: u8 = 11;
 pub const EXPORT_DPI: u8 = 12;
@@ -2370,6 +2372,8 @@ impl Dialog {
                     EXPORT_PREVIEW => o.preview = !o.preview,
                     EXPORT_DRAFT => o.draft = !o.draft,
                     EXPORT_TEXT => o.text = !o.text,
+                    EXPORT_STORY => o.story = !o.story,
+                    EXPORT_FOLIO => o.folio = !o.folio,
                     EXPORT_ICC => o.icc = !o.icc,
                     EXPORT_TRANSPARENCY => o.transparency = !o.transparency,
                     EXPORT_BACKGROUND => o.background = !o.background,
@@ -5549,8 +5553,10 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     check(out, c2, y + 52.0, false, "Crop marks", None);
     check(out, c3, y + 52.0, false, "Inner border", None);
     check(out, x0, y + 72.0, o.text, "Text", Some(EXPORT_TEXT));
-    check(out, c2, y + 72.0, false, "Story Information", None);
-    check(out, c3, y + 72.0, false, "Folio", None);
+    // (live for a work's pages)
+    let pages = x.range.is_some();
+    check(out, c2, y + 72.0, pages && o.story, "Story Information", pages.then_some(EXPORT_STORY));
+    check(out, c3, y + 72.0, pages && o.folio, "Folio", pages.then_some(EXPORT_FOLIO));
     check(out, x0, y + 92.0, false, "Camera path", None);
     check(out, c2, y + 92.0, false, "Safety margin", None);
     out.text(R::new(x0, top + y + 107.0, 90.0, 18.0), "Export range:", TEXT, th.text, Align::Right);

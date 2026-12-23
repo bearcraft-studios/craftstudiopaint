@@ -141,7 +141,7 @@ struct Want {
 }
 
 /// A version that changes with the size too.
-fn versioned(version: u64, width: u32, height: u32) -> u64 {
+pub(super) fn versioned(version: u64, width: u32, height: u32) -> u64 {
     version.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (u64::from(width) << 32 | u64::from(height))
 }
 
