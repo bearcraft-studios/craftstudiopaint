@@ -38,6 +38,9 @@ pub struct UiState {
     strokes: Strokes,
     /// When the pointers were last read (the session's clock).
     read_at: f64,
+    /// The clock the pointers are read by in place of the session's (for tests).
+    #[cfg(test)]
+    clock: Option<f64>,
     held: HeldKeys,
     /// The window's size and scale the core was last told.
     viewport: Option<(f32, f32, f32)>,
@@ -741,6 +744,8 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
     // the samples of a frame come together: each is given its time, evenly up to now and none before the
     // last frame's (a stroke's speed is told by them)
     let now = session.now();
+    #[cfg(test)]
+    let now = state.clock.unwrap_or(now);
     let mut left = events.iter().filter(|e| is_sample(e)).count();
     let apart = samples_apart(now - state.read_at, left);
     state.read_at = now;
@@ -1102,14 +1107,21 @@ mod tests {
         assert_eq!(sample(Some(0.0)), (PointerKind::Pen, 0.0));
     }
 
-    /// The layer's pixels with paint on them.
-    fn ink(p: &Played) -> usize {
+    /// The layer's pixels, the clear ones alike.
+    fn painted(p: &Played) -> Vec<[u8; 4]> {
         p.session.with_editor(|e| {
             e.flush();
             let px = &e.document().layer(e.layer()).expect("a layer").pixels;
-            let (w, h) = (px.width(), px.height());
-            (0..h).map(|y| (0..w).filter(|x| px.pixel(*x, y)[3] > 0).count()).sum()
+            (0..px.height())
+                .flat_map(|y| (0..px.width()).map(move |x| px.pixel(x, y)))
+                .map(|c| if c[3] == 0 { [0; 4] } else { c })
+                .collect()
         })
+    }
+
+    /// How many of them have paint on them.
+    fn ink(p: &Played) -> usize {
+        painted(p).iter().filter(|c| c[3] > 0).count()
     }
 
     #[test]
@@ -1130,24 +1142,47 @@ mod tests {
         assert!(light > 0 && light * 10 < full * 8, "a light pen {light}, the mouse {full}");
     }
 
+    /// A pen's stroke of 80 points as touch `id`, its samples `apart` seconds from `from` on by the test's
+    /// clock (none: by the session's), and the layer it leaves.
+    fn pen_stroke(p: &mut Played, id: u64, eraser: bool, clock: Option<(f64, f64)>) -> Vec<[u8; 4]> {
+        use egui::TouchPhase as T;
+        p.state.touch_begins(id, Some(true));
+        for k in 0..10 {
+            let (phase, force) = match k {
+                0 => (T::Start, Some(1.0)),
+                9 => (T::End, None),
+                _ => (T::Move, Some(1.0)),
+            };
+            let at = MIDDLE + vec2(f32::from(k.min(8u8)) * 10.0, 0.0);
+            p.state.clock = clock.map(|(from, apart)| from + f64::from(k) * apart);
+            let told = Told::of(Some(Pose { eraser, ..pose(1.0) }));
+            p.posed(vec![touch(id, phase, at, force)], vec![told]);
+        }
+        p.state.clock = None;
+        painted(p)
+    }
+
     #[test]
     fn a_pens_eraser_end_rubs_out_and_its_next_stroke_draws() {
+        // the strokes timed alike: 128 samples a second, whole in binary
+        let clock = |n: f64| Some((1000.0 + n, 1.0 / 128.0));
+        let count = |l: &[[u8; 4]]| l.iter().filter(|c| c[3] > 0).count();
         let mut p = Played::new();
-        let stroke = |p: &mut Played, id: u64, eraser: bool| {
-            use egui::TouchPhase as T;
-            let told = || vec![Told::of(Some(Pose { eraser, ..pose(1.0) }))];
-            p.state.touch_begins(id, Some(true));
-            p.posed(vec![touch(id, T::Start, MIDDLE, Some(1.0))], told());
-            for k in 1..9 {
-                p.posed(vec![touch(id, T::Move, MIDDLE + vec2(k as f32 * 10.0, 0.0), Some(1.0))], told());
-            }
-            p.posed(vec![touch(id, T::End, MIDDLE + vec2(80.0, 0.0), None)], told());
-            ink(p)
-        };
-        let drawn = stroke(&mut p, 21, false);
-        let rubbed = stroke(&mut p, 22, true);
-        let again = stroke(&mut p, 23, false);
-        assert!(drawn > 0 && rubbed < drawn && again >= drawn, "{drawn} {rubbed} {again}");
+        let drawn = pen_stroke(&mut p, 21, false, clock(0.0));
+        let rubbed = pen_stroke(&mut p, 22, true, clock(1.0));
+        let again = pen_stroke(&mut p, 23, false, clock(2.0));
+        assert!(count(&drawn) > 0 && count(&rubbed) < count(&drawn), "{} {}", count(&drawn), count(&rubbed));
+        // a brush's rough edge goes by its stroke's number: the third stroke is, from its first sample to its
+        // last, the third of a document that never saw the eraser, the two before it undone
+        let mut other = Played::new();
+        for n in [0.0, 1.0] {
+            pen_stroke(&mut other, 21, false, clock(n));
+            assert!(other.session.command(craftstudiopaint_core::Command::Undo));
+        }
+        assert_eq!(count(&painted(&other)), 0);
+        let third = pen_stroke(&mut other, 24, false, clock(2.0));
+        let unlike = third.iter().zip(&again).filter(|(a, b)| a != b).count();
+        assert_eq!(unlike, 0, "pixels unlike ({} without the eraser, {} after it)", count(&third), count(&again));
     }
 
     #[test]
