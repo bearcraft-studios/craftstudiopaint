@@ -358,6 +358,13 @@ impl Ui {
         }
     }
 
+    /// Whether `r` is the command bar or one of its buttons, all as tall as it (but for the rounding a
+    /// button's rectangle takes as it is cut to the bar).
+    fn of_command_bar(&self, r: R) -> bool {
+        let bar = self.layout_frame().command_bar;
+        (r.y - bar.y).abs() < 0.01 && (r.h - bar.h).abs() < 0.01
+    }
+
     /// Whether what takes a press at `at` is the command bar itself: its ground or one of its buttons
     /// (greyed ones too), not something lying over it.
     pub(super) fn on_command_bar(&self, at: (f32, f32)) -> bool {
@@ -367,7 +374,7 @@ impl Ui {
             && self.dialog.is_none()
             && bar.contains(at.0, at.1)
             && top.is_some_and(|(r, h)| {
-                r.y == bar.y && r.h == bar.h && h != Hit::MenuTitle(OVERFLOW_MENU) && h != Hit::Backdrop
+                self.of_command_bar(r) && h != Hit::MenuTitle(OVERFLOW_MENU) && h != Hit::Backdrop
             })
     }
 
@@ -378,8 +385,7 @@ impl Ui {
         let Some(bar) = self.moving_bar() else { return false };
         let picking = matches!(p.hit, Hit::BarButton(..));
         // (by where the press was taken: the Save button's list, open now, lies over the bar)
-        let line = self.layout_frame().command_bar;
-        let own = self.dialog.is_none() && p.rect.y == line.y && p.rect.h == line.h;
+        let own = self.dialog.is_none() && self.of_command_bar(p.rect);
         if !(picking || (ready && own)) {
             return false;
         }
