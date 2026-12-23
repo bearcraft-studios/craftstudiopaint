@@ -2395,6 +2395,29 @@ fn the_export_settings_scroll_on_a_screen_lower_than_they_are() {
 }
 
 #[test]
+fn the_app_closes_once_the_files_being_written_are() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let quits = |r: &mut Rig| r.ui.take_requests().iter().filter(|q| matches!(q, UiRequest::Quit)).count();
+    // (one being opened holds nothing up)
+    assert!(r.ui.file_begins(false, "a", 0));
+    r.ui.request_quit(&mut r.e);
+    assert_eq!(quits(&mut r), 1);
+    for failed in [false, true] {
+        assert!(r.ui.file_begins(true, "b", 0) && r.ui.file_begins(true, "c", 0));
+        r.ui.request_quit(&mut r.e);
+        r.ui.file_ends(true, "b");
+        assert!(quits(&mut r) == 0 && !r.ui.quit_due(), "another is still being written");
+        if failed {
+            r.ui.tell("c couldn't be saved.".to_owned());
+        }
+        r.ui.file_ends(true, "c");
+        // one that failed is read about first
+        assert_eq!(r.ui.quit_due(), !failed);
+        assert!(!r.ui.quit_due(), "once");
+    }
+}
+
+#[test]
 fn a_file_on_its_way_is_told_and_a_second_tap_does_nothing() {
     for phone in [false, true] {
         let mut r = if phone { Rig::tablet(400.0, 860.0) } else { Rig::new(LayoutKind::Desktop) };

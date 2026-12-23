@@ -433,46 +433,65 @@ impl Ui {
     }
 
     /// The bytes of a file asked for by `UiRequest::WriteInFolder`.
+    #[cfg(test)]
     pub fn folder_bytes(&mut self, e: &Editor, name: &str) -> Result<Vec<u8>, String> {
+        self.folder_making(e, name)?()
+    }
+
+    /// What makes the bytes of a file asked for by `UiRequest::WriteInFolder`, all it needs taken.
+    pub(crate) fn folder_making(&mut self, e: &Editor, name: &str) -> Result<super::Making, String> {
         let none = "Nothing is waiting to be written there.";
         let k = self.story.waiting(name).ok_or(none)?;
         let job = self.story.jobs.get_mut(k).ok_or(none)?;
         job.taken = true;
         match job.job.clone() {
-            Job::Bytes(b) => Ok(b.to_vec()),
-            Job::Strip { work, settings, parts } => self.strip_bytes(e, work, &settings, &parts),
+            Job::Bytes(b) => Ok(Box::new(move || Ok(b.to_vec()))),
+            Job::Strip { work, settings, parts } => self.strip_making(e, work, settings, parts),
             Job::Export { work, item, kind, options, range } => {
-                let doc = self.export_page(e, work, item, &options, range)?;
-                crate::files::export_bytes(&doc, kind, &options)
+                let page = self.export_page(e, work, item, &options, range)?;
+                Ok(Box::new(move || crate::files::export_bytes(&page()?, kind, &options)))
             }
             Job::Pdf { work, items, options, range } => {
                 let left = self.story.work(work).is_none_or(|w| w.work.binding == Binding::Left);
-                let mut pages = Vec::new();
+                let mut sources = Vec::new();
                 for item in items {
-                    let doc = self.export_page(e, work, item, &options, range)?;
-                    let picture = crate::files::export_picture(&doc, &options);
-                    pages.push(crate::pdf::page(&picture, options.out_dpi(doc.dpi), &options.pdf)?);
+                    sources.push(self.export_page(e, work, item, &options, range)?);
                 }
-                let profile = if options.icc { crate::icc::srgb_profile() } else { Vec::new() };
-                Ok(crate::pdf::pdf_pages(&pages, &options.pdf, &profile, crate::APP_NAME, left))
+                Ok(Box::new(move || {
+                    let mut pages = Vec::new();
+                    for page in sources {
+                        let doc = page()?;
+                        let picture = crate::files::export_picture(&doc, &options);
+                        pages.push(crate::pdf::page(&picture, options.out_dpi(doc.dpi), &options.pdf)?);
+                    }
+                    let profile = if options.icc { crate::icc::srgb_profile() } else { Vec::new() };
+                    Ok(crate::pdf::pdf_pages(&pages, &options.pdf, &profile, crate::APP_NAME, left))
+                }))
             }
         }
     }
 
-    /// A page of work `id` as an export takes it: its numbers on it, the half asked for, cut to the
-    /// export range.
-    pub(super) fn export_page(
+    /// What makes a page of work `id` as an export takes it: its numbers on it, the half asked for, cut
+    /// to the export range.
+    fn export_page(
         &self,
         e: &Editor,
         id: u64,
         item: story::ExportItem,
         o: &crate::files::ExportOptions,
         range: u8,
-    ) -> Result<craftstudiopaint_engine::document::Document, String> {
-        let doc = self.page_document(e, id, item.file).ok_or("The page couldn't be read.")?;
-        let Some(w) = self.story.work(id) else { return Ok(story::export_document(&doc, item.half)) };
-        let doc = w.work.numbered(item.file, &doc, o.folio, o.story);
-        Ok(story::cropped(&story::export_document(&doc, item.half), &w.work.setup, range))
+    ) -> Result<impl FnOnce() -> Result<craftstudiopaint_engine::document::Document, String> + Send + use<>, String>
+    {
+        let unread = "The page couldn't be read.";
+        let page = self.page_source(e, id, item.file).ok_or(unread)?;
+        let work = self.story.work(id).map(|w| w.work.clone());
+        let (folio, info) = (o.folio, o.story);
+        Ok(move || {
+            let doc = page.document().ok_or(unread)?;
+            let Some(w) = work else { return Ok(story::export_document(&doc, item.half)) };
+            let doc = w.numbered(item.file, &doc, folio, info);
+            Ok(story::cropped(&story::export_document(&doc, item.half), &w.setup, range))
+        })
     }
 
     /// A file asked for by `UiRequest::WriteInFolder` was written (`ok`) or not (it stays to be
@@ -513,7 +532,7 @@ impl Ui {
                 }
             }
             After::BatchDone => {
-                self.story.strip_page = None;
+                self.story.strip_page = std::sync::Arc::default();
                 self.dialog = Some(Dialog::Message("The batch export is complete.".to_owned()));
             }
             After::Nothing => {}

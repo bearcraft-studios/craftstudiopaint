@@ -5,6 +5,7 @@
 // no console window behind the app on Windows (a debug build keeps it, for the log)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod files;
 mod memory;
 mod screen;
 mod snap;
@@ -210,9 +211,16 @@ impl ApplicationHandler for App {
             let n = fonts.use_font_folders(craftstudiopaint_core::system_font_folders());
             log::info!("{n} font faces listed");
         });
+        // a file read or written: the window shows it
+        let waked = Arc::downgrade(&window);
+        self.ui.files.wake_with(move || {
+            if let Some(w) = waked.upgrade() {
+                w.request_redraw();
+            }
+        });
         // the files named on the command line (the system's Open with) open at the start
         for path in named_files(std::env::args().skip(1)) {
-            ui::open_path(&session, &path);
+            self.ui.files.open(&session, path);
         }
         self.session = Some(session);
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
@@ -279,7 +287,7 @@ impl ApplicationHandler for App {
             // a file dropped on the window: a sub tool file is brought in, anything else opens
             WindowEvent::DroppedFile(path) => {
                 if let Some(session) = &self.session {
-                    ui::drop_path(session, &path);
+                    self.ui.files.take_dropped(session, path);
                 }
                 screen.window.request_redraw();
             }

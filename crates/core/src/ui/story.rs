@@ -19,7 +19,7 @@ use super::{Dialog, FileKind, Ui, UiRequest, folio, webtoon};
 use crate::clip::losses::{self, Loss};
 use crate::editor::Editor;
 use crate::story::{self, Binding, PageSetup, Range, Side, Work};
-use craftstudiopaint_engine::document::LayerId;
+use craftstudiopaint_engine::document::{Document, LayerId};
 
 /// A page manager's picture of a page: this plus the work's number (16 bits up) and the file's
 /// place.
@@ -238,7 +238,7 @@ pub struct StoryState {
     /// An export of a strip asking whether its files are there already, and the page made last in
     /// one under way.
     pub(super) strip: Option<webtoon::WebtoonExport>,
-    pub(super) strip_page: webtoon::LastPage,
+    pub(super) strip_page: Arc<std::sync::Mutex<webtoon::LastPage>>,
 }
 
 impl Default for StoryState {
@@ -262,7 +262,7 @@ impl Default for StoryState {
             marks: true,
             information: true,
             strip: None,
-            strip_page: None,
+            strip_page: Arc::default(),
         }
     }
 }
@@ -1221,6 +1221,21 @@ pub struct MenuState {
     pub single: bool,
 }
 
+/// Where a page's document comes from.
+pub(crate) enum PageSource {
+    Open(Box<Document>),
+    File(Arc<Vec<u8>>),
+}
+
+impl PageSource {
+    pub(crate) fn document(&self) -> Option<Document> {
+        match self {
+            PageSource::Open(d) => Some((**d).clone()),
+            PageSource::File(bytes) => crate::clip::read_from(bytes).ok().map(|(d, ..)| d),
+        }
+    }
+}
+
 impl Ui {
     /// The Story menu's state for the shown tab.
     pub(crate) fn story_menu(&self) -> MenuState {
@@ -2155,22 +2170,22 @@ impl Ui {
 
     /// Page `i`'s document as it stands: its open tab's (the shown editor's or a parked one's),
     /// else read from its file.
-    pub(crate) fn page_document(
-        &self,
-        e: &Editor,
-        id: u64,
-        i: usize,
-    ) -> Option<craftstudiopaint_engine::document::Document> {
+    pub(crate) fn page_document(&self, e: &Editor, id: u64, i: usize) -> Option<Document> {
+        self.page_source(e, id, i)?.document()
+    }
+
+    /// [`Ui::page_document`], a page's file still to be read.
+    pub(crate) fn page_source(&self, e: &Editor, id: u64, i: usize) -> Option<PageSource> {
         let w = self.story.work(id)?;
-        let file = w.work.pages.get(i)?.file.clone();
-        let kind = TabKind::Page { work: id, file };
+        let page = w.work.pages.get(i)?;
+        let kind = TabKind::Page { work: id, file: page.file.clone() };
         if self.story.shown == kind {
-            return Some(e.document().clone());
+            return Some(PageSource::Open(Box::new(e.document().clone())));
         }
         if let Some(ed) = self.tabs.iter().find(|t| t.kind == kind).and_then(|t| t.editor.as_ref()) {
-            return Some(ed.document().clone());
+            return Some(PageSource::Open(Box::new(ed.document().clone())));
         }
-        w.work.document(i).ok().map(|(d, _)| d)
+        Some(PageSource::File(page.bytes.clone()))
     }
 
     /// A work's management file opened (`location` where it was read: a path, or the system's

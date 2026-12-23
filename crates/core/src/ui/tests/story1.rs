@@ -769,3 +769,21 @@ fn news_kinds_strip_moves_between_the_illustration_the_comic_and_the_animation()
     r.click(Hit::Act(Action::Story(StoryAction::Kind(0))));
     assert!(is_new(&r, false));
 }
+
+#[test]
+fn a_works_files_are_made_with_the_session_free() {
+    // (`Session::make` looks whether it is)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let reqs = new_work(&mut r, "2", false);
+    let s = crate::Session::for_app(LayoutKind::Desktop, true);
+    s.with_ui(|ui, e, _| {
+        std::mem::swap(ui, &mut r.ui);
+        std::mem::swap(e, &mut r.e);
+    });
+    let names = written(&reqs);
+    assert!(names.len() > 2);
+    for name in names {
+        assert!(!s.folder_bytes(name.clone()).unwrap().is_empty());
+        s.written_in_folder(name, true);
+    }
+}

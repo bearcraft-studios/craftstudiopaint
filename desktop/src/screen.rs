@@ -100,7 +100,7 @@ impl Screen {
     }
 
     /// Runs the interface over `session` and shows it.
-    pub fn frame(&mut self, session: &Session, state: &mut UiState) {
+    pub fn frame(&mut self, session: &Arc<Session>, state: &mut UiState) {
         let began = Instant::now();
         stall::at(stall::Doing::Interface);
         let raw = self.egui.take_egui_input(&self.window);

@@ -3,6 +3,7 @@
 
 use super::Ui;
 use super::build::text_width;
+use super::dialog::Pending;
 use super::draw::{Align, Out, R};
 use super::layout::TEXT;
 use super::theme::Theme;
@@ -36,6 +37,22 @@ impl Ui {
             self.filing.remove(i);
             self.bump();
         }
+    }
+
+    /// The app is asked to close: true when a file is being written, and it closes (or asks about what
+    /// isn't saved) once that is done.
+    pub(super) fn quit_waits_for_files(&mut self) -> bool {
+        let writing = self.filing.iter().any(|f| f.saving);
+        // (a save the question asked for closes the app by itself)
+        if writing && !matches!(self.pending, Some(Pending::Quit | Pending::QuitNext)) {
+            self.quit_waits = true;
+        }
+        writing
+    }
+
+    /// Whether the app was to close once the files were written, and they are: asked once.
+    pub(crate) fn quit_due(&mut self) -> bool {
+        !self.filing.iter().any(|f| f.saving) && std::mem::take(&mut self.quit_waits)
     }
 
     /// What is told of the file being worked on (they go one after another).

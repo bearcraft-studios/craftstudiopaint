@@ -5,7 +5,7 @@
 //! GUESSES: the strip's columns in the page manager, the dialog's first values, that page numbers
 //! stay out of a strip, and that several files go into a folder of their own.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use super::draw::{Align, Out, R};
 use super::hits::{Action, FieldId};
@@ -382,7 +382,7 @@ impl Ui {
             Ok(p) => p,
             Err(why) => return self.tell(why.words()),
         };
-        self.story.strip_page = None;
+        self.story.strip_page = Arc::default();
         let settings = Arc::new(d.settings);
         let count = plan.files.len();
         for (k, parts) in plan.files.into_iter().enumerate() {
@@ -394,31 +394,38 @@ impl Ui {
         self.bump();
     }
 
-    /// One file's bytes.
-    pub(super) fn strip_bytes(
-        &mut self,
+    /// What makes one file's bytes, all it needs taken.
+    pub(super) fn strip_making(
+        &self,
         e: &Editor,
         work: u64,
-        s: &Settings,
-        parts: &[Part],
-    ) -> Result<Vec<u8>, String> {
-        let mut last = self.story.strip_page.take();
-        let mut dpi = 72;
-        let picture = webtoon::picture(parts, |p| {
-            if let Some((w, page, size, r)) = &last
-                && (*w, *page, *size) == (work, p.page, p.size)
-            {
-                return Ok(r.clone());
+        s: Arc<Settings>,
+        parts: Vec<Part>,
+    ) -> Result<super::Making, String> {
+        let unread = "The page couldn't be read.";
+        let mut sources = std::collections::BTreeMap::new();
+        for p in &parts {
+            if let std::collections::btree_map::Entry::Vacant(v) = sources.entry(p.page) {
+                v.insert(self.page_source(e, work, p.page).ok_or(unread)?);
             }
-            let doc = self.page_document(e, work, p.page).ok_or("The page couldn't be read.")?;
-            let r = Arc::new(crate::files::export_picture(&doc, &s.options(p.size)));
-            last = Some((work, p.page, p.size, r.clone()));
-            Ok(r)
-        })?;
-        if let Some(w) = self.story.work(work) {
-            dpi = w.work.setup.dpi;
         }
-        self.story.strip_page = last;
-        crate::files::picture_bytes(picture, dpi, s.kind, &s.options((1, 1)))
+        let dpi = self.story.work(work).map_or(72, |w| w.work.setup.dpi);
+        let kept = self.story.strip_page.clone();
+        Ok(Box::new(move || {
+            let mut last = kept.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let picture = webtoon::picture(&parts, |p| {
+                if let Some((w, page, size, r)) = &last
+                    && (*w, *page, *size) == (work, p.page, p.size)
+                {
+                    return Ok(r.clone());
+                }
+                let doc = sources.get(&p.page).and_then(super::story::PageSource::document).ok_or(unread)?;
+                let r = Arc::new(crate::files::export_picture(&doc, &s.options(p.size)));
+                last = Some((work, p.page, p.size, r.clone()));
+                Ok(r)
+            })?;
+            *kept.lock().unwrap_or_else(PoisonError::into_inner) = last;
+            crate::files::picture_bytes(picture, dpi, s.kind, &s.options((1, 1)))
+        }))
     }
 }

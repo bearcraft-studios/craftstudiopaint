@@ -518,7 +518,7 @@ impl Session {
                 st.editor.flush();
                 // an animation's export: its file, or the image sequence's next picture
                 if let Some(made) = st.ui.anim_file(&st.editor, kind) {
-                    return Err(made.map_err(failed));
+                    return Err(Ok(made));
                 }
             }
             let parked = doc.filter(|_| !shown);
@@ -541,7 +541,8 @@ impl Session {
         });
         let t = match taken {
             Ok(t) => t,
-            Err(made) => return made,
+            Err(Ok(made)) => return self.make(made),
+            Err(Err(e)) => return Err(e),
         };
         let bytes = match kind {
             FileKind::Project => files::project_bytes(&t.document, t.chosen),
@@ -561,6 +562,18 @@ impl Session {
         let writing = ui::Writing::of(t.doc, t.edits, &t.document, kind, &bytes);
         self.with(|st| st.ui.writing(writing));
         Ok(bytes)
+    }
+}
+
+impl Session {
+    /// Makes the file `making` took: the canvas and the interface go on meanwhile.
+    fn make(&self, making: ui::Making) -> Result<Vec<u8>, SessionError> {
+        #[cfg(test)]
+        assert!(
+            self.shared.state.try_lock_for(std::time::Duration::from_secs(5)).is_some(),
+            "a file is made with the session held"
+        );
+        making().map_err(|reason| SessionError::File { reason })
     }
 }
 
@@ -1333,6 +1346,11 @@ impl Session {
         self.file_of(kind, None)
     }
 
+    /// Document `doc` (`asked_document`), whichever is shown by now, as a file of `kind`.
+    pub fn document_bytes(&self, doc: u64, kind: FileKind) -> Result<Vec<u8>, SessionError> {
+        self.file_of(kind, Some(doc))
+    }
+
     /// The document the last save asked for (`UiRequest::Save`) is of: told with it, another may be
     /// shown by the time it is written.
     pub fn asked_document(&self) -> u64 {
@@ -1363,7 +1381,13 @@ impl Session {
 
     /// What `file_begins` said is done, or failed.
     pub fn file_ends(&self, saving: bool, location: String) {
-        self.with(|st| st.ui.file_ends(saving, &location));
+        self.with(|st| {
+            st.ui.file_ends(saving, &location);
+            // (the app was to close meanwhile)
+            if st.ui.quit_due() {
+                st.ui.request_quit(&mut st.editor);
+            }
+        });
     }
 
     /// Document `doc` couldn't be written as `name` at `location` (`reason`): the user is told. `gone`:
@@ -1417,7 +1441,8 @@ impl Session {
     pub fn import_page(&self, name: String, bytes: Vec<u8>) -> bool {
         if clip::is_clip(&bytes) {
             // its own bytes become the page's file, all they hold with them
-            return self.with(|st| match clip::read(&bytes) {
+            let read = clip::read(&bytes);
+            return self.with(|st| match read {
                 Ok(_) => {
                     st.ui.import_page_file(bytes);
                     true
@@ -1449,10 +1474,11 @@ impl Session {
     /// The bytes of the file `UiRequest::WriteInFolder` names (a work's page or management file, a
     /// page's export).
     pub fn folder_bytes(&self, name: String) -> Result<Vec<u8>, SessionError> {
-        self.with(|st| {
+        let making = self.with(|st| {
             st.editor.flush();
-            st.ui.folder_bytes(&st.editor, &name).map_err(|reason| SessionError::File { reason })
-        })
+            st.ui.folder_making(&st.editor, &name)
+        });
+        self.make(making.map_err(|reason| SessionError::File { reason })?)
     }
 
     /// When the file handed over next was last changed, as the system tells it (in the system's own

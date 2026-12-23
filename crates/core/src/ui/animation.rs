@@ -985,14 +985,16 @@ impl Ui {
     }
 
     /// The file the app writes for an animation export of `kind` (none: not one).
-    pub(crate) fn anim_file(&mut self, e: &Editor, kind: super::FileKind) -> Option<Result<Vec<u8>, String>> {
+    pub(crate) fn anim_file(&mut self, e: &Editor, kind: super::FileKind) -> Option<super::Making> {
         let x = self.anim_export.clone()?;
         if x.format == crate::animexport::AnimFormat::Sequence {
             let frame = self.anim_queue.pop_front()?;
-            return Some(crate::animexport::frame_file(e.document(), &x, frame, kind));
+            let doc = e.document().clone();
+            return Some(Box::new(move || crate::animexport::frame_file(&doc, &x, frame, kind)));
         }
         anim_format(kind)?;
-        Some(crate::animexport::file(e.document(), &x))
+        let doc = e.document().clone();
+        Some(Box::new(move || crate::animexport::file(&doc, &x)))
     }
 }
 

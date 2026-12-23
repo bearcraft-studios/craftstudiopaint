@@ -403,6 +403,10 @@ pub struct UiFrame {
     pub navigation_bar: bool,
 }
 
+/// A file taken as it stands and still to be made: slow for a large one, so not while the session is
+/// held.
+pub(crate) type Making = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+
 /// A spin arrow that repeats while it is held: which way it steps, when the hold began by the
 /// session's clock (none until the clock is next read) and the repeats made so far.
 #[derive(Clone, Copy, Debug)]
@@ -873,6 +877,8 @@ pub struct Ui {
     export_look: export_look::ExportLook,
     /// The files being opened and saved off the interface's thread.
     filing: Vec<filing::Filing>,
+    /// The app is to close once the files being written are.
+    quit_waits: bool,
     pub(crate) anim_export: Option<crate::animexport::AnimExport>,
     pub(crate) anim_queue: std::collections::VecDeque<u32>,
     /// A palette, a booth or a floating window being dragged (`docking`).
@@ -952,6 +958,7 @@ impl Ui {
             animated: false,
             export_look: Default::default(),
             filing: Vec::new(),
+            quit_waits: false,
             anim_export: None,
             anim_queue: std::collections::VecDeque::new(),
             dock_drag: None,
@@ -2266,6 +2273,9 @@ impl Ui {
         // the tablet app has no Quit, but a keyboard's Ctrl+Q still asks for one: the app stays, and so
         // must what it keeps for recovery
         if !self.desktop {
+            return;
+        }
+        if self.quit_waits_for_files() {
             return;
         }
         self.end_work(e);
@@ -6309,6 +6319,8 @@ impl Ui {
     /// Something the user should know.
     pub fn tell(&mut self, message: String) {
         self.pending = None;
+        // (it is read first: a save that failed leaves the app open)
+        self.quit_waits = false;
         self.reverting = None;
         self.told_over = None;
         self.dialog = Some(Dialog::Message(message));

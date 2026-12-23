@@ -166,7 +166,7 @@ fn an_animated_gif_is_asked_where_then_its_settings_then_written() {
     r.ui.requests.clear();
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert!(r.ui.requests.iter().any(|q| matches!(q, UiRequest::Save { kind: FileKind::Gif, ask: false, .. })));
-    let bytes = r.ui.anim_file(&r.e, FileKind::Gif).unwrap().unwrap();
+    let bytes = r.ui.anim_file(&r.e, FileKind::Gif).unwrap()().unwrap();
     assert_eq!(&bytes[..6], b"GIF89a");
 }
 
@@ -192,7 +192,7 @@ fn an_image_sequence_writes_one_picture_a_frame_into_its_folder() {
             .collect();
     assert_eq!(names, ["Timeline 1_0000.bmp", "Timeline 1_0001.bmp", "Timeline 1_0002.bmp"], "measured naming");
     for _ in 0..3 {
-        let bmp = r.ui.anim_file(&r.e, FileKind::Bmp).unwrap().unwrap();
+        let bmp = r.ui.anim_file(&r.e, FileKind::Bmp).unwrap()().unwrap();
         assert_eq!(&bmp[..2], b"BM");
         r.ui.saved_in_folder(true);
     }
@@ -257,4 +257,15 @@ fn every_animation_dialog_draws_with_its_title_and_takes_cancel() {
     r.ui.act(&mut r.e, &mut r.t, Action::Anim(AnimAction::ExportSequence));
     r.frame();
     assert!(matches!(r.ui.dialog.as_ref(), Some(Dialog::Anim(d)) if d.title() == "Image sequence export settings"));
+}
+
+#[test]
+fn an_animation_is_made_into_a_file_with_the_session_free() {
+    // (`Session::make` looks whether it is)
+    let s = crate::Session::with_canvas(32, 32, 72);
+    s.with_ui(|ui, e, _| {
+        let x = crate::animexport::AnimExport::first(crate::animexport::AnimFormat::Gif, e.document());
+        ui.anim_export = Some(x);
+    });
+    assert!(s.file_bytes(FileKind::Gif).unwrap().starts_with(b"GIF89a"));
 }
