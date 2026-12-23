@@ -1258,6 +1258,12 @@ impl Session {
     pub fn keep_settings(&self) {
         let now = self.shared.now();
         self.with(|st| {
+            // off the screen (the tablet's and phone's app) no pointer's lift comes any more. The system
+            // doesn't always say whose touch it calls off, and a stroke still counted as under way
+            // would keep the settings and what isn't saved from being kept
+            if !st.ui.desktop {
+                st.touches.all_lost(&mut st.editor);
+            }
             st.keep_if_changed(true);
             st.mind_recovery(now, true);
         });
@@ -2312,6 +2318,33 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    #[test]
+    fn a_stroke_the_system_called_off_without_saying_whose_doesnt_stop_the_work_being_kept() {
+        let dir = std::env::temp_dir().join(format!("craftstudiopaint-called-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::for_app(LayoutKind::Tablet, false);
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        s.with_editor(|e| e.add_layer());
+        // the pen, the system's pointer 0, draws; the system takes the screen, and the cancel the canvas
+        // is handed names a finger numbered 0, not the pen
+        let pointer = |phase, kind, x| {
+            s.with(|st| st.touches.handle(&mut st.editor, PointerEvent::new(0, phase, kind, x, 400.0, 0.5, 0.0, 0.0)));
+        };
+        pointer(Phase::Down, PointerKind::Pen, 560.0);
+        pointer(Phase::Move, PointerKind::Pen, 600.0);
+        pointer(Phase::Cancel, PointerKind::Touch, 0.0);
+        assert!(s.with_editor(|e| e.stroking()), "not the finger's stroke to end");
+        // the app goes to the background: the stroke ends there, and what isn't saved is kept
+        s.keep_settings();
+        s.finish_recovery();
+        assert!(!s.with_editor(|e| e.stroking()));
+        let kept = std::fs::read_dir(dir.join("recovery")).map_or(0, |d| d.flatten().count());
+        assert!(kept >= 2, "{kept} files kept");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

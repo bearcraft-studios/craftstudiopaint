@@ -410,6 +410,22 @@ impl Touches {
         }
     }
 
+    /// No pointer's lift will come any more (the app left the screen): what each was doing ends where it
+    /// got to and is kept, as [`Touches::lost`] ends one's.
+    pub fn all_lost(&mut self, e: &mut Editor) {
+        let held = [self.drawing, self.picking, self.ruling, self.operating, self.pen_down, self.object_held];
+        let mut ids: Vec<u64> = self.fingers.iter().map(|f| f.id).chain(held.into_iter().flatten()).collect();
+        ids.extend(self.view_drag.map(ViewDrag::id));
+        ids.extend(self.interlocking.map(|i| i.0));
+        ids.extend(self.menu.map(|m| m.0));
+        ids.extend(self.erasing.map(|x| x.0));
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            self.lost(e, id);
+        }
+    }
+
     /// Ends what pointer `id` is doing where it got to, as its lift would.
     fn finish(&mut self, e: &mut Editor, id: u64) {
         if self.waiting.as_ref().is_some_and(|w| w.id == id) {
