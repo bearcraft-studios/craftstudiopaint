@@ -142,6 +142,18 @@ fn a_file_too_large_is_told_and_what_was_open_stays() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A mistake of a reader's own (it panics): told, and the app and what is open in it stay.
+#[test]
+fn a_file_that_trips_its_reader_is_told_and_the_app_goes_on() {
+    let s = tablet(8 * GB);
+    let before = s.with_ui(|ui, _, _| ui.doc_names().0);
+    let mut file = crate::TRIPS.to_vec();
+    file.resize(200, 7);
+    assert!(!s.open_file_at("Page.clip".into(), "content://a/1".into(), file));
+    assert_eq!(message(&s).as_deref(), Some("It can't be read."));
+    assert_eq!(s.with_ui(|ui, _, _| ui.doc_names().0), before);
+}
+
 /// What opening takes at most, measured from outside: `CSP_LARGE` names the file (made when it isn't there: 10,000
 /// px, 100 layers a sixteenth covered), `CSP_ROOM` the device's memory in GB (none: no limit, as it was).
 #[test]

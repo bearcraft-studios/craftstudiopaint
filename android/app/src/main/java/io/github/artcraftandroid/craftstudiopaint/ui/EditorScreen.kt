@@ -93,6 +93,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.iconMaskPlaced
 import io.github.artcraftandroid.craftstudiopaint.core.statusBarColour
 import io.github.artcraftandroid.craftstudiopaint.core.textsKept
 import io.github.artcraftandroid.craftstudiopaint.core.keepSave
+import io.github.artcraftandroid.craftstudiopaint.core.logProblem
 import io.github.artcraftandroid.craftstudiopaint.core.keptSavePath
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaves
 import io.github.artcraftandroid.craftstudiopaint.core.saveDone
@@ -741,6 +742,9 @@ private suspend fun copyPicture(context: Context, vm: CanvasViewModel) {
     }
 }
 
+/** Why nothing came of a file too large for the app's own memory. */
+private const val NO_MEMORY = "there isn't enough memory"
+
 /** The files read and written: one at a time, in the order asked. */
 private val filing = Mutex()
 
@@ -749,7 +753,20 @@ private val filing = Mutex()
  * drawn anew meanwhile neither stops a write half way nor drops those that follow.
  */
 private fun inTurn(vm: CanvasViewModel, work: suspend () -> Unit) {
-    vm.viewModelScope.launch { filing.withLock { work() } }
+    vm.viewModelScope.launch {
+        filing.withLock {
+            try {
+                work()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // (a mistake of the app's own, or its memory full: what is open stays, and is told)
+                logProblem("a file's reading or writing", "$e")
+                vm.session.tell("The file couldn't be read or written: ${if (e is OutOfMemoryError) NO_MEMORY else e.message}")
+                vm.changed()
+            }
+        }
+    }
 }
 
 /**

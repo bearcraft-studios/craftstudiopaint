@@ -238,6 +238,10 @@ pub struct PointerReport {
     pub read: bool,
 }
 
+/// What a file that trips its reader begins with, for the tests.
+#[cfg(test)]
+const TRIPS: &[u8] = b"trips its reader";
+
 /// How long a pen's work waits for its next sample once the system called everything off, seconds.
 const CALLED_OFF: f64 = 1.0;
 
@@ -680,7 +684,9 @@ impl Session {
         let mut damaged = false;
         // what the file is, and whether saving goes back to it in its own format (a .clip's parts
         // this app doesn't read are kept with the document and go back with it)
-        let read = match imports::format_of(&bytes) {
+        let read = subimport::guarded(|| match imports::format_of(&bytes) {
+            #[cfg(test)]
+            _ if bytes.starts_with(TRIPS) => panic!("a reader tripped"),
             _ if clip::is_clip(&bytes) => clip::read_within(&bytes, room).map(|(d, chosen, _)| {
                 let kept = d.kept.is_some();
                 ((d, chosen), kept, FileKind::Clip)
@@ -700,7 +706,7 @@ impl Session {
                     ((d, chosen), whole, FileKind::Project)
                 })
                 .map_err(|e| e.to_string()),
-        };
+        });
         let took = applog::short(began.elapsed().as_secs_f64() * 1000.0);
         match &read {
             Ok(((d, _), ..)) => applog::tell(
@@ -1716,7 +1722,7 @@ impl Session {
     pub fn import_page(&self, name: String, bytes: Vec<u8>) -> bool {
         if clip::is_clip(&bytes) {
             // its own bytes become the page's file, all they hold with them
-            let read = clip::read(&bytes).map(|_| self.page_taken(bytes));
+            let read = subimport::guarded(|| clip::read(&bytes)).map(|_| self.page_taken(bytes));
             return self.with(|st| match read {
                 Ok(file) => {
                     st.ui.import_page_file(file);
@@ -1728,12 +1734,12 @@ impl Session {
                 }
             });
         }
-        let read = match imports::format_of(&bytes) {
+        let read = subimport::guarded(|| match imports::format_of(&bytes) {
             Some(imports::Format::Png) => imports::read_png(&name, &bytes),
             Some(imports::Format::Psd) => imports::read_psd(&name, &bytes),
             Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes),
             _ => Err(format!("{name} isn't a picture or a document that can be a page.")),
-        };
+        });
         let read = read.map(|(doc, chosen)| self.page_taken(clip::write(&doc, chosen)));
         self.with(|st| match read {
             Ok(file) => {
