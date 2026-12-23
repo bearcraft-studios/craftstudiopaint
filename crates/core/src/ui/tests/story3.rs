@@ -175,10 +175,17 @@ fn new_with_the_cover_on_makes_a_work_with_four_cover_pages_an_even_count_and_no
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.act(&mut r.e, &mut r.t, Action::New);
     r.click(Hit::Act(Action::Story(StoryAction::Kind(2))));
-    assert!(r.find(Hit::Act(Action::Story(StoryAction::StartRight(false)))).is_some());
+    // (the start page is further down than the dialog shows at first)
+    let start_offered = |r: &mut Rig| {
+        r.ui.scroll.insert(ScrollId::StoryDialog, 100.0);
+        let found = r.find(Hit::Act(Action::Story(StoryAction::StartRight(false)))).is_some();
+        r.ui.scroll.insert(ScrollId::StoryDialog, 0.0);
+        found
+    };
+    assert!(start_offered(&mut r));
     act(&mut r, StoryAction::CoverPage);
     // the start page isn't offered with a cover
-    assert!(r.find(Hit::Act(Action::Story(StoryAction::StartRight(false)))).is_none());
+    assert!(!start_offered(&mut r));
     assert!(r.find(Hit::Act(Action::Story(StoryAction::CoverPage))).is_some());
     let Some(Dialog::Story(d)) = r.ui.dialog.as_ref() else { panic!() };
     assert!(matches!(&**d, StoryDialog::New(n) if n.cover && n.pages == 8));

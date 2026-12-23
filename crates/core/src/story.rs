@@ -1402,10 +1402,10 @@ mod tests {
 
     #[test]
     fn a_single_illustration_becomes_a_one_page_work_of_its_own_size() {
-        // a canvas of 2100 x 2970 px at 254 dpi is 213.36 x 302.26 mm: no bleed, trim and inner border the canvas
+        // a canvas of 2100 x 2970 px at 254 dpi is 210 x 297 mm: no bleed, trim and inner border the canvas
         let doc = Document::expressed(2100, 2970, 254, Expression::Grey);
         let s = PageSetup::of_document(&doc);
-        assert_eq!((s.canvas, s.dpi, s.expression, s.bleed), ((213.36, 302.26), 254, 1, 0.0));
+        assert_eq!((s.canvas, s.dpi, s.expression, s.bleed), ((210.0, 297.0), 254, 1, 0.0));
         assert_eq!((s.trim, s.inner), (s.canvas, s.canvas));
         assert_eq!(s.pixels(false), (2100, 2970));
         let bytes = crate::clip::write(&doc, doc.layers.last().map_or(0, |l| l.id));

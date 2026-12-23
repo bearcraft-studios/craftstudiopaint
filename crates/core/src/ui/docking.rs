@@ -1262,6 +1262,7 @@ mod tests {
                 .chain(&w.right)
                 .flat_map(|c| &c.booths)
                 .chain(w.floats.iter().map(|f| &f.booth))
+                .chain([&w.foot])
                 .filter(|b| b.all.contains(&p))
                 .count()
         };
