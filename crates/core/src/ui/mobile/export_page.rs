@@ -90,7 +90,7 @@ fn settings(f: &mut Form<'_>, x: &ExportSettings) {
     let step = BUTTON + TIGHT;
     let preset = x.preset_shown().and_then(|i| x.presets.get(i)).map_or("Custom", |p| p.name.as_str());
     f.list_at(R::new(r.x, r.y, (r.w - 2.0 * step).max(1.0), r.h), preset, list(ep::PRESET_LIST));
-    for (k, icon, hit) in [(1.0, Icon::DownloadTray, ep::ADD), (0.0, Icon::Wrench, ep::EDIT)] {
+    for (k, icon, hit) in [(1.0, Icon::Save, ep::ADD), (0.0, Icon::Wrench, ep::EDIT)] {
         let b = R::new(r.right() - BUTTON - k * step, r.y, BUTTON, r.h);
         // (their ink 39 and 36 px tall)
         f.picture_button(b, icon, if hit == ep::ADD { px(40.0) } else { px(35.0) }, toggle(hit));
@@ -133,9 +133,10 @@ fn settings(f: &mut Form<'_>, x: &ExportSettings) {
     ] {
         f.check_row(0.0, on, words, k.and_then(toggle));
     }
-    let range = x.range.and_then(|k| EXPORT_RANGES.get(usize::from(k)).copied());
-    let ranges = x.range.and_then(|_| list(EXPORT_RANGE_LIST));
-    f.list_row("Export range:", LIST, range.unwrap_or("All pages"), ranges, true);
+    // (measured: only a work's page has the row)
+    if let Some(range) = x.range.and_then(|k| EXPORT_RANGES.get(usize::from(k)).copied()) {
+        f.list_row("Export range:", LIST, range, list(EXPORT_RANGE_LIST), true);
+    }
     f.plain_heading("Color");
     if x.has_transparency() {
         f.check_row(0.0, o.transparency, "Export transparency", toggle(EXPORT_TRANSPARENCY));

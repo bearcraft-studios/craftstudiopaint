@@ -175,7 +175,7 @@ fn preset_rows(f: &mut Form<'_>, shown: &str, list: Option<ChoiceId>, add: Optio
     let r = f.place(ROW);
     let step = BUTTON + TIGHT;
     f.list_at(R::new(r.x, r.y, (r.w - 2.0 * step).max(1.0), r.h), shown, list);
-    f.picture_button(R::new(r.right() - step - BUTTON, r.y, BUTTON, r.h), Icon::DownloadTray, BUTTON_PICTURES[0], add);
+    f.picture_button(R::new(r.right() - step - BUTTON, r.y, BUTTON, r.h), Icon::Save, BUTTON_PICTURES[0], add);
     f.picture_button(R::new(r.right() - BUTTON, r.y, BUTTON, r.h), Icon::Delete, BUTTON_PICTURES[1], delete);
 }
 
