@@ -1321,6 +1321,10 @@ mod tests {
         assert!(w.dock(Dragged::Palette(P::Timeline), Some(Spot::Foot), (700.0, 150.0), (0.0, 0.0)));
         assert!(w.find(P::Timeline).is_none() && w.shows(P::Timeline) && w.find_foot(P::Timeline) == Some(0));
         assert!(!w.dock(Dragged::Palette(P::Timeline), Some(Spot::Foot), (700.0, 150.0), (0.0, 0.0)));
+        // hidden there it keeps its place, and comes back to it
+        assert!(w.hide(P::Timeline) && !w.shows(P::Timeline) && w.foot.all == [P::Timeline]);
+        w.bring(P::Timeline);
+        assert!(w.shows(P::Timeline) && w.find_foot(P::Timeline) == Some(0));
     }
 
     #[test]
