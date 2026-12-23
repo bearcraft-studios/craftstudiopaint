@@ -560,10 +560,15 @@ fn info_mark(out: &mut Out, b: R, ink: u32, cut: u32) {
 
 /// `text` in lines no wider than `room` at the page's words' size, broken between words.
 pub fn wrapped(text: &str, room: f32) -> Vec<String> {
+    wrapped_at(text, WORDS, room)
+}
+
+/// [`wrapped`] at size `size`.
+pub fn wrapped_at(text: &str, size: f32, room: f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match lines.last_mut() {
-            Some(line) if text_width(&format!("{line} {word}"), WORDS) <= room => {
+            Some(line) if text_width(&format!("{line} {word}"), size) <= room => {
                 line.push(' ');
                 line.push_str(word);
             }

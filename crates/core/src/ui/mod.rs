@@ -1581,6 +1581,12 @@ impl Ui {
             self.area = self.interface_area();
             self.bump();
         }
+        if self.on_phone() {
+            let (area, lift) = (self.area, self.dialog_lift());
+            if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                a.keep_in(area, lift);
+            }
+        }
     }
 
     /// Tells the editor where the canvas window is, so the view fits and centres in it. In the

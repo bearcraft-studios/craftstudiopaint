@@ -5,6 +5,7 @@ use super::Ui;
 use super::build::text_width;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, Hit};
+use super::mobile::form::wrapped_at;
 use super::theme::Theme;
 
 /// How long it stays, seconds.
@@ -62,13 +63,19 @@ pub(super) fn draw(out: &mut Out, ui: &Ui, th: &Theme) {
     }
     let canvas = ui.canvas_rect();
     let words = text_width(WORDS, TEXT) + 4.0;
-    let (w, h) = ((words + 2.0 * PAD).min(ui.area.w), 20.0 + BUTTON + 2.5 * PAD);
+    let w = (words + 2.0 * PAD).min(ui.area.w);
+    // (on a narrower screen its words go on under one another)
+    let lines = if words + 2.0 * PAD > w { wrapped_at(WORDS, TEXT, w - 2.0 * PAD) } else { vec![WORDS.to_owned()] };
+    let h = 20.0 * lines.len() as f32 + BUTTON + 2.5 * PAD;
     let x = (canvas.x + (canvas.w - w) / 2.0).clamp(ui.area.x, (ui.area.right() - w).max(ui.area.x));
     let r = R::new(x, canvas.y + 44.0, w, h);
     out.round(r, th.bar, 8.0);
     out.outline(r, th.menu_rim, 1.0, 8.0);
     out.hit(r, Hit::Block);
-    out.text(R::new(r.x + PAD, r.y + PAD, w - 2.0 * PAD, 20.0), WORDS, TEXT, th.text, Align::Left);
+    for (i, line) in lines.into_iter().enumerate() {
+        let y = r.y + PAD + i as f32 * 20.0;
+        out.text(R::new(r.x + PAD, y, w - 2.0 * PAD, 20.0), line, TEXT, th.text, Align::Left);
+    }
     let mut right = r.right() - PAD;
     for (label, share) in [(CLOSE, false), (SHARE, true)] {
         let bw = text_width(label, TEXT) + 2.0 * PAD;

@@ -607,8 +607,12 @@ pub enum ScrollId {
     History,
     /// The font list.
     Fonts,
-    /// The advanced tool settings' rows.
+    /// The advanced tool settings' rows, and on a small screen their categories, the dynamics popup and
+    /// the starting and ending targets.
     Advanced,
+    AdvancedCategories,
+    Dynamics,
+    Targets,
     /// The Preferences dialog's page.
     Preferences,
     /// The Preferences' scale list (the canvas page).

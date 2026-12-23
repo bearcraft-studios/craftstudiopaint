@@ -2055,8 +2055,11 @@ pub fn text_list_top(ui: &Ui) -> u32 {
 /// a block chosen there scrolls the grid to it, and the field names the block in sight.
 fn text_list(out: &mut Out, ui: &mut Ui, e: &Editor, anchor: R, th: &Theme) {
     use super::hits::ScrollId;
-    let (w, h) = (448.0, 307.0);
     let a = ui.area;
+    // (on a screen narrower or lower than it is, a phone's, its cells are smaller: ours)
+    let (w, h) = (448.0f32.min(a.w), 307.0f32.min(a.h));
+    let cell_h = (h - 55.0) / TEXT_LIST_SHOWN as f32;
+    let field_w = 216.0 - (448.0 - w) / 2.0;
     let x = anchor.x.min(a.right() - w).max(a.x);
     let y = if anchor.bottom() + h <= a.bottom() { anchor.bottom() } else { (anchor.y - h).max(a.y) };
     let panel = R::new(x, y, w, h);
@@ -2065,21 +2068,22 @@ fn text_list(out: &mut Out, ui: &mut Ui, e: &Editor, anchor: R, th: &Theme) {
     out.outline(panel, th.menu_rim, 1.0, 0.0);
     out.hit(panel, Hit::Block);
     // the grid: 9 rows of 16 from the row in sight
-    let grid = R::new(x + 4.0, y + 26.0, 433.0, 252.0);
+    let grid = R::new(x + 4.0, y + 26.0, w - 15.0, h - 55.0);
     let cw = grid.w / 16.0;
-    ui.extents.insert(ScrollId::TextList, (TEXT_LIST_ROWS as f32 * TEXT_LIST_CELL, grid.h));
+    ui.extents
+        .insert(ScrollId::TextList, (TEXT_LIST_ROWS as f32 * TEXT_LIST_CELL, TEXT_LIST_SHOWN as f32 * TEXT_LIST_CELL));
     let top = text_list_top(ui);
     ui.scroll.insert(ScrollId::TextList, top as f32 * TEXT_LIST_CELL);
     let first = TEXT_LIST_FIRST + top * 16;
     let block = text_block_of(first);
     let (name, _) = TEXT_BLOCKS.get(block).copied().unwrap_or(("Basic Latin", 0));
     // the block (a press opens the blocks' list) and the face (the text's own: greyed)
-    let block_r = R::new(x + 4.0, y + 4.0, 216.0, 18.0);
+    let block_r = R::new(x + 4.0, y + 4.0, field_w, 18.0);
     out.round(block_r, th.field, 2.0);
     out.text(R::new(block_r.x, block_r.y, block_r.w - 16.0, block_r.h), name, layout::TEXT, th.text, Align::Centre);
     out.icon(R::new(block_r.right() - 16.0, block_r.y, 14.0, block_r.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(block_r, Hit::TextListBlocks);
-    let face_r = R::new(x + 225.0, y + 4.0, 216.0, 18.0);
+    let face_r = R::new(x + 9.0 + field_w, y + 4.0, field_w, 18.0);
     out.round(face_r, th.field, 2.0);
     let face = e
         .editing_text_box()
@@ -2090,11 +2094,12 @@ fn text_list(out: &mut Out, ui: &mut Ui, e: &Editor, anchor: R, th: &Theme) {
     out.hit(grid, Hit::Scroll(ScrollId::TextList));
     for k in 0..TEXT_LIST_SHOWN * 16 {
         let code = first + k;
-        let cell = R::new(grid.x + (k % 16) as f32 * cw, grid.y + (k / 16) as f32 * TEXT_LIST_CELL, cw, TEXT_LIST_CELL);
+        let cell = R::new(grid.x + (k % 16) as f32 * cw, grid.y + (k / 16) as f32 * cell_h, cw, cell_h);
         let shown = char::from_u32(code).filter(|c| !c.is_control());
         match shown {
             Some(c) => {
-                out.text(cell, c.to_string(), 16.0, 0x000000, Align::Centre);
+                let size = (cw.min(cell_h) * 0.75).min(16.0);
+                out.text(cell, c.to_string(), size, 0x000000, Align::Centre);
                 out.hit(cell, Hit::TextListChar(code));
             }
             None => {
@@ -2116,7 +2121,7 @@ fn text_list(out: &mut Out, ui: &mut Ui, e: &Editor, anchor: R, th: &Theme) {
     out.round(R::new(bar.x + 0.5, thumb_y, 5.0, thumb_h), th.scroll_thumb, 2.0);
     out.hit(bar, Hit::Slider(SliderId::List(ScrollId::TextList)));
     out.text(
-        R::new(x + 6.0, y + 282.0, 260.0, 20.0),
+        R::new(x + 6.0, y + h - 25.0, 260.0f32.min(w - 98.0), 20.0),
         format!("Unicode: 0x{first:04X} - 0x{:04X}", first + TEXT_LIST_SHOWN * 16 - 1),
         layout::TEXT,
         th.text,
@@ -2168,6 +2173,9 @@ fn popup(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
     if slider_pages {
         width = 108.0;
     }
+    // (no wider than the screen, its words squeezed into it: ours)
+    let squeezed = width > ui.area.w;
+    width = width.min(ui.area.w);
     let item = if slider_pages { 22.0 } else { ui.work.metrics().menu_item };
     let indent = if slider_pages { 58.0 / 1.5 } else { 8.0 };
     let content = p.items.len() as f32 * item + 2.0 * MENU_PAD;
@@ -2210,7 +2218,9 @@ fn popup(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(r, th.chosen_row);
         }
-        out.text(R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h), label.clone(), layout::TEXT, th.text, Align::Left);
+        let words = R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h);
+        let room = if squeezed { words.w } else { f32::MAX };
+        out.text_fitted(words, label.clone(), layout::TEXT, th.text, Align::Left, room);
         out.hit(r, hit);
     }
     out.unclip();
@@ -2435,8 +2445,10 @@ fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
     let shown: Vec<usize> = (0..p.items.len())
         .filter(|i| query.is_empty() || p.items.get(*i).is_some_and(|n| n.to_lowercase().contains(&query)))
         .collect();
-    let rows = shown.len().clamp(1, FONT_LIST_ROWS);
     let (search_h, foot_h) = (FONT_ROW, 18.0);
+    // (no taller than the screen, a phone on its side: ours)
+    let room = ((ui.area.h - 2.0 * MENU_PAD - search_h - foot_h) / FONT_ROW).max(1.0) as usize;
+    let rows = shown.len().clamp(1, FONT_LIST_ROWS.min(room));
     let (width, height) = (FONT_LIST_W, rows as f32 * FONT_ROW + 2.0 * MENU_PAD + search_h + foot_h);
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom();

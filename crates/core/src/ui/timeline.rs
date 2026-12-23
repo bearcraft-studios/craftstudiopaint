@@ -242,23 +242,46 @@ pub fn parts(r: R) -> Parts {
 /// The booth's places (`foot`: at the canvas window's foot, with its own line and tab row over them),
 /// or those of a room a booth or a floating window gives it (its tab row is the booth's).
 pub fn parts_in(r: R, foot: bool) -> Parts {
+    parts_with(r, foot, 1)
+}
+
+/// [`parts_in`] with the buttons in `rows` rows (the phone's: [`in_rows`]).
+fn parts_with(r: R, foot: bool, rows: usize) -> Parts {
+    let tool_rows = rows as f32 * TOOL_ROW;
     let (top_line, tab_row) = if foot { (TOP_LINE, TAB_ROW) } else { (0.0, 0.0) };
     let x0 = r.x + LEFT_LINE + STRIP + LINE;
     let y_tab = r.y + top_line;
     let y_tools = y_tab + tab_row;
-    let y_ruler = y_tools + TOOL_ROW + LINE;
+    let y_ruler = y_tools + tool_rows + LINE;
     let y_tracks = y_ruler + RULER_ROW + LINE;
     let bottom = r.bottom() - HBAR;
     let frames_x = x0 + HEAD + LINE;
     Parts {
         tab: R::new(r.x, y_tab, r.w, tab_row),
-        tools: R::new(x0, y_tools, r.right() - x0, TOOL_ROW),
+        tools: R::new(x0, y_tools, r.right() - x0, tool_rows),
         list: R::new(x0, y_ruler, HEAD - 5.0 / 1.5, RULER_ROW),
         ruler: R::new(frames_x, y_ruler, r.right() - frames_x, RULER_ROW),
         heads: R::new(x0, y_tracks, HEAD, (bottom - y_tracks).max(0.0)),
         frames: R::new(frames_x, y_tracks, r.right() - frames_x, (bottom - y_tracks).max(0.0)),
         hbar: R::new(frames_x, bottom, r.right() - frames_x, HBAR),
     }
+}
+
+/// The tool row's middles `xs` (in order) in a room `w` units wide that is narrower than the row, a
+/// phone's: in rows under one another, each from the row's left, the gaps in it as measured. Each one's
+/// row and its middle (ours, not measured on a phone).
+fn in_rows(xs: &[f32], w: f32) -> Vec<(usize, f32)> {
+    let left = LEFT_LINE + STRIP + LINE + BUTTON / 2.0;
+    let (mut row, mut from) = (0, xs.first().copied().unwrap_or(0.0));
+    let mut out = Vec::with_capacity(xs.len());
+    for x in xs {
+        if left + x - from + BUTTON / 2.0 > w && *x > from {
+            row += 1;
+            from = *x;
+        }
+        out.push((row, left + x - from));
+    }
+    out
 }
 
 /// The x of frame `f`'s left edge in a frames area starting at `x0`, scrolled by `scroll`.
@@ -294,7 +317,17 @@ fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
     if foot {
         out.rect(R::new(r.x, r.y, r.w, TOP_LINE), th.splitter);
     }
-    let p = parts_in(r, foot);
+    let playing = e.playing();
+    let buttons = buttons(e, playing);
+    // a phone's room is narrower than the tool row: its buttons, then the readout, in rows (ours)
+    let mut middles: Vec<f32> = buttons.iter().map(|b| b.x).chain([INTERP_ARROW.0]).collect();
+    middles.sort_by(f32::total_cmp);
+    let rowed = if ui.mobile_shown() { in_rows(&middles, r.w) } else { Vec::new() };
+    let place = |x: f32| middles.iter().position(|m| *m == x).and_then(|i| rowed.get(i)).copied().unwrap_or((0, x));
+    let last = rowed.last().copied().unwrap_or((0, 0.0));
+    let readout_row = last.0 + usize::from(last.1 + BUTTON / 2.0 + READOUT > r.w);
+    let p = parts_with(r, foot, readout_row + 1);
+    let tool_row = |i: usize| R::new(p.tools.x, p.tools.y + i as f32 * TOOL_ROW, p.tools.w, TOOL_ROW);
     // the strip down the left with the menu mark and the folding chevrons (measured: 30 px wide)
     let strip = R::new(r.x + LEFT_LINE, p.tab.bottom(), STRIP, r.bottom() - p.tab.bottom());
     out.rect(R::new(r.x, r.y + top_line, LEFT_LINE, r.h - top_line), th.splitter);
@@ -305,10 +338,10 @@ fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
         foot_tab(out, r, &p, th);
     }
     // the buttons
-    let playing = e.playing();
     let looped = e.play_settings().looped;
-    for b in buttons(e, playing) {
-        let sq = R::new(r.x + b.x - BUTTON / 2.0, p.tools.y + (p.tools.h - BUTTON) / 2.0, BUTTON, BUTTON);
+    for b in &buttons {
+        let (row, x) = place(b.x);
+        let sq = R::new(r.x + x - BUTTON / 2.0, tool_row(row).y + (TOOL_ROW - BUTTON) / 2.0, BUTTON, BUTTON);
         // (measured: loop play, and Enable keyframes on this layer while they are on)
         let lit = match b.action {
             Some(AnimAction::PlaySetting(2)) => looped,
@@ -326,12 +359,9 @@ fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
             None => out.hit(sq, Hit::Block),
         }
     }
-    let arrow = R::new(
-        r.x + INTERP_ARROW.0 - INTERP_ARROW.1 / 2.0,
-        p.tools.y + (p.tools.h - BUTTON) / 2.0,
-        INTERP_ARROW.1,
-        BUTTON,
-    );
+    let (row, x) = place(INTERP_ARROW.0);
+    let arrow =
+        R::new(r.x + x - INTERP_ARROW.1 / 2.0, tool_row(row).y + (TOOL_ROW - BUTTON) / 2.0, INTERP_ARROW.1, BUTTON);
     if e.keyframes_on() {
         out.rect(arrow, colour::LIST_RIM);
         out.rect(arrow.inset(LINE), colour::LIST_BOX);
@@ -345,7 +375,7 @@ fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
         out.rect(p.ruler, th.bar);
         return;
     };
-    readout(out, t, &p, th);
+    readout(out, t, tool_row(readout_row), th);
     // the timeline list (measured: a box across the heads' column in the ruler's row)
     let list = p.list;
     out.rect(list, colour::LIST_RIM);
@@ -382,10 +412,13 @@ fn foot_tab(out: &mut Out, r: R, p: &Parts, th: &Theme) {
     out.hit(tab, Hit::FootTab);
 }
 
+/// The readout's room at the tool row's right: its five slots and the gap after them.
+const READOUT: f32 = (5.0 * 53.0 + 29.0) / 1.5;
+
 /// The readout at the tool row's right: the frame shown, the range's first and last (measured
 /// "1 / 1 / 120", from 1).
-fn readout(out: &mut Out, t: &Timeline, p: &Parts, th: &Theme) {
-    let right = p.tools.right() - 29.0 / 1.5;
+fn readout(out: &mut Out, t: &Timeline, tools: R, th: &Theme) {
+    let right = tools.right() - 29.0 / 1.5;
     let slot = 53.0 / 1.5;
     let items = [
         (t.current + 1).to_string(),
@@ -395,7 +428,7 @@ fn readout(out: &mut Out, t: &Timeline, p: &Parts, th: &Theme) {
         t.end.max(t.start + 1).to_string(),
     ];
     for (k, s) in items.iter().rev().enumerate() {
-        let b = R::new(right - slot * (k as f32 + 1.0), p.tools.y, slot, p.tools.h);
+        let b = R::new(right - slot * (k as f32 + 1.0), tools.y, slot, tools.h);
         out.text(b, s.clone(), TEXT, th.text, if k == 0 { Align::Right } else { Align::Centre });
     }
 }

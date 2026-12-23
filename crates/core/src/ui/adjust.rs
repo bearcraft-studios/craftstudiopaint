@@ -1178,6 +1178,15 @@ impl AdjustDialog {
         R::new(r.x + self.at.0, (r.y - lift).max(area.y) + self.at.1, w, h)
     }
 
+    /// Moved back where all of it lies in `area` (a phone's, ours: the dialog may have been moved with the
+    /// phone held the other way).
+    pub fn keep_in(&mut self, area: R, lift: f32) {
+        let r = self.rect(area, lift);
+        let x = r.x.min(area.right() - r.w).max(area.x);
+        let y = r.y.min(area.bottom() - r.h).max(area.y);
+        self.at = (self.at.0 + x - r.x, self.at.1 + y - r.y);
+    }
+
     /// The tone curve's graph inside window `r`.
     pub fn graph(r: R) -> R {
         R::new(r.x + 94.0 / 1.5, r.y + 98.0 / 1.5, 371.0 / 1.5, 414.0 / 1.5)
