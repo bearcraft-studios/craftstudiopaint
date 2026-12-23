@@ -2849,8 +2849,8 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
         {
             l.kind = LayerKind::Image;
             l.material = Some(m);
-        } else if let Some(p) = Some(t.int(row, "LayerRenderMipmap"))
-            .filter(|_| t.int(row, "TimeLineLayerKeyFrameEnabled") == 0)
+        } else if let Some(p) = (t.int(row, "TimeLineLayerKeyFrameEnabled") == 0)
+            .then(|| t.int(row, "LayerRenderMipmap"))
             .and_then(|m| full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, m, ctx.room))
             .or_else(|| {
                 full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "TimeLineOriginalMipmap"), ctx.room)

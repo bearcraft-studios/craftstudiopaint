@@ -794,9 +794,10 @@ fn lists_scroll_by_the_wheel_and_by_a_finger() {
 #[test]
 fn a_finger_scrolls_the_tool_settings_from_a_slider_and_slides_it_across() {
     use craftstudiopaint_engine::subtool::item;
-    // a tablet held wide: the tool settings have room for about one row, a slider
+    // a tablet held wide: the tool settings have room for about four of the seven rows
     let mut r = Rig::tablet(1204.7, 728.9);
-    r.e.tools_mut().settings_mut().shown = vec![item::SIZE, item::OPACITY, item::STABILIZATION];
+    r.e.tools_mut().settings_mut().shown =
+        vec![item::SIZE, item::OPACITY, item::FLOW, item::HARDNESS, item::THICKNESS, item::ANGLE, item::STABILIZATION];
     r.ui.show_palette(&mut r.e, Palette::ToolSettings);
     let (x, y) = r.find(Hit::Slider(SliderId::Prop(item::SIZE))).expect("the size's slider");
     let (content, view) = r.ui.extents.get(&ScrollId::Settings).copied().expect("the list");
@@ -12267,8 +12268,9 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     let addable = build::addable();
     // (six more: File > Export animation's five lines and Window > Timeline; one more: View >
     // Crop marks/Inner border; fourteen more: Window > Quick Access, Material's ten and Palette dock's three;
-    // seven more: the 3D layer and its six primitives; six more: Story Information, the webtoon view's)
-    assert_eq!(addable.len(), 243);
+    // seven more: the 3D layer and its six primitives; six more: Story Information, the webtoon view's;
+    // eight more: Window > Workspace's lines)
+    assert_eq!(addable.len(), 251);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

@@ -1904,7 +1904,7 @@ mod tests {
     #[test]
     fn stabilization_averages_the_pressure_with_the_place() {
         // a pressure that jumps between 0.2 and 1 at every sample, stabilization 20 and none
-        for (level, spread) in [(20, 0.05), (0, 0.8)] {
+        for (level, spread) in [(20, 0.0), (0, 0.8)] {
             let mut s = flat(10.0);
             s.correction.stabilization = level;
             let mut e = engine(&s);

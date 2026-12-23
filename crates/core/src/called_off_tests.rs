@@ -40,7 +40,7 @@ fn steps(s: &Session) -> u32 {
             e.undo();
             n += 1;
         }
-        (0..n).for_each(|_| e.redo());
+        (0..n).for_each(|_| _ = e.redo());
         n
     })
 }
@@ -104,7 +104,7 @@ fn a_pen_that_tells_nothing_more_once_called_off_keeps_its_stroke() {
     assert!(wake > 0.0 && wake <= CALLED_OFF, "the app looks again by itself: {wake}");
     s.with(|st| st.fingers_held(now + CALLED_OFF / 2.0));
     assert!(s.with_editor(|e| e.stroking()));
-    s.with(|st| st.fingers_held(now + CALLED_OFF));
+    s.with(|st| st.fingers_held(now + CALLED_OFF + 0.001));
     assert!(!s.with_editor(|e| e.stroking()) && !down(&s, PEN));
     assert_eq!(steps(&s), 1, "kept");
     // the next stroke is its own

@@ -112,8 +112,9 @@ fn a_file_is_refused_when_the_memory_free_runs_out() {
     let bytes = Arc::new(clip::write(&large(4_000, 40, 16), 1));
     let why = clip::read_within(&bytes, &room).map(|_| ()).unwrap_err();
     assert!(why.contains("memory free"), "{why}");
-    // 256 MB is left to the system, and the picture of all the layers comes after (64 MB)
-    assert!((200 * MB..390 * MB).contains(&room.held()), "{} MB", room.held() / MB);
+    // 256 MB is left to the system (the picture of all the layers, 64 MB, would come after; the memory is
+    // asked for every 64 MB)
+    assert!((200 * MB..444 * MB).contains(&room.held()), "{} MB", room.held() / MB);
 }
 
 #[test]

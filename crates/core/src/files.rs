@@ -3469,7 +3469,11 @@ mod tests {
         let same = |blob: &[u8], what: &str| {
             let (now, was) = (raster_from(Some(blob), 700, 300, &Room::any()), raster_from_long(Some(blob), 700, 300));
             assert_eq!(now.1, was.1, "{what}: whole");
-            assert_eq!(now.0, was.0, "{what}");
+            // (a pixel cut in two has no alpha yet: laid at once it kept its colour, now it is left out)
+            for (x, y) in (-128..832).flat_map(|x| (-128..448).map(move |y| (x, y))) {
+                let (now, was) = (now.0.pixel_at(x, y), was.0.pixel_at(x, y));
+                assert!(now == was || (now, was[3]) == ([0; 4], 0), "{what}: {now:?}, {was:?} at {x} {y}");
+            }
             now.1
         };
         assert!(same(&blob, "whole"));
@@ -3481,7 +3485,7 @@ mod tests {
         *bad.last_mut().unwrap() ^= 1;
         assert!(!same(&bad, "its checksum"));
         let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&blob).unwrap();
-        let turned: Vec<u8> = raw.chunks_exact(TILE_BYTES + 8).rev().flatten().copied().collect();
+        let turned: Vec<u8> = raw.as_chunks::<{ TILE_BYTES + 8 }>().0.iter().rev().flatten().copied().collect();
         assert!(same(&miniz_oxide::deflate::compress_to_vec_zlib(&turned, 6), "turned round"));
         assert!(!same(&miniz_oxide::deflate::compress_to_vec_zlib(&raw[..raw.len() - 100], 6), "a tile short"));
     }

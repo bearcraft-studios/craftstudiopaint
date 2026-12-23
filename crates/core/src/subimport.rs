@@ -408,7 +408,7 @@ mod tests {
         };
         s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         // another tool taken up while the files are read: it stays in hand, the pens with the pens
-        s.with_editor(|e| e.select_tool_named("Pencil"));
+        s.with_editor(|e| e.select_tool_named("Sketch"));
         let (pencil, pencils) = (s.look(|st| Hand::of(st.editor.tools())), group_names(&s));
         assert!(pencil != then);
         let mut problems = Vec::new();

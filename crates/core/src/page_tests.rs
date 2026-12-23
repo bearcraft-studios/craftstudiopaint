@@ -173,7 +173,7 @@ fn a_page_is_opened_and_saved_without_holding_the_interface_up() {
     assert!(most * 2 < read, "held {most:?}, {read:?} before");
     let next = Action::Story(StoryAction::Next);
     s.with_ui(|ui, e, t| {
-        ui.act(e, t, next.clone());
+        ui.act(e, t, next);
         ui.act(e, t, next);
     });
     open(&s);

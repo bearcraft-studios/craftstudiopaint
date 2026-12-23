@@ -54,7 +54,7 @@ impl Files {
         let job = (Arc::clone(session), what, work);
         let queue = match self.queue.take() {
             Some(q) => Some(q),
-            None => self.start(),
+            None => self.thread(),
         };
         let unsent = match &queue {
             Some(q) => q.send(job).err().map(|e| e.0),
@@ -67,7 +67,8 @@ impl Files {
         }
     }
 
-    fn start(&self) -> Option<mpsc::Sender<Job>> {
+    /// The thread the files are read and written on.
+    fn thread(&self) -> Option<mpsc::Sender<Job>> {
         let (queue, jobs) = mpsc::channel();
         let (done, wake) = (Arc::clone(&self.done), Arc::clone(&self.wake));
         let thread = std::thread::Builder::new().name("files".into()).spawn(move || {

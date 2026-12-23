@@ -4,6 +4,7 @@
 
 use super::super::{Binding, PageSetup, Side, page_file};
 use super::*;
+use crate::pagefile::PageFile;
 
 fn small() -> PageSetup {
     PageSetup {
@@ -45,7 +46,7 @@ fn table(name: &str, cols: &str, rows: Vec<Vec<Value>>) -> Table {
 /// The management file of a work of `count` pages as another app could have left it: an author, page
 /// numbers shown, a setting and columns this app doesn't know, notes on two pages, an entry of another
 /// kind after the first page, the registry, a table of its own; and its pages' files.
-fn foreign(count: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
+fn foreign(count: u32) -> (Vec<u8>, Vec<PageFile>) {
     let w = Work::new("Comic", small(), Binding::Left, Side::Right, count, false);
     let (mut tables, whole) = tables(&w.new_cmc()).unwrap();
     assert!(whole);
@@ -78,7 +79,7 @@ fn foreign(count: u32) -> (Vec<u8>, Vec<Vec<u8>>) {
         vec![element(1, "Offscreen", 0), element(2, "CanvasNode", id), element(3, "Project", 1)],
     ));
     tables.push(table("Elsewhere", "k TEXT PRIMARY KEY, v BLOB", vec![vec![words("a"), Value::Blob(vec![1; 5000])]]));
-    (write(&tables), w.pages.iter().map(|p| p.bytes.to_vec()).collect())
+    (write(&tables), w.pages.iter().map(|p| p.bytes.clone()).collect())
 }
 
 fn opened(count: u32) -> (Vec<u8>, Work) {
@@ -279,7 +280,7 @@ fn the_works_files_written_again_lose_nothing() {
         }
         let bytes = std::fs::read(f.path()).unwrap();
         let l = read_cmc(&bytes).unwrap();
-        let blank = small().blank(false);
+        let blank = PageFile::new(small().blank(false));
         let files = vec![blank; l.pages.len()];
         let mut w = Work::from_listing("Comic", l, files);
         let (same, whole) = w.cmc();
