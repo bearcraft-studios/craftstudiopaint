@@ -476,11 +476,13 @@ pub(super) fn comic(f: &mut Form<'_>, n: &NewComic) {
     f.radio_row(n.binding == Binding::Right, "Right binding", story(StoryAction::Bind(true)));
     f.text_row("Start page:", None);
     f.lead = TIGHT;
-    f.radio_row(n.start == Side::Left, "From left", story(StoryAction::StartRight(false)));
-    f.radio_row(n.start == Side::Right, "From right", story(StoryAction::StartRight(true)));
-    // the tablet's right column (not built: greyed)
+    // (not available with a cover: it stands alone on its own side)
+    let start = |right: bool| if n.cover { None } else { story(StoryAction::StartRight(right)) };
+    f.radio_row(n.start == Side::Left, "From left", start(false));
+    f.radio_row(n.start == Side::Right, "From right", start(true));
+    // the tablet's right column (below the cover not built: greyed)
     f.lead = CHECKED_SECTION;
-    section(f, "Cover page", Some((false, None)));
+    section(f, "Cover page", Some((n.cover, story(StoryAction::CoverPage))));
     f.lead = SECTION;
     section(f, "Story Information", None);
     number(f, 0.0, "Story name:", "", None, false);
