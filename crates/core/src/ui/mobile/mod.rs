@@ -641,6 +641,14 @@ fn slider_track(out: &mut Out, ui: &mut Ui, e: &Editor, k: u8, hit: R, track: R,
     out.hit(hit, Hit::Slider(id));
 }
 
+/// Button `r` of a bar across the foot that has `n` as shipped: on the narrowest phones (320 dp) they stand
+/// closer, or the last (the timeline's, Paste) are off the screen (ours).
+fn closer(bar: R, n: usize, r: R) -> R {
+    let needs = BAR_FIRST + (n as f32 - 0.5) * BAR_STEP;
+    let k = if bar.h > bar.w { 1.0 } else { (bar.w / needs).min(1.0) };
+    R { x: bar.x + (r.x - bar.x) * k, w: r.w * k, ..r }
+}
+
 fn palette_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
     let l = line(ui);
     out.rect(bar, th.header);
@@ -653,8 +661,9 @@ fn palette_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
         out.rect(R::new(bar.x, bar.y, bar.w, l), th.splitter);
         R::new(bar.x, bar.y + l, bar.w, (bar.h - l).max(0.0))
     };
-    for (i, (icon, _)) in bar_buttons(e).iter().enumerate() {
-        let r = button_rect(row, i);
+    let buttons = bar_buttons(e);
+    for (i, (icon, _)) in buttons.iter().enumerate() {
+        let r = closer(row, buttons.len(), button_rect(row, i));
         if r.x >= row.right() || r.y >= row.bottom() {
             break;
         }
@@ -678,7 +687,7 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     // (while a transform is on its button is lit and all the others greyed: measured)
     let transforming = e.transforming();
     for (i, (icon, a)) in COMMAND_BUTTONS.iter().chain(added.iter()).enumerate() {
-        let r = command_rect(bar, i);
+        let r = closer(bar, COMMAND_BUTTONS.len(), command_rect(bar, i));
         if r.x >= bar.right() || r.y >= bar.bottom() {
             break;
         }
