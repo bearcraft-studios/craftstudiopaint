@@ -124,6 +124,8 @@ impl Screen {
             self.window.request_redraw();
         }
         self.next_frame = later;
+        // (a pen the app reads itself has a cursor of its own)
+        crate::pen::set_cursor(platform_output.cursor_icon);
         self.egui.handle_platform_output(&self.window, platform_output);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         for (id, deltas) in std::mem::take(&mut textures_delta.set) {

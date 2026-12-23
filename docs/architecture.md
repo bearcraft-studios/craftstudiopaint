@@ -129,6 +129,10 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   (`crates/core/src/render.rs`, `window.rs`), which also keeps a continuously spraying stroke
   going while the pen is held still; on the desktop the egui app draws the canvas with its own
   device, then the interface over it.
+- **Pens on the desktop** (`desktop/src/pen.rs`, `pen/`): winit gives a pen's place, and on Windows its
+  pressure; the rest (on Wayland all of it) is read beside winit, from Windows Ink, WinTab, X11's
+  XInput 2, Wayland's tablet protocol or a Mac's tablet events, and goes to the core with the event it
+  belongs to. The log names the pens and tablets found, how each is read and what the first strokes had.
 - **The interface** (`crates/core/src/ui/`) is laid out and run by the core, for both apps:
   - `layout.rs`: the window's rows and the docks (columns of booths of tabbed palettes; columns
     collapse to a header or an icon strip, widen and their booths resize); the desktop's and the

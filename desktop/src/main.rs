@@ -7,6 +7,7 @@
 
 mod files;
 mod memory;
+mod pen;
 mod screen;
 mod snap;
 mod snapshot;
@@ -60,6 +61,8 @@ fn main() {
     };
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
+        wake: event_loop.create_proxy(),
+        pointer_at: (0.0, 0.0),
         session: None,
         screen: None,
         ui: ui::UiState::default(),
@@ -77,6 +80,10 @@ fn main() {
 }
 
 struct App {
+    /// Wakes the app for a pen read beside the window's own events.
+    wake: winit::event_loop::EventLoopProxy<()>,
+    /// Where the mouse pointer last was, window pixels.
+    pointer_at: (f32, f32),
     /// The document open.
     session: Option<Arc<Session>>,
     screen: Option<screen::Screen>,
@@ -185,6 +192,7 @@ impl ApplicationHandler for App {
             }
         };
         tell_screen(&window);
+        pen::watch(&window, self.wake.clone());
         let session = Session::new();
         // the interface's sizes follow whether there is a touch screen (the core's rule), unless
         // the kept settings say otherwise
@@ -258,16 +266,43 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    /// A pen read by the app itself did something: its touches and hovering, as winit's would come.
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        let Some((id, scale)) = self.screen.as_ref().map(|s| (s.window.id(), s.window.scale_factor())) else { return };
+        pen::take_events(scale, |event| self.window_event(event_loop, id, event));
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // before winit closes the connection the pens are read on
+        pen::stop();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, mut event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
         let _busy = stall::Busy::with(stall::Doing::Other);
         // Ctrl+C, Ctrl+X and Ctrl+V are the canvas's, as keys, while nothing is typed in a field
         screen.egui.set_clipboard_shortcuts(self.ui.typing());
-        // whether a touch is a finger or a pen: asked now, the system forgets it with the lift
-        if let WindowEvent::Touch(t) = &event
-            && t.phase == winit::event::TouchPhase::Started
-        {
-            self.ui.touch_begins(t.id, touch_screen::is_pen(t.id));
+        // what a pen says is kept with its event, by the event's place among the frame's
+        let place = screen.egui.egui_input().events.len();
+        match &mut event {
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase as T;
+                let taken_back = matches!(t.phase, T::Started | T::Ended) && pen::was_taken_back(t.id);
+                if t.phase == T::Started {
+                    // whether it is a finger or a pen: asked now, the system forgets it with the lift
+                    self.ui.touch_begins(t.id, pen::is_pen(t.id).or_else(|| touch_screen::is_pen(t.id)));
+                } else if taken_back {
+                    // a palm the system made out: no lift
+                    t.phase = T::Cancelled;
+                }
+                self.ui.pen_told(place, pen::Told::touch(t.id));
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer_at = (position.x as f32, position.y as f32);
+                self.ui.pen_told(place, pen::Told::mouse(self.pointer_at));
+            }
+            WindowEvent::MouseInput { .. } => self.ui.pen_told(place, pen::Told::mouse(self.pointer_at)),
+            _ => {}
         }
         let response = screen.egui.on_window_event(&screen.window, &event);
         match event {
@@ -313,6 +348,9 @@ impl ApplicationHandler for App {
                     if !self.framed {
                         self.framed = true;
                         log::info!("the first frame shown after {} ms", self.started.elapsed().as_millis());
+                        if let Some(folder) = settings_folder().parent() {
+                            pen::start_tablet(&screen.window, folder);
+                        }
                     }
                     // the maximise button told to the system (its snap layouts come up over it), and
                     // what the system keeps to itself there handed to the interface: the pointer

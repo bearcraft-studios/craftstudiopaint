@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::pen::{Pose, Strokes, Told};
 use craftstudiopaint_core::{
     HeldKeys, Icon, Phase, PointerButtons, PointerEvent, PointerKind, Session, Shape, UiFrame, ui::Align,
 };
@@ -28,6 +29,13 @@ pub struct UiState {
     touches: Vec<(u64, PointerKind)>,
     /// The touches begun since the last frame, whether each is a pen (where the system says).
     begun: HashMap<u64, bool>,
+    /// What was read of the pen with the events since the last frame, by their place among them.
+    told: HashMap<usize, Told>,
+    /// The pressure last read of the tablet pen that moves the mouse, while it presses: kept through a
+    /// moment it goes unread.
+    mouse_pen: Option<f32>,
+    /// The first strokes, for the log.
+    strokes: Strokes,
     /// When the pointers were last read (the session's clock).
     read_at: f64,
     held: HeldKeys,
@@ -71,6 +79,12 @@ impl UiState {
     /// come.
     pub fn release_mouse(&mut self) {
         self.mouse_down = false;
+        self.mouse_pen = None;
+    }
+
+    /// What was read of the pen with the event at `place` among those since the last frame.
+    pub fn pen_told(&mut self, place: usize, told: Told) {
+        self.told.insert(place, told);
     }
 
     /// Whether a field is being typed in.
@@ -683,6 +697,42 @@ fn is_sample(event: &egui::Event) -> bool {
     matches!(event, egui::Event::Touch { .. } | egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })
 }
 
+/// What the mouse pointer's sample is: the mouse's, pressing fully, or a tablet pen's that moves it, by
+/// its pose. `pen`: the pressure last read of it in this press, which stands while it goes unread.
+fn mouse_or_pen(pen: &mut Option<f32>, pose: Option<&Pose>) -> (PointerKind, f32) {
+    *pen = pose.and_then(|p| p.pressure).or(*pen);
+    pen.map_or((PointerKind::Mouse, 1.0), |p| (PointerKind::Pen, p))
+}
+
+/// A pen's eraser end and side buttons as the core takes them (its modifier key settings say what a
+/// press with them does).
+fn pen_buttons(pose: Option<&Pose>) -> PointerButtons {
+    pose.map_or_else(PointerButtons::default, |p| {
+        let [side_1, side_2] = p.sides;
+        PointerButtons { tail_switch: p.eraser, side_1, side_2, ..PointerButtons::default() }
+    })
+}
+
+/// Puts a pen's lean and turn into its event, the lean's direction as the core takes it: a screen angle, 0
+/// to the right.
+fn posed(ev: &mut PointerEvent, pose: &Pose) {
+    if let Some((tilt, towards)) = pose.lean {
+        ev.tilt = tilt;
+        ev.azimuth = towards - std::f32::consts::FRAC_PI_2;
+    }
+    ev.twist = pose.roll.unwrap_or(0.0);
+}
+
+/// What a pointer is, in the log's words.
+fn way(id: u64, kind: PointerKind) -> &'static str {
+    match kind {
+        PointerKind::Touch => "a finger",
+        PointerKind::Mouse => "the mouse",
+        PointerKind::Pen if id == 0 => crate::pen::MOUSE_WAY,
+        PointerKind::Pen => crate::pen::touch_way(id),
+    }
+}
+
 /// Hands the pointers to the core, in screen pixels: it decides what is the interface's and what
 /// the canvas's.
 fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
@@ -695,14 +745,30 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
     let apart = samples_apart(now - state.read_at, left);
     state.read_at = now;
     let px = |p: Pos2| ((p.x - origin.x) * ppp, (p.y - origin.y) * ppp);
-    for event in events {
+    let told = std::mem::take(&mut state.told);
+    for (place, event) in events.into_iter().enumerate() {
         if is_sample(&event) {
             left -= 1;
         }
         let time = now - left as f64 * apart;
-        let send = |id: u64, phase: Phase, kind: PointerKind, at: Pos2, pressure: f32| {
-            let (x, y) = px(at);
-            session.pointer(PointerEvent::new(id, phase, kind, x, y, pressure, 0.0, time));
+        let pose = told.get(&place).and_then(Told::pose);
+        let strokes = &mut state.strokes;
+        let mut send = |id: u64, phase: Phase, kind: PointerKind, at: Pos2, pressure: f32| {
+            let (x, y) = pose.and_then(|p| p.fine).map_or_else(|| px(at), |f| px(pos2(f.0 / ppp, f.1 / ppp)));
+            let mut ev = PointerEvent::new(id, phase, kind, x, y, pressure, 0.0, time);
+            if let Some(p) = &pose {
+                posed(&mut ev, p);
+            }
+            session.pointer(ev);
+            // the log's word of the first strokes: what they came by
+            if phase == Phase::Down {
+                strokes.begin(id, way(id, kind));
+            }
+            if matches!(phase, Phase::Down | Phase::Move) {
+                strokes.sample(id, pose.as_ref());
+            } else if let Some(line) = strokes.end(id) {
+                log::info!("pen: {line}");
+            }
         };
         match event {
             egui::Event::Touch { id, phase, pos, force, .. } => {
@@ -712,6 +778,10 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
                     let pen = state.begun.remove(&key).unwrap_or(force.is_some());
                     state.touches.retain(|t| t.0 != key);
                     state.touches.push((key, if pen { PointerKind::Pen } else { PointerKind::Touch }));
+                    if pen {
+                        // its eraser end and side buttons as it lands: the core says what the press does
+                        session.set_pointer_buttons(pen_buttons(pose.as_ref()));
+                    }
                 }
                 let Some(&(_, kind)) = state.touches.iter().find(|t| t.0 == key) else { continue };
                 let phase = match phase {
@@ -724,8 +794,12 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
                     state.touches.retain(|t| t.0 != key);
                 }
                 // a pen without a pressure at a sample presses with none
-                let pressure = if kind == PointerKind::Pen { force.unwrap_or(0.0) } else { 1.0 };
+                let said = force.or(pose.and_then(|p| p.pressure));
+                let pressure = if kind == PointerKind::Pen { said.unwrap_or(0.0) } else { 1.0 };
                 send(key, phase, kind, pos, pressure);
+                if kind == PointerKind::Pen && matches!(phase, Phase::Up | Phase::Cancel) {
+                    session.set_pointer_buttons(PointerButtons::default());
+                }
             }
             // the mouse (touches also come as a simulated mouse: those are left out)
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. }
@@ -733,10 +807,15 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
             {
                 if pressed && !state.mouse_down {
                     state.mouse_down = true;
-                    send(0, Phase::Down, PointerKind::Mouse, pos, 1.0);
+                    session.set_pointer_buttons(pen_buttons(pose.as_ref()));
+                    let (kind, pressure) = mouse_or_pen(&mut state.mouse_pen, pose.as_ref());
+                    send(0, Phase::Down, kind, pos, pressure);
                 } else if !pressed && state.mouse_down && !state.other_button {
                     state.mouse_down = false;
-                    send(0, Phase::Up, PointerKind::Mouse, pos, 1.0);
+                    let (kind, pressure) = mouse_or_pen(&mut state.mouse_pen, pose.as_ref());
+                    send(0, Phase::Up, kind, pos, pressure);
+                    state.mouse_pen = None;
+                    session.set_pointer_buttons(PointerButtons::default());
                 }
             }
             // the right and middle buttons: a press the modifier key settings say what to do with
@@ -748,20 +827,27 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
             } if state.touches.is_empty() => {
                 if pressed && !state.mouse_down {
                     let right = button == egui::PointerButton::Secondary;
-                    session.set_pointer_buttons(PointerButtons { right, middle: !right, ..PointerButtons::default() });
+                    // (a tablet pen's side button given as this one is this one)
+                    let tail_switch = pose.is_some_and(|p| p.eraser);
+                    let buttons = PointerButtons { right, middle: !right, tail_switch, ..PointerButtons::default() };
+                    session.set_pointer_buttons(buttons);
                     state.mouse_down = true;
                     state.other_button = true;
-                    send(0, Phase::Down, PointerKind::Mouse, pos, 1.0);
+                    let (kind, pressure) = mouse_or_pen(&mut state.mouse_pen, pose.as_ref());
+                    send(0, Phase::Down, kind, pos, pressure);
                 } else if !pressed && state.mouse_down && state.other_button {
                     state.mouse_down = false;
                     state.other_button = false;
-                    send(0, Phase::Up, PointerKind::Mouse, pos, 1.0);
+                    let (kind, pressure) = mouse_or_pen(&mut state.mouse_pen, pose.as_ref());
+                    send(0, Phase::Up, kind, pos, pressure);
+                    state.mouse_pen = None;
                     session.set_pointer_buttons(PointerButtons::default());
                 }
             }
             egui::Event::PointerMoved(pos) if state.touches.is_empty() => {
                 if state.mouse_down {
-                    send(0, Phase::Move, PointerKind::Mouse, pos, 1.0);
+                    let (kind, pressure) = mouse_or_pen(&mut state.mouse_pen, pose.as_ref());
+                    send(0, Phase::Move, kind, pos, pressure);
                 } else {
                     let (x, y) = px(pos);
                     session.hover(x, y);
@@ -772,10 +858,10 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
             // another window took the focus: the release may never come
             egui::Event::WindowFocused(false) if state.mouse_down => {
                 state.mouse_down = false;
+                state.other_button = false;
+                state.mouse_pen = None;
                 session.pointer_lost(0);
-                if std::mem::take(&mut state.other_button) {
-                    session.set_pointer_buttons(PointerButtons::default());
-                }
+                session.set_pointer_buttons(PointerButtons::default());
             }
             // the pointer left the window: nothing lit, no tooltip
             egui::Event::PointerGone => session.hover_gone(),
@@ -834,6 +920,14 @@ mod tests {
             // (nothing is painted: the pictures are let go)
             self.ctx.run_ui(raw, |ui| editor(ui, session, state)).textures_delta.clear();
             before != self.state.frame.as_ref().map(|f| f.shapes.as_ptr())
+        }
+
+        /// A frame of `events`, the pen having said `told` with the first of them on.
+        fn posed(&mut self, events: Vec<egui::Event>, told: Vec<Told>) {
+            for (place, t) in told.into_iter().enumerate() {
+                self.state.pen_told(place, t);
+            }
+            self.frame(events);
         }
 
         fn drawn(&self) -> bool {
@@ -977,6 +1071,83 @@ mod tests {
         p.frame(vec![touch(13, T::Start, at(0.0), None), touch(13, T::Move, at(40.0), half)]);
         p.frame(vec![touch(13, T::End, at(40.0), None)]);
         assert!(p.drawn() && p.state.touches.is_empty());
+    }
+
+    /// A pen's pose: its pressure, a lean of half a radian to the right.
+    fn pose(pressure: f32) -> Pose {
+        Pose { pressure: Some(pressure), lean: Some((0.5, std::f32::consts::FRAC_PI_2)), ..Pose::default() }
+    }
+
+    #[test]
+    fn a_pens_pose_goes_to_the_core_as_the_core_has_it() {
+        let mut ev = PointerEvent::new(1, Phase::Move, PointerKind::Pen, 0.0, 0.0, 0.5, 0.0, 0.0);
+        posed(&mut ev, &Pose { roll: Some(0.25), ..pose(0.5) });
+        // leaning right is 0 there, clockwise from it
+        assert!((ev.tilt, ev.twist) == (0.5, 0.25) && ev.azimuth.abs() < 1e-6, "{ev:?}");
+        let mut ev = PointerEvent::new(1, Phase::Move, PointerKind::Pen, 0.0, 0.0, 0.5, 0.0, 0.0);
+        posed(&mut ev, &Pose { lean: None, ..pose(0.5) });
+        assert!(ev.tilt.is_nan() && ev.azimuth.is_nan() && ev.twist == 0.0, "not told: not known");
+        let buttons = pen_buttons(Some(&Pose { eraser: true, sides: [false, true], ..pose(0.5) }));
+        assert_eq!(buttons, PointerButtons { tail_switch: true, side_2: true, ..PointerButtons::default() });
+        assert_eq!(pen_buttons(None), PointerButtons::default());
+    }
+
+    #[test]
+    fn a_tablet_pen_moving_the_mouse_is_a_pen_through_a_moment_it_goes_unread() {
+        let mut pen = None;
+        let mut sample = |p: Option<f32>| mouse_or_pen(&mut pen, p.map(pose).as_ref());
+        assert_eq!(sample(None), (PointerKind::Mouse, 1.0));
+        assert_eq!(sample(Some(0.25)), (PointerKind::Pen, 0.25));
+        assert_eq!(sample(None), (PointerKind::Pen, 0.25), "not the mouse's full pressure");
+        assert_eq!(sample(Some(0.0)), (PointerKind::Pen, 0.0));
+    }
+
+    /// The layer's pixels with paint on them.
+    fn ink(p: &Played) -> usize {
+        p.session.with_editor(|e| {
+            e.flush();
+            let px = &e.document().layer(e.layer()).expect("a layer").pixels;
+            let (w, h) = (px.width(), px.height());
+            (0..h).map(|y| (0..w).filter(|x| px.pixel(*x, y)[3] > 0).count()).sum()
+        })
+    }
+
+    #[test]
+    fn a_tablet_pen_moving_the_mouse_draws_by_its_pressure() {
+        let points: Vec<Pos2> = (0..9).map(|k| MIDDLE + vec2(k as f32 * 10.0, 0.0)).collect();
+        let mouse = |pen: Option<f32>| {
+            let mut p = Played::new();
+            let told = || vec![Told::of(pen.map(pose)); 2];
+            p.posed(vec![egui::Event::PointerMoved(points[0]), button(points[0], true)], told());
+            for at in &points {
+                p.posed(vec![egui::Event::PointerMoved(*at)], told());
+            }
+            p.posed(vec![button(points[8], false)], told());
+            assert!(p.drawn() && p.state.mouse_pen.is_none(), "the press is over");
+            ink(&p)
+        };
+        let (full, light) = (mouse(None), mouse(Some(0.2)));
+        assert!(light > 0 && light * 10 < full * 8, "a light pen {light}, the mouse {full}");
+    }
+
+    #[test]
+    fn a_pens_eraser_end_rubs_out_and_its_next_stroke_draws() {
+        let mut p = Played::new();
+        let stroke = |p: &mut Played, id: u64, eraser: bool| {
+            use egui::TouchPhase as T;
+            let told = || vec![Told::of(Some(Pose { eraser, ..pose(1.0) }))];
+            p.state.touch_begins(id, Some(true));
+            p.posed(vec![touch(id, T::Start, MIDDLE, Some(1.0))], told());
+            for k in 1..9 {
+                p.posed(vec![touch(id, T::Move, MIDDLE + vec2(k as f32 * 10.0, 0.0), Some(1.0))], told());
+            }
+            p.posed(vec![touch(id, T::End, MIDDLE + vec2(80.0, 0.0), None)], told());
+            ink(p)
+        };
+        let drawn = stroke(&mut p, 21, false);
+        let rubbed = stroke(&mut p, 22, true);
+        let again = stroke(&mut p, 23, false);
+        assert!(drawn > 0 && rubbed < drawn && again >= drawn, "{drawn} {rubbed} {again}");
     }
 
     #[test]
