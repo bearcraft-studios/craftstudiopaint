@@ -369,6 +369,12 @@ pub enum Action {
     Nothing,
     /// The phone layout's palette bar button `i`: its palette popped up over the canvas, or put away.
     BarPalette(u8),
+    /// The phone layout's size (0) or opacity (1) bubble with the phone on its side: its slider.
+    PhoneBubble(u8),
+    /// Its slider's four steps (the bubble, the step from the top).
+    PhoneStep(u8, u8),
+    /// The phone's main menu on its side: row `i` of the list above, beside the one shown.
+    MainMenuBeside(u8),
     /// The phone layout's popped up palette's pin.
     PinPalette,
     /// The phone layout's work only button: the bars hidden, or shown again.
@@ -558,6 +564,8 @@ pub enum SliderId {
 /// A list that scrolls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScrollId {
+    /// The phone's main menu's list above, beside the one shown on its side.
+    MenuBeside,
     Tools,
     SubTools,
     Settings,
@@ -568,6 +576,9 @@ pub enum ScrollId {
     SimpleSliders,
     /// Simple Mode's colour set's tiles, its layer strip's thumbnails and the phone's New canvas page.
     SimpleTiles,
+    /// The phone's Simple Mode's brush categories and its colour card, where they don't fit.
+    SimpleCategories,
+    SimpleColours,
     SimpleThumbs,
     SimpleStart,
     BrushSizes,

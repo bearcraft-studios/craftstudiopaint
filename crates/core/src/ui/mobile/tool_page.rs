@@ -6,7 +6,7 @@
 
 use super::super::Ui;
 use super::super::draw::{Out, R};
-use super::super::hits::{Action, Hit};
+use super::super::hits::{Action, Hit, ScrollId};
 use super::super::layout::Palette;
 use super::super::palettes::{self, SLOTS};
 use super::super::theme::Theme;
@@ -85,6 +85,11 @@ pub fn cell(column: R, i: usize) -> R {
     R::new(column.x + (k % 2) as f32 * w, y + row * h, w, h)
 }
 
+/// How many sub tools stand side by side in `w` (measured: two in 793 px, six in 1867).
+pub(crate) fn cells_across(w: f32) -> usize {
+    ((w / px(300.0)) as usize).max(2)
+}
+
 /// Draws the tool page shown, over everything under the main menu.
 pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &Theme) {
     let Some(page) = ui.mobile.tool_page else { return };
@@ -105,6 +110,11 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     }
     let (column, divider, subs) = panels(a);
     out.rect(column, th.list);
+    // on the phone's side they don't fit: they scroll, a bar at the right (measured)
+    let content = cell(column, SLOTS.len().saturating_sub(1)).bottom() - column.y;
+    let off = palettes::scroll_list(out, ui, ScrollId::Tools, column, content, th);
+    out.clip(column);
+    let column = R { y: column.y - off, ..column };
     for (i, s) in SLOTS.iter().enumerate() {
         let c = cell(column, i);
         if s.group_end && i + 1 < SLOTS.len() {
@@ -123,6 +133,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
             out.hit(c, Hit::Tool(i as u8));
         }
     }
+    out.unclip();
     let (cx, cy) = (divider.x + divider.w / 2.0, divider.y + divider.h / 2.0);
     for k in [-1.0, 0.0, 1.0] {
         out.round(R::new(cx - DOT / 2.0, cy + k * DOT_STEP - DOT / 2.0, DOT, DOT), th.icon, DOT / 2.0);

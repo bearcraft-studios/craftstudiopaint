@@ -434,7 +434,8 @@ fn find_text(app: &mut App, screen: (f32, f32), label: &str) -> (f32, f32) {
             assert!((0.0..screen.0).contains(&x) && y > 0.0, "{label} at {x}, {y} on {screen:?}");
             return (x, y);
         }
-        let (x, y) = (screen.0 / 2.0 - app.mid.0, screen.1 * 0.75 - app.mid.1);
+        // (on a phone's side the list is the right half)
+        let (x, y) = (screen.0 * 0.75 - app.mid.0, screen.1 * 0.75 - app.mid.1);
         let step = screen.1 / 40.0;
         for (phase, k) in [(Phase::Down, 0.0), (Phase::Move, 5.0), (Phase::Move, 10.0), (Phase::Up, 10.0)] {
             let s = app.at(1, phase, PointerKind::Touch, x, y - step * k);

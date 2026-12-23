@@ -1552,7 +1552,7 @@ impl Ui {
         } else if self.simple {
             self.whole_area_at(d)
         } else {
-            mobile::frame(self.whole_area_at(d), self.mobile.work_only, 1.0 / d).canvas
+            mobile::frame(self.whole_area_at(d), self.mobile.work_only, 1.0 / d, w > h).canvas
         };
         let bar = if self.ruler_bar && !self.simple { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
@@ -1565,13 +1565,16 @@ impl Ui {
 
     /// Switches between Simple Mode and Studio Mode: the document, its history and the tools stay
     /// as they are, only the interface around the canvas changes. Simple Mode turns the dark
-    /// interface on (a light one chosen there holds for both).
+    /// interface on but on a phone (a light one chosen there holds for both).
     pub fn set_simple(&mut self, e: &mut Editor, on: bool) {
         self.menu = None;
         self.popup = None;
         self.card = simple::Card::None;
         if on && !self.simple {
-            self.theme = ThemeKind::Dark;
+            // (measured: the phone's keeps the interface's colour, light as it starts)
+            if !self.on_phone() {
+                self.theme = ThemeKind::Dark;
+            }
             // the tool in hand, whose button on the bar is lit (the brush button for any brush)
             let held = e.tools().tool().map(|tool| tool.name.as_str());
             let slot =
@@ -5024,6 +5027,9 @@ impl Ui {
             }
             Action::Nothing => {}
             Action::BarPalette(i) => self.bar_palette(e, i),
+            Action::PhoneBubble(k) => self.phone_bubble(k),
+            Action::PhoneStep(k, i) => self.phone_step(e, k, i),
+            Action::MainMenuBeside(i) => self.main_menu_beside(e, t, i),
             Action::PinPalette => self.mobile.pinned = !self.mobile.pinned,
             Action::WorkOnly => self.work_only(e),
             Action::MainMenu => self.main_menu(),

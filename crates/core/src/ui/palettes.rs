@@ -679,7 +679,7 @@ fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
 fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
     let tablet = ui.work.app;
-    // the phone's Select tool: the sub tools in cells two across, the words its pages' size
+    // the phone's Select tool: the sub tools in cells side by side, the words its pages' size
     let cells = ui.tool_cells();
     let sub_words = match (cells, tablet) {
         (true, _) => super::mobile::form::WORDS,
@@ -928,7 +928,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // a drawing tool's list ends with "Add from downloads" (measured; ours takes no press: no
     // downloads)
     let downloads = mode == ToolMode::Draw;
-    let across = if cells { 2 } else { 1 };
+    let across = if cells { super::mobile::tool_page::cells_across(r.w) } else { 1 };
     let lines = names.len().div_ceil(across);
     let count = lines + usize::from(downloads);
     let view = rows_view;

@@ -175,8 +175,25 @@ pub fn shown(ui: &Ui, e: &Editor, sheet: &Sheet) -> (Vec<Item>, Option<Icon>, St
 
 /// A line's own picture: the command bar's for its action where it has one, else the top line's.
 fn picture(item: &Item, top: Option<Icon>) -> Option<Icon> {
-    item.action.and_then(build::button_key).and_then(build::button_icon).or(top)
+    let own = PICTURES.iter().find(|p| p.0 == item.label).map(|p| p.1);
+    own.or_else(|| item.action.and_then(build::button_key).and_then(build::button_icon)).or(top)
 }
+
+/// The File menu's lines whose picture isn't their button's (the kinds measured: a page with a clock, a
+/// stack of pages, a picture being saved, a folder being left).
+const PICTURES: [(&str, Icon); 11] = [
+    ("Create new from device storage...", Icon::New),
+    ("Recent", Icon::PageClock),
+    ("Save Duplicate", Icon::Duplicate),
+    ("Export to photo library", Icon::SavePicture),
+    ("Export (Single Layer)", Icon::Duplicate),
+    ("Flatten and save to device storage", Icon::OpenOut),
+    ("Export multiple pages", Icon::OpenOut),
+    ("Export animation", Icon::OpenOut),
+    ("Special Export", Icon::OpenOut),
+    ("Timelapse", Icon::OpenOut),
+    ("File operation/Share...", Icon::OpenOut),
+];
 
 /// Each row's place in the list's content (from its top) and its line's place among the items.
 pub fn rows(items: &[Item]) -> Vec<(f32, usize)> {
@@ -208,10 +225,20 @@ fn content(items: &[Item]) -> f32 {
 /// area.
 pub fn panel(ui: &Ui, sheet: &Sheet) -> (R, R) {
     let area = ui.area;
+    let f = super::frame_of(ui);
     let r = match sheet.menu {
+        // (on the phone's side beside the edit bar, the screen's whole height: measured)
+        None if f.side && !ui.mobile.work_only => {
+            R::new(f.canvas.x, area.y, (area.right() - f.canvas.x).max(1.0), area.h)
+        }
         None => R::new(area.x, area.y + TOP.min(area.h), area.w, (area.h - TOP).max(0.0)),
         Some(m) if ![super::super::CANVAS_MENU, super::super::DOC_MENU].contains(&m) && ui.mobile.open.is_some() => {
-            let popup = super::frame_of(ui).popup;
+            let popup = f.popup;
+            if f.side {
+                // (on the phone's side all the palette leaves of the screen: measured)
+                let r = R::new(area.x, area.y, (popup.x - area.x).max(1.0), area.h);
+                return r.split_top(TITLE.min(r.h));
+            }
             R::new(area.x, area.y, area.w, (popup.y - area.y).max(TITLE))
         }
         Some(_) => area,
@@ -275,17 +302,47 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         }
     }
     out.rect(body, th.list);
-    let scroll = ScrollId::MainMenu;
-    let offset = super::super::palettes::scroll_list(out, ui, scroll, body, content(&items), th);
+    if main
+        && super::frame_of(ui).side
+        && let Some((last, above)) = sheet.path.split_last()
+    {
+        // (on the phone's side the list above stays at the left, its row lit: measured)
+        let (left, right) = body.split_left(body.w / 2.0);
+        let above = Sheet { path: above.to_vec(), ..sheet.clone() };
+        let (rows, top, ..) = shown(ui, e, &above);
+        list(out, ui, th, left, &rows, &above, top, Some(usize::from(*last)));
+        list(out, ui, th, right, &items, &sheet, top, None);
+    } else {
+        list(out, ui, th, body, &items, &sheet, top, None);
+    }
+    super::late_bars(out, ui);
+}
+
+/// The rows `items` of `sheet` in `body`; `lit`: they are the list above, this row of it open.
+#[allow(clippy::too_many_arguments)]
+fn list(
+    out: &mut Out,
+    ui: &mut Ui,
+    th: &Theme,
+    body: R,
+    items: &[Item],
+    sheet: &Sheet,
+    top: Option<Icon>,
+    lit: Option<usize>,
+) {
+    let main = sheet.menu.is_none();
+    let scroll = if lit.is_some() { ScrollId::MenuBeside } else { ScrollId::MainMenu };
+    let offset = super::super::palettes::scroll_list(out, ui, scroll, body, content(items), th);
     out.clip(body);
     let words = super::super::layout::words_text(WORDS.1);
-    for (y, i) in rows(&items) {
+    for (y, i) in rows(items) {
         let Some(it) = items.get(i) else { continue };
         let r = R::new(body.x + SIDE, body.y + y - offset, (body.w - 2.0 * SIDE).max(0.0), ROW);
         if r.bottom() < body.y || r.y > body.bottom() {
             continue;
         }
-        out.rect(r, row_fill(ui, th, it.enabled));
+        let fill = if lit == Some(i) { th.chosen_row } else { row_fill(ui, th, it.enabled) };
+        out.rect(r, fill);
         let ink = if it.enabled { th.icon } else { th.icon_disabled };
         let text = if it.enabled { th.text } else { th.text_disabled };
         let icon = match (main, sheet.path.is_empty()) {
@@ -310,11 +367,12 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
             text,
             Align::Left,
         );
-        out.hit(r, Hit::Act(Action::MainMenuRow(i as u8)));
+        let press = if lit.is_some() { Action::MainMenuBeside(i as u8) } else { Action::MainMenuRow(i as u8) };
+        out.hit(r, Hit::Act(press));
         if !it.sub.is_empty() {
             let (x, side) = CHEVRON;
             out.icon(R::new(r.right() - x - side / 2.0, r.y, side, r.h), Icon::ChevronRight, side, ink);
-        } else if main {
+        } else if main && lit.is_none() {
             // the mark puts the command in Quick Access's set shown (as the reference); a command without
             // a button of ours says it isn't available yet
             let add = it.action.and_then(build::button_key);
@@ -324,7 +382,6 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         }
     }
     out.unclip();
-    super::late_bars(out, ui);
 }
 
 /// A command row's quick access mark at the right of `r`, doing `action`.
@@ -375,7 +432,10 @@ impl Ui {
             let mut deeper = sheet;
             deeper.path.push(i);
             self.mobile.menu = Some(deeper);
-            self.scroll.remove(&ScrollId::MainMenu);
+            // (the list it was pressed in stays where it was, should it show beside)
+            if let Some(off) = self.scroll.remove(&ScrollId::MainMenu) {
+                self.scroll.insert(ScrollId::MenuBeside, off);
+            }
             self.bump();
             return;
         }
@@ -384,6 +444,16 @@ impl Ui {
         if let Some(a) = item.action {
             self.act(e, t, a);
         }
+    }
+
+    /// A row of the list above, shown beside the one open.
+    pub(crate) fn main_menu_beside(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        let off = self.scroll.get(&ScrollId::MenuBeside).copied();
+        self.main_menu_back();
+        if let Some(off) = off {
+            self.scroll.insert(ScrollId::MainMenu, off);
+        }
+        self.main_menu_row(e, t, i);
     }
 
     /// The back arrow: the list above.

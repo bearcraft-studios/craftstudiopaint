@@ -3,8 +3,10 @@
 //! opacity with their sliders), along the foot a palette bar over a command bar with the colour
 //! discs at their left under the edit bar, and the canvas window between them. A palette bar
 //! button pops its palette up over the canvas, from the edit bar to the right edge above the palette
-//! bar; the main menu fills the screen under the edit bar's first button ([`menu`]). Upright only so
-//! far: a landscape window is laid out the same way.
+//! bar; the main menu fills the screen under the edit bar's first button ([`menu`]). On its side (a
+//! window wider than tall) the two bars run down the right, the command bar outside, the brush's
+//! bubbles stand over the colour discs without their sliders, and a palette pops up at the canvas's
+//! right.
 
 pub(super) mod colour_page;
 mod export_page;
@@ -97,6 +99,21 @@ pub const CLEAR_DISC: (f32, f32, f32) = (px(46.7), px(48.0), px(21.7));
 pub const WORK_ONLY: [f32; 4] = [px(11.0), px(10.0), px(55.0), px(57.0)];
 pub const WORK_ONLY_ICON: f32 = px(40.0);
 const WORK_ONLY_FILL: u32 = 0x57FF_FFFF;
+/// The phone on its side (measured): the command bar's width; the first palette button's and the first command
+/// button's middles under the bars' top; the size's and the opacity's bubbles' middles over the foot.
+pub const SIDE_COMMAND_BAR: f32 = px(78.0);
+pub const SIDE_PALETTE_FIRST: f32 = px(35.5);
+pub const SIDE_COMMAND_FIRST: f32 = px(114.5);
+pub const SIDE_BUBBLES: [f32; 2] = [px(252.0), px(180.5)];
+/// The slider a press on a bubble brings up there, as tall as the canvas window (measured): its panel's width
+/// with its line, its track's middle in from the panel's left and gap at both ends; the four steps' middles over
+/// the panel's top, in from its left, and their pictures' size.
+pub const SIDE_SLIDER: [f32; 3] = [px(185.0), px(55.0), px(92.0)];
+pub const SIDE_STEPS: ([f32; 4], f32, f32) = ([px(406.0), px(478.0), px(550.0), px(622.0)], px(128.0), px(44.0));
+/// How far a double step's two heads stand from its middle.
+const SIDE_DOUBLE: f32 = px(11.0);
+/// The panel's shadow over the canvas at its right (measured: fading over 14 px).
+const SIDE_SHADOW: f32 = px(14.0);
 /// A popped up palette (measured: 769 px tall, 300 units, from the edit bar to the right edge over
 /// the palette bar; its strip 51 px: the menu mark's three 22 x 4 px bars 7 px apart, 25 px in; the
 /// grab bar 324 x 9 px in the middle; the pin's middle 50 px in from the right).
@@ -188,6 +205,8 @@ pub struct Mobile {
     pub page: Option<(u8, u8)>,
     pub slider: Option<slider::PageSlider>,
     pub typed_fill: Option<u32>,
+    /// The slider up beside the edit bar with the phone on its side (0 the brush size, 1 the opacity).
+    pub bubble: Option<u8>,
     /// A palette or a menu coming up.
     pub fade: fade::Fade,
     /// The tool page shown over the whole screen (a press on the tool in hand opens it).
@@ -206,6 +225,7 @@ impl Default for Mobile {
             page: None,
             slider: None,
             typed_fill: None,
+            bubble: None,
             fade: fade::Fade::default(),
             tool_page: None,
         }
@@ -228,14 +248,19 @@ pub struct Frame {
     pub canvas: R,
     /// Where a palette pops up: its strip, then the palette.
     pub popup: R,
+    /// The bars run down the right (the phone on its side).
+    pub side: bool,
 }
 
 /// The parts in `area`, its lines `line` thick (a device pixel); with the bars hidden by the work
-/// only button the canvas window takes the whole area.
-pub fn frame(area: R, work_only: bool, line: f32) -> Frame {
+/// only button the canvas window takes the whole area; `side`: the phone is on its side.
+pub fn frame(area: R, work_only: bool, line: f32, side: bool) -> Frame {
+    let popped = |canvas: R| {
+        if side { canvas.split_right(POPUP.min(canvas.w)).0 } else { canvas.split_bottom(POPUP.min(canvas.h)).0 }
+    };
     if work_only {
         let none = R::new(area.x, area.bottom(), 0.0, 0.0);
-        let popup = R::new(area.x, area.bottom() - POPUP.min(area.h), area.w, POPUP.min(area.h));
+        let popup = popped(area);
         return Frame {
             edit_bar: R::new(area.x, area.y, 0.0, area.h),
             palette_bar: none,
@@ -244,7 +269,18 @@ pub fn frame(area: R, work_only: bool, line: f32) -> Frame {
             sub_cell: none,
             canvas: area,
             popup,
+            side,
         };
+    }
+    if side {
+        let (left, rest) = area.split_left(EDIT_BAR.min(area.w / 4.0));
+        let (cells, edit_bar) = left.split_bottom((PALETTE_BAR + COMMAND_BAR).min(area.h / 2.0));
+        let (main_cell, sub_cell) = cells.split_top(cells.h / 2.0);
+        let (command_bar, rest) = rest.split_right(SIDE_COMMAND_BAR.min(area.w / 4.0));
+        let (palette_bar, rest) = rest.split_right(PALETTE_BAR.min(area.w / 4.0));
+        let canvas = R::new(rest.x, rest.y + line, rest.w, (rest.h - line).max(1.0));
+        let popup = popped(canvas);
+        return Frame { edit_bar, palette_bar, command_bar, main_cell, sub_cell, canvas, popup, side };
     }
     let foot = (PALETTE_BAR + COMMAND_BAR).min(area.h / 2.0);
     let (lower, upper) = area.split_bottom(foot);
@@ -254,9 +290,8 @@ pub fn frame(area: R, work_only: bool, line: f32) -> Frame {
     let (edit_bar, rest) = upper.split_left(EDIT_BAR.min(area.w / 2.0));
     // the window's lines along its top and down its right
     let canvas = R::new(rest.x, rest.y + line, (rest.w - line).max(1.0), (rest.h - line).max(1.0));
-    let h = POPUP.min(canvas.h);
-    let popup = R::new(canvas.x, canvas.bottom() - h, canvas.w, h);
-    Frame { edit_bar, palette_bar, command_bar, main_cell, sub_cell, canvas, popup }
+    let popup = popped(canvas);
+    Frame { edit_bar, palette_bar, command_bar, main_cell, sub_cell, canvas, popup, side }
 }
 
 /// A device pixel in units.
@@ -266,13 +301,32 @@ pub(crate) fn line(ui: &Ui) -> f32 {
 
 /// The phone layout's frame as it stands.
 pub(crate) fn frame_of(ui: &Ui) -> Frame {
-    frame(ui.area, ui.mobile.work_only, line(ui))
+    frame(ui.area, ui.mobile.work_only, line(ui), ui.on_its_side())
 }
 
-/// The middle of the palette bar's button `i` (or the command bar's) in `bar`.
+/// The middle of the palette bar's button `i` (or the command bar's) in `bar`; down a bar on the phone's side.
 pub fn button_rect(bar: R, i: usize) -> R {
+    if bar.h > bar.w {
+        return side_button(bar, SIDE_PALETTE_FIRST, i);
+    }
     let x = bar.x + BAR_FIRST + i as f32 * BAR_STEP;
     R::new(x - BAR_STEP / 2.0, bar.y, BAR_STEP, bar.h)
+}
+
+/// The command bar's button `i` in `bar`: down the phone's side under the work only button.
+pub fn command_rect(bar: R, i: usize) -> R {
+    if bar.h > bar.w { side_button(bar, SIDE_COMMAND_FIRST, i) } else { button_rect(bar, i) }
+}
+
+fn side_button(bar: R, first: f32, i: usize) -> R {
+    R::new(bar.x, bar.y + first + (i as f32 - 0.5) * BAR_STEP, bar.w, BAR_STEP)
+}
+
+/// The panel and the track of the slider a bubble's press brings up on the phone's side.
+pub fn side_slider(f: &Frame) -> (R, R) {
+    let [w, mid, ends] = SIDE_SLIDER;
+    let b = R::new(f.canvas.x, f.canvas.y, w.min(f.canvas.w), f.canvas.h);
+    (b, R::new(b.x + mid - TRACK / 2.0, b.y + ends, TRACK, (b.h - 2.0 * ends).max(1.0)))
 }
 
 /// The edit bar's button `i` (0 the main menu, 1 the switch, 2 to 4 the tools), as wide as the bar.
@@ -355,7 +409,9 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     // the canvas window's lines (the edit bar's and the palette bar's own run along its left and foot)
     if !ui.mobile.work_only {
         out.rect(R::new(f.canvas.x, f.canvas.y - l, f.canvas.w + l, l), th.splitter);
-        out.rect(R::new(f.canvas.right(), f.canvas.y, l, f.canvas.h), th.splitter);
+        if !f.side {
+            out.rect(R::new(f.canvas.right(), f.canvas.y, l, f.canvas.h), th.splitter);
+        }
     }
     super::build::canvas_overlay(out, ui, e, f.canvas, th);
     // a work's page: its crop marks; its page manager: its own tab over the canvas window
@@ -374,12 +430,21 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
         palette_bar(out, ui, e, f.palette_bar, th);
         command_bar(out, ui, e, t, f.command_bar, th);
         colour_cells(out, ui, e, &f, th, &lk);
+        if f.side {
+            side_bubbles(out, ui, e, &f, th, &lk);
+        }
     }
     // the work only button at the canvas window's top right
     let [right, down, w, h] = WORK_ONLY;
-    let b = R::new(f.canvas.right() - right - w, f.canvas.y + down, w, h);
+    // (on its side in the command bar's corner while the bars show)
+    let edge = if f.side && !ui.mobile.work_only { f.command_bar.right() } else { f.canvas.right() };
+    let b = R::new(edge - right - w, f.canvas.y + down, w, h);
     if !typing {
-        out.rect_a(b, WORK_ONLY_FILL, 0.0);
+        if f.side && !ui.mobile.work_only {
+            out.rect(b, lk.menu_box);
+        } else {
+            out.rect_a(b, WORK_ONLY_FILL, 0.0);
+        }
         out.icon(b, Icon::WorkOnly, WORK_ONLY_ICON, th.icon);
         out.hit(b, Hit::Act(Action::WorkOnly));
     }
@@ -455,71 +520,141 @@ fn edit_bar(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk: &Loo
         }
         out.hit(r, Hit::Act(Action::EditTool(k as u8)));
     }
-    sliders_drawn(out, ui, e, inside, th, lk);
+    if !frame_of(ui).side {
+        sliders_drawn(out, ui, e, inside, th, lk);
+    }
+}
+
+/// The phone on its side: the brush's two bubbles over the colour discs, a press on one bringing its slider
+/// up beside the bar with four steps, two up and two down (measured), again putting it away.
+fn side_bubbles(out: &mut Out, ui: &mut Ui, e: &Editor, f: &Frame, th: &Theme, lk: &Look) {
+    let foot = f.sub_cell.bottom();
+    let draws = takes_size(ui, e);
+    if let Some(k) = ui.mobile.bubble.filter(|_| draws) {
+        let (b, track) = side_slider(f);
+        // a press on the canvas puts it away (GUESS)
+        out.hit(f.canvas, Hit::Act(Action::PhoneBubble(k)));
+        for n in 0..4 {
+            let w = SIDE_SHADOW / 4.0;
+            out.rect_a(R::new(b.right() + n as f32 * w, b.y, w, b.h), (0x20 - 8 * n) << 24, 0.0);
+        }
+        out.rect(b, th.bar);
+        out.rect(R::new(b.right() - line(ui), b.y, line(ui), b.h), th.splitter);
+        out.hit(b, Hit::Block);
+        slider_track(out, ui, e, k, R::new(b.x, track.y, 2.0 * SIDE_SLIDER[1], track.h), track, th);
+        let (at, x, side) = SIDE_STEPS;
+        let icons = [Icon::ChevronUp, Icon::ChevronUp, Icon::ChevronDown, Icon::ChevronDown];
+        for (i, (y, icon)) in at.into_iter().zip(icons).enumerate() {
+            let r = R::new(b.x + x - BAR_STEP / 2.0, b.y + y - BAR_STEP / 2.0, BAR_STEP, BAR_STEP);
+            if r.bottom() <= b.bottom() {
+                // (the outer two double)
+                let apart = if i == 0 || i == 3 { SIDE_DOUBLE } else { 0.0 };
+                for dy in if apart > 0.0 { &[-1.0, 1.0][..] } else { &[0.0][..] } {
+                    out.icon(R { y: r.y + dy * apart, ..r }, icon, side, th.icon);
+                }
+                out.hit(r, Hit::Act(Action::PhoneStep(k, i as u8)));
+            }
+        }
+    }
+    for (k, up) in SIDE_BUBBLES.into_iter().enumerate() {
+        let (cx, y, k) = (f.edit_bar.x + BUBBLE_X, foot - up, k as u8);
+        bubble(out, ui, e, k, (cx, y), draws, th, lk);
+        if draws {
+            out.hit(R::new(f.edit_bar.x, y - BAR_STEP / 2.0, EDIT_BAR, BAR_STEP), Hit::Act(Action::PhoneBubble(k)));
+        }
+    }
+}
+
+/// The tool in hand has a brush size and an opacity (only a tool that draws; a selection by hand, a fill, a
+/// line's figure: plain grey bubbles, measured).
+fn takes_size(ui: &Ui, e: &Editor) -> bool {
+    palettes::slot_mode(ui.slot) == ToolMode::Draw && palettes::paints(e)
 }
 
 /// The brush size's and the opacity's bubbles and sliders.
 fn sliders_drawn(out: &mut Out, ui: &mut Ui, e: &Editor, bar: R, th: &Theme, lk: &Look) {
-    let [(y0, size_track), (y1, opacity_track)] = sliders(bar);
-    let cx = bar.x + BUBBLE_X;
-    let words = |out: &mut Out, y: f32, top: String, bottom: &str| {
-        let row = |dy: f32| R::new(cx - BUBBLE, y + dy - BUBBLE_TEXT / 2.0, 2.0 * BUBBLE, BUBBLE_TEXT);
-        out.text(row(-BUBBLE_LINE), top, BUBBLE_TEXT, th.readout_text, Align::Centre);
-        out.text(row(BUBBLE_LINE), bottom, BUBBLE_TEXT, th.readout_text, Align::Centre);
-    };
-    // the brush size (only a tool that draws has one: a plain grey bubble else, measured)
-    // (a selection by hand, a fill, a line's figure: the same grey, measured with the lasso)
-    let draws = palettes::slot_mode(ui.slot) == ToolMode::Draw && palettes::paints(e);
-    if draws {
+    let draws = takes_size(ui, e);
+    for (k, (y, track)) in sliders(bar).into_iter().enumerate() {
+        let k = k as u8;
+        bubble(out, ui, e, k, (bar.x + BUBBLE_X, y), draws, th, lk);
+        if draws {
+            slider_track(out, ui, e, k, R::new(bar.x, track.y, bar.w, track.h), track, th);
+        } else if k == 0 {
+            // (measured: the tracks without a knob, the size's empty)
+            out.round(track.centred(GROOVE, track.h), th.track, GROOVE / 2.0);
+        } else {
+            opacity_track(out, ui, e, track);
+        }
+    }
+}
+
+/// Bubble `k` (0 the brush size, 1 the opacity) with its number, or plain.
+#[allow(clippy::too_many_arguments)]
+fn bubble(out: &mut Out, ui: &mut Ui, e: &Editor, k: u8, (cx, y): (f32, f32), draws: bool, th: &Theme, lk: &Look) {
+    if !draws {
+        out.disc(cx, y, BUBBLE, if ui.theme == ThemeKind::Light { BUBBLE_OFF } else { th.icon_disabled });
+        return;
+    }
+    let (top, bottom) = if k == 0 {
         let size = e.settings().size_px();
-        out.disc(cx, y0, BUBBLE, lk.bubble);
-        let label = if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") };
-        words(out, y0, label, "px");
+        out.disc(cx, y, BUBBLE, lk.bubble);
+        (if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") }, "px")
+    } else {
+        // the opacity, on the tablet's dark checker (measured the same)
+        let disc = R::new(cx - BUBBLE, y - BUBBLE, 2.0 * BUBBLE, 2.0 * BUBBLE);
+        let v = ui.images.want(super::images::CHECKER_DISC, disc.w, disc.h, ui.density, 0, 0.0);
+        out.image(disc, super::images::CHECKER_DISC, v);
+        (format!("{:.0}", e.settings().ink.opacity), "%")
+    };
+    let row = |dy: f32| R::new(cx - BUBBLE, y + dy - BUBBLE_TEXT / 2.0, 2.0 * BUBBLE, BUBBLE_TEXT);
+    out.text(row(-BUBBLE_LINE), top, BUBBLE_TEXT, th.readout_text, Align::Centre);
+    out.text(row(BUBBLE_LINE), bottom, BUBBLE_TEXT, th.readout_text, Align::Centre);
+}
+
+fn opacity_track(out: &mut Out, ui: &mut Ui, e: &Editor, track: R) {
+    let id = super::images::ROUND_OPACITY_TRACK;
+    let v = ui.images.want(id, track.w, track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
+    out.image(track, id, v);
+}
+
+/// Slider `k`'s track with its knob, taking presses in `hit`.
+fn slider_track(out: &mut Out, ui: &mut Ui, e: &Editor, k: u8, hit: R, track: R, th: &Theme) {
+    let cx = track.x + track.w / 2.0;
+    let (t, id) = if k == 0 {
+        let size = e.settings().size_px();
         let t = crate::panels::slider_position(
             craftstudiopaint_engine::subtool::MIN_SIZE,
             craftstudiopaint_engine::subtool::MAX_SIZE,
             true,
             size,
         );
-        let ky = size_track.bottom() - t * size_track.h;
-        let groove = R::new(cx - GROOVE / 2.0, size_track.y, GROOVE, size_track.h);
-        out.round(groove, th.track, GROOVE / 2.0);
-        out.round(R::new(size_track.x, ky, size_track.w, size_track.bottom() - ky), th.track_fill, TRACK / 2.0);
-        out.disc(cx, ky, KNOB, th.track_fill);
-        out.hit(R::new(bar.x, size_track.y, bar.w, size_track.h), Hit::Slider(SliderId::BrushSize));
-        // the opacity, on the tablet's dark checker (measured the same)
-        let opacity = e.settings().ink.opacity;
-        let disc = R::new(cx - BUBBLE, y1 - BUBBLE, 2.0 * BUBBLE, 2.0 * BUBBLE);
-        let v = ui.images.want(super::images::CHECKER_DISC, disc.w, disc.h, ui.density, 0, 0.0);
-        out.image(disc, super::images::CHECKER_DISC, v);
-        words(out, y1, format!("{opacity:.0}"), "%");
-        let id = super::images::ROUND_OPACITY_TRACK;
-        let v = ui.images.want(id, opacity_track.w, opacity_track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
-        out.image(opacity_track, id, v);
-        let ky = opacity_track.bottom() - opacity / 100.0 * opacity_track.h;
-        out.disc(cx, ky, KNOB, th.track_fill);
-        out.hit(R::new(bar.x, opacity_track.y, bar.w, opacity_track.h), Hit::Slider(SliderId::Opacity));
+        let ky = track.bottom() - t * track.h;
+        out.round(track.centred(GROOVE, track.h), th.track, GROOVE / 2.0);
+        out.round(R::new(track.x, ky, track.w, track.bottom() - ky), th.track_fill, TRACK / 2.0);
+        (t, SliderId::BrushSize)
     } else {
-        // (measured: both bubbles plain, the tracks without a knob, the size's empty)
-        let off = if ui.theme == ThemeKind::Light { BUBBLE_OFF } else { th.icon_disabled };
-        out.disc(cx, y0, BUBBLE, off);
-        out.disc(cx, y1, BUBBLE, off);
-        out.round(R::new(cx - GROOVE / 2.0, size_track.y, GROOVE, size_track.h), th.track, GROOVE / 2.0);
-        let id = super::images::ROUND_OPACITY_TRACK;
-        let v = ui.images.want(id, opacity_track.w, opacity_track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
-        out.image(opacity_track, id, v);
-    }
+        opacity_track(out, ui, e, track);
+        (e.settings().ink.opacity / 100.0, SliderId::Opacity)
+    };
+    out.disc(cx, track.bottom() - t * track.h, KNOB, th.track_fill);
+    out.hit(hit, Hit::Slider(id));
 }
 
 fn palette_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
     let l = line(ui);
     out.rect(bar, th.header);
     out.hit(bar, Hit::Block);
-    out.rect(R::new(bar.x, bar.y, bar.w, l), th.splitter);
-    let row = R::new(bar.x, bar.y + l, bar.w, (bar.h - l).max(0.0));
+    // (its line along its top, on the phone's side down its left: measured)
+    let row = if bar.h > bar.w {
+        out.rect(R::new(bar.x, bar.y, l, bar.h), th.splitter);
+        R::new(bar.x + l, bar.y, (bar.w - l).max(0.0), bar.h)
+    } else {
+        out.rect(R::new(bar.x, bar.y, bar.w, l), th.splitter);
+        R::new(bar.x, bar.y + l, bar.w, (bar.h - l).max(0.0))
+    };
     for (i, (icon, _)) in bar_buttons(e).iter().enumerate() {
         let r = button_rect(row, i);
-        if r.x >= row.right() {
+        if r.x >= row.right() || r.y >= row.bottom() {
             break;
         }
         if ui.mobile.open == Some(i as u8) {
@@ -542,8 +677,8 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     // (while a transform is on its button is lit and all the others greyed: measured)
     let transforming = e.transforming();
     for (i, (icon, a)) in COMMAND_BUTTONS.iter().chain(added.iter()).enumerate() {
-        let r = button_rect(bar, i);
-        if r.x >= bar.right() {
+        let r = command_rect(bar, i);
+        if r.x >= bar.right() || r.y >= bar.bottom() {
             break;
         }
         let enabled = match a {
@@ -572,6 +707,11 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
 fn colour_cells(out: &mut Out, ui: &mut Ui, e: &Editor, f: &Frame, th: &Theme, lk: &Look) {
     out.rect(f.main_cell, th.bar);
     out.rect(f.sub_cell, th.bar);
+    if f.side {
+        // the bar's line goes on down to the foot (measured)
+        let l = line(ui);
+        out.rect(R::new(f.edit_bar.right() - l, f.main_cell.y, l, f.sub_cell.bottom() - f.main_cell.y), th.splitter);
+    }
     out.hit(f.main_cell, Hit::Block);
     out.hit(f.sub_cell, Hit::Block);
     let (main, sub) = ui.shown_colours(e);
@@ -603,29 +743,42 @@ fn colour_cells(out: &mut Out, ui: &mut Ui, e: &Editor, f: &Frame, th: &Theme, l
 /// then the palette itself.
 fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, b: BarButton, r: R, th: &Theme) {
     out.hit(r, Hit::Block);
-    let (strip, body) = r.split_top(STRIP.min(r.h));
+    // (on its side down the palette's left, the pin at its foot: measured)
+    let upright = !frame_of(ui).side;
+    let (strip, body) = if upright { r.split_top(STRIP.min(r.h)) } else { r.split_left(STRIP.min(r.w)) };
     out.rect(strip, th.header);
     let [mx, mw, mh, gap] = STRIP_MARK;
-    let cy = strip.y + strip.h / 2.0;
+    let mark = strip.split_top(STRIP.min(strip.h)).0;
+    let cy = mark.y + mark.h / 2.0;
     for k in [-1.0, 0.0, 1.0] {
-        out.rect(R::new(strip.x + mx - mw / 2.0, cy + k * gap - mh / 2.0, mw, mh), th.icon);
+        out.rect(R::new(mark.x + mx - mw / 2.0, cy + k * gap - mh / 2.0, mw, mh), th.icon);
     }
     let p = match b {
         BarButton::Palette(p) => Some(p),
         _ => None,
     };
     if let Some(menu) = p.and_then(super::build::palette_menu) {
-        out.hit(R::new(strip.x, strip.y, 2.0 * mx, strip.h), Hit::MenuTitle(menu));
+        out.hit(R::new(mark.x, mark.y, 2.0 * mx, mark.h), Hit::MenuTitle(menu));
     }
-    let (gw, gh) = GRAB;
-    out.round(strip.centred(gw.min(strip.w / 2.0), gh), th.splitter, gh / 2.0);
-    let pin = R::new(strip.right() - PIN_IN - strip.h / 2.0, strip.y, strip.h, strip.h);
+    let (gl, gh) = GRAB;
+    let (gw, gh) = if upright { (gl.min(strip.w / 2.0), gh) } else { (gh, gl.min(strip.h / 2.0)) };
+    out.round(strip.centred(gw, gh), th.splitter, gw.min(gh) / 2.0);
+    let pin = if upright {
+        R::new(strip.right() - PIN_IN - STRIP / 2.0, strip.y, STRIP, STRIP)
+    } else {
+        R::new(strip.x, strip.bottom() - PIN_IN - STRIP / 2.0, STRIP, STRIP)
+    };
     out.icon(pin, Icon::Pin, PIN_ICON, if ui.mobile.pinned { th.focus } else { th.icon });
     out.hit(pin, Hit::Act(Action::PinPalette));
     match p {
         Some(p) => {
-            // the strip's grey down the palette's right, the palette beside it (measured)
-            let (side, body) = body.split_right(POPUP_SIDE.min(body.w));
+            // the strip's grey down the palette's right (its foot on the phone's side), the palette beside it
+            // (measured)
+            let (side, body) = if upright {
+                body.split_right(POPUP_SIDE.min(body.w))
+            } else {
+                body.split_bottom(POPUP_SIDE.min(body.h))
+            };
             out.rect(side, th.header);
             let from = out.shapes.len();
             palettes::draw(out, ui, e, t, p, body, th);
@@ -693,10 +846,32 @@ impl Ui {
         self.work.kind == super::layout::LayoutKind::Mobile
     }
 
-    /// Simple Mode shows in its phone form: in the phone layout, on a screen tall enough for it (one
-    /// turned on its side takes the tablet's, ours).
+    /// Simple Mode shows in its phone form (on its side too, as wide: measured).
     pub(crate) fn simple_phone(&self) -> bool {
-        self.simple && self.on_phone() && self.area.h * self.density >= super::simple::phone::LEAST_H * self.app_unit()
+        self.simple && self.on_phone()
+    }
+
+    /// The window is wider than tall: a phone on its side.
+    pub(crate) fn on_its_side(&self) -> bool {
+        self.window.0 > self.window.1
+    }
+
+    /// Step `i` of bubble `k`'s slider: up by ten of its smallest steps, by one, down by one, by ten (measured:
+    /// 1 and 0.1 px of the brush size, 10 and 1 % of the opacity).
+    pub(crate) fn phone_step(&mut self, e: &mut Editor, k: u8, i: u8) {
+        let by = [10.0, 1.0, -1.0, -10.0].get(usize::from(i)).copied().unwrap_or(0.0);
+        if k == 0 {
+            e.set_brush_size(((e.settings().size_px() * 10.0 + by).round() / 10.0).max(0.1));
+        } else {
+            e.set_opacity(((e.settings().ink.opacity + by).round() / 100.0).clamp(0.01, 1.0));
+        }
+        self.bump();
+    }
+
+    /// A press on bubble `k` on the phone's side: its slider, or away again.
+    pub(crate) fn phone_bubble(&mut self, k: u8) {
+        self.mobile.bubble = if self.mobile.bubble == Some(k) { None } else { Some(k) };
+        self.bump();
     }
 
     /// The phone layout shows (Studio Mode).
@@ -710,6 +885,7 @@ impl Ui {
             return;
         }
         self.mobile.open = if self.mobile.open == Some(i) { None } else { Some(i) };
+        self.mobile.bubble = None;
         self.bump();
     }
 
