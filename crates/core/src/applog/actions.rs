@@ -90,20 +90,27 @@ pub(crate) fn run_before(log: &str) -> Option<String> {
     let action = format!(" {ACTION}: ");
     let mut last_app = None;
     let mut last_doing = None;
+    // (a panic the app went on after, or an exception that ended it)
+    let mut last_crash = None;
     for (i, line) in log.lines().enumerate() {
         if line.ends_with(&format!(" app: {CLOSED}")) || line.ends_with(&format!(" app: {IN_BACKGROUND}")) {
             last_app = Some(i);
         } else if line.contains(&action) || line.contains(" stroke: ") {
             last_doing = Some(i);
+        } else if line.contains(" crash: panic: ") || line.contains(super::runs::UNCAUGHT) {
+            last_crash = Some(i);
         }
     }
+    // (one the app went on after didn't end it)
+    let crash = last_crash.filter(|c| last_doing.is_none_or(|d| d < *c) && last_app.is_none_or(|a| a < *c));
     // (a crash in native code ended the run whatever its last word on the app was)
     let native = log.lines().any(|l| l.contains(super::native::MARK));
-    if log.trim().is_empty() || (!native && last_app.is_some() && last_app >= last_doing) {
+    if log.trim().is_empty() || (!native && crash.is_none() && last_app.is_some() && last_app >= last_doing) {
         return None;
     }
-    let uncaught = log.lines().any(|l| l.contains(super::runs::UNCAUGHT));
-    let crashed = log.lines().any(|l| l.contains(" crash: panic: "));
+    let ended_by = crash.and_then(|c| log.lines().nth(c)).unwrap_or("");
+    let uncaught = ended_by.contains(super::runs::UNCAUGHT);
+    let crashed = ended_by.contains(" crash: panic: ");
     let mut done: Vec<String> = log
         .lines()
         .filter_map(|l| {
@@ -194,6 +201,40 @@ mod tests {
             run_before("10:00:00.000 INFO stroke: pen\n").unwrap(),
             "the run before ended without closing; nothing done in it was written"
         );
+    }
+
+    /// Only a real close (or, on Android, going to the background, after which the system may end the app)
+    /// is a clean end; a crash after either is one, and a panic the app went on after isn't.
+    #[test]
+    fn a_run_s_end_is_told_from_what_came_last_in_its_log() {
+        let did = "10:00:00.000 INFO action: Save\n";
+        let left = format!("10:00:01.000 INFO app: {}\n", crate::applog::WINDOW_LEFT);
+        let away = format!("10:00:02.000 INFO app: {IN_BACKGROUND}\n");
+        let closed = format!("10:00:03.000 INFO app: {CLOSED}\n");
+        let panic = "10:00:04.000 ERROR crash: panic: panicked at x.rs:1:1:\n";
+        let uncaught = "10:00:05.000 ERROR crash: uncaught on the thread \"main\": x\n";
+        let native = format!("10:00:06.000 ERROR{} x\n", super::super::native::MARK);
+        let said = |parts: &[&str]| run_before(&parts.concat());
+        // the desktop: another window in front, then gone without a trace
+        assert!(said(&[did, &left]).unwrap().starts_with("the run before ended without closing"));
+        assert_eq!(said(&[did, &left, &closed]), None);
+        // Android: away, then ended by the system
+        assert_eq!(said(&[did, &away]), None);
+        // a crash while away, of each kind
+        for crash in [panic, uncaught, &native] {
+            assert!(said(&[did, &away, crash]).unwrap().starts_with(CRASHED), "{crash}");
+        }
+        // a panic the app went on after
+        assert_eq!(said(&[did, panic, &away]), None);
+        assert_eq!(said(&[panic, did, &closed]), None);
+        assert!(said(&[panic, did]).unwrap().starts_with("the run before ended without closing"));
+    }
+
+    #[test]
+    fn losing_the_focus_isn_t_going_to_the_background() {
+        let _ = crate::applog::told();
+        crate::applog::log_window_left();
+        assert_eq!(crate::applog::told().last().unwrap(), "app: another window is in front");
     }
 
     #[test]
