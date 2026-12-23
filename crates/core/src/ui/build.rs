@@ -4649,7 +4649,7 @@ fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         if !ui.text_launcher {
             return;
         }
-        let bar = R::new(field.x + field.w / 2.0 - 46.0, field.bottom() + TEXT_BAR_GAP, 92.0, 28.0);
+        let bar = ui.text_launcher_rect(field, canvas, [92.0, 28.0, TEXT_BAR_GAP]);
         out.round(bar, th.launcher, 2.0);
         for (i, (icon, action)) in
             [(Icon::PenEdit, None), (Icon::Check, Some(Action::TextDone)), (Icon::Close, Some(Action::TextCancel))]

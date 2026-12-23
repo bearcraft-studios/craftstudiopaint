@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -315,6 +316,18 @@ fun EditorScreen(vm: CanvasViewModel) {
     // the navigation bar shows under the phone layout, hidden under the others
     LaunchedEffect(frame.navigationBar) {
         (context as? android.app.Activity)?.let { systemBars(it, frame.navigationBar) }
+    }
+
+    // how much of the window the system's keyboard covers (the window isn't resized for it), less the
+    // navigation bar the app is laid out over already: a typed text's launcher keeps clear of it
+    val ime = WindowInsets.ime
+    val bars = WindowInsets.navigationBars
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(ime, bars, density) {
+        snapshotFlow { (ime.getBottom(density) - bars.getBottom(density)).coerceAtLeast(0) }.collect {
+            vm.session.setKeyboard(it.toFloat())
+            vm.changedIfInterface()
+        }
     }
 
     // the system's status bar stays over the app, on the core's grey; the app is laid out under it

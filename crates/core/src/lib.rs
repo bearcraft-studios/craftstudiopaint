@@ -837,6 +837,12 @@ impl Session {
         self.with(|st| st.ui.set_window(&mut st.editor, width, height, density, [left, top, right, bottom]));
     }
 
+    /// The system's keyboard covers `height` pixels of the window's foot (0 while it is away). The
+    /// interface isn't laid out anew: a typed text's launcher keeps clear of it.
+    pub fn set_keyboard(&self, height: f32) {
+        self.with(|st| st.ui.set_keyboard(&st.editor, height));
+    }
+
     /// The canvas-to-screen map `[a, b, c, d, e, f]`: `(a·x + c·y + e, b·x + d·y + f)`.
     pub fn view_map(&self) -> Vec<f32> {
         self.edit(|e| {

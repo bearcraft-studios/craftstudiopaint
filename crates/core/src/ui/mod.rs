@@ -722,6 +722,9 @@ pub struct Ui {
     window: (f32, f32),
     /// The system's bars over the window's edges (left, top, right, bottom pixels).
     insets: [f32; 4],
+    /// The system's keyboard over the window's foot (pixels, 0 while it is away). Nothing is laid
+    /// out for it: only the typed text's launcher keeps clear of it.
+    keyboard: f32,
     /// The tablet app's on-screen edge keyboard (not on the desktop).
     pub(crate) edge: edge::EdgeKeyboard,
     /// The phone's scroll bars, drawn over their lists once those are.
@@ -988,6 +991,7 @@ impl Ui {
             density: 1.0,
             window: NO_WINDOW,
             insets: [0.0; 4],
+            keyboard: 0.0,
             edge: edge::EdgeKeyboard::default(),
             late_bars: Vec::new(),
             desktop,
@@ -1412,6 +1416,39 @@ impl Ui {
         } else {
             self.lay_out_again(e);
         }
+    }
+
+    /// The system's keyboard covers `height` pixels of the window's foot (0: it is away).
+    pub fn set_keyboard(&mut self, e: &Editor, height: f32) {
+        let height = if height.is_finite() { height.max(0.0) } else { 0.0 };
+        if height == self.keyboard {
+            return;
+        }
+        self.keyboard = height;
+        if e.editing_text().is_some() {
+            self.bump();
+        }
+    }
+
+    /// Where the launcher of a text typed in `field` goes: `gap` under it. While the system's
+    /// keyboard is up it stays in the part of `canvas` that shows: under the text if there is
+    /// room, else as far over it, else at the shown part's foot.
+    fn text_launcher_rect(&self, field: R, canvas: R, [w, h, gap]: [f32; 3]) -> R {
+        let under = R::new(field.x + field.w / 2.0 - w / 2.0, field.bottom() + gap, w, h);
+        if self.keyboard <= 0.0 {
+            return under;
+        }
+        let foot = canvas.bottom().min((self.window.1 - self.keyboard) / self.density.max(1e-3));
+        let fits = |y: f32| y >= canvas.y && y + h <= foot;
+        let over = field.y - gap - h;
+        let y = if fits(under.y) {
+            under.y
+        } else if fits(over) {
+            over
+        } else {
+            (foot - h).max(canvas.y)
+        };
+        R { x: under.x.min(canvas.right() - w).max(canvas.x), y, ..under }
     }
 
     /// The room a canvas fitted to the window leaves at each side, in units: Simple Mode's; the
