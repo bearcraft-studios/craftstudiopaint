@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -15,6 +14,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.Phase
 import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
 import io.github.artcraftandroid.craftstudiopaint.core.PointerSample
 import io.github.artcraftandroid.craftstudiopaint.core.SessionException
+import io.github.artcraftandroid.craftstudiopaint.core.logProblem
 
 /**
  * The canvas: a surface the core's renderer draws into on its own thread, and the pointers as the
@@ -51,7 +51,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         }
         val id = NativeWindows.acquire(holder.surface)
         if (id == 0L) {
-            Log.e(TAG, "no native window for the surface")
+            logProblem("showing the canvas", "no native window for the surface")
             return
         }
         try {
@@ -59,7 +59,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             attached = true
         } catch (e: SessionException) {
             NativeWindows.release(id)
-            Log.e(TAG, "attaching the window", e)
+            logProblem("attaching the canvas's window", "$e")
         }
     }
 
@@ -138,9 +138,5 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             if (pen) Input.azimuth(e.getOrientation(i)) else Float.NaN,
             Input.age(now, e.eventTime),
         )
-    }
-
-    private companion object {
-        const val TAG = "CraftStudioPaint"
     }
 }

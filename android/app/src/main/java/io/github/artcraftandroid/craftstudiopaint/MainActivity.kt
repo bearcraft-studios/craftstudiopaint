@@ -25,7 +25,7 @@ import io.github.artcraftandroid.craftstudiopaint.canvas.Input
 import io.github.artcraftandroid.craftstudiopaint.core.HeldKeys
 import io.github.artcraftandroid.craftstudiopaint.core.logAppClosed
 import io.github.artcraftandroid.craftstudiopaint.core.logAppInBackground
-import io.github.artcraftandroid.craftstudiopaint.core.runBeforeEnded
+import io.github.artcraftandroid.craftstudiopaint.core.logTrim
 import io.github.artcraftandroid.craftstudiopaint.core.setLogFolder
 import io.github.artcraftandroid.craftstudiopaint.ui.EditorScreen
 import io.github.artcraftandroid.craftstudiopaint.ui.openSharedFiles
@@ -40,14 +40,18 @@ class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
     private var held = HeldKeys(space = false, shift = false, ctrl = false, alt = false)
     private val heat by lazy { DeviceHeat(this) }
+    private val frames by lazy { FrameWatch(window) }
+    private val mainWatch = MainThreadWatch()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         // the log kept in a file of the app's own too (Help › Share Log hands it over)
         setLogFolder(java.io.File(filesDir, "logs").absolutePath)
+        RunLog.catchCrashes()
+        RunLog.device(this)
         // before the canvas's first window: a start it says the driver didn't end isn't held against it
-        tellHowTheRunBeforeEnded()
+        RunLog.lastRuns(this)
         // how hot the device runs and the battery saver, for the log's slow frames
         heat.start()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
@@ -72,15 +76,6 @@ class MainActivity : ComponentActivity() {
         }
         // a file another app opened the app with (a cold start): a recreated activity has had it
         if (savedInstanceState == null) takeSharedFiles(intent)
-    }
-
-    /** How the app's last run ended, as the system keeps it (Android 11 on). */
-    private fun tellHowTheRunBeforeEnded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        runCatching {
-            val ended = getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(packageName, 0, 1)
-            ended?.firstOrNull()?.let { runBeforeEnded(it.timestamp, it.reason, it.status) }
-        }.onFailure { android.util.Log.w("MainActivity", "how the last run ended", it) }
     }
 
     /** The app already running, opened or shared to again. */
@@ -187,14 +182,24 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        logTrim(level)
         // (20: only the interface hidden)
         if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) vm.session.mindMemory(true)
+    }
+
+    /** The app shows: its thread and its frames are watched for the log. */
+    override fun onStart() {
+        super.onStart()
+        mainWatch.start()
+        frames.start()
     }
 
     /** Leaving the app (or turning the screen off) keeps the settings as they stand. */
     override fun onStop() {
         vm.session.keepSettings()
         logAppInBackground()
+        mainWatch.stop()
+        frames.stop()
         super.onStop()
     }
 
