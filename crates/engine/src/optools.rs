@@ -1222,7 +1222,7 @@ pub fn paint_gradient(
             }
             let was = px.map(|v| f32::from(v) / 255.0);
             let rgb = blend::straight(p);
-            let mut out = blend::composite(mode, was, rgb, a, 0.0);
+            let mut out = blend::lay(mode, was, rgb, a, p[3] * opacity, 0.0);
             if keep_alpha {
                 let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
                 out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
@@ -1406,6 +1406,35 @@ mod tests {
         paint_gradient(&mut b, &bands, 1.0, BlendMode::Normal, false, None);
         let on: Vec<bool> = (0..8).map(|x| b.pixel(x, 0)[3] > 128).collect();
         assert_eq!(on, [true, true, false, false, true, true, false, false]);
+    }
+
+    #[test]
+    fn a_gradient_replacing_the_opacity_leaves_paint_whole_at_a_soft_selections_edge() {
+        let solid = |colour: [u8; 4]| {
+            let mut r = Raster::new(64, 64);
+            for px in r.tile_mut(0, 0).unwrap().px.as_chunks_mut::<4>().0 {
+                *px = colour;
+            }
+            r
+        };
+        let grad = Gradient::new_layer(Rgba::BLACK, Rgba::BLACK, 64, 64);
+        let sel =
+            Selection::ellipse(64, 64, crate::geom::Vec2::new(10.0, 10.0), crate::geom::Vec2::new(50.0, 50.0), true)
+                .blurred(6.0);
+        let soft = (0..64).filter(|&x| (0.01..0.99).contains(&sel.amount(x, 30))).count();
+        assert!(soft >= 4, "{soft}");
+        // black over black at full opacity: nothing changes
+        let mut r = solid([0, 0, 0, 255]);
+        paint_gradient(&mut r, &grad, 1.0, BlendMode::ReplaceAlpha, false, Some(&sel));
+        assert!(
+            (0..64).all(|x| r.pixel(x, 30) == [0, 0, 0, 255]),
+            "{:?}",
+            (0..64).map(|x| r.pixel(x, 30)[3]).collect::<Vec<_>>()
+        );
+        // at 40 %: that inside, all of it outside, between the two on the edge
+        paint_gradient(&mut r, &grad, 0.4, BlendMode::ReplaceAlpha, false, Some(&sel));
+        assert_eq!((r.pixel(30, 30)[3], r.pixel(2, 30)[3]), (102, 255));
+        assert!((0..64).all(|x| r.pixel(x, 30)[3] >= 102));
     }
 
     #[test]

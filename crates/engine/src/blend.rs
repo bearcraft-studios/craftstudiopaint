@@ -57,12 +57,7 @@ pub fn composite(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, noise: f32) ->
             }
             return [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
         }
-        BlendMode::ReplaceAlpha => {
-            // the colour goes over, and the pixel takes the stroke's opacity
-            let under = straight(dst);
-            let mix = if da > 0.0 { zip3(under, rgb, |u, s| u + (s - u) * a) } else { rgb };
-            return [mix[0] * a, mix[1] * a, mix[2] * a, a];
-        }
+        BlendMode::ReplaceAlpha => return replace_alpha(dst, rgb, a, a),
         BlendMode::Dissolve => {
             return if noise < a { [rgb[0], rgb[1], rgb[2], 1.0] } else { dst };
         }
@@ -86,6 +81,33 @@ pub fn composite(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, noise: f32) ->
         _ => {}
     }
     layer_over(mode, dst, rgb, a, false)
+}
+
+/// [`composite`] for a tool whose whole pixels have `opacity`: `a` is that opacity times the share
+/// of the pixel the tool covers (a stamp's soft edge, a paper's grain, a selection's edge). Only
+/// "replace alpha" needs the two apart (see [`replace_alpha`]).
+pub fn lay(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, opacity: f32, noise: f32) -> Px {
+    if mode == BlendMode::ReplaceAlpha {
+        return replace_alpha(dst, rgb, a, opacity);
+    }
+    composite(mode, dst, rgb, a, noise)
+}
+
+/// "Replace alpha": the colour goes over as paint does, and the pixel's opacity becomes the tool's
+/// `opacity` where the tool covers it whole. Where it covers a share of it (`a` is that share times
+/// `opacity`) the pixel goes that share of the way, so a stroke's edge never thins the paint under
+/// it to the edge's own faintness; at full opacity this is painting as usual.
+fn replace_alpha(dst: Px, rgb: [f32; 3], a: f32, opacity: f32) -> Px {
+    let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
+    if a <= 0.0 {
+        return dst;
+    }
+    // (the watercolour edge lays more than the tool's opacity)
+    let whole = if opacity.is_finite() { opacity.clamp(a, 1.0) } else { a };
+    let over = layer_over(BlendMode::Normal, dst, rgb, a, false);
+    let alpha = dst[3] + (whole - dst[3]) * (a / whole);
+    let k = if over[3] > 0.0 { alpha / over[3] } else { 0.0 };
+    [over[0] * k, over[1] * k, over[2] * k, alpha]
 }
 
 /// `src` (straight colour `rgb`, alpha `a`) onto the premultiplied pixel `dst` by a layer mode
@@ -704,6 +726,25 @@ mod tests {
         // replace alpha: the pixel takes the stroke's opacity
         let replaced = composite(BlendMode::ReplaceAlpha, GREY, RED, 0.3, 0.0);
         assert!((replaced[3] - 0.3).abs() < 1e-5 && replaced[0] > replaced[1], "{replaced:?}");
+        // a pixel covered in part goes that share of the way: a tenth covered by a whole tool leaves
+        // solid paint solid, half covered by a tool of 40 % takes it half way there
+        let black = [0.0, 0.0, 0.0, 1.0];
+        assert!(close(lay(BlendMode::ReplaceAlpha, black, [0.0; 3], 0.1, 1.0, 0.0), black));
+        assert!(close(lay(BlendMode::ReplaceAlpha, black, [0.0; 3], 0.2, 0.4, 0.0), [0.0, 0.0, 0.0, 0.7]));
+        assert!(close(lay(BlendMode::ReplaceAlpha, black, [0.0; 3], 0.4, 0.4, 0.0), [0.0, 0.0, 0.0, 0.4]));
+        // on a clear pixel the paint alone; at full opacity as painting usually does
+        assert!(close(lay(BlendMode::ReplaceAlpha, [0.0; 4], RED, 0.2, 0.4, 0.0), [0.2, 0.0, 0.0, 0.2]));
+        for a in [0.0, 0.03, 0.5, 0.97, 1.0] {
+            for dst in [[0.0; 4], half, GREY] {
+                let usual = lay(BlendMode::Normal, dst, RED, a, 1.0, 0.0);
+                assert!(close(lay(BlendMode::ReplaceAlpha, dst, RED, a, 1.0, 0.0), usual), "{dst:?} {a}");
+            }
+        }
+        // numbers out of range never leave it
+        for (a, o) in [(f32::NAN, 0.5), (0.5, f32::NAN), (2.0, 0.1), (0.3, 0.0), (-1.0, 1.0)] {
+            let p = lay(BlendMode::ReplaceAlpha, half, RED, a, o, 0.0);
+            assert!(p.iter().all(|v| (0.0..=1.0).contains(v)) && p[0] <= p[3] + 1e-6, "{a} {o}: {p:?}");
+        }
         // erase (compare): down to one less the stroke's opacity, never up
         assert!((composite(BlendMode::EraseCompare, GREY, RED, 0.7, 0.0)[3] - 0.3).abs() < 1e-4);
         assert_eq!(composite(BlendMode::EraseCompare, [0.1, 0.1, 0.1, 0.2], RED, 0.7, 0.0), [0.1, 0.1, 0.1, 0.2]);

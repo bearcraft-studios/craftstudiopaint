@@ -892,7 +892,7 @@ impl StrokePaint {
                     }
                 }
                 let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
-                let mut out = blend::composite(mode, was, rgb, alpha, noise);
+                let mut out = blend::lay(mode, was, rgb, alpha, opacity, noise);
                 if self.lock_alpha {
                     out = keep_alpha(out, was);
                 }
@@ -1000,7 +1000,7 @@ impl StrokePaint {
                         }
                     }
                     let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
-                    out = blend::composite(mode, was, rgb, alpha, noise);
+                    out = blend::lay(mode, was, rgb, alpha, opacity, noise);
                     if self.lock_alpha {
                         out = keep_alpha(out, was);
                     }
