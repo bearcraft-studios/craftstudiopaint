@@ -433,11 +433,17 @@ pub enum Icon {
     TagFilter,
     OpenOut,
     Heart,
+    FilterRings,
+    PageClock,
+    MoreDots,
+    AddPlain,
+    MoveWays,
+    BrushKinds,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 423] = [
+    pub const ALL: [Icon; 429] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -861,6 +867,12 @@ impl Icon {
         Icon::TagFilter,
         Icon::OpenOut,
         Icon::Heart,
+        Icon::FilterRings,
+        Icon::PageClock,
+        Icon::MoreDots,
+        Icon::AddPlain,
+        Icon::MoveWays,
+        Icon::BrushKinds,
     ];
 }
 
@@ -10870,6 +10882,56 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         ],
         Icon::Heart => &[
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[12.283, 19.611, 12.170, 19.704, 12.057, 19.750, 11.943, 19.750, 11.830, 19.704, 11.717, 19.611, 4.745, 12.460, 4.584, 12.269, 4.458, 12.063, 4.368, 11.842, 4.314, 11.607, 4.296, 11.357, 4.296, 8.391, 4.317, 8.105, 4.380, 7.836, 4.484, 7.585, 4.630, 7.351, 4.817, 7.134, 6.204, 5.747, 6.397, 5.580, 6.605, 5.451, 6.828, 5.358, 7.067, 5.302, 7.321, 5.284, 8.938, 5.284, 9.206, 5.304, 9.456, 5.365, 9.688, 5.467, 9.902, 5.609, 10.099, 5.792, 12.000, 7.852, 13.901, 5.792, 14.098, 5.609, 14.312, 5.467, 14.544, 5.365, 14.794, 5.304, 15.062, 5.284, 16.679, 5.284, 16.933, 5.302, 17.172, 5.358, 17.395, 5.451, 17.603, 5.580, 17.796, 5.747, 19.183, 7.134, 19.370, 7.351, 19.516, 7.585, 19.620, 7.836, 19.683, 8.105, 19.704, 8.391, 19.704, 11.357, 19.686, 11.607, 19.632, 11.842, 19.542, 12.063, 19.416, 12.269, 19.255, 12.460] },
+        ],
+        Icon::FilterRings => &[
+        Prim { kind: Kind::Ring, cut: false, r: 0.593, v: &[12.000, 8.444, 4.543] },
+        Prim { kind: Kind::Ring, cut: false, r: 0.593, v: &[8.642, 14.370, 4.543] },
+        Prim { kind: Kind::Ring, cut: false, r: 0.593, v: &[15.358, 14.370, 4.543] },
+        Prim { kind: Kind::Ring, cut: false, r: 0.642, v: &[12.000, 12.198, 9.284] },
+        ],
+        Icon::PageClock => &[
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[4.790, 14.568, 4.790, 4.494, 5.778, 4.494, 5.778, 14.568] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[5.284, 4.494, 5.339, 3.996] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[5.339, 3.996, 5.505, 3.609] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[5.505, 3.609, 5.782, 3.332] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[5.782, 3.332, 6.169, 3.166] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[6.169, 3.166, 6.667, 3.111] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[6.667, 3.111, 15.556, 3.111] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[15.556, 3.111, 16.053, 3.166] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[16.053, 3.166, 16.440, 3.332] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[16.440, 3.332, 16.717, 3.609] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[16.717, 3.609, 16.883, 3.996] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[16.883, 3.996, 16.938, 4.494] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[17.432, 4.494, 17.432, 11.407, 16.444, 11.407, 16.444, 4.494] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[9.630, 18.420, 11.605, 18.420, 11.605, 19.407, 9.630, 19.407] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[4.790, 14.568, 7.951, 14.568, 9.086, 14.963, 9.728, 15.852, 9.728, 19.506, 8.593, 19.506, 4.790, 15.556] },
+        Prim { kind: Kind::Ring, cut: false, r: 0.543, v: &[16.840, 16.840, 3.951] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[16.840, 14.568, 16.840, 17.037] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.494, v: &[16.840, 17.037, 18.519, 17.037] },
+        ],
+        Icon::MoreDots => &[
+        Prim { kind: Kind::Disc, cut: false, r: 1.550, v: &[5.600, 12.000] },
+        Prim { kind: Kind::Disc, cut: false, r: 1.550, v: &[12.000, 12.000] },
+        Prim { kind: Kind::Disc, cut: false, r: 1.550, v: &[18.400, 12.000] },
+        ],
+        Icon::AddPlain => &[
+        Prim { kind: Kind::Poly, cut: false, r: 0.400, v: &[4.800, 11.400, 19.200, 11.400, 19.200, 12.600, 4.800, 12.600] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.400, v: &[11.400, 4.800, 12.600, 4.800, 12.600, 19.200, 11.400, 19.200] },
+        ],
+        Icon::MoveWays => &[
+        Prim { kind: Kind::Cap, cut: false, r: 0.750, v: &[12.000, 6.000, 12.000, 18.000] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.750, v: &[6.000, 12.000, 18.000, 12.000] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[12.000, 2.600, 15.100, 6.700, 8.900, 6.700] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[12.000, 21.400, 15.100, 17.300, 8.900, 17.300] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[2.600, 12.000, 6.700, 15.100, 6.700, 8.900] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[21.400, 12.000, 17.300, 15.100, 17.300, 8.900] },
+        ],
+        Icon::BrushKinds => &[
+        Prim { kind: Kind::Poly, cut: false, r: 1.000, v: &[4.000, 5.200, 11.400, 5.200, 11.400, 9.400, 4.000, 9.400] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.400, v: &[4.800, 12.200, 10.600, 12.200, 10.600, 13.600, 4.800, 13.600] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.900, v: &[7.500, 14.500, 7.900, 14.500, 7.900, 19.500, 7.500, 19.500] },
+        Prim { kind: Kind::Poly, cut: false, r: 1.200, v: &[17.600, 11.800, 18.400, 11.800, 18.400, 19.200, 17.600, 19.200] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[16.600, 9.200, 19.400, 9.200, 19.900, 6.000, 18.000, 2.800, 16.100, 6.000] },
         ],
     }
 }

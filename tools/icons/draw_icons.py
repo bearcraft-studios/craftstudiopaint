@@ -1389,6 +1389,41 @@ def page_open(x0, y0, x1, y1, right=None, foot=None, f=5.0):
     return out + [fold(x0 - 0.5, y1 + 0.6, f)]
 
 
+def page_clock():
+    """A page with a clock at its lower right (a file opened lately)."""
+    page = page_open(5.2, 3.0, 17.0, 19.0, right=11.4, foot=11.6)
+    return pic([page, ring((16.9, 16.9), 4.0, 0.55), cap((16.9, 14.6), (16.9, 17.1), 0.5), cap((16.9, 17.1), (18.6, 17.1), 0.5)])
+
+
+def filter_rings():
+    """Three rings over each other (filters laid one on another)."""
+    return pic([ring(c, 4.6, 0.6) for c in ((12.0, 8.4), (8.6, 14.4), (15.4, 14.4))] + [ring((12.0, 12.2), 9.4, 0.65)])
+
+
+def more_dots():
+    """Three dots in a row (more of what a card holds)."""
+    return [dot((x, 12.0), 1.55) for x in (5.6, 12.0, 18.4)]
+
+
+def add_plain():
+    """A bare plus."""
+    return [slab(4.4, 11.0, 19.6, 13.0, 0.4), slab(11.0, 4.4, 13.0, 19.6, 0.4)]
+
+
+def move_ways():
+    """Four ways to move: a cross of two lines, a solid head at each end."""
+    heads = [[(12, 2.6), (15.1, 6.7), (8.9, 6.7)], [(12, 21.4), (15.1, 17.3), (8.9, 17.3)],
+             [(2.6, 12), (6.7, 15.1), (6.7, 8.9)], [(21.4, 12), (17.3, 15.1), (17.3, 8.9)]]
+    return [cap((12, 6), (12, 18), 0.75), cap((6, 12), (18, 12), 0.75)] + [poly(h, 0.2) for h in heads]
+
+
+def brush_kinds():
+    """A flat brush with a drip under it beside a round one (the kinds of brush to pick from)."""
+    flat = [slab(3.0, 4.2, 12.4, 10.4, 1.0), slab(4.4, 11.8, 11.0, 14.0, 0.4), slab(6.6, 13.6, 8.8, 20.4, 0.9)]
+    round_ = [slab(16.4, 10.6, 19.6, 20.4, 1.2), poly([(16.6, 9.2), (19.4, 9.2), (19.9, 6.0), (18.0, 2.8), (16.1, 6.0)], 0.3)]
+    return flat + round_
+
+
 def new_doc():
     return pic([page_open(6.5, 3.5, 18.6, 19.4, right=12.9, foot=13.1), plus_disc((18.55, 18.5))])
 
@@ -3583,6 +3618,7 @@ ICONS = [
     # the material palettes' rows
     ('Magnifier', magnifier), ('SearchOptions', search_options), ('FolderPane', folder_pane), ('SortList', sort_list),
     ('TagFilter', tag_filter), ('OpenOut', open_out), ('Heart', heart),
+    ('FilterRings', filter_rings), ('PageClock', page_clock), ('MoreDots', more_dots), ('AddPlain', add_plain), ('MoveWays', move_ways), ('BrushKinds', brush_kinds),
 ]
 
 
