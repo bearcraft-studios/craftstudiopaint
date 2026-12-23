@@ -9,7 +9,8 @@
 //!   on a pen whose size follows the pressure from nothing: it tapers to a point; one whose size
 //!   doesn't follow it stays as wide). That tail is shown while the pen is held
 //!   ([`StrokeEngine::tail`]) and laid as it is when the pen lifts. A mouse isn't stabilized at all
-//!   (measured; [`StrokeEngine::unstabilized`]).
+//!   (measured; [`StrokeEngine::unstabilized`]), and a tablet's pen and finger have a stabilization
+//!   of their own ([`crate::steady`]).
 //! - **The line** runs along a curve through the smoothed points ([`Curve`]), so a quick stroke whose
 //!   samples lie far apart comes out as round as a slow one's. A piece waits for the sample after it,
 //!   which says how it bends at its end; until then the tail shows it. Points close together, and a
@@ -31,6 +32,7 @@
 use crate::colour::Rgba;
 use crate::dynamics::{Effector, FULL_VELOCITY, Input, velocity_input};
 use crate::random::Random;
+use crate::steady::Steady;
 use crate::subtool::{
     AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, InOutKind, JitterTarget, Repeat,
     Spray, StabilizationMode, StrokeSettings, direction, soft_density_share, soft_gap_factor, target,
@@ -400,6 +402,8 @@ pub struct StrokeEngine {
     sprayed: f64,
     /// A mouse's stroke: not stabilized.
     mouse: bool,
+    /// A stroke on a tablet, stabilized as there.
+    steady: Option<Steady>,
 }
 
 impl StrokeEngine {
@@ -430,6 +434,7 @@ impl StrokeEngine {
             dual_walker: settings.dual.on.then(|| Walker::new(true, seed.wrapping_add(0xD0A1))),
             sprayed: 0.0,
             mouse: false,
+            steady: None,
         }
     }
 
@@ -437,6 +442,13 @@ impl StrokeEngine {
     /// laid as it moved at every level, with no taper at the end).
     pub fn unstabilized(mut self) -> StrokeEngine {
         self.mouse = true;
+        self.steady = None;
+        self
+    }
+
+    /// The same stroke drawn on a tablet, with a pen or a finger: stabilized as there.
+    pub fn on_tablet(mut self, pen: bool) -> StrokeEngine {
+        self.steady = Some(Steady::new(&self.s.correction, pen, self.zoom));
         self
     }
 
@@ -464,10 +476,10 @@ impl StrokeEngine {
         // (measured: 20 samples a dab each, however fast they come)
         let still = self.s.stroke.continuous && self.last_raw.is_some_and(|l| l.x == s.x && l.y == s.y);
         let speed = self.measure_speed(&s);
-        self.stabilize(&s, speed, self.pace.unwrap_or(0.0));
+        let turned = self.stabilize(&s, speed, self.pace.unwrap_or(0.0));
         self.last_raw = Some(s);
         let before = self.path.len();
-        let mut out = self.smooth(false);
+        let mut out = if self.steady.is_some() { self.steady_on(turned) } else { self.smooth(false) };
         if self.s.stroke.continuous {
             if still {
                 out.extend(self.spray_still());
@@ -502,8 +514,10 @@ impl StrokeEngine {
     /// pen. Shown while the pen is held and laid afresh each time (nothing here is kept);
     /// [`StrokeEngine::finish`] lays the same.
     pub fn tail(&self) -> Vec<Dab> {
-        let waiting: Vec<PathPoint> =
-            (self.smoothed..self.raw.len()).filter_map(|i| self.smoothed_point(i, true)).collect();
+        let waiting: Vec<PathPoint> = match &self.steady {
+            Some(steady) => steady.trail(),
+            None => (self.smoothed..self.raw.len()).filter_map(|i| self.smoothed_point(i, true)).collect(),
+        };
         if waiting.is_empty() && self.curve.held.is_none() {
             return Vec::new();
         }
@@ -549,7 +563,10 @@ impl StrokeEngine {
     /// The stroke ends (see [`Finished`]).
     pub fn finish(&mut self) -> Finished {
         // the stabilized stroke catches up with the pen: the last samples' windows narrow to it
-        let mut more = self.smooth(true);
+        let mut more = match self.steady.as_mut().map(Steady::lift) {
+            Some(last) => self.through(last),
+            None => self.smooth(true),
+        };
         more.extend(self.settle());
         // the taper carries the line on
         let tail = taper_tail(&self.points, self.s.correction.taper, self.s.size_px());
@@ -634,8 +651,8 @@ impl StrokeEngine {
     }
 
     /// Takes a sample into the stabilization: its window (by the pen's `pace`) and whether the pen
-    /// turned sharply there.
-    fn stabilize(&mut self, s: &Sample, speed: f32, pace: f32) {
+    /// turned sharply at the one before it (given back too).
+    fn stabilize(&mut self, s: &Sample, speed: f32, pace: f32) -> bool {
         let raw = PathPoint {
             x: s.x,
             y: s.y,
@@ -651,10 +668,21 @@ impl StrokeEngine {
         let c = &self.s.correction;
         let window = if self.mouse { 1.0 } else { stabilization_window(c.stabilization, c.by_speed, c.mode, pace) };
         let (sharp, half) = (c.sharp_corners, (window - 1.0) / 2.0);
-        if sharp && self.turned_sharply(s) {
+        let turned = sharp && self.turned_sharply(s);
+        if turned {
             self.corners.push(self.raw.len().saturating_sub(1));
         }
         self.raw.push((raw, half));
+        turned
+    }
+
+    /// The newest sample taken into a tablet's stabilization (`turned`: the pen turned sharply at
+    /// the one before it); returns the dabs of the line's piece it settles.
+    fn steady_on(&mut self, turned: bool) -> Vec<Dab> {
+        let (Some(steady), Some((sample, _))) = (self.steady.as_mut(), self.raw.last()) else { return Vec::new() };
+        let mut points = if turned { steady.turn() } else { Vec::new() };
+        points.push(steady.push(*sample));
+        self.through(points)
     }
 
     /// Lays the line through the points whose windows are whole (`end`: all of them, the windows

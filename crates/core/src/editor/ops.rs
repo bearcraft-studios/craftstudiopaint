@@ -200,6 +200,12 @@ impl Editor {
         self.finger = on;
     }
 
+    /// Whether strokes are stabilized as on a tablet (from the start on Android and iPad) or as at
+    /// a desk.
+    pub fn set_on_tablet(&mut self, on: bool) {
+        self.on_tablet = on;
+    }
+
     /// Whether the presses from now on have no pressure of their own (a finger's, a mouse's).
     pub fn set_unpressed(&mut self, on: bool) {
         self.unpressed = on;

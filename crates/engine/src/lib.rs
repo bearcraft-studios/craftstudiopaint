@@ -42,6 +42,7 @@ pub mod rulers;
 pub mod scene3d;
 pub mod selection;
 pub mod shapefind;
+pub mod steady;
 pub mod stroke;
 pub mod subtool;
 pub mod text;

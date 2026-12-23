@@ -376,6 +376,8 @@ pub struct Editor {
     held: (bool, bool),
     /// Whether the press under way is a finger's (a transform's handles grip it wider).
     finger: bool,
+    /// Whether strokes are stabilized as on a tablet, not as at a desk.
+    on_tablet: bool,
     /// Whether the press under way has no pressure of its own (a finger's, a mouse's), and the stroke
     /// watched for being held still.
     unpressed: bool,
@@ -499,6 +501,7 @@ impl Editor {
             ruler_mirror: true,
             held: (false, false),
             finger: false,
+            on_tablet: cfg!(any(target_os = "android", target_os = "ios")),
             unpressed: false,
             held_stroke: None,
             refer_switch: false,
@@ -2005,7 +2008,11 @@ impl Editor {
         self.strokes = self.strokes.wrapping_add(1);
         let seed = self.strokes.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let engine = StrokeEngine::new(&settings, colour, self.sub_colour, self.zoom(), seed);
-        let engine = if stabilized { engine } else { engine.unstabilized() };
+        let engine = match (stabilized, self.on_tablet) {
+            (false, _) => engine.unstabilized(),
+            (true, true) => engine.on_tablet(!self.finger),
+            (true, false) => engine,
+        };
         let mut paint = StrokePaint::new(pixels, &settings, colour, seed as u32);
         paint.lock_alpha(target.lock_alpha && !on_mask);
         // a black-and-white layer keeps whole pixels, as it is drawn on too
@@ -2875,6 +2882,30 @@ mod tests {
         assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
         e.stroke_end();
         assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
+        // on a tablet it is as wide to the pen while held, and thins once the pen lifts, a finger's
+        // not (a pen whose size follows the pressure from nothing)
+        for (finger, held_wide, end_wide) in [(false, true, false), (true, true, true)] {
+            let mut e = editor();
+            e.set_on_tablet(true);
+            e.set_finger(finger);
+            e.select_tool_named("Pen");
+            let s = e.tools_mut().settings_mut();
+            s.size = craftstudiopaint_engine::subtool::BrushSettings::round(12.0).size;
+            s.size_effector = craftstudiopaint_engine::dynamics::Effector::pressure(0.0);
+            s.correction.stabilization = 78;
+            s.correction.by_speed = false;
+            s.start_end.start = false;
+            s.start_end.end = false;
+            e.stroke_begin(Vec2::new(30.0, 66.0), pen(1.0));
+            for i in 1..=60 {
+                e.stroke_to(Vec2::new(30.0 + 2.0 * i as f32, 66.0), PenState::new(1.0, f64::from(i) * 0.005));
+            }
+            let wide = |e: &Editor, x: u32| (30..70).filter(|y| pixel(e, x, *y)[3] > 128).count();
+            e.flush();
+            assert_eq!(wide(&e, 130) >= 10, held_wide, "held, finger {finger}: {}", wide(&e, 130));
+            e.stroke_end();
+            assert_eq!(wide(&e, 130) >= 10, end_wide, "lifted, finger {finger}: {}", wide(&e, 130));
+        }
         // a mouse's line isn't stabilized: full width to its end
         let mut e = editor();
         e.select_tool_named("Pen");
