@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -319,6 +320,10 @@ fun EditorScreen(vm: CanvasViewModel) {
     // the system's status bar stays over the app, on the core's grey; the app is laid out under it
     // and over the navigation bar while that shows
     Box(Modifier.fillMaxSize().background(argb(0xFF000000u or statusBarColour()))) {
+        // the navigation bar's place black (measured in both interfaces), the keyboard's too
+        if (frame.navigationBar) {
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).background(Color.Black))
+        }
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))) {
             AndroidView(
                 factory = { c -> CanvasSurfaceView(c, vm).also { v -> v.setOnDragListener { _, e -> dropped(c, vm, e) } } },
@@ -539,7 +544,11 @@ private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
                 .size(f.w.dp, f.h.dp)
                 .focusRequester(focus),
             decorationBox = { inner ->
-                Box(Modifier.size(f.w.dp, f.h.dp).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                // (one line stands level with where its box's words stand when it isn't typed in)
+                Box(
+                    Modifier.size(f.w.dp, f.h.dp).padding(horizontal = 4.dp, vertical = if (f.multiline) 2.dp else 0.dp),
+                    contentAlignment = if (f.multiline) Alignment.TopStart else Alignment.CenterStart,
+                ) {
                     Canvas(Modifier.fillMaxSize()) { drawRect(argb(f.background)) }
                     inner()
                 }
