@@ -250,7 +250,7 @@ pub const MOST_COVER_PAGES: u32 = 4;
 
 /// Whether a work of `count` pages can have a cover.
 pub fn can_cover(count: u32) -> bool {
-    count >= MOST_COVER_PAGES && count % 2 == 0
+    count >= MOST_COVER_PAGES && count.is_multiple_of(2)
 }
 
 /// The management file a work was read from, kept for what of it this app doesn't read.
@@ -397,7 +397,7 @@ impl Work {
 
     /// A blank page put at `at` when a work with a cover would count odd.
     fn even_up(&mut self, at: usize) -> Option<usize> {
-        if !self.cover || self.count() % 2 == 0 {
+        if !self.cover || self.count().is_multiple_of(2) {
             return None;
         }
         let single = self.blank_page(false);

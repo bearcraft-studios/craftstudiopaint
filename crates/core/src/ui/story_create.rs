@@ -95,8 +95,8 @@ pub fn draw(out: &mut Out, r: R, c: &CreateStory, th: &Theme, field: Option<Fiel
     radio(out, r.x + 270.0, r.y + 121.0, false, "Webtoon", None, th);
     let row = |out: &mut Out, y: f32, name: &str, on: [bool; 2], names: [&str; 2], acts: [StoryAction; 2]| {
         label(out, at(0.0, y - 11.0, 100.0, 22.0), name, true, th);
-        for k in 0..2 {
-            radio(out, r.x + 124.0 + 146.0 * k as f32, r.y + y, on[k], names[k], Some(acts[k]), th);
+        for (k, ((on, name), act)) in on.into_iter().zip(names).zip(acts).enumerate() {
+            radio(out, r.x + 124.0 + 146.0 * k as f32, r.y + y, on, name, Some(act), th);
         }
     };
     let (left, right) = (c.binding == Binding::Left, c.start == Side::Left);

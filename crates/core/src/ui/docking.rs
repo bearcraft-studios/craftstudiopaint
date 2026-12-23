@@ -378,10 +378,10 @@ pub fn spot_at(ui: &Ui, what: Dragged, x: f32, y: f32) -> Option<(Spot, Mark)> {
     let frame = ui.layout_frame();
     let m = w.metrics();
     // the canvas window's foot takes the Timeline palette (and a window holding only it)
-    if let Some(foot) = foot_spot(ui, what, &frame) {
-        if foot.contains(x, y) {
-            return Some((Spot::Foot, Mark::Room(foot.inset(INSET))));
-        }
+    if let Some(foot) = foot_spot(ui, what, &frame)
+        && foot.contains(x, y)
+    {
+        return Some((Spot::Foot, Mark::Room(foot.inset(INSET))));
     }
     for side in [Side::Left, Side::Right] {
         let (cols, rects) = if side == Side::Left { (&w.left, &frame.left) } else { (&w.right, &frame.right) };
