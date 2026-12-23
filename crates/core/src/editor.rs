@@ -1506,6 +1506,19 @@ impl Editor {
         &mut self.tools
     }
 
+    /// Whether something is being drawn: a stroke, or a selection, a figure or a gradient.
+    pub(crate) fn drawing(&self) -> bool {
+        self.stroke.is_some() || self.job.is_some()
+    }
+
+    /// [`Self::tools_mut`] for tools that come in beside the one in hand: what is being drawn goes on, so
+    /// the hand has to be what it was once they are in.
+    pub(crate) fn tools_beside_a_stroke(&mut self) -> &mut ToolSet {
+        self.changed();
+        self.setting_changes += 1;
+        &mut self.tools
+    }
+
     /// Runs `f` on the tools without counting it as a change (reading every sub tool's rows for
     /// the kept settings, its choices put back after).
     pub(crate) fn with_tools_quiet<T>(&mut self, f: impl FnOnce(&mut ToolSet) -> T) -> T {
@@ -2260,7 +2273,7 @@ impl Editor {
         self.changed();
     }
 
-    fn end_stroke(&mut self) {
+    pub(crate) fn end_stroke(&mut self) {
         if self.stroke.is_some() {
             self.stroke_end();
         }

@@ -75,12 +75,14 @@ fn keep(dir: Option<&std::path::Path>, made: &Made) {
 }
 
 /// Puts what a file read holds where a file brought in goes: a sub tool at the end of the group in
-/// hand, a group at the end of the tool in hand's groups, chosen (measured).
+/// hand, a group at the end of the tool in hand's groups, chosen (measured). A stroke under way goes on:
+/// it is for the caller to end it or to put back what was in hand.
 fn place(st: &mut State, made: Made) -> Result<Placed, String> {
+    let tools = st.editor.tools_beside_a_stroke();
     let group = matches!(made.tools, Tools::Group { .. });
     let added = match made.tools {
-        Tools::One(sub) => st.editor.tools_mut().add_sub_tool(*sub),
-        Tools::Group { name, subs } => st.editor.tools_mut().add_group(&name, subs, Some(made.key.clone())),
+        Tools::One(sub) => tools.add_sub_tool(*sub),
+        Tools::Group { name, subs } => tools.add_group(&name, subs, Some(made.key.clone())),
     };
     if !added {
         return Err(format!("There is no tool to take {}.", if group { "these sub tools" } else { "this sub tool" }));
@@ -96,6 +98,7 @@ fn place(st: &mut State, made: Made) -> Result<Placed, String> {
 pub(crate) fn bring_in(st: &mut State, name: &str, bytes: Vec<u8>) -> Result<Placed, String> {
     let made = read(name, bytes, kind_in_hand(st.editor.tools()))?;
     keep(st.settings_dir.as_deref(), &made);
+    st.editor.end_stroke();
     place(st, made)
 }
 
@@ -104,6 +107,7 @@ pub(crate) fn bring_in(st: &mut State, name: &str, bytes: Vec<u8>) -> Result<Pla
 pub(crate) fn bring_in_group(st: &mut State, name: &str, bytes: Vec<u8>) -> Result<Placed, String> {
     let made = read_group(name, bytes, kind_in_hand(st.editor.tools()))?;
     keep(st.settings_dir.as_deref(), &made);
+    st.editor.end_stroke();
     place(st, made)
 }
 
@@ -145,11 +149,11 @@ impl Hand {
 /// since or draws just now: that one stays in hand.
 fn place_all(st: &mut State, then: &Hand, made: Vec<(String, Made)>, problems: &mut Vec<String>) -> Vec<Placed> {
     let now = Hand::of(st.editor.tools());
-    let busy = now != *then || st.editor.stroking();
+    let busy = now != *then || st.editor.drawing();
     // (going to the group and back chooses nothing: a locked sub tool keeps its changes)
-    st.editor.tools_mut().set_quiet(true);
+    st.editor.tools_beside_a_stroke().set_quiet(true);
     if busy && then.stands(st.editor.tools()) {
-        then.take_group(st.editor.tools_mut());
+        then.take_group(st.editor.tools_beside_a_stroke());
     }
     let mut placed = Vec::new();
     for (name, made) in made {
@@ -158,7 +162,7 @@ fn place_all(st: &mut State, then: &Hand, made: Vec<(String, Made)>, problems: &
             Err(e) => problems.push(format!("{name}: {e}")),
         }
     }
-    let tools = st.editor.tools_mut();
+    let tools = st.editor.tools_beside_a_stroke();
     if busy {
         now.take_group(tools);
         tools.select_sub_tool(now.sub);
@@ -425,6 +429,12 @@ mod tests {
             assert!(st.editor.stroking() && Hand::of(st.editor.tools()) == then);
         });
         assert_eq!(group_names(&s).len(), before.len() + 6);
+        // the stroke is whole once the pen lifts: one step to undo
+        s.with(|st| {
+            let ev = PointerEvent::new(1, Phase::Up, PointerKind::Pen, 640.0, 400.0, 0.5, 0.0, 0.1);
+            st.touches.handle(&mut st.editor, ev);
+            assert!(!st.editor.stroking() && st.editor.undo() && !st.editor.undo());
+        });
         let _ = std::fs::remove_dir_all(&parent);
     }
 
