@@ -280,15 +280,51 @@ pub struct DetailRow {
     pub branch: bool,
 }
 
-/// The item a row's eye puts in the shown list (the palette's own form of the same setting).
+/// Our numbers for rows a sub tool file's shown list names otherwise, and the list's own numbers.
+/// (Those numbers run in the order of the files' settings columns, and stand in 25 packs' lists where
+/// the advanced settings have the row; the texture mode's and Emphasize density's a little less sure.)
+const LISTED: [(u32, u32); 31] = [
+    (WATER_EDGE, shown::WATER_EDGE),
+    (POST, shown::POST_CORRECTION),
+    (MAGNET, shown::VECTOR_MAGNET),
+    (MIXING, shown::MIXING),
+    (AT_LEAST_ONE_PIXEL, shown::AT_LEAST_ONE_PIXEL),
+    (SUB_COLOUR, shown::SUB_COLOUR),
+    (PER_STROKE, shown::PER_STROKE),
+    (STROKE_HUE, shown::STROKE_HUE),
+    (STROKE_SATURATION, shown::STROKE_SATURATION),
+    (STROKE_LUMINOSITY, shown::STROKE_LUMINOSITY),
+    (STROKE_SUB_COLOUR, shown::STROKE_SUB_COLOUR),
+    (PRESETS, shown::BRUSH_SHAPE),
+    (EMPHASIZE, shown::TEXTURE_EMPHASIZE),
+    (ROTATION, shown::TEXTURE_ROTATION),
+    (TEXTURE_MODE, shown::TEXTURE_MODE),
+    (DUAL, shown::DUAL),
+    (DUAL_MODE, shown::DUAL_MODE),
+    (DUAL_EMPHASIZE, shown::DUAL_TEXTURE_EMPHASIZE),
+    (DUAL_ROTATION, shown::DUAL_TEXTURE_ROTATION),
+    (DUAL_TEXTURE_MODE, shown::DUAL_TEXTURE_MODE),
+    (REFER_ALL, shown::REFER_ALL_LAYERS),
+    (SHARP, shown::SHARP_ANGLES),
+    (SNAP, shown::SNAPPING),
+    (TARGETS, shown::TARGETS),
+    (START, shown::STARTING),
+    (END, shown::ENDING),
+    (REFER_LAYER, shown::REFER_LAYER),
+    (VECTOR_PATH, shown::OVERFLOW_VECTOR_PATH),
+    (TOLERANCE, shown::OVERFLOW_TOLERANCE),
+    (AREA_SCALING, shown::OVERFLOW_AREA_SCALING),
+    (SCALING_MODE, shown::OVERFLOW_SCALING_MODE),
+];
+
+/// The item a row's eye puts in the shown list (the files' own number for the same setting).
 pub fn shown_item(id: u32) -> u32 {
-    match id {
-        WATER_EDGE => shown::WATER_EDGE,
-        POST => shown::POST_CORRECTION,
-        MAGNET => shown::VECTOR_MAGNET,
-        MIXING => shown::MIXING,
-        other => other,
-    }
+    LISTED.iter().find(|(ours, _)| *ours == id).map_or(id, |(_, listed)| *listed)
+}
+
+/// The row of the advanced settings a shown list's item `id` names.
+pub fn listed_row(e: &Editor, id: u32) -> Option<PropertyRow> {
+    find(e, LISTED.iter().find(|(_, listed)| *listed == id).map_or(id, |(ours, _)| *ours))
 }
 
 /// Whether the drawing sub tool in hand's settings are being shown (not a tool laying no strokes,
@@ -1274,6 +1310,93 @@ mod tests {
             assert_eq!(rows(&e, category_of(*id).unwrap()).iter().filter(|r| r.row.item == *id).count(), 1);
         }
         assert_eq!(CATEGORIES.iter().filter(|c| c.1).count(), 8);
+    }
+
+    /// The tool settings' labels for a sub tool whose list is `list`, in order.
+    fn labels(list: &[u32]) -> Vec<String> {
+        let mut e = editor();
+        e.tools_mut().settings_mut().shown = list.to_vec();
+        crate::panels::property_rows(&e).into_iter().map(|r| r.label).collect()
+    }
+
+    #[test]
+    fn every_number_brush_makers_lists_hold_has_its_row_in_the_tool_settings() {
+        // three lists as real files have them (numbers alone): none of their rows left out
+        assert_eq!(
+            labels(&[1000, 1003, 10, 30, 20, 1030, 1020, 1201, 1205, 40, 1241, 1162, 1171, 1181]),
+            [
+                "Brush size",
+                "At least 1 pixel",
+                "Opacity",
+                "Blending mode",
+                "Anti-aliasing",
+                "Hardness",
+                "Brush density",
+                "Watercolor edge",
+                "Edge blur",
+                "Stabilization",
+                "Vector magnet",
+                "Starting and ending",
+                "Starting",
+                "Ending"
+            ]
+        );
+        assert_eq!(
+            labels(&[1000, 1002, 1003, 30, 20, 1220, 1250, 5020, 5120, 5111, 5112])[5..],
+            [
+                "Erase all layers",
+                "Do not cross lines of reference layer",
+                "Fill up to vector path",
+                "Tolerance",
+                "Area scaling",
+                "Scaling mode"
+            ]
+        );
+        assert_eq!(
+            labels(&[1000, 1900, 100, 110, 114, 121, 102, 1910, 1911, 1190, 40, 50, 1230, 1241]),
+            [
+                "Brush size",
+                "Current brush shape",
+                "Texture",
+                "Texture density",
+                "Emphasize density",
+                "Rotation angle",
+                "Texture mode",
+                "Dual brush",
+                "Mode",
+                "Sharp angles",
+                "Stabilization",
+                "Taper",
+                "Enable snapping",
+                "Vector magnet"
+            ]
+        );
+        assert_eq!(labels(&[1000, 1102, 1101, 1270, 1271, 1272, 1273, 1274, 1211]).len(), 9);
+        // no number stands for two rows, and none for a row the palette has a form of its own for
+        for (i, (ours, listed)) in LISTED.iter().enumerate() {
+            assert!(LISTED[i + 1..].iter().all(|(o, l)| o != ours && l != listed), "{ours} {listed}");
+            assert_eq!(shown_item(*ours), *listed);
+            assert!(all_items().any(|a| a == *ours), "{ours}");
+            assert_eq!(labels(&[1000, *listed]).len(), 2, "{listed}");
+        }
+    }
+
+    #[test]
+    fn a_listed_rows_eye_is_lit_and_turns_the_files_own_number_off_and_on() {
+        let mut e = editor();
+        e.tools_mut().settings_mut().shown = vec![1000, 40, 1230, 1162];
+        let lit = |e: &Editor, id: u32| {
+            rows(e, category_of(id).expect("a category")).iter().any(|r| r.row.item == id && r.shown)
+        };
+        assert!(lit(&e, SNAP) && lit(&e, TARGETS) && !lit(&e, SHARP));
+        assert!(toggle_shown(&mut e, SNAP) && toggle_shown(&mut e, SHARP));
+        assert_eq!(e.settings().shown, [1000, 1190, 40, 1162]);
+        assert!(!lit(&e, SNAP) && lit(&e, SHARP));
+        // its row in the tool settings changes the setting
+        let row = crate::panels::property_rows(&e).into_iter().find(|r| r.label == "Sharp angles").expect("the row");
+        let was = e.settings().correction.sharp_corners;
+        assert!(crate::panels::set_property(&mut e, row.item, if was { 0.0 } else { 1.0 }));
+        assert_ne!(e.settings().correction.sharp_corners, was);
     }
 
     #[test]

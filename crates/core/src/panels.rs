@@ -1259,7 +1259,7 @@ pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
     let s = e.settings();
     // the palette's own rows, then any the advanced settings' eyes added
     let mut rows: Vec<PropertyRow> =
-        s.shown.iter().filter_map(|&id| palette_row(id, s).or_else(|| crate::detail::find(e, id))).collect();
+        s.shown.iter().filter_map(|&id| palette_row(id, s).or_else(|| crate::detail::listed_row(e, id))).collect();
     // every sub tool can at least be sized
     if !rows.iter().any(|r| r.item == item::SIZE) {
         rows.extend(palette_row(item::SIZE, s));

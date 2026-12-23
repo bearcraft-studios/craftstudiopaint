@@ -1005,8 +1005,13 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>,
         if let Some(shown) = entry.get("shown").and_then(Value::as_array) {
             // (a shown list's 120 was always the reference's: only our old scale numbers move)
             let moved = |n: u32| if old && matches!(n, 8072 | 8132) { renumbered(n) } else { n };
-            let list: Vec<u32> =
-                shown.iter().filter_map(|x| u32::try_from(x.as_u64()?).ok()).map(moved).take(200).collect();
+            // (a row an earlier version kept under a number of ours goes by the lists' own now)
+            let list: Vec<u32> = shown
+                .iter()
+                .filter_map(|x| u32::try_from(x.as_u64()?).ok())
+                .map(|n| crate::detail::shown_item(moved(n)))
+                .take(200)
+                .collect();
             if e.tools().op().is_none() {
                 e.tools_mut().settings_mut().shown = list;
             }
@@ -1507,6 +1512,11 @@ mod tests {
         apply_tools(&mut e, &entry(json!([[50120, 70], [8137, 3]]), Some(2)), &HashMap::new(), &mut Ahead::default());
         assert_eq!((e.settings().dual.texture.mode.code(), e.settings().dual.texture.scale), (3, 70.0));
         assert_eq!(e.settings().shown, [1000, 8132], "a new entry's numbers as they are");
+        // a row an earlier version's eye put in under a number of ours: by the lists' own number now
+        let mut eyed = entry(json!([]), Some(2));
+        eyed["changed"][0]["shown"] = json!([1000, 40, 8165, 8170, 8030]);
+        apply_tools(&mut e, &eyed, &HashMap::new(), &mut Ahead::default());
+        assert_eq!(e.settings().shown, [1000, 40, 1230, 1162, 8030]);
         let kept = tools_json(&mut e, &mut Entries::default());
         assert!(kept["changed"].as_array().is_some_and(|c| !c.is_empty() && c.iter().all(|c| c["ids"] == json!(2))));
     }

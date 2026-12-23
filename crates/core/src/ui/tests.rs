@@ -791,6 +791,43 @@ fn lists_scroll_by_the_wheel_and_by_a_finger() {
 }
 
 #[test]
+fn a_finger_scrolls_the_tool_settings_from_a_slider_and_slides_it_across() {
+    use craftstudiopaint_engine::subtool::item;
+    // a tablet held wide: the tool settings have room for about one row, a slider
+    let mut r = Rig::tablet(1204.7, 728.9);
+    r.e.tools_mut().settings_mut().shown = vec![item::SIZE, item::OPACITY, item::STABILIZATION];
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    let (x, y) = r.find(Hit::Slider(SliderId::Prop(item::SIZE))).expect("the size's slider");
+    let (content, view) = r.ui.extents.get(&ScrollId::Settings).copied().expect("the list");
+    assert!(view < content, "{view} of {content}");
+    let finger = |r: &mut Rig, dx: f32, dy: f32| {
+        for k in 0..=9u8 {
+            let phase = [Phase::Down, Phase::Move, Phase::Up][usize::from(k > 0) + usize::from(k > 8)];
+            let t = f32::from(k.min(8)) / 8.0;
+            r.clock += 0.01;
+            let ev = PointerEvent::new(1, phase, PointerKind::Touch, x + dx * t, y + dy * t, 1.0, 0.0, r.clock);
+            r.ui.pointer(&mut r.e, &mut r.t, &ev);
+        }
+    };
+    let size = |r: &Rig| r.e.tools().settings().size.pixels();
+    let scrolled = |r: &Rig| r.ui.scroll.get(&ScrollId::Settings).copied().unwrap_or(0.0);
+    // up: the list scrolls, down to its last row, and the size stays
+    let was = size(&r);
+    finger(&mut r, 5.0, -60.0);
+    assert!(scrolled(&r) > 30.0 && size(&r) == was, "{} {}", scrolled(&r), size(&r));
+    r.ui.scroll.insert(ScrollId::Settings, content);
+    assert!(r.find(Hit::Slider(SliderId::Prop(item::STABILIZATION))).is_some());
+    // across: the size changes and the list stays; a tap sets it where it lands
+    r.ui.scroll.insert(ScrollId::Settings, 0.0);
+    r.frame();
+    finger(&mut r, 30.0, 5.0);
+    let slid = size(&r);
+    assert!(slid != was && scrolled(&r) == 0.0, "{was} {slid} {}", scrolled(&r));
+    finger(&mut r, 0.0, 0.0);
+    assert!(size(&r) != slid && scrolled(&r) == 0.0, "{slid} {}", size(&r));
+}
+
+#[test]
 fn the_view_fields_take_typed_numbers() {
     let mut r = Rig::new(LayoutKind::Desktop);
     // the touch sizes: a press on the bar's number slides and opens no editor (measured: a press on

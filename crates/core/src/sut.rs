@@ -870,7 +870,8 @@ fn settings_of(r: &Row, kind: ToolKind, mats: &Materials) -> BrushSettings {
     read_texture(r, "DualTexture", &mut d.texture, mats);
     set(&mut d.texture.scale, r.num("DualTextureScale"));
     if let Some(shown) = r.bytes("VariantShowParam").and_then(shown_of) {
-        s.shown = shown;
+        // (a file of an earlier version of ours: rows under our own numbers)
+        s.shown = shown.into_iter().map(crate::detail::shown_item).collect();
     }
     s
 }
@@ -2137,6 +2138,24 @@ mod tests {
             n += 1;
         }
         assert!(n >= 10);
+    }
+
+    #[test]
+    fn a_files_shown_list_comes_in_whole_and_an_older_file_of_ours_by_the_lists_own_numbers() {
+        let mut s = BrushSettings::round(20.0);
+        let back = |s: &BrushSettings| {
+            read("x.sut", &write("x", ToolKind::Pen, 101, s, None)).expect("it reads").settings.shown
+        };
+        s.shown = vec![1000, 1003, 10, 1910, 1190, 40, 41, 42, 50, 1230, 1241, 1162];
+        assert_eq!(back(&s), s.shown);
+        // a list of one, and an empty one, as they are
+        s.shown = vec![40];
+        assert_eq!(back(&s), [40]);
+        s.shown = Vec::new();
+        assert_eq!(back(&s), Vec::<u32>::new());
+        // written by a version that put our own numbers in: Enable snapping, Sharp angles
+        s.shown = vec![1000, 8165, 8160, 40];
+        assert_eq!(back(&s), [1000, 1230, 1190, 40]);
     }
 
     #[test]

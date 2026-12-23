@@ -1209,12 +1209,16 @@ pub mod item {
     pub const STABILIZATION_MODE: u32 = 42;
     pub const TAPER: u32 = 50;
     pub const TEXTURE: u32 = 100;
+    pub const TEXTURE_MODE: u32 = 102;
     pub const TEXTURE_DENSITY: u32 = 110;
+    pub const TEXTURE_EMPHASIZE: u32 = 114;
     /// The texture's scale ratio, shown under the texture density's "+" (measured: the pencil's
     /// 2-Scale ratio, folded under its 2-Texture density on the tablet and the desktop).
     pub const TEXTURE_SCALE: u32 = 120;
+    pub const TEXTURE_ROTATION: u32 = 121;
     pub const SIZE: u32 = 1000;
     pub const SIZE_ON_SCREEN: u32 = 1002;
+    pub const AT_LEAST_ONE_PIXEL: u32 = 1003;
     pub const FLOW: u32 = 1020;
     pub const HARDNESS: u32 = 1030;
     pub const GAP: u32 = 1040;
@@ -1231,6 +1235,7 @@ pub mod item {
     pub const COLOUR_STRETCH: u32 = 1085;
     pub const BLUR_QUALITY: u32 = 1091;
     pub const BLUR: u32 = 1092;
+    pub const SUB_COLOUR: u32 = 1101;
     pub const JITTER: u32 = 1102;
     pub const HUE: u32 = 1103;
     pub const SATURATION: u32 = 1105;
@@ -1241,6 +1246,10 @@ pub mod item {
     pub const SPRAY_BIAS: u32 = 1135;
     pub const PARTICLE_DIRECTION: u32 = 1136;
     pub const POST_CORRECTION: u32 = 1151;
+    pub const TARGETS: u32 = 1162;
+    pub const STARTING: u32 = 1171;
+    pub const ENDING: u32 = 1181;
+    pub const SHARP_ANGLES: u32 = 1190;
     pub const WATER_EDGE: u32 = 1201;
     pub const WATER_EDGE_WIDTH: u32 = 1202;
     pub const WATER_EDGE_OPACITY: u32 = 1203;
@@ -1249,12 +1258,31 @@ pub mod item {
     pub const WATER_EDGE_STRENGTH: u32 = 1207;
     pub const WATER_EDGE_VIVIDNESS: u32 = 1208;
     pub const VECTOR_ERASER: u32 = 1210;
+    pub const REFER_ALL_LAYERS: u32 = 1211;
     pub const ERASE_ALL_LAYERS: u32 = 1220;
+    pub const SNAPPING: u32 = 1230;
     pub const VECTOR_MAGNET: u32 = 1241;
+    pub const REFER_LAYER: u32 = 1250;
+    pub const PER_STROKE: u32 = 1270;
+    pub const STROKE_HUE: u32 = 1271;
+    pub const STROKE_SATURATION: u32 = 1272;
+    pub const STROKE_LUMINOSITY: u32 = 1273;
+    pub const STROKE_SUB_COLOUR: u32 = 1274;
     pub const JITTER_TARGET: u32 = 1280;
+    pub const BRUSH_SHAPE: u32 = 1900;
+    pub const DUAL: u32 = 1910;
+    pub const DUAL_MODE: u32 = 1911;
+    // (an anti-overflow brush's: the fill tools' own numbers)
+    pub const OVERFLOW_VECTOR_PATH: u32 = 5020;
+    pub const OVERFLOW_AREA_SCALING: u32 = 5111;
+    pub const OVERFLOW_SCALING_MODE: u32 = 5112;
+    pub const OVERFLOW_TOLERANCE: u32 = 5120;
     pub const DUAL_TEXTURE: u32 = 50100;
+    pub const DUAL_TEXTURE_MODE: u32 = 50102;
     pub const DUAL_TEXTURE_DENSITY: u32 = 50110;
+    pub const DUAL_TEXTURE_EMPHASIZE: u32 = 50114;
     pub const DUAL_TEXTURE_SCALE: u32 = 50120;
+    pub const DUAL_TEXTURE_ROTATION: u32 = 50121;
     pub const DUAL_SIZE: u32 = 51000;
     pub const DUAL_FLOW: u32 = 51020;
     pub const DUAL_SPRAY: u32 = 51130;

@@ -469,6 +469,9 @@ pub(crate) struct Press {
     at: f64,
     /// A finger's (a handle's grip is wider for it).
     finger: bool,
+    /// A finger's on a slider of a list longer than its place, which hasn't said yet whether it
+    /// slides (across) or scrolls the list (up or down).
+    waits: bool,
 }
 
 /// Edit › Pick screen color under way: where the pointer is (units), the canvas's colour shown
@@ -2593,6 +2596,7 @@ impl Ui {
                     under: None,
                     at: self.now,
                     finger: ev.kind == PointerKind::Touch,
+                    waits: false,
                 });
             }
             self.bump();
@@ -2659,6 +2663,7 @@ impl Ui {
                         under: None,
                         at,
                         finger: ev.kind == PointerKind::Touch,
+                        waits: false,
                     });
                     return true;
                 }
@@ -2707,6 +2712,9 @@ impl Ui {
                 if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
                     self.field_done(e, true);
                 }
+                let waits = ev.kind == PointerKind::Touch
+                    && matches!(hit, Hit::Slider(s) if !matches!(s, SliderId::List(_)))
+                    && under.and_then(|s| self.extents.get(&s)).is_some_and(|(content, view)| content > view);
                 self.press = Some(Press {
                     id: ev.id,
                     hit,
@@ -2717,6 +2725,7 @@ impl Ui {
                     under,
                     at: self.now,
                     finger: ev.kind == PointerKind::Touch,
+                    waits,
                 });
                 if hit == Hit::TextTurn {
                     e.text_turn_begin();
@@ -2753,7 +2762,7 @@ impl Ui {
                         self.spin(e, SliderId::DisplayDpi, up);
                         self.spin_hold = Some(SpinHold { up, since: None, done: 0 });
                     }
-                    h if h.drags() => {
+                    h if h.drags() && !waits => {
                         self.popup_press(h, y);
                         self.drag(e, t, x, y);
                     }
@@ -2771,6 +2780,15 @@ impl Ui {
                     self.finger_tip_up(None);
                 }
                 self.popup_press_moved(x, y);
+                if p.waits {
+                    // (ours: a short list, all of it sliders, couldn't be scrolled by a finger else)
+                    let (across, along) = ((x - p.start.0).abs(), (y - p.start.1).abs());
+                    if across.max(along) <= SCROLL_SLOP {
+                        return true;
+                    }
+                    p.waits = false;
+                    p.scrolling = p.under.filter(|_| along > across);
+                }
                 // a drag starts at once with the mouse or the pen; a finger holds still first, as moved
                 // at once it scrolls the list under it (ours)
                 let mouse_or_pen = ev.kind != PointerKind::Touch;
@@ -2786,7 +2804,7 @@ impl Ui {
                     p.last = p.start;
                     self.press = Some(p);
                 }
-                if p.hit.drags() {
+                if p.hit.drags() && p.scrolling.is_none() {
                     self.drag(e, t, x, y);
                 } else if self.dock_follow(p.hit, p.start, x, y, SCROLL_SLOP) {
                     // a palette, a booth or a floating window dragged (`docking`)
@@ -2873,6 +2891,7 @@ impl Ui {
                 if let Some(q) = self.press.as_mut() {
                     q.last = p.last;
                     q.scrolling = p.scrolling;
+                    q.waits = p.waits;
                 }
                 self.bump();
                 true
@@ -2885,6 +2904,10 @@ impl Ui {
                 // (held long enough, the clock not read since)
                 if self.held_menu(e, self.now) {
                     return true;
+                }
+                if p.waits {
+                    // let go where it went down: a tap on the slider
+                    self.drag(e, t, x, y);
                 }
                 self.press = None;
                 self.release = (x, y);
