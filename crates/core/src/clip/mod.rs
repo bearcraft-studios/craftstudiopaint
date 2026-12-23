@@ -39,7 +39,7 @@ use craftstudiopaint_engine::curve::Curve;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, Paper};
 use craftstudiopaint_engine::fills::Expression;
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
+use craftstudiopaint_engine::raster::{OFF_REACH, Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
 use sqlite::Value;
@@ -663,11 +663,23 @@ impl Writer {
 
     /// A picture's levels (the full-size one's blocks stored when given); its pyramid's id.
     fn pyramid(&mut self, layer: i64, plane: Plane, init: Init, full: Option<Vec<Option<Vec<u8>>>>) -> i64 {
-        let n = level_count(self.width, self.height);
+        self.pyramid_of((self.width, self.height), layer, plane, init, full)
+    }
+
+    /// [`Writer::pyramid`] of a picture of another size than the canvas's.
+    fn pyramid_of(
+        &mut self,
+        (width, height): (u32, u32),
+        layer: i64,
+        plane: Plane,
+        init: Init,
+        full: Option<Vec<Option<Vec<u8>>>>,
+    ) -> i64 {
+        let n = level_count(width, height);
         let infos: Vec<i64> = (0..n).map(|_| self.ids.take("MipmapInfo")).collect();
         let mut full = full;
         for (k, &info) in infos.iter().enumerate() {
-            let (w, h) = ((self.width >> k).max(1), (self.height >> k).max(1));
+            let (w, h) = ((width >> k).max(1), (height >> k).max(1));
             // a black-and-white picture's smaller levels are gray (read)
             let level = if k > 0 && plane == Plane::Mono { Plane::Gray } else { plane };
             let off = self.offscreen(layer, level, w, h, init, if k == 0 { full.take() } else { None });
@@ -910,7 +922,18 @@ impl Writer {
             set(&mut row, "LayerColorTypeIndex", l.expression.index() as i64);
             set(&mut row, "LayerColorTypeBlackChecked", i64::from(black));
             set(&mut row, "LayerColorTypeWhiteChecked", i64::from(white));
-            let picture = own_picture(doc, l);
+            let mut picture = own_picture(doc, l);
+            // what it keeps past the canvas's edges goes along, its picture reaching as far (a layer with
+            // keyframes aside: `losses` tells that)
+            if l.kind == LayerKind::Raster
+                && keys.is_none()
+                && let Some((whole, x, y)) = reaching(&picture)
+            {
+                picture = whole;
+                set(&mut row, "LayerRenderOffscrOffsetX", i64::from(x));
+                set(&mut row, "LayerRenderOffscrOffsetY", i64::from(y));
+            }
+            let size = (picture.width(), picture.height());
             // a text's picture the app draws again (none stored, as the app's); a gray or black
             // and white layer's in its own planes
             let render = match l.expression {
@@ -920,13 +943,23 @@ impl Writer {
                     let init = Init::Fill([fills::word(c.b), fills::word(c.g), fills::word(c.r)]);
                     self.pyramid(id, Plane::Colour, init, None)
                 }
-                Expression::Grey => {
-                    self.pyramid(id, Plane::Gray, Init::Clear, Some(planes::gray_blocks(&picture, l.expression)))
+                Expression::Grey => self.pyramid_of(
+                    size,
+                    id,
+                    Plane::Gray,
+                    Init::Clear,
+                    Some(planes::gray_blocks(&picture, l.expression)),
+                ),
+                Expression::Mono { .. } => self.pyramid_of(
+                    size,
+                    id,
+                    Plane::Mono,
+                    Init::Clear,
+                    Some(planes::mono_blocks(&picture, l.expression)),
+                ),
+                Expression::Colour => {
+                    self.pyramid_of(size, id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture)))
                 }
-                Expression::Mono { .. } => {
-                    self.pyramid(id, Plane::Mono, Init::Clear, Some(planes::mono_blocks(&picture, l.expression)))
-                }
-                Expression::Colour => self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture))),
             };
             set(&mut row, "LayerRenderMipmap", render);
             if let Some(k) = keys {
@@ -963,7 +996,14 @@ impl Writer {
         }
         self.carry_settings(l, id, &mut row);
         if let Some(m) = l.mask.as_ref().filter(|_| !frame) {
-            let mask = self.pyramid(id, Plane::Alpha, Init::Shown, Some(mask_blocks(&m.hidden)));
+            let past = if keys.is_none() { reaching(&m.hidden) } else { None };
+            if let Some((_, x, y)) = &past {
+                set(&mut row, "LayerMaskOffscrOffsetX", i64::from(*x));
+                set(&mut row, "LayerMaskOffscrOffsetY", i64::from(*y));
+            }
+            let hidden = past.as_ref().map_or(&m.hidden, |(whole, _, _)| whole);
+            let size = (hidden.width(), hidden.height());
+            let mask = self.pyramid_of(size, id, Plane::Alpha, Init::Shown, Some(mask_blocks(hidden)));
             set(&mut row, "LayerLayerMaskMipmap", mask);
             let thumb = self.thumbnail(id, None);
             set(&mut row, "LayerLayerMaskThumbnail", thumb);
@@ -2143,6 +2183,92 @@ macro_rules! set_held {
     }};
 }
 
+/// Whether picture `p`, laid from (`x0`, `y0`), holds something past the edges of a canvas `w` × `h`:
+/// opacity in a picture, in a mask what differs from its unstored blocks. What a block holds past the
+/// picture's own sides is nothing (the blocks at its right and bottom are filled up any way).
+fn past_canvas(p: &Picture, x0: i64, y0: i64, w: u32, h: u32) -> bool {
+    let bw = p.w.div_ceil(BLOCK).max(1);
+    let (w, h, side) = (i64::from(w), i64::from(h), i64::from(BLOCK));
+    let nothing = if p.plane == Plane::Alpha && p.init_shown { 255 } else { 0 };
+    p.blocks.iter().enumerate().any(|(k, b)| {
+        let Some(data) = b else { return false };
+        let (bx, by) = (k as u32 % bw * BLOCK, k as u32 / bw * BLOCK);
+        let (left, top) = (x0.saturating_add(i64::from(bx)), y0.saturating_add(i64::from(by)));
+        // (a block wholly on the canvas has nothing past it)
+        if left >= 0 && top >= 0 && left.saturating_add(side) <= w && top.saturating_add(side) <= h {
+            return false;
+        }
+        (0..BLOCK.min(p.h.saturating_sub(by))).any(|y| {
+            let row = (0..h).contains(&top.saturating_add(i64::from(y)));
+            (0..BLOCK.min(p.w.saturating_sub(bx))).any(|x| {
+                if row && (0..w).contains(&left.saturating_add(i64::from(x))) {
+                    return false;
+                }
+                let i = (y * BLOCK + x) as usize;
+                match p.plane {
+                    // (a bit a pixel, the first the high one)
+                    Plane::Mono => data.get(i / 8).is_some_and(|v| v & (0x80u8 >> (x % 8)) != 0),
+                    _ => data.get(i).is_some_and(|v| *v != nothing),
+                }
+            })
+        })
+    })
+}
+
+/// Keeps off the edges of `r` (the canvas's size) what picture `p`, laid from (`x0`, `y0`), holds past
+/// them, `put` laying `p` on a picture of its own size: written back with the layer, and there again
+/// when the canvas grows. Whether it could: not what lies further off than is kept.
+fn keep_past(r: &mut Raster, p: &Picture, x0: i64, y0: i64, put: impl FnOnce(&mut Raster)) -> bool {
+    let reach = i64::from(OFF_REACH);
+    let near = |from: i64, size: u32, side: u32| {
+        from >= -reach && from.saturating_add(i64::from(size)) <= i64::from(side) + reach
+    };
+    let (Ok(dx), Ok(dy)) = (i32::try_from(x0), i32::try_from(y0)) else { return false };
+    // (a mask that hides where nothing is stored is laid whole: not a size only a damaged file names)
+    let blocks = |w: u32, h: u32| u64::from(w.div_ceil(BLOCK)) * u64::from(h.div_ceil(BLOCK));
+    let laid = p.plane != Plane::Alpha || p.init_shown || blocks(p.w, p.h) <= 4 * blocks(r.width(), r.height()) + 64;
+    if !near(x0, p.w, r.width()) || !near(y0, p.h, r.height()) || !laid {
+        return false;
+    }
+    let mut whole = Raster::new(p.w.max(1), p.h.max(1));
+    put(&mut whole);
+    r.keep_off_of(&whole.placed(r.width(), r.height(), dx, dy));
+    true
+}
+
+/// Whether picture `r` keeps something off its edges.
+fn has_off(r: &Raster) -> bool {
+    r.off_tiles().any(|(_, t)| !t.is_clear())
+}
+
+/// Picture `r` with what it keeps off its edges, on one that reaches as far in whole blocks, and where
+/// that one's top left lies (none: there is nothing off its edges).
+fn reaching(r: &Raster) -> Option<(Raster, i32, i32)> {
+    const BLOCK_TILES: i32 = (BLOCK / TILE) as i32;
+    let side = TILE as i32;
+    // the tiles from and up to which it goes, whole blocks past the picture's own edges
+    let at = |least: i32| least.min(0).div_euclid(BLOCK_TILES) * BLOCK_TILES;
+    let ends = |most: i32, size: u32| match (most + 1) * side {
+        e if e > size as i32 => (most / BLOCK_TILES + 1) * BLOCK_TILES * side,
+        _ => size as i32,
+    };
+    let mut held = r.off_tiles().filter(|(_, t)| !t.is_clear()).map(|(at, _)| at);
+    let (tx, ty) = held.next()?;
+    let (x0, y0, x1, y1) = held.fold((tx, ty, tx, ty), |b, (x, y)| (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y)));
+    let (x0, y0) = (at(x0), at(y0));
+    let (w, h) = (ends(x1, r.width()) - x0 * side, ends(y1, r.height()) - y0 * side);
+    let mut out = Raster::new(u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    let (cols, rows) = out.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            if let Some(t) = r.tile_at(tx as i32 + x0, ty as i32 + y0) {
+                out.set_tile(tx, ty, Some(t));
+            }
+        }
+    }
+    Some((out, x0 * side, y0 * side))
+}
+
 /// Lays a colour picture's pixels on `r` from (`x0`, `y0`).
 fn put_colour(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
     let bw = p.w.div_ceil(BLOCK).max(1);
@@ -2514,6 +2640,8 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         uuids: HashMap<String, LayerId>,
         /// The rows whose picture or mask didn't read whole.
         broken: HashSet<i64>,
+        /// The rows whose picture or mask lies further past the canvas's edges than is kept.
+        past: HashSet<i64>,
     }
     fn layer_of(row: &[Value], main: i64, depth: usize, ctx: &mut Ctx) -> Option<Layer> {
         let t = ctx.layers;
@@ -2665,14 +2793,21 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
             // (a keyed layer's pixels before its keys move them: the app keeps no picture of it
             // as shown, described)
             let bw = p.w.div_ceil(BLOCK).max(1);
-            match p.plane {
-                Plane::Colour => put_colour(&mut l.pixels, &p, ox, oy),
-                Plane::Gray => planes::put_gray(&mut l.pixels, &p.blocks, bw, ox, oy),
-                Plane::Mono => planes::put_mono(&mut l.pixels, &p.blocks, bw, ox, oy),
+            let put = |r: &mut Raster, x: i64, y: i64| match p.plane {
+                Plane::Colour => put_colour(r, &p, x, y),
+                Plane::Gray => planes::put_gray(r, &p.blocks, bw, x, y),
+                Plane::Mono => planes::put_mono(r, &p.blocks, bw, x, y),
                 Plane::Alpha => {}
-            }
+            };
+            put(&mut l.pixels, ox, oy);
             if !p.whole || p.plane == Plane::Alpha {
                 ctx.broken.insert(main);
+            }
+            if p.plane != Plane::Alpha
+                && past_canvas(&p, ox, oy, ctx.base.width, ctx.base.height)
+                && !keep_past(&mut l.pixels, &p, ox, oy, |r| put(r, 0, 0))
+            {
+                ctx.past.insert(main);
             }
         } else if t.int(row, "LayerRenderMipmap") != 0 {
             ctx.broken.insert(main);
@@ -2696,6 +2831,12 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
                 t.int(row, "LayerOffsetY") + t.int(row, "LayerMaskOffsetY") + t.int(row, "LayerMaskOffscrOffsetY"),
             );
             put_mask(&mut m.hidden, &p, mx, my);
+            // (one that hides where nothing is stored hides the layer's paint past the edges too)
+            let past = p.plane == Plane::Alpha
+                && (past_canvas(&p, mx, my, ctx.base.width, ctx.base.height) || (!p.init_shown && has_off(&l.pixels)));
+            if past && !keep_past(&mut m.hidden, &p, mx, my, |r| put_mask(r, &p, 0, 0)) {
+                ctx.past.insert(main);
+            }
             m.enabled = t.int(row, "LayerVisibility") & 2 != 0;
             m.linked = t.int(row, "LayerSelect") & 256 != 0;
             l.mask = Some(m);
@@ -2721,10 +2862,12 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         styles: &styles,
         uuids: HashMap::new(),
         broken: HashSet::new(),
+        past: HashSet::new(),
     };
     let tree = list(root, 0, &mut ctx);
     let uuids = std::mem::take(&mut ctx.uuids);
     let broken = std::mem::take(&mut ctx.broken);
+    let past = std::mem::take(&mut ctx.past);
     let whole = layers.rows.iter().all(|r| plain(&layers, r) || vector_whole(&layers, r, &vectors, &chunks, &styles));
     if tree.is_empty() && !paper.present {
         return Err("The file holds no layers this app reads.".to_owned());
@@ -2767,6 +2910,7 @@ pub fn read_from(file: &std::sync::Arc<Vec<u8>>) -> Result<(Document, LayerId, b
         dpi: doc.dpi,
         moved: &moved,
         broken: &broken,
+        past: &past,
     };
     doc.kept = keep::kept(file, &doc, chosen, &|main, l| losses::unread(&opened, main, l), timelines);
     Ok((doc, chosen, whole))
@@ -3706,6 +3850,52 @@ mod tests {
         assert!(!vector::all_plain(&[obj(9)], &styles));
         // the style rows written fill every column
         assert_eq!(style_row(1, 0, &styles[&4], &mut |_| 1).len(), STYLE_COLUMNS.len());
+    }
+
+    #[test]
+    fn only_what_a_picture_holds_past_the_canvas_counts_as_there() {
+        let of = |plane: Plane, w: u32, h: u32, init_shown: bool, blocks: Vec<Option<Vec<u8>>>| Picture {
+            w,
+            h,
+            plane,
+            blocks,
+            init_shown,
+            whole: true,
+        };
+        // a correction's picture is filled to its last blocks' ends, 300 × 200 of it the canvas's: nothing
+        let full = || vec![Some(vec![255u8; COLOUR_BLOCK]); 2];
+        assert!(!past_canvas(&of(Plane::Colour, 300, 200, false, full()), 0, 0, 300, 200));
+        // stored in whole blocks around the canvas, nothing painted past it: nothing
+        let mut one = vec![0u8; COLOUR_BLOCK];
+        one[199 * 256 + 43] = 255;
+        assert!(!past_canvas(&of(Plane::Colour, 512, 256, false, vec![None, Some(one)]), 0, 0, 300, 200));
+        // a pixel past the right edge, one past the bottom edge, one a bit of a black and white picture
+        for at in [199 * 256 + 44, 200 * 256] {
+            let mut one = vec![0u8; COLOUR_BLOCK];
+            one[at] = 1;
+            assert!(past_canvas(&of(Plane::Colour, 512, 256, false, vec![None, Some(one)]), 0, 0, 300, 200));
+        }
+        let mut bits = vec![0u8; planes::MONO_BLOCK];
+        bits[44 / 8] = 0x80 >> (44 % 8);
+        let mono = of(Plane::Mono, 512, 256, false, vec![None, Some(bits)]);
+        assert!(past_canvas(&mono, 0, 0, 300, 200) && !past_canvas(&mono, 0, 0, 301, 200));
+        // a mask past the canvas as its unstored blocks are: nothing, whether they show or hide
+        for (shown, v) in [(true, 255u8), (false, 0)] {
+            let same = of(Plane::Alpha, 512, 256, shown, vec![None, Some(vec![v; ALPHA_BLOCK])]);
+            assert!(!past_canvas(&same, 0, 0, 300, 200), "{shown}");
+            let other = of(Plane::Alpha, 512, 256, shown, vec![None, Some(vec![255 - v; ALPHA_BLOCK])]);
+            assert!(past_canvas(&other, 0, 0, 300, 200), "{shown}");
+        }
+        // a mask hiding all is kept as far as it goes; not one of a size only a damaged file names
+        let hides = of(Plane::Alpha, 512, 256, false, vec![None; 2]);
+        let mut r = Raster::new(300, 200);
+        assert!(keep_past(&mut r, &hides, -256, 0, |r| put_mask(r, &hides, 0, 0)));
+        assert_eq!(
+            (r.pixel_at(-256, 0), r.pixel_at(-1, 255), r.pixel_at(-257, 0)),
+            ([0, 0, 0, 255], [0, 0, 0, 255], [0; 4])
+        );
+        let vast = of(Plane::Alpha, 25_600, 25_600, false, vec![None; 10_000]);
+        assert!(!keep_past(&mut r, &vast, 0, 0, |_| panic!("not laid")));
     }
 
     #[test]

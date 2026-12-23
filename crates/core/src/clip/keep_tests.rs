@@ -616,12 +616,101 @@ fn a_text_with_settings_this_app_doesnt_read_is_told_when_edited() {
     assert_eq!(edited(&with(39, &[1, 0, 0, 0, 2, 0, 0, 0])).0, NONE);
 }
 
+/// A file from elsewhere: layer "Ink" (300 × 200), painted at 20 to 29 and at 120, its mask hiding half of
+/// what lies at 25, both pictures stored `off` px to the left of the canvas.
+fn stored_off(off: i64) -> Vec<u8> {
+    let mut d = Document::new(300, 200, 72);
+    let id = d.layers[0].id;
+    let l = d.layer_mut(id).unwrap();
+    l.name = "Ink".into();
+    let mut mask = Mask::clear(300, 200);
+    mask.hidden.set_pixel(25, 12, [0, 0, 0, 128]);
+    l.mask = Some(mask);
+    for x in (20..30).chain([120]) {
+        l.pixels.set_pixel(x, 12, [0, 0, 255, 255]);
+    }
+    let (mut tables, chunks) = keep::tests_parse(&write(&d, id));
+    let ink = |t: &keep::Table, r: &[Value]| r[at(t, "LayerName")] == words("Ink");
+    for c in ["LayerRenderOffscrOffsetX", "LayerMaskOffscrOffsetX"] {
+        put(tab(&mut tables, "Layer"), c, "INTEGER", |t, r| ink(t, r).then(|| int(-off)));
+    }
+    keep::tests_build(&tables, &chunks)
+}
+
 #[test]
-fn paint_moved_off_the_canvas_is_told_beside_what_else_is_lost() {
+fn what_a_layer_holds_past_the_canvas_goes_back_with_it_when_it_changes() {
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let (mut doc, _, _) = read(&stored_off(40)).expect("read");
+    let id = id_of(&doc, "Ink");
+    let there = |d: &Document| {
+        let l = d.layer(id_of(d, "Ink")).unwrap();
+        let hidden = &l.mask.as_ref().unwrap().hidden;
+        let painted: Vec<i32> = (-60..300).filter(|x| l.pixels.pixel_at(*x, 12) == BLUE).collect();
+        let masked: Vec<i32> = (-60..300).filter(|x| hidden.pixel_at(*x, 12) == [0, 0, 0, 128]).collect();
+        (painted, masked)
+    };
+    // on the canvas shows what lies on it; the rest is kept off its edge
+    let past: Vec<i32> = (-20..-10).collect();
+    assert_eq!(there(&doc), ([past.clone(), vec![80]].concat(), vec![-15]));
+    assert_eq!(losses(&doc), NONE);
+    // painted on, it is written anew: with all of it, nothing to ask
+    doc.layer_mut(id).unwrap().pixels.set_pixel(200, 12, BLUE);
+    assert_eq!(losses(&doc), NONE);
+    let saved = write(&doc, id);
+    assert!(sound(&doc, &saved));
+    let (back, _, _) = read(&saved).expect("read");
+    assert_eq!(there(&back), ([past, vec![80, 200]].concat(), vec![-15]));
+    let (now, then) = (back.layer(id_of(&back, "Ink")).unwrap(), doc.layer(id).unwrap());
+    assert!(now.pixels == then.pixels && now.mask == then.mask);
+    // the canvas made wider on the left: it shows
+    let wide = resized(&back, 350, 200, (2, 0));
+    assert_eq!(wide.layer(id_of(&wide, "Ink")).unwrap().pixels.pixel(35, 12), BLUE);
+}
+
+#[test]
+fn what_lies_further_off_the_canvas_than_is_kept_is_told_when_the_layer_changes() {
+    let (mut doc, _, _) = read(&stored_off(40_000)).expect("read");
+    let id = id_of(&doc, "Ink");
+    assert_eq!(losses(&doc), NONE, "as it was read it goes back as the file had it");
+    doc.layer_mut(id).unwrap().pixels.set_pixel(1, 1, [0, 0, 255, 255]);
+    assert_eq!(losses(&doc), [Loss::Unread(id, "what lies far off the canvas")]);
+    let why = reason(&doc, &losses(&doc));
+    assert_eq!(
+        why,
+        "\u{201C}Ink\u{201D} was changed, and what lies far off the canvas can't be kept. Save it as a new file?"
+    );
+}
+
+#[test]
+fn paint_moved_off_the_canvas_is_kept_in_a_clip_in_every_direction_and_expression() {
+    for expression in [Expression::Colour, Expression::Grey, Expression::from_index(2)] {
+        for (dx, dy) in [(-20, 0), (0, -30), (90, 0), (0, 75), (-300, 290)] {
+            let mut d = Document::new(100, 80, 72);
+            let id = d.layers[0].id;
+            let l = d.layer_mut(id).unwrap();
+            l.expression = expression;
+            for (x, y) in [(5, 5), (6, 70), (95, 40)] {
+                l.pixels.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+            l.pixels = l.pixels.shifted(dx, dy);
+            assert_eq!(losses(&d), NONE);
+            let (back, chosen, _) = read(&write(&d, id)).expect("read");
+            let (now, then) = (&back.layer(chosen).unwrap().pixels, &d.layer(id).unwrap().pixels);
+            assert!(now == then, "{expression:?} {dx} {dy}");
+            assert_eq!((now.width(), now.height()), (100, 80));
+        }
+    }
+}
+
+#[test]
+fn paint_off_the_canvas_of_a_layer_with_keyframes_is_told_beside_what_else_is_lost() {
     let mut d = Document::new(100, 80, 72);
     let id = d.layers[0].id;
     d.layer_mut(id).unwrap().name = "Ink".into();
     d.layer_mut(id).unwrap().pixels.set_pixel(5, 5, [255, 0, 0, 255]);
+    let mut a = Animation::with(Timeline::new("T", 24, 24));
+    a.timelines[0].keyed.push(craftstudiopaint_engine::animation::LayerKeys::new(id, Vec2::ZERO, 1.0));
+    d.animation = Some(a);
     assert_eq!(losses(&d), vec![]);
     let l = d.layer_mut(id).unwrap();
     l.pixels = l.pixels.shifted(-20, 0);
@@ -847,6 +936,42 @@ fn an_older_files_gradients_stops_are_read_where_they_stand() {
     let mut drawn = new;
     drawn[data + 28 + 16..data + 28 + 20].copy_from_slice(&1u32.to_be_bytes());
     assert!(fills::unread(&drawn));
+}
+
+/// Every `.clip` file in the folder `CLIP_REF` names (by hand: local files), each plain painted layer
+/// painted on: how many hold something past the canvas, that all of it comes back, and that none is asked
+/// about for it.
+#[test]
+#[ignore]
+fn the_files_painted_on_keep_what_lies_past_the_canvas() {
+    let Some(dir) = std::env::var_os("CLIP_REF") else { return };
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    files.retain(|p| p.extension().is_some_and(|e| e == "clip"));
+    files.sort();
+    let (mut painted, mut pictures, mut masks) = (0, 0, 0);
+    for path in &files {
+        let Ok((doc, chosen, _)) = read(&std::fs::read(path).unwrap()) else { continue };
+        let kept = keep::source(&doc).expect("kept");
+        let ids = doc.all().iter().filter(|l| l.kind == LayerKind::Raster).map(|l| l.id).collect::<Vec<_>>();
+        for id in ids {
+            let unread = kept.layers.get(&id).and_then(|r| r.unread);
+            assert_ne!(unread, Some("what lies far off the canvas"), "{path:?}");
+            if unread.is_some() || keep::keyed(&doc, id) {
+                continue;
+            }
+            let mut d = doc.clone();
+            let l = d.layer_mut(id).unwrap();
+            l.pixels.set_pixel(0, 0, [0, 0, 0, 255]);
+            painted += 1;
+            pictures += usize::from(has_off(&l.pixels));
+            masks += usize::from(l.mask.as_ref().is_some_and(|m| has_off(&m.hidden)));
+            let place = d.all().iter().position(|l| l.id == id).unwrap();
+            let (back, _, _) = read(&write(&d, chosen)).unwrap();
+            let (now, then) = (back.all()[place], d.layer(id).unwrap());
+            assert!(now.pixels == then.pixels && now.mask == then.mask, "{path:?} {}", then.name);
+        }
+    }
+    eprintln!("{} files, {painted} layers painted on: past the canvas {pictures} pictures, {masks} masks", files.len());
 }
 
 /// Every `.clip` file in the folder `CLIP_REF` names (by hand: files the app saved, local) saved

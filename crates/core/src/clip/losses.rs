@@ -17,7 +17,7 @@ use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::subtool::AntiAliasing;
 
 use super::sqlite::Value;
-use super::{QUICK_MASK_TYPE, Rows, SELECTION_TYPE, effects, fills, keep, kinds, set, text, vector};
+use super::{QUICK_MASK_TYPE, Rows, SELECTION_TYPE, effects, fills, has_off, keep, kinds, set, text, vector};
 
 /// What of a whole file a save can lose, whichever layers changed (found when it is opened).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,7 +45,7 @@ pub enum Loss {
     Ours(LayerId, &'static str),
 }
 
-/// What was moved past the canvas's edges: told beside whatever else is lost.
+/// What a layer with keyframes keeps past the canvas's edges: told beside whatever else is lost.
 const OFF_CANVAS: &str = "paint moved off the canvas";
 
 /// What saving `doc` over the `.clip` file it belongs to would lose (empty: nothing).
@@ -75,7 +75,10 @@ pub fn losses(doc: &Document) -> Vec<Loss> {
         if let Some(what) = ours(l, kept) {
             out.push(Loss::Ours(l.id, what));
         }
-        if !kept && l.kind == LayerKind::Raster && l.pixels.off_tiles().any(|(_, t)| !t.is_clear()) {
+        // (written along with a layer without keyframes)
+        let off =
+            || l.kind == LayerKind::Raster && has_off(&l.pixels) || l.mask.as_ref().is_some_and(|m| has_off(&m.hidden));
+        if !kept && keep::keyed(doc, l.id) && off() {
             out.push(Loss::Ours(l.id, OFF_CANVAS));
         }
     }
@@ -218,6 +221,8 @@ pub(super) struct Opened<'a> {
     pub moved: &'a HashSet<String>,
     /// The layer rows whose picture or mask didn't read whole.
     pub broken: &'a HashSet<i64>,
+    /// The layer rows whose picture or mask lies further past the canvas's edges than is kept.
+    pub past: &'a HashSet<i64>,
 }
 
 /// What of layer row `main`, read as `l`, this app doesn't read, in words: gone if the layer were
@@ -270,6 +275,9 @@ pub(super) fn unread(f: &Opened, main: i64, l: &Layer) -> Option<&'static str> {
     }
     if f.broken.contains(&main) {
         return Some("its picture");
+    }
+    if f.past.contains(&main) {
+        return Some("what lies far off the canvas");
     }
     let objects = |c: &str| super::vector_objects(f.lists, f.chunks, t.int(row, c));
     let plain = |aa: AntiAliasing| {
