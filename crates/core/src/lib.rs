@@ -27,6 +27,8 @@ pub mod files;
 pub mod gpu_start;
 pub mod icc;
 pub mod imports;
+#[cfg(test)]
+mod kept_tests;
 pub mod layers;
 pub mod licences;
 mod local_time;
@@ -155,8 +157,13 @@ pub(crate) struct State {
     /// Where the settings are kept (none: not kept), what was last kept, and the state they
     /// were last looked at in.
     settings_dir: Option<std::path::PathBuf>,
-    kept: Option<serde_json::Value>,
+    kept: Option<std::sync::Arc<serde_json::Value>>,
     kept_key: u64,
+    /// The kept settings are in but their tools, which come once the files brought in are read
+    /// (`use_kept_tools`): nothing is kept until then, it would be without them.
+    tools_due: bool,
+    /// The sub tools' settings as they were last worked out to be kept.
+    tool_entries: settings::Entries,
     /// What isn't saved, kept for the next start, and since when (the session's clock) some of it isn't
     /// kept yet.
     recovery: recovery::Recovery,
@@ -317,7 +324,7 @@ impl State {
     /// Keeps the settings when they changed (not while a press or stroke is under way: once it
     /// ends).
     fn keep_if_changed(&mut self, force: bool) {
-        if self.settings_dir.is_none() || (!force && (self.ui.pressing() || self.editor.stroking())) {
+        if self.settings_dir.is_none() || self.tools_due || (!force && (self.ui.pressing() || self.editor.stroking())) {
             return;
         }
         let key = self.settings_key();
@@ -326,9 +333,10 @@ impl State {
         }
         self.kept_key = key;
         let now = settings::snapshot(self);
-        if self.kept.as_ref() == Some(&now) {
+        if self.kept.as_deref() == Some(&now) {
             return;
         }
+        let now = std::sync::Arc::new(now);
         if let Some(dir) = &self.settings_dir {
             if let Err(e) = settings::keep_sub_view_files(dir, &self.ui.sub_view.pictures) {
                 log::warn!("keeping the sub view's pictures in {}: {e}", dir.display());
@@ -339,9 +347,7 @@ impl State {
             if let Err(e) = crate::ui::materials::keep_files(dir, &self.ui) {
                 log::warn!("keeping the materials' pictures in {}: {e}", dir.display());
             }
-            if let Err(e) = settings::save(dir, &now) {
-                log::warn!("keeping the settings in {}: {e}", dir.display());
-            }
+            settings::save_soon(dir, std::sync::Arc::clone(&now));
         }
         self.kept = Some(now);
     }
@@ -568,6 +574,16 @@ impl Session {
 }
 
 impl Session {
+    /// Waits for the tools as kept to be back: what comes in before them would go again with them.
+    pub(crate) fn await_tools(&self) {
+        let mut st = self.shared.state.lock();
+        while st.tools_due {
+            if self.shared.wake.wait_for(&mut st, std::time::Duration::from_secs(30)).timed_out() {
+                return;
+            }
+        }
+    }
+
     /// What a file opened now may take of the memory.
     fn room(&self) -> memory::Room {
         let (total, desktop) = self.look(|st| (st.ui.device_memory, st.ui.desktop));
@@ -917,6 +933,8 @@ impl Session {
             settings_dir: None,
             kept: None,
             kept_key: 0,
+            tools_due: false,
+            tool_entries: settings::Entries::default(),
             recovery: recovery::Recovery::default(),
             recovery_since: None,
             recovery_opened: None,
@@ -1305,13 +1323,20 @@ impl Session {
     /// `set_settings_folder` without the documents an earlier run left: `open_left` opens those, off the
     /// thread the interface is on.
     pub fn use_settings_folder(&self, path: String) {
+        self.use_settings_but_tools(path);
+        self.use_kept_tools();
+    }
+
+    /// `use_settings_folder` without the tools, which `use_kept_tools` puts back right after, off the thread
+    /// the interface is on: with hundreds of brushes brought in reading their files takes seconds. The
+    /// default tools are there meanwhile, and nothing is kept.
+    pub fn use_settings_but_tools(&self, path: String) {
         let dir = std::path::PathBuf::from(path);
-        let kept = settings::load(&dir);
-        let files = settings::load_sub_tool_files(&dir);
+        let kept = settings::load(&dir).map(std::sync::Arc::new);
         self.with(|st| {
-            st.sub_tool_files.extend(files);
+            st.tools_due = true;
             if let Some(v) = &kept {
-                settings::apply(st, v);
+                settings::apply_all_but_tools(st, v);
                 settings::apply_sub_view(&mut st.ui, v, &dir);
                 settings::apply_watermark(&mut st.ui, v, &dir);
                 crate::ui::materials::put_back(&mut st.ui, v, &dir);
@@ -1324,6 +1349,39 @@ impl Session {
                 st.ui.offer_log();
             }
         });
+    }
+
+    /// The tools as kept, after `use_settings_but_tools`: the files brought in are read without holding
+    /// anything up, then the tools are put back at once (no stroke or press under way).
+    pub fn use_kept_tools(&self) {
+        let Some((dir, kept)) = self.look(|st| {
+            let dir = st.settings_dir.clone().filter(|_| st.tools_due)?;
+            Some((dir, st.kept.clone()))
+        }) else {
+            return;
+        };
+        let files = settings::load_sub_tool_files(&dir);
+        let ahead = kept.as_ref().map(|v| settings::Ahead::read(v, &files)).unwrap_or_default();
+        let busy = |st: &mut State| st.editor.stroking() || st.ui.pressing();
+        let mut read = Some((files, ahead));
+        while read.is_some() {
+            if self.look(busy) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            self.with(|st| {
+                if busy(st) {
+                    return;
+                }
+                let Some((files, mut ahead)) = read.take() else { return };
+                st.sub_tool_files.extend(files);
+                if let Some(v) = &kept {
+                    settings::apply_kept_tools(st, v, &mut ahead);
+                }
+                st.tools_due = false;
+                st.kept_key = st.settings_key().wrapping_add(1);
+            });
+        }
     }
 
     /// What an earlier run left unsaved when it stopped is open again, and is kept from now on. Once,
@@ -1360,6 +1418,7 @@ impl Session {
             st.keep_if_changed(true);
             st.mind_recovery(now, true);
         });
+        settings::written();
         self.tell_stroke();
     }
 
@@ -1723,6 +1782,7 @@ impl Session {
     /// (measured); the file is kept with the settings so it is there next time. False (the user
     /// told why) when it can't be read.
     pub fn import_sub_tool(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.await_tools();
         self.with(|st| match subimport::bring_in(st, &name, bytes) {
             Ok(_) => {
                 st.ui.bump_revision();
@@ -1740,6 +1800,7 @@ impl Session {
     /// name, numbered when the tool has it already; a brush file's presets as the tool in hand's
     /// kind); the file is kept with the settings so the group is there next time.
     pub fn import_tool_group(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.await_tools();
         self.with(|st| match subimport::bring_in_group(st, &name, bytes) {
             Ok(_) => {
                 st.ui.bump_revision();

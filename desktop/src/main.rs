@@ -194,7 +194,7 @@ impl ApplicationHandler for App {
             session.set_screen(px, mm, window.scale_factor() as f32);
         }
         session.set_own_title_bar(own_title);
-        session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
+        session.use_settings_but_tools(settings_folder().to_string_lossy().into_owned());
         // pictures copied in other apps paste in, and our own copies take the clipboard
         session.set_system_clipboard(true);
         // Batch export starts in the documents folder (measured)
@@ -218,6 +218,7 @@ impl ApplicationHandler for App {
                 w.request_redraw();
             }
         });
+        self.ui.files.start(&session);
         // the files named on the command line (the system's Open with) open at the start
         for path in named_files(std::env::args().skip(1)) {
             self.ui.files.open(&session, path);

@@ -89,6 +89,15 @@ impl Files {
         }
     }
 
+    /// The rest of the app's start, before any other file: the brushes brought in, and what an earlier run
+    /// left unsaved.
+    pub fn start(&mut self, session: &Arc<Session>) {
+        self.run(session, None, |s| {
+            s.use_kept_tools();
+            s.open_left();
+        });
+    }
+
     /// Opens the file at `path` beside the documents open.
     pub fn open(&mut self, session: &Arc<Session>, path: PathBuf) {
         self.run_once(session, (false, place(&path)), move |s| open_path(s, &path));

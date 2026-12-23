@@ -337,11 +337,13 @@ impl Folder {
     }
 
     fn read(&self) -> Value {
+        crate::settings::written();
         let bytes = std::fs::read(self.0.join(crate::settings::FILE)).expect("kept settings");
         serde_json::from_slice(&bytes).expect("json")
     }
 
     fn write(&self, v: &Value) {
+        crate::settings::written();
         std::fs::write(self.0.join(crate::settings::FILE), v.to_string()).expect("written");
     }
 }

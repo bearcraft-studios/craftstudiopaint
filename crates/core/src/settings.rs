@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::State;
 use crate::editor::Editor;
 use crate::panels::{self, Control};
+use crate::sut::{SubToolFile, ToolGroupFile};
 use crate::ui::{InterfaceSize, NewCanvas, Palette, Scaling, ThemeKind, Ui, Workspace};
 
 /// The settings file's name in its folder.
@@ -49,6 +50,7 @@ pub(crate) use crate::saving::write_whole;
 
 /// The settings kept in folder `dir` (none: no file, or one that can't be read).
 pub fn load(dir: &Path) -> Option<Value> {
+    written();
     let path = dir.join(FILE);
     let bytes = std::fs::read(&path).ok()?;
     let read = serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object);
@@ -58,6 +60,59 @@ pub fn load(dir: &Path) -> Option<Value> {
         let _ = std::fs::rename(&path, dir.join(DAMAGED_FILE));
     }
     read
+}
+
+/// The settings on their way to the storage, by folder: the newest of each alone.
+#[derive(Default)]
+struct Writing {
+    waiting: Vec<(std::path::PathBuf, Arc<Value>)>,
+    on: bool,
+}
+
+static WRITING: (parking_lot::Mutex<Writing>, parking_lot::Condvar) =
+    (parking_lot::const_mutex(Writing { waiting: Vec::new(), on: false }), parking_lot::Condvar::new());
+
+/// [`save`] on a thread of its own: the storage takes its time to say a file is there (tens of
+/// milliseconds on a tablet), and the canvas and the interface would wait for it.
+pub(crate) fn save_soon(dir: &Path, v: Arc<Value>) {
+    let mut w = WRITING.0.lock();
+    w.waiting.retain(|(d, _)| d != dir);
+    w.waiting.push((dir.to_owned(), v));
+    if w.on {
+        return;
+    }
+    w.on = true;
+    drop(w);
+    if let Err(e) = std::thread::Builder::new().name("settings".into()).spawn(write_waiting) {
+        log::warn!("no thread to keep the settings: {e}");
+        write_waiting();
+    }
+}
+
+fn write_waiting() {
+    loop {
+        let mut w = WRITING.0.lock();
+        let Some((dir, v)) = w.waiting.pop() else {
+            w.on = false;
+            WRITING.1.notify_all();
+            return;
+        };
+        drop(w);
+        if let Err(e) = save(&dir, &v) {
+            log::warn!("keeping the settings in {}: {e}", dir.display());
+        }
+    }
+}
+
+/// Waits until the settings on their way are written (the app going to the background or closing, and
+/// before they are read again).
+pub(crate) fn written() {
+    let mut w = WRITING.0.lock();
+    while w.on {
+        if WRITING.1.wait_for(&mut w, std::time::Duration::from_secs(10)).timed_out() {
+            return;
+        }
+    }
 }
 
 /// The folder (inside the settings folder) the sub tool files brought in are kept in.
@@ -74,21 +129,100 @@ pub(crate) fn keep_sub_tool_file(dir: &Path, key: &str, bytes: &[u8]) -> std::io
     write_whole(&path, bytes)
 }
 
-/// The sub tool files kept in folder `dir`, by their keys: every one of them (a sub tool whose file
-/// isn't read is taken for gone, and the next keeping of the settings leaves it out for good).
+/// The sub tool files kept in folder `dir`, by their keys, several read at once: every one of them (a sub
+/// tool whose file isn't read is taken for gone, and the next keeping of the settings leaves it out for good).
 pub(crate) fn load_sub_tool_files(dir: &Path) -> HashMap<String, Arc<Vec<u8>>> {
-    let mut out = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(dir.join(SUB_TOOL_FOLDER)) else { return out };
+    let Ok(entries) = std::fs::read_dir(dir.join(SUB_TOOL_FOLDER)) else { return HashMap::new() };
+    let mut paths: Vec<(String, std::path::PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let (Some(stem), Some(ext)) = (path.file_stem().and_then(|s| s.to_str()), path.extension()) else { continue };
-        if ext.eq_ignore_ascii_case(crate::sut::EXTENSION)
-            && let Ok(bytes) = std::fs::read(&path)
-        {
-            out.insert(stem.to_owned(), Arc::new(bytes));
+        if ext.eq_ignore_ascii_case(crate::sut::EXTENSION) {
+            paths.push((stem.to_owned(), path));
         }
     }
-    out
+    let read = crate::par::map(&paths, |(_, path)| std::fs::read(path).ok());
+    paths.into_iter().zip(read).filter_map(|((key, _), bytes)| Some((key, Arc::new(bytes?)))).collect()
+}
+
+/// The sub tools the kept settings name out of the files brought in, read ahead without the session: with
+/// some hundreds of files that takes seconds on a tablet.
+#[derive(Default)]
+pub(crate) struct Ahead {
+    /// By the name asked for and the file's key.
+    subs: HashMap<(String, String), Option<SubToolFile>>,
+    /// The same, and what the brushes of a file that doesn't say are.
+    groups: HashMap<(String, String, i32), Option<ToolGroupFile>>,
+}
+
+impl Ahead {
+    /// Reads all that `v` (the settings kept) names, in its order: the pictures in them are numbered as they
+    /// come, and the settings kept name some by their number.
+    pub(crate) fn read(v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) -> Ahead {
+        fn list<'a>(v: Option<&'a Value>, k: &str) -> impl Iterator<Item = &'a Value> + use<'a> {
+            v.and_then(|v| v.get(k)).and_then(Value::as_array).into_iter().flatten()
+        }
+        let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let tools = v.get("tools");
+        let mut out = Ahead::default();
+        for s in list(tools, "groups").flat_map(|g| list(Some(g), "subs")) {
+            let (name, key) = (text(s, "name"), text(s, "file"));
+            if let Some(bytes) = files.get(&key) {
+                let read = read_sub(&name, bytes);
+                out.subs.insert((name, key), read);
+            }
+        }
+        for a in list(tools, "added") {
+            let (tool, group, key) = (text(a, "tool"), text(a, "group"), text(a, "file"));
+            let t = default_set().tools.iter().find(|t| t.name == renamed(&tool));
+            let kind = t.map_or(ToolKind::Brush, kind_in);
+            if let Some(bytes) = files.get(&key) {
+                let read = read_group(renamed(&group), bytes, kind);
+                out.groups.insert((renamed(&group).to_owned(), key, kind.code()), read);
+            }
+        }
+        out
+    }
+
+    /// The sub tool of file `key` as `name`: the one read ahead, else read now.
+    fn sub(&mut self, name: &str, key: &str, files: &HashMap<String, Arc<Vec<u8>>>) -> Option<SubToolFile> {
+        self.subs
+            .remove(&(name.to_owned(), key.to_owned()))
+            .unwrap_or_else(|| files.get(key).and_then(|b| read_sub(name, b)))
+    }
+
+    /// The group of file `key` as `name`, the same way.
+    fn group(
+        &mut self,
+        name: &str,
+        key: &str,
+        kind: ToolKind,
+        files: &HashMap<String, Arc<Vec<u8>>>,
+    ) -> Option<ToolGroupFile> {
+        self.groups
+            .remove(&(name.to_owned(), key.to_owned(), kind.code()))
+            .unwrap_or_else(|| files.get(key).and_then(|b| read_group(name, b, kind)))
+    }
+}
+
+/// What the first sub tool of tool `t` is: what brushes brought in to it are.
+fn kind_in(t: &craftstudiopaint_engine::tools::Tool) -> ToolKind {
+    t.groups.first().and_then(|g| g.sub_tools.first()).map_or(ToolKind::Brush, |s| s.settings.kind)
+}
+
+fn read_sub(name: &str, bytes: &[u8]) -> Option<SubToolFile> {
+    crate::subimport::guarded(|| crate::sut::read(name, bytes)).ok()
+}
+
+fn read_group(name: &str, bytes: &[u8], kind: ToolKind) -> Option<ToolGroupFile> {
+    crate::subimport::guarded(|| {
+        if crate::sut::is_brush_file(bytes) {
+            crate::sut::read_brushes(name, bytes, kind)
+        } else {
+            crate::sut::read_group(name, bytes)
+        }
+    })
+    .ok()
 }
 
 /// The folder (inside the settings folder) the Sub View's pictures are kept in.
@@ -523,7 +657,7 @@ fn added_json(e: &Editor) -> Value {
 /// Puts the groups brought in from files back at the end of their tools, read again from the files
 /// kept (a file that has gone: its group goes too), their sub tools named as kept. However many there
 /// are: one left out here is left out of the settings kept next.
-fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
+fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>, ahead: &mut Ahead) {
     for entry in v.as_array().into_iter().flatten() {
         let (Some(tool), Some(group), Some(key)) = (
             entry.get("tool").and_then(Value::as_str).map(renamed),
@@ -532,21 +666,9 @@ fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
         ) else {
             continue;
         };
-        let Some(bytes) = files.get(key) else { continue };
         let Some(ti) = e.tools().tools.iter().position(|t| t.name == tool) else { continue };
-        let kind = e
-            .tools()
-            .tools
-            .get(ti)
-            .and_then(|t| t.groups.first())
-            .and_then(|g| g.sub_tools.first())
-            .map_or(ToolKind::Brush, |s| s.settings.kind);
-        let read = if crate::sut::is_brush_file(bytes) {
-            crate::sut::read_brushes(group, bytes, kind)
-        } else {
-            crate::sut::read_group(group, bytes)
-        };
-        let Ok(read) = read else { continue };
+        let kind = e.tools().tools.get(ti).map_or(ToolKind::Brush, kind_in);
+        let Some(read) = ahead.group(group, key, kind, files) else { continue };
         let names: Vec<&Value> =
             entry.get("subs").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
         let subs: Vec<SubTool> = read
@@ -588,7 +710,7 @@ fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
 /// Puts the kept groups' sub tools back: each made from the default it came from (by name in its
 /// group) or from the sub tool file it was brought in from, renamed and coloured as kept; a group
 /// with none left keeps its defaults.
-fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
+fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>, ahead: &mut Ahead) {
     let defaults = default_set();
     for entry in v.as_array().into_iter().flatten() {
         let (Some(tool), Some(group)) = (
@@ -614,8 +736,7 @@ fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>
             }
             let file = sv.get("file").and_then(Value::as_str);
             let from_file = file.and_then(|key| {
-                let bytes = files.get(key)?;
-                let read = crate::sut::read(name, bytes).ok()?;
+                let read = ahead.sub(name, key, files)?;
                 Some(crate::sut::sub_tool_of(read, key.to_owned()))
             });
             let custom = sv.get("custom").and_then(Value::as_i64).and_then(|c| {
@@ -674,10 +795,24 @@ fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>
     }
 }
 
+/// What was last kept of each sub tool whose settings differ from its defaults, by the names of its tool,
+/// its group and itself: working one out reads a hundred rows of settings, and the settings are looked at
+/// after every change of the interface.
+#[derive(Default)]
+pub(crate) struct Entries(HashMap<[String; 3], KnownEntry>, #[cfg(test)] pub(crate) usize);
+
+struct KnownEntry {
+    settings: craftstudiopaint_engine::subtool::BrushSettings,
+    op: Option<OpSettings>,
+    /// The unit a text's sizes are in.
+    unit: crate::prefs::TextUnit,
+    json: Value,
+}
+
 /// Every sub tool whose settings differ from its defaults: where it is, by names, and its rows'
 /// values (the panel's own, so they go back through it), its checkboxes, its size and opacity.
 /// The tools' choices are put back as they were.
-fn tools_json(e: &mut Editor) -> Value {
+fn tools_json(e: &mut Editor, known: &mut Entries) -> Value {
     swap_locked(e);
     let set = e.tools();
     let current = set.current();
@@ -702,7 +837,21 @@ fn tools_json(e: &mut Editor) -> Value {
             "subs": t.groups.iter().map(|g| g.selected).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     });
+    let unit = e.prefs().text_unit;
+    let mut before = std::mem::take(&mut known.0);
     for (ti, gi, si, tool, group, sub) in places {
+        // (one whose settings are as they were when its rows were last read has the same)
+        let place = [tool.clone(), group.clone(), sub.clone()];
+        let now = e.tools().tools.get(ti).and_then(|t| t.groups.get(gi)?.sub_tools.get(si));
+        if let (Some(k), Some(s)) = (before.remove(&place), now)
+            && k.unit == unit
+            && k.settings == s.settings
+            && k.op == s.op
+        {
+            changed.push(k.json.clone());
+            known.0.insert(place, k);
+            continue;
+        }
         e.with_tools_quiet(|set| {
             set.select_tool(ti);
             if let Some(t) = set.tools.get_mut(ti) {
@@ -745,6 +894,16 @@ fn tools_json(e: &mut Editor) -> Value {
         if let (Some(OpSettings::Fill(f)), Some(m)) = (e.tools().op(), entry.as_object_mut()) {
             m.insert("graph".into(), json!(f.graph.points().iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()));
         }
+        // (a transform under way shows its own rows)
+        if !e.transforming() {
+            let s = e.tools().sub_tool();
+            let (settings, op) = (s.settings.clone(), s.op.clone());
+            known.0.insert(place, KnownEntry { settings, op, unit, json: entry.clone() });
+        }
+        #[cfg(test)]
+        {
+            known.1 += 1;
+        }
         changed.push(entry);
     }
     // the tools' choices back as they were
@@ -768,15 +927,15 @@ fn tools_json(e: &mut Editor) -> Value {
 }
 
 /// Puts the kept sub tools' settings and the tools' choices back.
-fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
+fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>, ahead: &mut Ahead) {
     if let Some(g) = v.get("groups") {
-        apply_groups(e, g, files);
+        apply_groups(e, g, files, ahead);
     }
     if let Some(g) = v.get("goneGroups") {
         apply_gone_groups(e, g);
     }
     if let Some(a) = v.get("added") {
-        apply_added(e, a, files);
+        apply_added(e, a, files, ahead);
     }
     let find = |e: &Editor, tool: &str| e.tools().tools.iter().position(|t| t.name == tool);
     for entry in v.get("changed").and_then(Value::as_array).into_iter().flatten() {
@@ -988,7 +1147,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         let list: Vec<Value> = ui.tool_materials.iter().map(|t| json!({ "name": t.name, "key": t.key })).collect();
         m.insert("toolMaterials".into(), Value::Array(list));
     }
-    m.insert("tools".into(), tools_json(&mut st.editor));
+    m.insert("tools".into(), tools_json(&mut st.editor, &mut st.tool_entries));
     m.insert("colourSets".into(), colours_json(st.editor.colours()));
     Value::Object(m)
 }
@@ -1111,7 +1270,7 @@ fn colours_of(v: &Value) -> Option<crate::colours::Colours> {
 }
 
 /// Puts kept settings `v` back (each that is there and readable).
-pub(crate) fn apply(st: &mut State, v: &Value) {
+pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
     let ui: &mut Ui = &mut st.ui;
     let e = &mut st.editor;
     match v.get("theme").and_then(Value::as_str) {
@@ -1272,8 +1431,15 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
         }
         ui.last_new = Some(last);
     }
+    ui.relaid(e);
+}
+
+/// Puts the tools back as kept in `v`, what they need of the files brought in read already (`ahead`).
+pub(crate) fn apply_kept_tools(st: &mut State, v: &Value, ahead: &mut Ahead) {
+    let ui: &mut Ui = &mut st.ui;
+    let e = &mut st.editor;
     if let Some(t) = v.get("tools") {
-        apply_tools(e, t, &st.sub_tool_files);
+        apply_tools(e, t, &st.sub_tool_files, ahead);
     }
     // the tool materials whose files are still there
     ui.tool_materials = v
@@ -1329,14 +1495,19 @@ mod tests {
             }
             json!({ "changed": [v] })
         };
-        apply_tools(&mut e, &entry(json!([[50120, 2], [8132, 45], [8072, 60]]), None), &HashMap::new());
+        apply_tools(
+            &mut e,
+            &entry(json!([[50120, 2], [8132, 45], [8072, 60]]), None),
+            &HashMap::new(),
+            &mut Ahead::default(),
+        );
         let s = e.settings();
         assert_eq!((s.dual.texture.mode.code(), s.dual.texture.scale, s.texture.scale), (2, 45.0, 60.0));
         assert_eq!(s.shown, [1000, 50120], "the old scale's eye kept under its number now");
-        apply_tools(&mut e, &entry(json!([[50120, 70], [8137, 3]]), Some(2)), &HashMap::new());
+        apply_tools(&mut e, &entry(json!([[50120, 70], [8137, 3]]), Some(2)), &HashMap::new(), &mut Ahead::default());
         assert_eq!((e.settings().dual.texture.mode.code(), e.settings().dual.texture.scale), (3, 70.0));
         assert_eq!(e.settings().shown, [1000, 8132], "a new entry's numbers as they are");
-        let kept = tools_json(&mut e);
+        let kept = tools_json(&mut e, &mut Entries::default());
         assert!(kept["changed"].as_array().is_some_and(|c| !c.is_empty() && c.iter().all(|c| c["ids"] == json!(2))));
     }
 
@@ -1980,9 +2151,9 @@ mod tests {
         // the advanced settings' own rows, set as a press sets them
         assert!(panels::set_property(&mut e, op::INTERLOCK, 1.0));
         assert!(panels::set_property(&mut e, op::START_CENTRE, 1.0));
-        let kept = tools_json(&mut e);
+        let kept = tools_json(&mut e, &mut Entries::default());
         let mut f = Editor::new(craftstudiopaint_engine::document::Document::new(64, 64, 72));
-        apply_tools(&mut f, &kept, &HashMap::new());
+        apply_tools(&mut f, &kept, &HashMap::new(), &mut Ahead::default());
         rect(&mut f);
         assert!(matches!(f.tools().op(), Some(OpSettings::Select(s)) if s.interlock && s.start_centre));
     }
@@ -2009,7 +2180,7 @@ mod tests {
             .map(|i| json!({ "tool": "Pen", "group": format!("Brought in {i}"), "file": "k", "subs": [] }))
             .collect();
         let mut e = Editor::new(craftstudiopaint_engine::document::Document::new(64, 64, 72));
-        apply_added(&mut e, &Value::Array(added), &files);
+        apply_added(&mut e, &Value::Array(added), &files, &mut Ahead::default());
         let back = e.tools().tools.iter().flat_map(|t| &t.groups).filter(|g| g.file.is_some()).count();
         assert_eq!(back, 300);
     }

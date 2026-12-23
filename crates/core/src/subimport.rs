@@ -24,7 +24,7 @@ fn place_in_hand(st: &State) -> String {
 }
 
 /// A read that never takes the app down with it: a file that makes it panic is a file it can't read.
-fn guarded<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn guarded<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| Err("It can't be read.".to_owned()))
 }
 
@@ -266,6 +266,7 @@ impl Session {
     /// are lines for files the app could not read at all (a name and why). One notice tells what
     /// came in and where, and what did not and why. Whether any came in.
     pub fn import_sub_tool_files(&self, names: Vec<String>, files: Vec<Vec<u8>>, unread: Vec<String>) -> bool {
+        self.await_tools();
         let items: Vec<(String, Vec<u8>)> = names.into_iter().zip(files).collect();
         // read and kept without the session: the canvas and the interface go on while a large batch is
         // (held for all of it, the app stood still for seconds, and the system offers to close an app that

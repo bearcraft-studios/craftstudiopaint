@@ -235,7 +235,7 @@ fn the_registered_workspaces_are_kept_between_launches() {
     let mut v = s.with(crate::settings::snapshot);
     let back = |v: &serde_json::Value| {
         let s = crate::Session::new();
-        s.with(|st| crate::settings::apply(st, v));
+        s.with(|st| crate::settings::apply_all_but_tools(st, v));
         s.with_ui(|ui, _, _| ui.workspaces.clone())
     };
     let mine = s.with_ui(|ui, _, _| ui.workspaces.clone());

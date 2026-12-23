@@ -52,11 +52,14 @@ class CanvasViewModel : ViewModel() {
         if (started) return
         started = true
         session.setDevice(device)
-        session.useSettingsFolder(settings.absolutePath)
+        session.useSettingsButTools(settings.absolutePath)
         // pictures copied in other apps paste in, and our own copies take the clipboard
         session.setSystemClipboard(true)
-        // what an earlier run left unsaved is read off the interface's thread: large ones take seconds
+        // the brushes brought in and what an earlier run left unsaved are read off the interface's thread:
+        // hundreds of them, or a large document, take seconds
         viewModelScope.launch(Dispatchers.Default) {
+            session.useKeptTools()
+            withContext(Dispatchers.Main) { changedIfInterface() }
             session.openLeft()
             withContext(Dispatchers.Main) { changedIfInterface() }
         }
