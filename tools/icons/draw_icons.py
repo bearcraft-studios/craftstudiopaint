@@ -3066,9 +3066,10 @@ def close():
 
 
 def quick_access():
-    """A ring round a pointer's arrow aimed at its upper left (things to hand at once)."""
-    head = [(7.4, 7.4), (14.0, 8.9), (8.9, 14.0)]
-    return pic([ring((12.0, 12.0), 8.9), poly(head, 0.3), cap((10.4, 10.4), (16.6, 16.6), 0.9)])
+    """A ring with a pointer's arrow in it aimed at its upper left, the arrow's shaft running out over
+    the ring's lower right (things to hand at once)."""
+    head = [(8.3, 8.3), (15.1, 9.4), (9.4, 15.1)]
+    return pic([ring((11.6, 11.6), 8.7), poly(head, 0.3), rod((11.4, 11.4), (20.6, 20.6), 2.0)])
 
 
 def material_illustration():
@@ -3135,12 +3136,14 @@ def heart():
 
 
 def save_picture():
-    """A picture's frame with hills in it, an arrow coming down into it through its top (the work
-    saved as a picture)."""
-    frame = edge(4.5, 8.0, 19.5, 20.0, 1.6, 1.0)
-    hills = poly([(6.2, 18.6), (10.0, 13.8), (12.6, 16.4), (14.9, 14.2), (17.9, 18.6)], 0.2)
-    arrow = [rod((12.0, 2.6), (12.0, 10.0), 1.0), poly([(8.9, 8.8), (15.1, 8.8), (12.0, 12.3)], 0.2)]
-    return pic([frame, hills, cut([slab(9.4, 6.0, 14.6, 13.2)]), arrow])
+    """A picture with hills in it before another one, an arrow coming down into it through its top (the
+    work saved as a picture)."""
+    back = edge(3.6, 4.6, 17.4, 18.2, 1.8, 1.3)
+    front = [cut([slab(5.7, 6.7, 21.3, 21.5, 1.8)]), edge(6.4, 7.4, 20.6, 20.8, 1.8, 1.3)]
+    hills = tint([(7.2, 20.1), (7.2, 17.4), (10.2, 14.6), (13.0, 17.0), (16.6, 13.6), (19.8, 16.6), (19.8, 20.1)], 0.55)
+    arrow = [cut([slab(10.9, 2.0, 16.1, 13.6)]), rod((13.5, 2.0), (13.5, 14.0), 1.4),
+             path([(9.9, 10.9), (13.5, 14.6), (17.1, 10.9)], 1.4)]
+    return pic([back, front, hills, arrow])
 
 
 def work_only():
