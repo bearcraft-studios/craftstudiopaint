@@ -1209,11 +1209,18 @@ private suspend fun saveInFolder(context: Context, vm: CanvasViewModel, tree: Ur
                 tree,
                 android.provider.DocumentsContract.getTreeDocumentId(tree),
             )
-            val bytes = vm.session.fileBytes(kind)
             val file = android.provider.DocumentsContract.createDocument(
                 context.contentResolver, folder, "application/octet-stream", name,
             ) ?: return@withContext "no file"
-            writeWhole(context, file, name, false, bytes)
+            // (it never passes through the app's own memory, which a large picture doesn't fit)
+            val kept = try {
+                vm.session.keepExport(keptFolder(context), file.toString(), name, kind)
+            } catch (e: Exception) {
+                // nothing to write: no empty file stays
+                runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, file) }
+                throw e
+            }
+            writeKept(context, file, kept)
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {

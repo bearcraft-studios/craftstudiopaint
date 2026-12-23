@@ -1597,6 +1597,18 @@ impl Session {
         saving::keep_save(folder, location, name, kind.is_document(), self.file_of(kind, Some(doc))?)
     }
 
+    /// The export of `kind` a batch asks for (`UiRequest::SaveInFolder`) kept in `folder` the same way before it
+    /// is written to the document at `location` (named `name`).
+    pub fn keep_export(
+        &self,
+        folder: String,
+        location: String,
+        name: String,
+        kind: FileKind,
+    ) -> Result<u64, SessionError> {
+        saving::keep_save(folder, location, name, false, self.file_of(kind, None)?)
+    }
+
     /// `folder_bytes(file)` kept in `folder` the same way before it is written to the document at
     /// `location` (named `name`).
     pub fn keep_folder_file(

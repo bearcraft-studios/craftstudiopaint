@@ -223,6 +223,21 @@ pub fn kept_save_bytes(folder: String, id: u64) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// A batch's export goes from the core to the file it is copied from, never as bytes the app holds.
+    #[test]
+    fn an_export_is_kept_as_the_file_it_would_be() {
+        let dir = temp("export");
+        let s = crate::Session::with_canvas(300, 200, 72);
+        let folder = dir.to_string_lossy().into_owned();
+        let id =
+            s.keep_export(folder.clone(), "content://b/1".into(), "Page 1.png".into(), crate::FileKind::Png).unwrap();
+        let kept = std::fs::read(kept_save_path(folder.clone(), id)).unwrap();
+        assert_eq!(kept, s.file_bytes(crate::FileKind::Png).unwrap());
+        assert!(record(&dir, id).is_some_and(|k| !k.document && k.location == "content://b/1"));
+        save_done(folder, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("craftpaint-saving-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
