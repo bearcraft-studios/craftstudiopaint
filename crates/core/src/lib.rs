@@ -1961,7 +1961,7 @@ impl Session {
 /// The core's version, as both apps show it.
 #[uniffi::export]
 pub fn core_version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
+    env!("CRAFTSTUDIOPAINT_VERSION").to_owned()
 }
 
 /// This build, as the log and the graphics start's record name it: the version, and the commit for

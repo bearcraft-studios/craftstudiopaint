@@ -1,5 +1,6 @@
 //! The desktop app's version is the Android app's (craftstudiopaint.version in android/gradle.properties,
-//! the one number a release is tagged with), given to the code as CRAFTSTUDIOPAINT_VERSION. The Windows
+//! the one number a release is tagged with; in a nightly its whole name,
+//! CRAFTSTUDIOPAINT_APP_VERSION), given to the code as CRAFTSTUDIOPAINT_VERSION. The Windows
 //! .exe carries it with the app's name and icon, for Explorer, the task bar and shortcuts.
 
 const PROPERTIES: &str = "../android/gradle.properties";
@@ -10,10 +11,13 @@ const ICON: &str = "../assets/icons/app/craftstudiopaint.ico";
 fn main() {
     println!("cargo:rerun-if-changed={PROPERTIES}");
     println!("cargo:rerun-if-changed={ICON}");
-    let version = std::fs::read_to_string(PROPERTIES)
+    println!("cargo:rerun-if-env-changed=CRAFTSTUDIOPAINT_APP_VERSION");
+    let version = std::env::var("CRAFTSTUDIOPAINT_APP_VERSION")
         .ok()
-        .and_then(|text| {
-            text.lines().find_map(|l| l.trim().strip_prefix("craftstudiopaint.version=").map(str::to_owned))
+        .or_else(|| {
+            std::fs::read_to_string(PROPERTIES).ok().and_then(|text| {
+                text.lines().find_map(|l| l.trim().strip_prefix("craftstudiopaint.version=").map(str::to_owned))
+            })
         })
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
@@ -21,7 +25,7 @@ fn main() {
     println!("cargo:rustc-env=CRAFTSTUDIOPAINT_VERSION={version}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // the numbers Windows compares (1.2.3 of 1.2.3-beta), each in 16 bits
-        let numbers = version.split(['-', '+']).next().unwrap_or_default();
+        let numbers = version.split([',', '-', '+']).next().unwrap_or_default();
         let packed = numbers
             .split('.')
             .take(3)

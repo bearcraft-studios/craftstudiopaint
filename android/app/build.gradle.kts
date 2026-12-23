@@ -13,14 +13,16 @@ val rustAbis: List<String> =
     providers.gradleProperty("craftstudiopaint.abis").getOrElse("arm64-v8a,x86_64").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 val minApi = 28
 
-// The app's version: gradle.properties' craftstudiopaint.version, or the version tag's when the release
-// workflow builds a release. The version code follows from it (0.0.1-beta → 101, 0.0.1-beta.2 →
-// 102, 0.0.1 → 199, 0.1.0-beta → 10001), so a pre-release comes before its release and every
-// release before the next version's pre-releases; times ten plus the ABI of a one-ABI build
-// (armeabi-v7a 1, arm64-v8a 2, x86_64 3; 0 for several), so each APK of a release has its own code.
+// The app's version: gradle.properties' craftstudiopaint.version, or the name the release workflow
+// builds under ("0.0.1, test release 2", a nightly's). The version code: the version's number
+// (0.0.1-beta → 101, 0.0.1-beta.2 → 102, 0.0.1 → 199, 0.1.0-beta → 10001), times 100 plus the build
+// (craftstudiopaint.build: a test release's number 1 to 98, 0 for the workflow's test builds, else
+// 99), so each test release installs over the one before and under the version's real release; then
+// times ten plus the ABI of a one-ABI build (armeabi-v7a 1, arm64-v8a 2, x86_64 3; 0 for several).
 val appVersion: String = providers.gradleProperty("craftstudiopaint.version").get()
 val appVersionCode: Int = run {
-    val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z-]+?(\.(\d+))?)?""").matchEntire(appVersion)) {
+    val released = appVersion.replace(Regex("""(-nightly\.\d{8}\.[1-9]\d*|, test release \d+)$"""), "")
+    val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z-]+?(\.(\d+))?)?""").matchEntire(released)) {
         "craftstudiopaint.version $appVersion is not a version like 1.2.3, 1.2.3-beta or 1.2.3-beta.4"
     }
     val (major, minor, patch) = m.groupValues.subList(1, 4).map { it.toInt() }
@@ -40,7 +42,9 @@ val appVersionCode: Int = run {
         "x86_64" -> 3
         else -> 0
     }
-    base * 10 + abi
+    val build = providers.gradleProperty("craftstudiopaint.build").orNull?.toInt() ?: 99
+    require(build in 0..99) { "craftstudiopaint.build=$build: 0 to 99" }
+    (base * 100 + build) * 10 + abi
 }
 
 // The release key, when the build is given one (the release workflow passes it from the
@@ -64,6 +68,7 @@ abstract class CargoNdkBuild : DefaultTask() {
     @get:Input abstract val ndkDir: Property<String>
     @get:Input abstract val abis: ListProperty<String>
     @get:Input abstract val apiLevel: Property<Int>
+    @get:Input abstract val appVersion: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
@@ -80,6 +85,7 @@ abstract class CargoNdkBuild : DefaultTask() {
             workingDir(workspaceDir.get())
             environment("ANDROID_NDK_HOME", ndkDir.get())
             environment("CARGO_ENCODED_RUSTFLAGS", remap.joinToString("\u001f"))
+            environment("CRAFTSTUDIOPAINT_APP_VERSION", appVersion.get())
             commandLine(
                 listOf(cargo.get(), "ndk") + targets +
                     listOf("--platform", apiLevel.get().toString(), "-o", out, "build", "--release", "-p", "craftstudiopaint-core", "--lib"),
@@ -174,6 +180,7 @@ androidComponents {
             ndkDir.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
             abis.set(rustAbis)
             apiLevel.set(minApi)
+            this.appVersion.set(rootProject.providers.gradleProperty("craftstudiopaint.version"))
             // cargo knows what changed
             outputs.upToDateWhen { false }
         }

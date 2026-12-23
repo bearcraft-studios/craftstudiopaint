@@ -60,6 +60,11 @@ pub const ORDER: &[(&str, wgpu::Backends)] = if cfg!(windows) {
 /// them at a time, and Vulkan's surface would hold it from the other).
 const ANDROID: &[(&str, wgpu::Backends)] = &[("vulkan", wgpu::Backends::VULKAN), ("gl", wgpu::Backends::GL)];
 
+/// `build` as the record holds it, in one word (a test release's name has spaces).
+fn record_build(build: &str) -> String {
+    build.replace(' ', "-")
+}
+
 /// What a record says: the backend's name, how far it got, the build.
 fn read(record: &str) -> Option<(&str, &str, &str)> {
     let mut words = record.split_whitespace();
@@ -321,7 +326,7 @@ pub fn start<T>(mut make: impl FnMut(wgpu::Backends) -> Result<T, String>) -> Re
         log::info!(target: "gpu", "the backends are named by hand (WGPU_BACKEND): no record of the start is kept");
         return make(by_hand);
     }
-    START.start_in(crate::applog::log_folder().as_deref(), ORDER, &crate::build_name(), make)
+    START.start_in(crate::applog::log_folder().as_deref(), ORDER, &record_build(&crate::build_name()), make)
 }
 
 /// The window's frame showed. Call it after every frame: once the backend is kept it costs one
@@ -385,6 +390,8 @@ mod tests {
         // one still trying stopped the run before: the next, round to the first
         assert_eq!(begin_from(Some("vulkan trying 1\n"), &two, "1"), 1);
         assert_eq!(begin_from(Some("dx12 trying 1\n"), &two, "1"), 0);
+        let release = record_build("0.0.1, test release 1+137118c12");
+        assert_eq!(begin_from(Some(&format!("vulkan trying {release}\n")), &two, &release), 1);
         // another build tries the first again, wherever the one before got to
         assert_eq!(begin_from(Some("dx12 drew 0.9\n"), &two, "1"), 0);
         assert_eq!(begin_from(Some("vulkan trying 0.9\n"), &two, "1"), 0);

@@ -3772,7 +3772,7 @@ impl Dialog {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(
                     R::new(text.x, text.y + 10.0, text.w, 22.0),
-                    format!("{} {}", crate::APP_NAME, env!("CARGO_PKG_VERSION")),
+                    format!("{} {}", crate::APP_NAME, env!("CRAFTSTUDIOPAINT_VERSION")),
                     TEXT + 2.0,
                     th.text,
                     Align::Centre,
