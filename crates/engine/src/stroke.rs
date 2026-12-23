@@ -3,11 +3,13 @@
 //! - **Stabilization** smooths the pen's path (measured): each point becomes the average of the
 //!   samples round it, as many samples as the level (more when drawing slowly or less when fast,
 //!   as the mode says), the window narrowing at the stroke's two ends so it starts and ends where
-//!   the pen did. A point is laid once the samples after it have come; the last half-window's
-//!   points (those still waiting) taper the stroke to a point at the pen, its size times the
-//!   square root of the samples left over half the window (measured). That tail is shown while the
-//!   pen is held ([`StrokeEngine::tail`]) and laid as it is when the pen lifts. A mouse isn't
-//!   stabilized at all (measured; [`StrokeEngine::unstabilized`]).
+//!   the pen did; its pressure is averaged with its place. A point is laid once the samples after
+//!   it have come; over the last half-window's points (those still waiting) the pressure fades to
+//!   nothing at the pen, times the square root of the samples left over half the window (measured
+//!   on a pen whose size follows the pressure from nothing: it tapers to a point; one whose size
+//!   doesn't follow it stays as wide). That tail is shown while the pen is held
+//!   ([`StrokeEngine::tail`]) and laid as it is when the pen lifts. A mouse isn't stabilized at all
+//!   (measured; [`StrokeEngine::unstabilized`]).
 //! - **The line** runs along a curve through the smoothed points ([`Curve`]), so a quick stroke whose
 //!   samples lie far apart comes out as round as a slow one's. A piece waits for the sample after it,
 //!   which says how it bends at its end; until then the tail shows it. Points close together, and a
@@ -89,8 +91,7 @@ pub struct PathPoint {
     pub time: f64,
     /// The stroke's speed here, canvas pixels a second.
     pub speed: f32,
-    /// The stabilization's end taper, or a vector line's width set at a control point: a share
-    /// of the size (1: none).
+    /// A vector line's width set at a control point: a share of the size (1: as it is).
     pub scale: f32,
     /// A share of the dabs' density here (1: as set; a vector line's opacity set at a control
     /// point: its dabs build up).
@@ -501,12 +502,14 @@ impl StrokeEngine {
     /// pen. Shown while the pen is held and laid afresh each time (nothing here is kept);
     /// [`StrokeEngine::finish`] lays the same.
     pub fn tail(&self) -> Vec<Dab> {
-        if self.smoothed >= self.raw.len() && self.curve.held.is_none() {
+        let waiting: Vec<PathPoint> =
+            (self.smoothed..self.raw.len()).filter_map(|i| self.smoothed_point(i, true)).collect();
+        if waiting.is_empty() && self.curve.held.is_none() {
             return Vec::new();
         }
         let (mut curve, mut line) = (self.curve.clone(), Vec::new());
-        for i in self.smoothed..self.raw.len() {
-            if let Some(p) = self.smoothed_point(i, true).filter(|p| moved(&curve, p)) {
+        for p in waiting {
+            if moved(&curve, &p) {
                 curve.push(p, &mut line);
             }
         }
@@ -655,13 +658,22 @@ impl StrokeEngine {
     }
 
     /// Lays the line through the points whose windows are whole (`end`: all of them, the windows
-    /// narrowing to the last sample and the size tapering to it), but for its piece still waiting;
-    /// returns their dabs.
+    /// narrowing to the last sample and the pressure fading to it), but for its piece still
+    /// waiting; returns their dabs.
     fn smooth(&mut self, end: bool) -> Vec<Dab> {
-        let mut out = Vec::new();
-        let mut line = Vec::new();
+        let mut points = Vec::new();
         while let Some(p) = self.smoothed_point(self.smoothed, end) {
             self.smoothed += 1;
+            points.push(p);
+        }
+        self.through(points)
+    }
+
+    /// Lays the line on through `points`, but for its piece still waiting; returns their dabs.
+    fn through(&mut self, points: Vec<PathPoint>) -> Vec<Dab> {
+        let mut out = Vec::new();
+        let mut line = Vec::new();
+        for p in points {
             if !moved(&self.curve, &p) {
                 continue;
             }
@@ -675,7 +687,7 @@ impl StrokeEngine {
     }
 
     /// Sample `i` smoothed; none while its window isn't whole yet (`end`: it narrows to the last
-    /// sample instead, the size tapering).
+    /// sample instead, the pressure fading).
     fn smoothed_point(&self, i: usize, end: bool) -> Option<PathPoint> {
         let n = self.raw.len();
         let &(centre, half) = self.raw.get(i)?;
@@ -684,7 +696,7 @@ impl StrokeEngine {
         for &c in &self.corners {
             h = h.min((i as f32 - c as f32).abs());
         }
-        let mut scale = 1.0;
+        let mut kept = 1.0;
         if i + h.ceil() as usize >= n {
             if !end {
                 return None;
@@ -692,10 +704,11 @@ impl StrokeEngine {
             let left = (n - 1 - i) as f32;
             h = h.min(left);
             if half > 0.0 && left < half {
-                scale = (left / half).sqrt();
+                kept = (left / half).sqrt();
             }
         }
-        Some(PathPoint { scale, ..self.average(i, h, centre) })
+        let p = self.average(i, h, centre);
+        Some(PathPoint { pressure: p.pressure * kept, ..p })
     }
 
     /// The raw samples round `i` averaged over the half-window `h` (the outermost ones weighed by
@@ -705,16 +718,17 @@ impl StrokeEngine {
             return centre;
         }
         let reach = h.ceil() as usize;
-        let (mut x, mut y, mut w) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut x, mut y, mut pressure, mut w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for j in i.saturating_sub(reach)..=i + reach {
             let weight = (h + 1.0 - (j as f32 - i as f32).abs()).clamp(0.0, 1.0);
             if let Some((p, _)) = self.raw.get(j).filter(|_| weight > 0.0) {
                 x += p.x * weight;
                 y += p.y * weight;
+                pressure += p.pressure * weight;
                 w += weight;
             }
         }
-        if w > 0.0 { PathPoint { x: x / w, y: y / w, ..centre } } else { centre }
+        if w > 0.0 { PathPoint { x: x / w, y: y / w, pressure: pressure / w, ..centre } } else { centre }
     }
 
     /// Whether the raw pen just turned by more than a right angle (its heading taken over steps of
@@ -1774,6 +1788,7 @@ mod tests {
     #[test]
     fn stabilization_trails_the_pen_and_the_end_tapers_to_it() {
         let mut s = flat(4.0);
+        s.size_effector = Effector::pressure(0.0);
         s.correction.stabilization = 40;
         s.correction.by_speed = false;
         let mut e = engine(&s);
@@ -1835,6 +1850,7 @@ mod tests {
         // the G-pen at 40 px, stabilization 50, a sample every 4 px: the measured width at d px
         // before the pen, as a share of the full width (within 0.06)
         let mut s = flat(40.0);
+        s.size_effector = Effector::pressure(0.0);
         s.correction.stabilization = 50;
         s.correction.by_speed = false;
         let mut e = engine(&s);
@@ -1847,6 +1863,30 @@ mod tests {
             let dab = tail.iter().min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs())).unwrap();
             let share = dab.radius / 20.0;
             assert!((share - measured).abs() < 0.06, "{d} px before the pen: {share} (measured {measured})");
+        }
+        // a pen whose size doesn't follow the pressure is as wide to its end
+        s.size_effector = Effector::off();
+        let mut e = engine(&s);
+        line(&mut e, 100.0, 900.0, 0.0, 4.0, 400.0, 1.0);
+        let end = e.finish().more;
+        assert!(end.last().is_some_and(|d| (d.x - 900.0).abs() < 4.0), "{:?}", end.last());
+        assert!(end.iter().all(|d| (d.radius - 20.0).abs() < 1e-3), "{:?}", end.last());
+    }
+
+    #[test]
+    fn stabilization_averages_the_pressure_with_the_place() {
+        // a pressure that jumps between 0.2 and 1 at every sample, stabilization 20 and none
+        for (level, spread) in [(20, 0.05), (0, 0.8)] {
+            let mut s = flat(10.0);
+            s.correction.stabilization = level;
+            let mut e = engine(&s);
+            for i in 0..200 {
+                let p = if i % 2 == 0 { 0.2 } else { 1.0 };
+                e.add(Sample::new(i as f32 * 2.0, 0.0, p, f64::from(i) / 200.0));
+            }
+            let middle: Vec<f32> = e.points.iter().skip(40).take(80).map(|p| p.pressure).collect();
+            let (low, high) = middle.iter().fold((f32::MAX, 0.0f32), |(l, h), p| (l.min(*p), h.max(*p)));
+            assert!((high - low - spread).abs() < 0.03, "level {level}: {low} to {high}");
         }
     }
 
