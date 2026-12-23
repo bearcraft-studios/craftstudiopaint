@@ -2097,12 +2097,17 @@ fn read_blocks_long(payload: &[u8], count: usize, unpacked_len: usize) -> Vec<Op
     out
 }
 
-/// The picture of offscreen `id`, from its chunk.
+/// The most blocks a picture has: many times the largest canvas's. Sides a damaged file names would
+/// ask for more memory than there is, which ends the app.
+const MOST_BLOCKS: u64 = 1 << 18;
+
+/// The picture of offscreen `id`, from its chunk (none of a size no picture has).
 fn picture(off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, id: i64) -> Option<Picture> {
     let row = off.main(id)?;
     let attr = off.get(row, "Attribute")?.as_bytes()?;
     let (w, h, plane, init_shown, known) = read_attribute(attr)?;
-    let count = (w.div_ceil(BLOCK).max(1) * h.div_ceil(BLOCK).max(1)) as usize;
+    let count = u64::from(w.div_ceil(BLOCK).max(1)) * u64::from(h.div_ceil(BLOCK).max(1));
+    let count = usize::try_from(count).ok().filter(|_| count <= MOST_BLOCKS)?;
     let name = off.get(row, "BlockData").and_then(Value::as_bytes).map(<[u8]>::to_vec);
     let (blocks, whole) = match name.and_then(|n| chunks.get(&n).copied()) {
         Some(payload) => read_blocks(payload, count, plane.block_len()),
@@ -3701,5 +3706,19 @@ mod tests {
         assert!(!vector::all_plain(&[obj(9)], &styles));
         // the style rows written fill every column
         assert_eq!(style_row(1, 0, &styles[&4], &mut |_| 1).len(), STYLE_COLUMNS.len());
+    }
+
+    #[test]
+    fn a_picture_of_a_size_no_picture_has_isnt_made_room_for() {
+        let of = |w: u32, h: u32| Rows {
+            columns: [("MainId", 0), ("Attribute", 1)].iter().map(|(c, i)| ((*c).to_owned(), *i)).collect(),
+            rows: vec![vec![Value::Int(7), Value::Blob(attribute(Plane::Colour, w, h, &Init::Clear.words(), &[]))]],
+        };
+        // a canvas's, nothing stored yet: a place for each of its blocks
+        let p = picture(&of(600, 300), &HashMap::new(), 7).expect("a picture");
+        assert_eq!((p.w, p.h, p.blocks.len()), (600, 300, 6));
+        // sides a damaged file names: no picture, and its layer reads as one that can't be written back
+        assert!(picture(&of(0x0100_0000, 0x0100_0000), &HashMap::new(), 7).is_none());
+        assert!(picture(&of(u32::MAX, u32::MAX), &HashMap::new(), 7).is_none());
     }
 }
