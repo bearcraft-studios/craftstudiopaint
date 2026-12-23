@@ -9,6 +9,7 @@ mod anim1;
 mod anim2;
 mod clip1;
 mod colours1;
+mod docks1;
 mod edits1;
 mod export1;
 mod export2;
@@ -11960,6 +11961,13 @@ fn command_bar_settings_tree_opens_menus_and_chooses_their_lines() {
     assert_eq!(items, bar_settings::SOURCES);
     r.click(Hit::PopupItem(3));
     assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.source == 3 && b.open.is_empty()));
+    // the Tools list: the tools, none opened (`docks1` puts them on the bar); a list not built yet
+    // shows none of the one before it
+    let tools = shown(&r);
+    assert!(tools.len() == palettes::SLOTS.len() - 1 && tools.iter().all(|w| w.depth == 0 && !w.open));
+    r.click(Hit::Choice(ChoiceId::BarSource));
+    r.click(Hit::PopupItem(4));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.source == 4));
     assert!(shown(&r).is_empty());
 }
 

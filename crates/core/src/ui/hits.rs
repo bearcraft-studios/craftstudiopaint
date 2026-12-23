@@ -83,6 +83,9 @@ pub enum Action {
     HidePalette(super::layout::Palette),
     /// A right strip's material button: that material palette shown on the dock's page, or put away.
     ShowMaterial(u8),
+    /// A tool, tool group or sub tool put on a bar taken in hand, by its button's key
+    /// (`super::bar_tools`).
+    TakeTool(&'static str),
     /// A material palette's button or menu line (`super::materials`).
     Material(u8, super::materials::MatAction),
     /// The Quick Access palette's item, set tab, menu line or button (`super::quick_access`).

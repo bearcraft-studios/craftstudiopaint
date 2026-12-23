@@ -277,6 +277,7 @@ pub(crate) fn workspace_json(w: &Workspace) -> Value {
         "locked": w.locked,
         "fixedWidth": w.fixed_width,
         "fixedHeight": w.fixed_height,
+        "stripMaterials": w.strip_materials,
     })
 }
 
@@ -297,6 +298,12 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
     }
     if let Some(n) = v.get("bars_hidden").and_then(Value::as_u64) {
         w.bars_hidden = n.min(2) as u8;
+    }
+    // the right strip's material buttons left on it
+    if let Some(list) = v.get("stripMaterials").and_then(Value::as_array) {
+        for k in crate::ui::layout::STRIP_MATERIALS {
+            w.keep_strip_material(k, list.iter().any(|n| n.as_u64() == Some(u64::from(k))));
+        }
     }
     // kept as a whole tree (palettes moved, floating): read back as it is
     if crate::ui::docking::apply_tree(w, v) {

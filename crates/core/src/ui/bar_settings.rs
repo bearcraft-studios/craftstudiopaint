@@ -3,7 +3,8 @@
 //! bar, Restore default layout and a note at the foot. While it shows, a press on a bar button
 //! chooses it: Delete takes it off and Add Separator puts a line after it; Restore default layout
 //! puts the bar back as made; the bar as changed is kept in the preferences. Add, or a command line
-//! dragged from the tree onto the bar, puts a command our pictures draw on it. Its buttons' settings
+//! dragged from the tree onto the bar, puts a command our pictures draw, or a tool, a tool group or a
+//! sub tool from the Tools list, on it. Its buttons' settings
 //! and groups are not built yet (those buttons stay greyed). The same dialog, titled Selection
 //! Launcher Settings (the launcher's last button, View's line), does all of it for the selection
 //! launcher, kept apart in the preferences.
@@ -33,6 +34,9 @@ use crate::editor::Editor;
 /// The lists the dialog takes commands from (measured, in its dropdown's order).
 pub const SOURCES: [&str; 6] =
     ["Menu commands", "Pop-up palettes", "Options", "Tools", "Auto actions", "Drawing color"];
+
+/// The Tools list's place among [`SOURCES`].
+pub const TOOLS: usize = 3;
 
 /// Its size, px at 2.5 a unit (measured on the tablet: its frame and title bar included); the
 /// desktop's isn't measured: the same in units.
@@ -270,6 +274,10 @@ pub(crate) fn adding(ui: &Ui, e: &Editor, d: &BarSettings) -> Option<&'static st
 /// The key of the button tree line `path` would put on the bar (Add, or dragged there): its command,
 /// when our pictures draw it and the bar doesn't hold it yet.
 pub(crate) fn line_key(ui: &Ui, e: &Editor, d: &BarSettings, path: &[u16]) -> Option<&'static str> {
+    // (Quick Access's other lists are its own: `quick_adding`)
+    if d.bar == Bar::QuickAccess && d.source != 0 {
+        return None;
+    }
     let tree = tree(ui, e, d.source);
     let mut items: &[Item] = &tree;
     let mut found = None;
@@ -306,6 +314,22 @@ pub fn insert_button(layout: &mut Vec<Vec<String>>, key: &str, g: usize, i: usiz
         Some(group) => group.insert(i.min(group.len()), key.to_owned()),
         None => add_button(layout, key, None),
     }
+}
+
+/// The bar's `layout` with `key` at group `g`'s place `i`, taken from its place when the bar holds it
+/// already (a group left empty dropped): where a dragged tool lands.
+pub fn place_button(layout: &mut Vec<Vec<String>>, key: &str, g: usize, mut i: usize) {
+    let had = layout.iter().enumerate().find_map(|(g, group)| Some((g, group.iter().position(|k| k == key)?)));
+    if let Some((from, at)) = had
+        && let Some(group) = layout.get_mut(from)
+    {
+        group.remove(at);
+        if from == g && at < i {
+            i -= 1;
+        }
+    }
+    insert_button(layout, key, g, i);
+    layout.retain(|group| !group.is_empty());
 }
 
 /// The bar's `layout` (groups of keys) without group `g`'s button `i`, a group left empty dropped;
@@ -355,8 +379,12 @@ impl BarSettings {
         }
     }
 
-    /// A press on `row`: a line holding others opens or shuts, any other is chosen.
+    /// A press on `row`: a line holding others opens or shuts, any other is chosen; a tool or a tool
+    /// group with others under it does both (it goes on the bar itself).
     pub fn press(&mut self, row: &Row) {
+        if row.parent && self.source == TOOLS {
+            self.chosen = Some(row.path.clone());
+        }
         if row.parent {
             match self.open.iter().position(|p| *p == row.path) {
                 Some(k) => {
@@ -388,8 +416,12 @@ fn branch(label: String, sub: Vec<Item>) -> Item {
 }
 
 /// The commands of list `source` as a tree: the menus' (on the tablet its own menu first, named
-/// after the app in capitals as measured; then the menu bar's), none yet from the other lists.
+/// after the app in capitals as measured; then the menu bar's), the tools with their groups and sub
+/// tools; none yet from the other lists.
 pub(crate) fn tree(ui: &Ui, e: &Editor, source: usize) -> Vec<Item> {
+    if source == TOOLS {
+        return super::bar_tools::lines(e);
+    }
     if source != 0 {
         return Vec::new();
     }

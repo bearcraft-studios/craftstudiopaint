@@ -151,7 +151,7 @@ fn comic_group_icon(group: u8) -> Icon {
 
 /// A default tool group's own icon (as the reference's groups have theirs; our own drawings),
 /// else its tool's.
-fn group_icon(name: &str, tool: Icon) -> Icon {
+pub(super) fn group_icon(name: &str, tool: Icon) -> Icon {
     match name {
         "Thick paint" => Icon::GroupThickPaint,
         "Effect" => Icon::ToolDecoration,

@@ -8,7 +8,7 @@
 
 use super::Ui;
 use super::draw::{Align, Out, R, Shape};
-use super::hits::{Hit, WindowEdge};
+use super::hits::{Action, Hit, WindowEdge};
 use super::layout::{self, Booth, Column, Float, Palette, Side, Workspace};
 use super::theme::Theme;
 use crate::editor::Editor;
@@ -20,6 +20,10 @@ pub const TITLE: f32 = 27.0 / 1.5;
 /// How near an edge of a booth or a column counts as that edge (measured: 8.5 and 9.5 px in did, 15.5
 /// and 16.5 px in didn't; ours: the mark's half, 12 px).
 pub const EDGE: f32 = 12.0 / 1.5;
+/// How near for a finger (ours: half the least width a finger is given to press), from a column's side
+/// out over the canvas and in over the column; and from a booth's foot up over the booth.
+pub const FINGER_EDGE: f32 = 24.0;
+pub const FINGER_FOOT: f32 = 16.0;
 /// The marks' bands: black, red, black, 6 px each (measured), at half strength.
 pub const BAND: f32 = 6.0 / 1.5;
 const RED: u32 = 0x80FF_0000;
@@ -78,6 +82,8 @@ pub enum Spot {
     Float(usize),
     /// The booth at the canvas window's foot (only the Timeline palette goes there).
     Foot,
+    /// Where it came from (its own icon on a strip): it stays.
+    Home,
 }
 
 /// How a spot is marked.
@@ -126,6 +132,8 @@ impl Workspace {
     fn take(&mut self, what: Dragged, room: (f32, f32)) -> Option<(Booth, (f32, f32))> {
         match what {
             Dragged::Palette(p) => {
+                // (a hidden one by its button on the right strip: shown in its place first)
+                self.restore(p);
                 let booth = if let Some((side, c, b, t)) = self.find(p) {
                     self.column_mut(side, c)?.booths.get_mut(usize::from(b)).map(|b| (b, usize::from(t)))
                 } else if let Some((f, t)) = self.find_float(p) {
@@ -181,6 +189,12 @@ impl Workspace {
             }
             target.front = at;
         };
+        // (a right strip folded to its bar hides the docks beside it: it opens for what lands there)
+        if let Spot::Column { side: Side::Right, .. } = spot
+            && let Some(strip) = self.right.first_mut().filter(|c| c.booths.is_empty())
+        {
+            strip.strip = true;
+        }
         match spot {
             Spot::Tabs { side, col, booth: b, at } => {
                 if let Some(c) = self.column_mut(side, col) {
@@ -216,7 +230,9 @@ impl Workspace {
                 let cols = if side == Side::Left { &mut self.left } else { &mut self.right };
                 let at = usize::from(at).min(cols.len());
                 let width = room.0.clamp(layout::MIN_COLUMN, 800.0);
-                cols.insert(at, Column::new(width, vec![Booth { height: None, ..booth }]));
+                // (the Tool palette's own column folds to its bar alone, as shipped)
+                let strip = booth.all != [Palette::Tool];
+                cols.insert(at, Column { strip, ..Column::new(width, vec![Booth { height: None, ..booth }]) });
             }
             Spot::Float(i) => {
                 if let Some(f) = self.floats.get_mut(i) {
@@ -225,6 +241,7 @@ impl Workspace {
                 }
             }
             Spot::Foot => into(&mut self.foot, None),
+            Spot::Home => {}
         }
     }
 
@@ -240,6 +257,14 @@ impl Workspace {
                 let paged = c.page.and_then(|p| c.booths.get(usize::from(p)).map(|b| b.all.clone()));
                 c.booths.retain(|b| !b.all.is_empty());
                 c.page = paged.and_then(|all| c.booths.iter().position(|b| b.all == all)).map(|i| i as u8);
+                // (the page's palette moved away: the column's own booths come back; nothing left to
+                // show beside the tablet's strip: the dock shuts, its buttons stay)
+                if c.page.is_some_and(|p| c.booths.get(usize::from(p)).is_none_or(|b| b.tabs.is_empty())) {
+                    c.page = None;
+                }
+                if c.pinned_strip && c.hides_all() {
+                    c.collapsed = true;
+                }
                 for b in &mut c.booths {
                     b.front = b.front.min(b.tabs.len().saturating_sub(1));
                 }
@@ -254,6 +279,10 @@ impl Workspace {
     /// shows alone there, on its page (measured: the column shows it alone, one at a time).
     pub fn bring(&mut self, palette: Palette) {
         self.restore(palette);
+        // (a material palette's button on the strip comes back with it)
+        if let Palette::Material(k) = palette {
+            self.keep_strip_material(k, true);
+        }
         if let Some(t) = self.find_foot(palette) {
             self.foot.front = t;
             return;
@@ -269,7 +298,7 @@ impl Workspace {
         let Some(col) = self.column_mut(side, c) else { return };
         col.collapsed = false;
         let Some(booth) = col.booths.get_mut(usize::from(b)) else { return };
-        if palette.paged() && booth.all.iter().all(|p| p.paged()) {
+        if palette.paged() && booth.paged() {
             booth.tabs.retain(|p| *p == palette);
             booth.front = 0;
             col.page = Some(b);
@@ -312,6 +341,9 @@ impl Workspace {
 /// it is the booth's only palette, a booth or a window on itself.
 fn no_move(w: &Workspace, what: Dragged, spot: Option<Spot>) -> bool {
     let Some(spot) = spot else { return false };
+    if spot == Spot::Home {
+        return true;
+    }
     let home = |side: Side, col: u8, booth: u8| match spot {
         Spot::Tabs { side: s, col: c, booth: b, .. } | Spot::Room { side: s, col: c, booth: b } => {
             (s, c, b) == (side, col, booth)
@@ -383,26 +415,20 @@ pub fn spot_at(ui: &Ui, what: Dragged, x: f32, y: f32) -> Option<(Spot, Mark)> {
     {
         return Some((Spot::Foot, Mark::Room(foot.inset(INSET))));
     }
+    if let Some((side, at, line)) = column_line(ui, &frame, x, y) {
+        return Some((Spot::Column { side, at }, Mark::Band(line)));
+    }
+    let foot_reach = if by_finger(ui) { FINGER_FOOT } else { EDGE };
     for side in [Side::Left, Side::Right] {
         let (cols, rects) = if side == Side::Left { (&w.left, &frame.left) } else { (&w.right, &frame.right) };
-        for (k, (col, (r, split))) in cols.iter().zip(rects).enumerate() {
-            if col.booths.is_empty() || col.collapsed || col.hides_all() || r.w <= 0.0 {
+        for (k, (col, (r, _))) in cols.iter().zip(rects).enumerate() {
+            if r.w <= 0.0 || !r.contains(x, y) {
                 continue;
             }
-            // its sides: the edge towards the window's (none beside a pinned strip) and towards the canvas
-            let (outer, inner) = match side {
-                Side::Left => (r.x, r.right() + split.w / 2.0),
-                Side::Right => (r.right(), r.x - split.w / 2.0),
-            };
-            let band = |bx: f32| R::new(bx - EDGE, r.y, 2.0 * EDGE, r.h);
-            if (x - inner).abs() <= EDGE && y >= r.y && y < r.bottom() {
-                return Some((Spot::Column { side, at: k as u8 + 1 }, Mark::Band(band(inner))));
-            }
-            if !col.pinned_strip && (x - outer).abs() <= EDGE && y >= r.y && y < r.bottom() {
-                return Some((Spot::Column { side, at: k as u8 }, Mark::Band(band(outer))));
-            }
-            if !r.contains(x, y) {
-                continue;
+            if let Some(strip) = strip_room(col, *r, side, &m)
+                && strip.contains(x, y)
+            {
+                return strip_spot(ui, what, side, k as u8, strip, x, y);
             }
             let booths = w.booth_rects(&frame, side, k as u8);
             let shown: Vec<usize> = (0..booths.len()).filter(|i| col.booth_shown(*i)).collect();
@@ -411,7 +437,8 @@ pub fn spot_at(ui: &Ui, what: Dragged, x: f32, y: f32) -> Option<(Spot, Mark)> {
                 // its foot (the splitter under it, or the column's foot): a new booth there
                 let foot = if sp.h > 0.0 { sp.y + sp.h / 2.0 } else { b.bottom() };
                 let next = shown.get(n + 1).map_or(col.booths.len(), |j| *j);
-                if (y - foot).abs() <= EDGE && x >= b.x && x < b.right() {
+                let over = foot - y;
+                if over <= foot_reach.min((b.h / 3.0).max(EDGE)) && over >= -EDGE && x >= b.x && x < b.right() {
                     let mark = R::new(b.x, foot - EDGE, b.w, 2.0 * EDGE);
                     return Some((Spot::Between { side, col: k as u8, at: next.min(i + 1) as u8 }, Mark::Band(mark)));
                 }
@@ -428,6 +455,125 @@ pub fn spot_at(ui: &Ui, what: Dragged, x: f32, y: f32) -> Option<(Spot, Mark)> {
         }
     }
     None
+}
+
+/// Whether the press under way is a finger's (the edges reach further for it: [`FINGER_EDGE`]).
+fn by_finger(ui: &Ui) -> bool {
+    ui.press.is_some_and(|p| p.finger)
+}
+
+/// A line a new column can go on: where it is across, how far it reaches towards the window's edge
+/// and towards the canvas, the place a column there takes, its top and height.
+struct Line {
+    x: f32,
+    out: f32,
+    canvas: f32,
+    at: usize,
+    top: f32,
+    h: f32,
+}
+
+/// The line between two columns, or beside a side's first or last one, that (`x`, `y`) is near enough
+/// to: the side, the place a new column there takes, and the line's band. A folded column's lines
+/// count as an open one's, and a side with no column showing has the window's edge for its line (both
+/// GUESS: only open columns were measured).
+fn column_line(ui: &Ui, frame: &layout::Frame, x: f32, y: f32) -> Option<(Side, u8, R)> {
+    let w = &ui.work;
+    let reach = if by_finger(ui) { FINGER_EDGE } else { EDGE };
+    // (a narrow column keeps a third of its width for its own room)
+    let into = |r: &R| (r.w / 3.0).min(reach);
+    let mut best: Option<(f32, Side, u8, R)> = None;
+    for side in [Side::Left, Side::Right] {
+        let (cols, rects) = if side == Side::Left { (&w.left, &frame.left) } else { (&w.right, &frame.right) };
+        let shown: Vec<(usize, &Column, R, R)> = cols
+            .iter()
+            .zip(rects)
+            .enumerate()
+            .filter(|(_, (_, (r, _)))| r.w > 0.0)
+            .map(|(k, (c, (r, split)))| (k, c, *r, *split))
+            .collect();
+        let mut lines: Vec<Line> = Vec::new();
+        for (n, (k, c, r, split)) in shown.iter().enumerate() {
+            // (no line at the window's edge beside a right strip: it stays outermost)
+            let edge_strip = side == Side::Right && (c.pinned_strip || c.booths.is_empty());
+            if n == 0 && !edge_strip {
+                let outer = if side == Side::Left { r.x } else { r.right() };
+                lines.push(Line { x: outer, out: reach, canvas: into(r), at: *k, top: r.y, h: r.h });
+            }
+            let inner = if side == Side::Left { r.right() + split.w / 2.0 } else { r.x - split.w / 2.0 };
+            let canvas = shown.get(n + 1).map_or(reach, |(_, _, r, _)| into(r));
+            lines.push(Line { x: inner, out: into(r), canvas, at: k + 1, top: r.y, h: r.h });
+        }
+        if shown.is_empty() {
+            let edge = if side == Side::Left { ui.area.x } else { ui.area.right() };
+            let top = frame.menu_bar.bottom();
+            let h = (ui.area.bottom() - top).max(0.0);
+            lines.push(Line { x: edge, out: reach, canvas: reach, at: cols.len(), top, h });
+        }
+        for l in lines {
+            // how far towards the canvas the pointer is
+            let d = if side == Side::Left { x - l.x } else { l.x - x };
+            let near = d <= l.canvas && -d <= l.out && y >= l.top && y < l.top + l.h;
+            if near && best.is_none_or(|b| d.abs() < b.0) {
+                best = Some((d.abs(), side, l.at as u8, R::new(l.x - EDGE, l.top, 2.0 * EDGE, l.h)));
+            }
+        }
+    }
+    best.map(|(_, side, at, band)| (side, at, band))
+}
+
+/// The part of column `col` in `r` that shows icons or only its bar: all of a folded one and of the
+/// desktop's right strip, the strip kept beside the tablet's open dock.
+fn strip_room(col: &Column, r: R, side: Side, m: &layout::Metrics) -> Option<R> {
+    if col.collapsed || col.booths.is_empty() {
+        return Some(r);
+    }
+    col.pinned_strip.then(|| if side == Side::Right { r.split_right(m.strip).0 } else { r.split_left(m.strip).0 })
+}
+
+/// Where a drag over the icons (or the bar) of the folded column `side`, `col` lands, its strip in
+/// `strip`: on an icon, before or after it in its booth; elsewhere the booth nearest; on a strip of a
+/// side without booths, a new column beside it (GUESS: a folded column wasn't measured). What is
+/// dragged let go on its own icon stays where it is.
+fn strip_spot(ui: &Ui, what: Dragged, side: Side, col: u8, strip: R, x: f32, y: f32) -> Option<(Spot, Mark)> {
+    let whole = Mark::Room(strip.inset(INSET.min(strip.w / 4.0)));
+    let middle = |r: &R| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut near: Option<(f32, R, u8, u8, u8)> = None;
+    for (r, h) in ui.hits.iter().filter(|(r, _)| strip.contains(middle(r).0, middle(r).1)) {
+        let on = y >= r.y && y < r.bottom();
+        if on && ui.dragged_by(*h, middle(r)) == Some(what) {
+            return Some((Spot::Home, Mark::Room(*r)));
+        }
+        if let Hit::StripIcon { side: s, col: c, booth, tab } | Hit::Tab { side: s, col: c, booth, tab } = *h
+            && s == side
+        {
+            let off = if on { 0.0 } else { (y - middle(r).1).abs() };
+            if near.is_none_or(|n| off < n.0) {
+                near = Some((off, *r, c, booth, tab));
+            }
+        }
+    }
+    if let Some((off, r, c, booth, tab)) = near {
+        if off > 0.0 {
+            return Some((Spot::Room { side, col: c, booth }, whole));
+        }
+        let after = y >= middle(&r).1;
+        let line = if after { r.bottom() } else { r.y };
+        let bar = R::new(r.x, line - TAB_MARK / 2.0, r.w, TAB_MARK);
+        return Some((Spot::Tabs { side, col: c, booth, at: tab + u8::from(after) }, Mark::Bar(bar)));
+    }
+    // folded to its bar: the first booth it shows opened
+    let booths = &ui.work.column(side, col)?.booths;
+    let shows = |b: &Booth| !b.tabs.is_empty();
+    let first = booths.iter().position(|b| shows(b) && !b.paged()).or_else(|| booths.iter().position(shows));
+    Some(match first {
+        Some(b) => (Spot::Room { side, col, booth: b as u8 }, whole),
+        None => {
+            let edge = if side == Side::Left { strip.right() } else { strip.x };
+            let band = R::new(edge - EDGE, strip.y, 2.0 * EDGE, strip.h);
+            (Spot::Column { side, at: col + 1 }, Mark::Band(band))
+        }
+    })
 }
 
 /// Where a tab dropped on booth (`side`, `col`, `booth`)'s tab row `row` at `x` goes (before the tab
@@ -480,7 +626,7 @@ pub fn content_rect(ui: &Ui, f: &Float) -> R {
 
 /// The room of palette `p` where it is laid out now (its booth's room under the tab row, or its
 /// floating window's), and its left.
-fn room_of(ui: &Ui, p: Palette) -> Option<R> {
+pub(super) fn room_of(ui: &Ui, p: Palette) -> Option<R> {
     let w = &ui.work;
     if let Some((f, _)) = w.find_float(p) {
         return w.floats.get(f).map(|f| content_rect(ui, f));
@@ -508,7 +654,7 @@ impl Ui {
             if self.work.locked || self.work.hidden.is_some() || (x - start.0).hypot(y - start.1) <= slop {
                 return false;
             }
-            let Some(what) = self.dragged_by(hit) else { return false };
+            let Some(what) = self.dragged_by(hit, start) else { return false };
             let (grab_x, size) = match what {
                 Dragged::Palette(p) => match room_of(self, p) {
                     Some(r) => ((start.0 - r.x).clamp(0.0, r.w), (r.w, r.h)),
@@ -531,7 +677,8 @@ impl Ui {
     }
 
     /// What a press on `hit` drags: a palette by its tab or icon, a booth by its tab row's empty part.
-    fn dragged_by(&self, hit: Hit) -> Option<Dragged> {
+    /// A right strip's material button (pressed at `at`) drags its palette, open or not.
+    fn dragged_by(&self, hit: Hit, at: (f32, f32)) -> Option<Dragged> {
         let w = &self.work;
         let tab_of = |side: Side, col: u8, booth: u8, tab: u8| -> Option<Palette> {
             w.column(side, col)?.booths.get(usize::from(booth))?.tabs.get(usize::from(tab)).copied()
@@ -544,6 +691,14 @@ impl Ui {
                 w.floats.get(usize::from(f))?.booth.tabs.get(usize::from(t)).copied().map(Dragged::Palette)
             }
             Hit::BoothGrip { side, col, booth } => Some(Dragged::Booth { side, col, booth }),
+            Hit::Act(Action::ShowMaterial(k)) => Some(Dragged::Palette(Palette::Material(k))),
+            // (the strip's button of another palette open on the dock's page; the same command on the
+            // command bar and in the menus drags nothing)
+            Hit::Act(Action::TogglePalette(p))
+                if p.paged() && self.layout_frame().right.iter().any(|(r, _)| r.contains(at.0, at.1)) =>
+            {
+                Some(Dragged::Palette(p))
+            }
             Hit::FootTab => w.find_foot(Palette::Timeline).map(|_| Dragged::Palette(Palette::Timeline)),
             _ => None,
         }
@@ -565,7 +720,9 @@ impl Ui {
             f.y = (win.y + dy).min(a.bottom() - TITLE).max(a.y);
         }
         let what = Dragged::Float(i);
-        let spot = spot_at(self, what, x, y);
+        // (a press on the title bar that hasn't gone anywhere yet docks nothing)
+        let still = self.press.is_some_and(|p| (x - p.start.0).hypot(y - p.start.1) <= super::SCROLL_SLOP);
+        let spot = if still { None } else { spot_at(self, what, x, y) };
         self.dock_drag = Some(DockDrag { what, grab_x: 0.0, size: (f.w, f.h), at: (x, y), spot });
     }
 

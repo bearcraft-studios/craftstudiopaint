@@ -107,6 +107,7 @@ pub fn text(ui: &Ui, e: &Editor, hit: Hit) -> Option<String> {
         }
         // a right strip's material button its palette's name (measured: "Material: Pose")
         Hit::Act(Action::ShowMaterial(k)) => Some(super::layout::Palette::Material(k).name().to_owned()),
+        Hit::Act(Action::TakeTool(k)) => Some(super::bar_tools::label(k).to_owned()),
         Hit::Act(Action::TogglePalette(p)) if p.paged() => Some(p.name().to_owned()),
         // a material palette's buttons their menu lines' names
         Hit::Act(Action::Material(_, a)) => Some(

@@ -523,6 +523,12 @@ impl Booth {
     pub fn palette(&self) -> Option<Palette> {
         self.tabs.get(self.front).copied()
     }
+
+    /// Whether it holds only palettes that open on a page of their own (the material palettes and Quick
+    /// Access).
+    pub fn paged(&self) -> bool {
+        !self.all.is_empty() && self.all.iter().all(|p| p.paged())
+    }
 }
 
 /// A column of booths.
@@ -548,13 +554,12 @@ impl Column {
 
     /// Whether booth `i` takes room: it shows a palette and is on the page shown.
     pub fn booth_shown(&self, i: usize) -> bool {
-        let paged = |b: &Booth| !b.all.is_empty() && b.all.iter().all(|p| p.paged());
         let Some(b) = self.booths.get(i).filter(|b| !b.tabs.is_empty()) else { return false };
         match self.page {
             Some(p) => usize::from(p) == i,
             // a page booth beside the column's own booths shows only as its page (measured: the dock's
             // own booths back, the material palette put aside)
-            None => !paged(b) || self.booths.iter().all(paged),
+            None => !b.paged() || self.booths.iter().all(Booth::paged),
         }
     }
 
@@ -621,6 +626,9 @@ pub struct Workspace {
     pub locked: bool,
     pub fixed_width: bool,
     pub fixed_height: bool,
+    /// The material palettes with a button of their own on the right strip (their numbers): the four
+    /// shipped, less the ones hidden from the Window menu or by their own menu.
+    pub strip_materials: Vec<u8>,
 }
 
 /// A palette (or palettes framed together) floating in a window of its own (measured: the window's
@@ -780,6 +788,7 @@ impl Workspace {
                 locked: false,
                 fixed_width: false,
                 fixed_height: false,
+                strip_materials: STRIP_MATERIALS.to_vec(),
             },
             LayoutKind::Tablet => {
                 let mut group = tool_group_column(209.0);
@@ -816,6 +825,7 @@ impl Workspace {
                     locked: false,
                     fixed_width: false,
                     fixed_height: false,
+                    strip_materials: STRIP_MATERIALS.to_vec(),
                 }
             }
             // its bars are its own (`super::mobile`), its palettes pop up one at a time
@@ -837,6 +847,7 @@ impl Workspace {
                 locked: false,
                 fixed_width: false,
                 fixed_height: false,
+                strip_materials: STRIP_MATERIALS.to_vec(),
             },
         }
     }
@@ -895,6 +906,46 @@ impl Workspace {
             if c.booths.iter().any(|b| b.tabs.contains(&Palette::ToolSlider)) {
                 c.width = w;
             }
+        }
+    }
+
+    /// Whether the right strip has material palette `k`'s own button: not taken off, and the palette
+    /// still on a right dock's page (one moved into another booth, the left dock or a window of its own
+    /// has its tab there instead).
+    pub fn strip_material(&self, k: u8) -> bool {
+        let holds = |b: &Booth| b.paged() && b.all.contains(&Palette::Material(k));
+        self.strip_materials.contains(&k) && self.right.iter().any(|c| c.booths.iter().any(holds))
+    }
+
+    /// Material palette `k`'s own button on the right strip: put back in its place among the shipped
+    /// ones, or taken off.
+    pub fn keep_strip_material(&mut self, k: u8, on: bool) {
+        let kept = std::mem::take(&mut self.strip_materials);
+        self.strip_materials =
+            STRIP_MATERIALS.into_iter().filter(|m| if *m == k { on } else { kept.contains(m) }).collect();
+    }
+
+    /// Whether a right strip has nothing left to show: no palette of its docks and no material button.
+    fn strip_bare(&self) -> bool {
+        let shows = |c: &Column| !c.booths.is_empty() && !c.hides_all();
+        !self.right.iter().any(shows) && !STRIP_MATERIALS.into_iter().any(|k| self.strip_material(k))
+    }
+
+    /// Whether the column has gone from the window: every palette it holds is hidden (measured); a
+    /// right strip stays while it still has a button, and goes with its last one.
+    pub fn gone(&self, side: Side, col: &Column) -> bool {
+        let strip = side == Side::Right && (col.pinned_strip || col.booths.is_empty());
+        if strip { (col.booths.is_empty() || col.hides_all()) && self.strip_bare() } else { col.hides_all() }
+    }
+
+    /// The width column `col` of `side` takes in the sizes `m`.
+    fn column_width(&self, side: Side, col: &Column, m: &Metrics) -> f32 {
+        match () {
+            _ if self.gone(side, col) => 0.0,
+            // (its palettes hidden, the strip's material buttons left)
+            _ if col.hides_all() && col.strip => m.strip,
+            _ if col.hides_all() => COLLAPSED,
+            _ => col.shown_width(m),
         }
     }
 
@@ -957,8 +1008,16 @@ impl Workspace {
             f if f > t => f - 1,
             f => f,
         };
+        let emptied = booth.tabs.is_empty();
+        // nothing left to show beside the tablet's strip: the dock shuts, its buttons stay
+        if let Some(col) = self.column_mut(side, c)
+            && col.pinned_strip
+            && col.hides_all()
+        {
+            col.collapsed = true;
+        }
         // the page's last palette hidden: the column's own booths come back
-        if booth.tabs.is_empty()
+        if emptied
             && let Some(col) = self.column_mut(side, c)
             && col.page == Some(b)
         {
@@ -1256,14 +1315,14 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (edge, mut rest) = body.split_left(edge);
     let mut left = Vec::new();
     for (k, col) in w.left.iter().enumerate() {
-        let (c, r) = rest.split_left(col.shown_width(&m));
+        let (c, r) = rest.split_left(w.column_width(Side::Left, col, &m));
         let last = w.app && k + 1 == w.left.len();
         // the tablet app's line between two open columns is two device pixels too (measured: 101-102
         // and 603-604 px either side of the open tool group column, one beside its folded bar)
         let open_pair = w.app && !col.collapsed && w.left.get(k + 1).is_some_and(|n| !n.collapsed);
         let split = match () {
             // a column with every palette hidden goes with its splitter (measured)
-            _ if col.hides_all() => 0.0,
+            _ if w.gone(Side::Left, col) => 0.0,
             _ if last || open_pair => 2.0 * m.split,
             _ => m.split,
         };
@@ -1280,9 +1339,9 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
             right.push((R::new(rest.right(), rest.y, 0.0, rest.h), R::new(rest.right(), rest.y, 0.0, rest.h)));
             continue;
         }
-        let (c, r) = rest.split_right(col.shown_width(&m));
+        let (c, r) = rest.split_right(w.column_width(Side::Right, col, &m));
         // measured: no splitter beside the desktop's empty strip, the column next to it straight on
-        let gap = if (col.collapsed && col.booths.is_empty()) || col.hides_all() { 0.0 } else { m.split };
+        let gap = if (col.collapsed && col.booths.is_empty()) || w.gone(Side::Right, col) { 0.0 } else { m.split };
         let (s, r) = r.split_right(gap);
         right.push((c, s));
         rest = r;

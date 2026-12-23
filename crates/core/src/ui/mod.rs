@@ -8,6 +8,7 @@ pub mod adjust;
 mod advanced;
 pub mod animation;
 pub mod bar_settings;
+pub(crate) mod bar_tools;
 pub mod batch;
 mod build;
 pub mod canvas_menu;
@@ -798,6 +799,8 @@ pub struct Ui {
     pub(crate) show_category: bool,
     /// A sub tool being dragged along its list: which, and where the pointer is.
     pub(crate) reorder: Option<(usize, f32, f32)>,
+    /// A tool or a tool group being dragged towards the command bar.
+    pub(crate) bar_tool: Option<bar_settings::BarDrag>,
     /// View › Selection Launcher and Text launcher: the bars under a selection and under the text
     /// being typed show (both on, measured).
     pub(crate) selection_launcher: bool,
@@ -1035,6 +1038,7 @@ impl Ui {
             advanced: None,
             show_category: false,
             reorder: None,
+            bar_tool: None,
             selection_launcher: true,
             selection_border: true,
             text_launcher: true,
@@ -1904,7 +1908,12 @@ impl Ui {
     }
 
     /// Hides `palette` (its tab leaves its booth; see [`layout::Workspace::hide`]).
+    /// A material palette's button on the right strip goes with it (GUESS: as a hidden palette's icon
+    /// goes); the strip's own button only shuts its palette (`Action::ShowMaterial`).
     pub fn hide_palette(&mut self, e: &mut Editor, palette: Palette) {
+        if let Palette::Material(k) = palette {
+            self.work.keep_strip_material(k, false);
+        }
         if self.work.hide(palette) {
             self.sync_viewport(e);
             self.bump();
@@ -2679,10 +2688,33 @@ impl Ui {
                     self.finger_tip_up(None);
                 }
                 self.popup_press_moved(x, y);
+                // a drag starts at once with the mouse or the pen; a finger holds still first, as moved
+                // at once it scrolls the list under it (ours)
+                let mouse_or_pen = ev.kind != PointerKind::Touch;
+                let held = p.scrolling.is_none() && simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP);
+                let far = (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP;
+                // a floating window's fold or close mark dragged moves the window (ours: over a palette as
+                // narrow as the Tool palette the marks cover the title bar's middle)
+                if let Hit::FloatFold(i) | Hit::FloatClose(i) = p.hit
+                    && far
+                    && !self.work.locked
+                {
+                    p.hit = Hit::FloatTitle(i);
+                    p.last = p.start;
+                    self.press = Some(p);
+                }
                 if p.hit.drags() {
                     self.drag(e, t, x, y);
                 } else if self.dock_follow(p.hit, p.start, x, y, SCROLL_SLOP) {
                     // a palette, a booth or a floating window dragged (`docking`)
+                } else if self.bar_tool_follow(
+                    e,
+                    p.hit,
+                    far && (held || (mouse_or_pen && self.leaves_list(&p, x, y))),
+                    x,
+                    y,
+                ) {
+                    // a tool or a tool group dragged towards the command bar
                 } else if (ev.kind != PointerKind::Touch
                     || self.materials.drag.is_some()
                     || self.quick.drag.is_some()
@@ -2693,15 +2725,13 @@ impl Ui {
                     // (a finger holds it first: moved at once it scrolls the list, ours)
                     // a material dragged towards the canvas, a Quick Access item along its set
                 } else if let Hit::SubTool(i) = p.hit
-                    && ev.kind != PointerKind::Touch
+                    && (mouse_or_pen || !(self.simple || self.mobile_shown()))
                     // (Simple Mode's list has no scroll bar: a pen scrolls it too, unless it held first)
-                    && (!self.simple
-                        || self.reorder.is_some()
-                        || simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP))
+                    && (self.reorder.is_some() || held || (mouse_or_pen && !self.simple))
                     && palettes::slot_mode(self.slot) == ToolMode::Draw
                     && (self.reorder.is_some()
                         || (y - p.start.1).abs() > SCROLL_SLOP
-                        || (self.tool_cells() && (x - p.start.0).abs() > SCROLL_SLOP))
+                        || ((self.tool_cells() || !mouse_or_pen) && (x - p.start.0).abs() > SCROLL_SLOP))
                 {
                     // measured: the row follows the pointer, a red line where it will land
                     if self.reorder.is_none() {
@@ -2740,12 +2770,12 @@ impl Ui {
                     // will land (ours, as a set dragged along its list)
                     self.tile_drag = Some((usize::from(i), (x, y)));
                 } else if let Hit::BarRow(i) = p.hit
-                    && ev.kind != PointerKind::Touch
-                    && (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP
+                    && (mouse_or_pen || held || self.bar_dragging())
+                    && (far || self.bar_dragging())
                     && self.bar_drag_move(e, i, x, y)
                 {
-                    // a command line of Command Bar Settings' tree follows the pointer (pen and mouse;
-                    // fingers scroll the tree)
+                    // a command line of Command Bar Settings' tree follows the pointer (a finger moved
+                    // at once scrolls the tree)
                 } else if let Some(s) = p.scrolling {
                     self.scroll_by(s, p.last.1 - y);
                 } else if let Some(s) = p.under
@@ -2781,9 +2811,24 @@ impl Ui {
                     self.material_drop(e, t, id, x, y);
                 } else if let Some(d) = self.quick.drag.take() {
                     self.quick_drop(d, x, y);
-                } else if let Some((from, ..)) = self.reorder.take() {
-                    let to = self.drop_slot(x, y);
-                    e.tools_mut().move_sub_tool(from, to);
+                } else if let Some(d) = self.bar_tool.take()
+                    && self.bar_tool_drop(e, d.key, x, y)
+                {
+                    // (let go elsewhere, the press was on its button: the same as a press)
+                } else if let Some((from, ..)) = self.reorder {
+                    self.reorder = Some((from, x, y));
+                    let out = self.sub_tool_out(e);
+                    self.reorder = None;
+                    match out {
+                        // out of its palette: on the command bar a button of its own, elsewhere nothing
+                        Some(d) => {
+                            self.bar_tool_drop(e, d.key, x, y);
+                        }
+                        None => {
+                            let to = self.drop_slot(x, y);
+                            e.tools_mut().move_sub_tool(from, to);
+                        }
+                    }
                 } else if let Some((id, _)) = self.layer_drag.take() {
                     if let Some((target, drop)) = self.layer_drop(e, y) {
                         e.move_layer_to(id, target, drop);
@@ -2833,6 +2878,7 @@ impl Ui {
                     self.press = None;
                     self.spin_hold = None;
                     self.reorder = None;
+                    self.bar_tool = None;
                     self.dock_drag = None;
                     self.materials.drag = None;
                     self.quick.drag = None;
@@ -2917,6 +2963,17 @@ impl Ui {
     pub fn scroll_to(&mut self, id: ScrollId, top: f32) {
         self.scroll.insert(id, top.max(0.0));
         self.bump();
+    }
+
+    /// Whether press `p` moved to (`x`, `y`) takes what it is on out of its list rather than scrolling
+    /// the list: a list with nothing to scroll, a move that began sideways, or one gone past the list's
+    /// side (ours).
+    fn leaves_list(&self, p: &Press, x: f32, y: f32) -> bool {
+        let Some(s) = p.under else { return true };
+        let sideways = p.scrolling.is_none() && (x - p.start.0).abs() > (y - p.start.1).abs();
+        let list = self.hits.iter().rev().find(|(r, h)| *h == Hit::Scroll(s) && r.contains(p.start.0, p.start.1));
+        let past = list.is_some_and(|(r, _)| x < r.x - SCROLL_SLOP || x > r.right() + SCROLL_SLOP);
+        sideways || past || self.extents.get(&s).is_none_or(|(content, view)| content <= view)
     }
 
     fn scroll_by(&mut self, s: ScrollId, dy: f32) {
@@ -3933,7 +3990,16 @@ impl Ui {
             Action::ShowPalette(p) => self.show_palette(e, p),
             Action::TogglePalette(p) => self.toggle_palette(e, p),
             Action::HidePalette(p) => self.hide_palette(e, p),
-            Action::ShowMaterial(k) => self.toggle_palette(e, Palette::Material(k)),
+            Action::TakeTool(key) => self.take_bar_tool(e, t, key),
+            Action::ShowMaterial(k) => {
+                let palette = Palette::Material(k);
+                if self.work.shows(palette) {
+                    self.work.hide(palette);
+                    self.sync_viewport(e);
+                } else {
+                    self.show_palette(e, palette);
+                }
+            }
             Action::Material(k, a) => self.material_action(e, t, k, a),
             Action::Quick(a) => self.quick_action(e, t, a),
             Action::PaletteDock(k) => {
@@ -5547,11 +5613,15 @@ impl Ui {
                         None => e.tools_mut().duplicate_sub_tool(&t.name, t.colour),
                     };
                 } else {
+                    let names = bar_tools::names_in_hand(e);
                     e.tools_mut().set_properties(&t.name, t.colour);
+                    bar_tools::follow_names(e, &names);
                 }
             }
             Dialog::GroupName(name) => {
+                let names = bar_tools::names_in_hand(e);
                 e.tools_mut().rename_group(&name);
+                bar_tools::follow_names(e, &names);
             }
             Dialog::ModifierKeys(mut m) => {
                 // the question still up: OK waits for its answer; a detail dialog up: OK is its
@@ -6268,6 +6338,11 @@ impl Ui {
         }
     }
 
+    /// Whether a line of Command Bar Settings' tree is being dragged.
+    fn bar_dragging(&self) -> bool {
+        matches!(&self.dialog, Some(Dialog::BarSettings(b)) if b.drag.is_some())
+    }
+
     /// Command Bar Settings' tree line `i` dragged to (`x`, `y`): a command line our pictures draw and
     /// the bar lacks follows the pointer; false for any other line (it scrolls the tree instead).
     fn bar_drag_move(&mut self, e: &Editor, i: u16, x: f32, y: f32) -> bool {
@@ -6277,7 +6352,6 @@ impl Ui {
             None => {
                 let rows = bar_settings::shown(self, e, b);
                 rows.get(usize::from(i))
-                    .filter(|row| !row.parent)
                     .and_then(|row| bar_settings::line_key(self, e, b, &row.path).map(|k| (k, row.label.clone())))
             }
         };
