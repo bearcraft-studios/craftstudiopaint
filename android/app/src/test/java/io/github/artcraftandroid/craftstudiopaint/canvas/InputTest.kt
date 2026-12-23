@@ -27,6 +27,19 @@ class InputTest {
     }
 
     @Test
+    fun aPenAndAPalmTheSystemNumbersAlikeAreTwoPointers() {
+        // (each device counts its pointers from 0)
+        val pen = Input.id(5, 0, true)
+        val hand = (0..9).map { Input.id(3, it, true) }
+        assertEquals(11, (hand + pen).toSet().size)
+        // a device the system made up (-1) and the one it names for a touch it calls off (0)
+        assertEquals(4, setOf(pen, hand[0], Input.id(-1, 0, true), Input.id(0, 0, true)).size)
+        // as it was
+        assertEquals(Input.id(3, 1, false), Input.id(5, 1, false))
+        assertEquals(1uL, Input.id(5, 1, false))
+    }
+
+    @Test
     fun aSampleIsAsOldAsTheSystemStampedIt() {
         // an app busy for 600 ms takes in a finger that moved 570 ms ago
         assertEquals(0.57, Input.age(10_600L, 10_030L), 1e-9)

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.core.DeviceFacts
 import io.github.artcraftandroid.craftstudiopaint.core.FileKind
 import io.github.artcraftandroid.craftstudiopaint.core.LayoutKind
+import io.github.artcraftandroid.craftstudiopaint.core.PointerReport
 import io.github.artcraftandroid.craftstudiopaint.core.PointerSample
 import io.github.artcraftandroid.craftstudiopaint.core.Session
 import io.github.artcraftandroid.craftstudiopaint.core.systemFontFolders
@@ -84,8 +85,12 @@ class CanvasViewModel : ViewModel() {
      * only when its own state moved; once one came down or lifted (not [moving]), when anything it
      * shows may have changed (undo, the thumbnails), not before a stroke's first samples when nothing did.
      */
-    fun report(samples: List<PointerSample>, moving: Boolean) {
-        val after = session.pointerReport(samples)
+    fun report(samples: List<PointerSample>, moving: Boolean) = reported(session.pointerReport(samples), moving)
+
+    /** The system called off all that is down. */
+    fun calledOff() = reported(session.touchCalledOff(), false)
+
+    private fun reported(after: PointerReport, moving: Boolean) {
         if (if (moving) after.revision != uiSeen else after.read) {
             changed()
         } else if (!moving) {

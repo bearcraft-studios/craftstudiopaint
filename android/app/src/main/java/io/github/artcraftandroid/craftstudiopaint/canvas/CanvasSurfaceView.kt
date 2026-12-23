@@ -86,7 +86,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                     val kind = Input.kind(e.getToolType(i))
                     val pen = kind == PointerKind.PEN
                     samples += PointerSample(
-                        e.getPointerId(i).toULong(), Phase.MOVE, kind,
+                        Input.id(e.deviceId, e.getPointerId(i)), Phase.MOVE, kind,
                         e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
                         e.getHistoricalTouchMajor(i, h) / 2f,
                         if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else Float.NaN,
@@ -100,6 +100,9 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             // the whole touch, or one finger of it
             Phase.CANCEL -> if (e.actionMasked == MotionEvent.ACTION_POINTER_UP) {
                 samples += sample(e, e.actionIndex, phase, now)
+            } else if (Input.DEVICES_APART) {
+                vm.calledOff()
+                return true
             } else {
                 for (i in 0 until e.pointerCount) samples += sample(e, i, phase, now)
             }
@@ -132,7 +135,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         val kind = Input.kind(e.getToolType(i))
         val pen = kind == PointerKind.PEN
         return PointerSample(
-            e.getPointerId(i).toULong(), phase, kind,
+            Input.id(e.deviceId, e.getPointerId(i)), phase, kind,
             e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
             if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else Float.NaN,
             if (pen) Input.azimuth(e.getOrientation(i)) else Float.NaN,

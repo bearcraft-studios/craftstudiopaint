@@ -426,6 +426,14 @@ impl Touches {
         }
     }
 
+    /// The system called the fingers off at `time` without saying which: none of them is down any more.
+    pub fn fingers_called_off(&mut self, e: &mut Editor, time: f64) {
+        let fingers: Vec<_> = self.fingers.iter().map(|f| (f.id, f.at)).collect();
+        for (id, at) in fingers {
+            self.handle(e, PointerEvent::new(id, Phase::Cancel, PointerKind::Touch, at.x, at.y, 0.0, 0.0, time));
+        }
+    }
+
     /// Ends what pointer `id` is doing where it got to, as its lift would.
     fn finish(&mut self, e: &mut Editor, id: u64) {
         if self.waiting.as_ref().is_some_and(|w| w.id == id) {

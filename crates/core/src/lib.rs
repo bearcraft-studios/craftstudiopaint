@@ -15,6 +15,8 @@ pub mod animexport;
 pub mod animfile;
 pub mod applog;
 mod brushfile;
+#[cfg(test)]
+mod called_off_tests;
 pub mod clip;
 pub mod cls;
 pub mod colours;
@@ -177,6 +179,10 @@ pub(crate) struct State {
     /// all that isn't saved was last kept for want of memory.
     weighed: Option<(u64, usize)>,
     kept_for_memory: Option<f64>,
+    /// The pens and mice that are down, and when the system called all that is down off, until one of them
+    /// tells of itself again.
+    pens: Vec<u64>,
+    called_off: Option<f64>,
     /// The sub tool files brought in, by their keys (kept in the settings folder too).
     pub(crate) sub_tool_files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     #[cfg(test)]
@@ -230,6 +236,9 @@ pub struct PointerReport {
     pub read: bool,
 }
 
+/// How long a pen's work waits for its next sample once the system called everything off, seconds.
+const CALLED_OFF: f64 = 1.0;
+
 impl State {
     /// The settings that say why the app looks and acts as it does, for the log.
     fn settings_said(&self) -> String {
@@ -259,11 +268,53 @@ impl State {
     /// two of them once both their places are in, and one held still long enough is a long press (what
     /// shows is read again then).
     fn fingers_held(&mut self, now: f64) {
+        if self.called_off.is_some_and(|t| now - t >= CALLED_OFF) {
+            self.called_off = None;
+            for id in std::mem::take(&mut self.pens) {
+                self.pointer_lost(id);
+            }
+            self.ui.bump_revision();
+        }
         self.touches.settle(&mut self.editor);
         self.ui.held_menu(&mut self.editor, now);
         if self.touches.hold(&mut self.editor, now) {
             self.ui.bump_revision();
         }
+    }
+
+    /// What an app has to read again after the pointers told so far.
+    fn reported(&mut self, now: f64) -> PointerReport {
+        self.ui.set_clock(now);
+        self.fingers_held(now);
+        PointerReport {
+            revision: self.ui.shown_revision(&self.editor, &self.touches),
+            read: self.ui.unread(&self.editor, &self.touches),
+        }
+    }
+
+    /// Pointer `id`'s lift won't come: what it does ends where it got to.
+    fn pointer_lost(&mut self, id: u64) {
+        self.ui.pointer_lost(&mut self.editor, &mut self.touches, id);
+        self.touches.lost(&mut self.editor, id);
+    }
+
+    /// A pen's or a mouse's event: which of them are down, and none of them is called off.
+    fn pen_told(&mut self, ev: &PointerEvent) {
+        self.called_off = None;
+        match ev.phase {
+            Phase::Down if !self.pens.contains(&ev.id) => self.pens.push(ev.id),
+            Phase::Up | Phase::Cancel => self.pens.retain(|p| *p != ev.id),
+            _ => {}
+        }
+    }
+
+    /// See [`Session::touch_called_off`].
+    fn touch_called_off(&mut self, now: f64) {
+        if let Some(id) = self.ui.pressed_by().filter(|id| !self.pens.contains(id)) {
+            self.ui.pointer_lost(&mut self.editor, &mut self.touches, id);
+        }
+        self.touches.fingers_called_off(&mut self.editor, now);
+        self.called_off = (!self.pens.is_empty()).then_some(now);
     }
 
     /// The recovery data at `now` (the session's clock): a document saved or closed since has its data
@@ -769,6 +820,9 @@ impl Session {
 
     /// One pointer event taken in: the interface's, or the canvas's (see [`Session::pointer`]).
     fn take_pointer(&self, st: &mut State, event: PointerEvent, arrived: f64) -> Option<TouchOutcome> {
+        if event.kind != PointerKind::Touch {
+            st.pen_told(&event);
+        }
         let was = st.editor.stroking();
         let out = if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
             // (a hand resting on the canvas while the pen is on a palette doesn't tap)
@@ -949,6 +1003,8 @@ impl Session {
             recovery_opened: None,
             weighed: None,
             kept_for_memory: None,
+            pens: Vec::new(),
+            called_off: None,
             sub_tool_files: std::collections::HashMap::new(),
             #[cfg(test)]
             counts: Counts::default(),
@@ -1051,12 +1107,20 @@ impl Session {
             for s in &samples {
                 self.take_pointer(st, s.event(now), now);
             }
-            st.ui.set_clock(now);
-            st.fingers_held(now);
-            PointerReport {
-                revision: st.ui.shown_revision(&st.editor, &st.touches),
-                read: st.ui.unread(&st.editor, &st.touches),
-            }
+            st.reported(now)
+        })
+    }
+
+    /// The system called off all that is down without saying what that was (one finger at the screen's
+    /// corner stands for it all). The fingers are gone. A pen or a mouse may well go on: another device's
+    /// pointer coming down is told this way too; without a sample for [`CALLED_OFF`] seconds what it was
+    /// doing ends where it got to and is kept.
+    pub fn touch_called_off(&self) -> PointerReport {
+        let now = self.shared.now();
+        self.with_canvas_state(|st| {
+            applog::actions::remember("the system called the touch off");
+            st.touch_called_off(now);
+            st.reported(now)
         })
     }
 
@@ -1064,8 +1128,8 @@ impl Session {
     /// ends where it got to and is kept, and a press on the interface is called off.
     pub fn pointer_lost(&self, id: u64) {
         self.with(|st| {
-            st.ui.pointer_lost(&mut st.editor, &mut st.touches, id);
-            st.touches.lost(&mut st.editor, id);
+            st.pens.retain(|p| *p != id);
+            st.pointer_lost(id);
         });
     }
 
@@ -1243,7 +1307,8 @@ impl Session {
         let now = self.shared.now();
         self.look(|st| {
             let held = st.touches.hold_in(now);
-            [st.ui.wake_after(&st.editor, now), held, st.recovery_wake(now)]
+            let called_off = st.called_off.map(|t| (t + CALLED_OFF - now).max(0.01));
+            [st.ui.wake_after(&st.editor, now), held, called_off, st.recovery_wake(now)]
                 .into_iter()
                 .flatten()
                 .reduce(f64::min)

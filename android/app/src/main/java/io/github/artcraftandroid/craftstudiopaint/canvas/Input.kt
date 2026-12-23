@@ -13,6 +13,18 @@ import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
  * action is, and a key's name. Only translation; what they mean is the core's.
  */
 object Input {
+    /**
+     * Each input device's pointers have numbers of their own, and a touch the system calls off ends all the
+     * fingers (its event names one, at the corner) but no pen's stroke. False: pointers go by the system's
+     * numbers alone, a pen's and a finger's alike, and only the one named ends, as before 2026-12-23; to go
+     * back to should a device lose strokes.
+     */
+    const val DEVICES_APART = true
+
+    /** The number the core knows pointer [pointer] of input device [device] by. */
+    fun id(device: Int, pointer: Int, apart: Boolean = DEVICES_APART): ULong =
+        (if (apart) (device.toLong() shl 8) or pointer.toLong() else pointer.toLong()).toULong()
+
     fun kind(toolType: Int): PointerKind = when (toolType) {
         MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> PointerKind.PEN
         MotionEvent.TOOL_TYPE_MOUSE -> PointerKind.MOUSE

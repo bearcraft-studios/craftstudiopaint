@@ -2531,6 +2531,11 @@ impl Ui {
         self.press.is_some()
     }
 
+    /// The pointer held on the interface.
+    pub(crate) fn pressed_by(&self) -> Option<u64> {
+        self.press.map(|p| p.id)
+    }
+
     /// Pointer `id`'s lift won't come: its press on the interface is called off.
     pub fn pointer_lost(&mut self, e: &mut Editor, t: &mut Touches, id: u64) {
         let (x, y) = self.pointer_at;
