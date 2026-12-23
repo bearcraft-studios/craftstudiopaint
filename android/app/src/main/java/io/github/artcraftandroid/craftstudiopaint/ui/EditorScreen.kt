@@ -157,7 +157,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (uri != null) vm.viewModelScope.launch { addPicture(context, vm, uri) }
     }
     val importSubTool = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) vm.viewModelScope.launch { importToolFiles(context, vm, uris) }
+        if (uris.isNotEmpty()) inTurn(vm) { importToolFiles(context, vm, uris) }
     }
     val importPages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) inTurn(vm) { importPages(context, vm, uris) }
@@ -976,7 +976,8 @@ internal suspend fun importToolFiles(context: Context, vm: CanvasViewModel, uris
         }
     }
     if (uris.size > TOOL_FILES_AT_ONCE) unread.add("${uris.size - TOOL_FILES_AT_ONCE} more files: not taken, $TOOL_FILES_AT_ONCE at most at once.")
-    vm.session.importSubToolFiles(names, files, unread)
+    // off the interface's thread: a large batch takes seconds (the core holds the session only to place it)
+    withContext(Dispatchers.Default) { vm.session.importSubToolFiles(names, files, unread) }
     vm.changed()
 }
 

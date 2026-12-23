@@ -3,6 +3,9 @@
 //! large is bounded (`zipread`), a path inside an archive is never used, and a file that can't be
 //! read is named while the others are taken. Nothing here decrypts anything.
 
+use craftstudiopaint_engine::subtool::ToolKind;
+use craftstudiopaint_engine::tools::{SubTool, ToolSet};
+
 use crate::{Session, State, settings, sut, zipread};
 
 /// Where a file's tools went: the tool and group, and the names they took.
@@ -25,55 +28,143 @@ fn guarded<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| Err("It can't be read.".to_owned()))
 }
 
-fn keep(st: &mut State, key: &str, bytes: Vec<u8>, what: &str) {
-    if let Some(dir) = &st.settings_dir
-        && let Err(e) = settings::keep_sub_tool_file(dir, key, &bytes)
-    {
-        log::warn!("keeping {what} file {key}: {e}");
+/// A file read: its key, its bytes and the sub tool or group in it, ready to be placed.
+struct Made {
+    key: String,
+    bytes: Vec<u8>,
+    tools: Tools,
+}
+
+enum Tools {
+    One(Box<SubTool>),
+    Group { name: String, subs: Vec<SubTool> },
+}
+
+/// The kind a Photoshop brush file's brushes are made: the group in hand's.
+fn kind_in_hand(tools: &ToolSet) -> ToolKind {
+    let first = tools.group().and_then(|g| g.sub_tools.first());
+    first.filter(|s| s.op.is_none()).map_or(ToolKind::Brush, |s| s.settings.kind)
+}
+
+/// File `name` read, whatever of the tool files it is. Nothing of the session is needed for it.
+fn read(name: &str, bytes: Vec<u8>, kind: ToolKind) -> Result<Made, String> {
+    // a tool group file or a Photoshop brush file: a group of its own (measured)
+    if sut::is_group(&bytes) || sut::is_brush_file(&bytes) {
+        return read_group(name, bytes, kind);
     }
-    st.sub_tool_files.insert(key.to_owned(), std::sync::Arc::new(bytes));
+    let file = guarded(|| sut::read(name, &bytes))?;
+    let key = sut::key_of(&bytes);
+    Ok(Made { tools: Tools::One(Box::new(sut::sub_tool_of(file, key.clone()))), key, bytes })
+}
+
+fn read_group(name: &str, bytes: Vec<u8>, kind: ToolKind) -> Result<Made, String> {
+    let group = guarded(|| {
+        if sut::is_brush_file(&bytes) { sut::read_brushes(name, &bytes, kind) } else { sut::read_group(name, &bytes) }
+    })?;
+    let subs = group.sub_tools.into_iter().map(sut::group_sub_tool).collect();
+    Ok(Made { key: sut::key_of(&bytes), bytes, tools: Tools::Group { name: group.name, subs } })
+}
+
+/// Keeps the file with the settings in folder `dir`, so that its tools are there at the next start.
+fn keep(dir: Option<&std::path::Path>, made: &Made) {
+    if let Some(dir) = dir
+        && let Err(e) = settings::keep_sub_tool_file(dir, &made.key, &made.bytes)
+    {
+        log::warn!("keeping sub tool file {}: {e}", made.key);
+    }
+}
+
+/// Puts what a file read holds where a file brought in goes: a sub tool at the end of the group in
+/// hand, a group at the end of the tool in hand's groups, chosen (measured).
+fn place(st: &mut State, made: Made) -> Result<Placed, String> {
+    let group = matches!(made.tools, Tools::Group { .. });
+    let added = match made.tools {
+        Tools::One(sub) => st.editor.tools_mut().add_sub_tool(*sub),
+        Tools::Group { name, subs } => st.editor.tools_mut().add_group(&name, subs, Some(made.key.clone())),
+    };
+    if !added {
+        return Err(format!("There is no tool to take {}.", if group { "these sub tools" } else { "this sub tool" }));
+    }
+    st.sub_tool_files.insert(made.key, std::sync::Arc::new(made.bytes));
+    let subs = st.editor.tools().group().map_or(&[][..], |g| g.sub_tools.as_slice());
+    let from = if group { 0 } else { subs.len().saturating_sub(1) };
+    let names = subs.iter().skip(from).map(|s| s.name.clone()).collect();
+    Ok(Placed { place: place_in_hand(st), names })
 }
 
 /// One sub tool file (a tool group or Photoshop brush file goes on to `bring_in_group`).
 pub(crate) fn bring_in(st: &mut State, name: &str, bytes: Vec<u8>) -> Result<Placed, String> {
-    // a tool group file or a Photoshop brush file: a group of its own (measured)
-    if sut::is_group(&bytes) || sut::is_brush_file(&bytes) {
-        return bring_in_group(st, name, bytes);
-    }
-    let file = guarded(|| sut::read(name, &bytes))?;
-    let key = sut::key_of(&bytes);
-    let made = sut::sub_tool_of(file, key.clone());
-    if !st.editor.tools_mut().add_sub_tool(made) {
-        return Err("There is no tool to take this sub tool.".to_owned());
-    }
-    keep(st, &key, bytes, "sub tool");
-    let names =
-        st.editor.tools().group().and_then(|g| g.sub_tools.last()).map(|s| s.name.clone()).into_iter().collect();
-    Ok(Placed { place: place_in_hand(st), names })
+    let made = read(name, bytes, kind_in_hand(st.editor.tools()))?;
+    keep(st.settings_dir.as_deref(), &made);
+    place(st, made)
 }
 
 /// A tool group file or Photoshop brush file (measured: a new group named after the file at the end
 /// of the tool in hand's groups, chosen).
 pub(crate) fn bring_in_group(st: &mut State, name: &str, bytes: Vec<u8>) -> Result<Placed, String> {
-    let kind = st
-        .editor
-        .tools()
-        .group()
-        .and_then(|g| g.sub_tools.first())
-        .filter(|s| s.op.is_none())
-        .map_or(craftstudiopaint_engine::subtool::ToolKind::Brush, |s| s.settings.kind);
-    let group = guarded(|| {
-        if sut::is_brush_file(&bytes) { sut::read_brushes(name, &bytes, kind) } else { sut::read_group(name, &bytes) }
-    })?;
-    let key = sut::key_of(&bytes);
-    let subs = group.sub_tools.into_iter().map(sut::group_sub_tool).collect();
-    if !st.editor.tools_mut().add_group(&group.name, subs, Some(key.clone())) {
-        return Err("There is no tool to take these sub tools.".to_owned());
+    let made = read_group(name, bytes, kind_in_hand(st.editor.tools()))?;
+    keep(st.settings_dir.as_deref(), &made);
+    place(st, made)
+}
+
+/// Which tool, group and sub tool are in hand (each by its place in its list), and the group's name.
+#[derive(Clone, PartialEq)]
+struct Hand {
+    tool: usize,
+    group: usize,
+    sub: usize,
+    named: String,
+}
+
+impl Hand {
+    fn of(tools: &ToolSet) -> Hand {
+        let group = tools.group();
+        Hand {
+            tool: tools.current(),
+            group: tools.tool().map_or(0, |t| t.selected),
+            sub: group.map_or(0, |g| g.selected),
+            named: group.map_or_else(String::new, |g| g.name.clone()),
+        }
     }
-    keep(st, &key, bytes, "tool group");
-    let names =
-        st.editor.tools().group().map(|g| g.sub_tools.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
-    Ok(Placed { place: place_in_hand(st), names })
+
+    /// Takes the group in hand again; the sub tool it has chosen is left as it is.
+    fn take_group(&self, tools: &mut ToolSet) {
+        tools.select_tool(self.tool);
+        tools.select_group(self.group);
+    }
+
+    /// Whether the group is still where it was.
+    fn stands(&self, tools: &ToolSet) -> bool {
+        let group = tools.tools.get(self.tool).and_then(|t| t.groups.get(self.group));
+        group.is_some_and(|g| g.name == self.named)
+    }
+}
+
+/// Places the files of a batch begun with `then` in hand, all of them in one go. They go where the
+/// person was as they picked them. The last one is chosen, unless the person took up another tool
+/// since or draws just now: that one stays in hand.
+fn place_all(st: &mut State, then: &Hand, made: Vec<(String, Made)>, problems: &mut Vec<String>) -> Vec<Placed> {
+    let now = Hand::of(st.editor.tools());
+    let busy = now != *then || st.editor.stroking();
+    // (going to the group and back chooses nothing: a locked sub tool keeps its changes)
+    st.editor.tools_mut().set_quiet(true);
+    if busy && then.stands(st.editor.tools()) {
+        then.take_group(st.editor.tools_mut());
+    }
+    let mut placed = Vec::new();
+    for (name, made) in made {
+        match place(st, made) {
+            Ok(p) => placed.push(p),
+            Err(e) => problems.push(format!("{name}: {e}")),
+        }
+    }
+    let tools = st.editor.tools_mut();
+    if busy {
+        now.take_group(tools);
+        tools.select_sub_tool(now.sub);
+    }
+    tools.set_quiet(false);
+    placed
 }
 
 /// Whether a file is one a batch takes by its name out of an archive.
@@ -120,9 +211,9 @@ pub(crate) fn report(placed: &[Placed], problems: &[String]) -> String {
     }
 }
 
-/// Several files at once, or a .zip of them: each one is brought in, a bad one is named and the
-/// rest are taken. Whether any came in.
-pub(crate) fn batch(st: &mut State, items: Vec<(String, Vec<u8>)>, unread: Vec<String>) -> bool {
+/// Several files at once, or a .zip of them: the files to bring in (an archive's taken out of it), and
+/// a line for each that can't be, after `unread`'s. Nothing of the session is needed for it.
+fn gathered(items: Vec<(String, Vec<u8>)>, unread: Vec<String>) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let mut problems: Vec<String> = unread.into_iter().take(zipread::MAX_TAKEN).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for (name, bytes) in items {
@@ -149,22 +240,21 @@ pub(crate) fn batch(st: &mut State, items: Vec<(String, Vec<u8>)>, unread: Vec<S
         ));
         files.truncate(zipread::MAX_TAKEN);
     }
-    let mut placed = Vec::new();
-    for (name, bytes) in files {
-        match bring_in(st, &name, bytes) {
-            Ok(p) => placed.push(p),
-            Err(e) => problems.push(format!("{name}: {e}")),
-        }
-    }
+    (files, problems)
+}
+
+/// A batch is in: the one notice of what came in (`placed`) and what did not (`problems`). Whether any
+/// came in.
+fn tell_batch(st: &mut State, placed: &[Placed], problems: &[String]) -> bool {
     if !placed.is_empty() {
         st.ui.bump_revision();
     }
     // (why alone: a problem begins with the file's name)
-    for p in &problems {
+    for p in problems {
         let why = p.rsplit_once(": ").map_or("a file was left", |(_, why)| why);
         crate::applog::tell("sub tool import", why);
     }
-    st.ui.tell(report(&placed, &problems));
+    st.ui.tell(report(placed, problems));
     !placed.is_empty()
 }
 
@@ -177,16 +267,42 @@ impl Session {
     /// came in and where, and what did not and why. Whether any came in.
     pub fn import_sub_tool_files(&self, names: Vec<String>, files: Vec<Vec<u8>>, unread: Vec<String>) -> bool {
         let items: Vec<(String, Vec<u8>)> = names.into_iter().zip(files).collect();
-        self.with(|st| batch(st, items, unread))
+        // read and kept without the session: the canvas and the interface go on while a large batch is
+        // (held for all of it, the app stood still for seconds, and the system offers to close an app that
+        // does). Placed in one go when all are read, whatever the person did meanwhile
+        let (then, kind, dir) = self.look(|st| {
+            let tools = st.editor.tools();
+            (Hand::of(tools), kind_in_hand(tools), st.settings_dir.clone())
+        });
+        let (files, mut problems) = gathered(items, unread);
+        let mut made = Vec::new();
+        for (name, bytes) in files {
+            match read(&name, bytes, kind) {
+                Ok(m) => {
+                    keep(dir.as_deref(), &m);
+                    made.push((name, m));
+                }
+                Err(e) => problems.push(format!("{name}: {e}")),
+            }
+        }
+        self.with(|st| {
+            let placed = place_all(st, &then, made, &mut problems);
+            // (kept at once: the person may leave the app just then)
+            if !placed.is_empty() {
+                st.keep_if_changed(true);
+            }
+            tell_batch(st, &placed, &problems)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::touch::{Phase, PointerEvent, PointerKind};
     use crate::ui::Dialog;
     use crate::zipread::tests::make;
-    use craftstudiopaint_engine::subtool::{BrushSettings, ToolKind};
+    use craftstudiopaint_engine::subtool::BrushSettings;
 
     fn pen_file(name: &str, size: f32) -> Vec<u8> {
         sut::write(name, ToolKind::Pen, 101, &BrushSettings::round(size), None)
@@ -236,6 +352,119 @@ mod tests {
         // the three are kept with the settings, and nothing was written anywhere else
         assert_eq!(dir.join("sub tools").read_dir().unwrap().count(), 3);
         assert_eq!(parent.read_dir().unwrap().count(), 1, "nothing beside the settings folder");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// `n` pen files, P0 on.
+    fn pens(n: u8) -> (Vec<String>, Vec<Vec<u8>>) {
+        (0..n).map(|i| (format!("P{i}.sut"), pen_file(&format!("P{i}"), 3.0 + f32::from(i)))).unzip()
+    }
+
+    /// The pen put down on the canvas and moved: a stroke under way.
+    fn begin_stroke(st: &mut State) {
+        for (phase, x) in [(Phase::Down, 560.0), (Phase::Move, 600.0)] {
+            let ev = PointerEvent::new(1, phase, PointerKind::Pen, x, 400.0, 0.5, 0.0, 0.0);
+            st.touches.handle(&mut st.editor, ev);
+        }
+        assert!(st.editor.stroking());
+    }
+
+    #[test]
+    fn a_batch_is_read_without_the_session_and_placed_in_one_go() {
+        let (s, parent, dir) = pen_session("held");
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        let there = group_names(&s).len();
+        let (names, files) = pens(5);
+        let before = s.shared.state.lock().counts;
+        assert!(s.import_sub_tool_files(names, files, vec![]));
+        let after = s.shared.state.lock().counts;
+        // the session held to see where they go and to place them, not while they are read and kept
+        assert_eq!((after.locks - before.locks, after.looked_after - before.looked_after), (2, 1));
+        assert!(told(&s).unwrap().starts_with("5 sub tools came in to Pen > "));
+        // in the middle of a stroke too they are kept there and then (the app may be left next)
+        s.with(begin_stroke);
+        let (names, files) = pens(2);
+        assert!(s.import_sub_tool_files(names, files, vec![]));
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        again.with_ui(|_, e, _| e.select_tool_named("Pen"));
+        assert_eq!(group_names(&again).len(), there + 7);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_batch_goes_where_it_was_picked_for_and_leaves_what_the_person_took_up_since() {
+        let (s, parent, _) = pen_session("since");
+        let then = s.look(|st| Hand::of(st.editor.tools()));
+        let before = group_names(&s);
+        let read_pens = || {
+            let (names, files) = pens(3);
+            names.into_iter().zip(files).map(|(n, f)| (n.clone(), read(&n, f, ToolKind::Pen).ok().unwrap())).collect()
+        };
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        // another tool taken up while the files are read: it stays in hand, the pens with the pens
+        s.with_editor(|e| e.select_tool_named("Pencil"));
+        let (pencil, pencils) = (s.look(|st| Hand::of(st.editor.tools())), group_names(&s));
+        assert!(pencil != then);
+        let mut problems = Vec::new();
+        let placed = s.with(|st| place_all(st, &then, read_pens(), &mut problems));
+        assert_eq!((placed.len(), problems.len()), (3, 0));
+        assert!(s.look(|st| Hand::of(st.editor.tools())) == pencil && group_names(&s) == pencils);
+        s.with_editor(|e| e.select_tool_named("Pen"));
+        assert_eq!(group_names(&s), [before.clone(), vec!["P0".into(), "P1".into(), "P2".into()]].concat());
+        // a stroke under way with the pen in hand: it goes on with that pen, and once more they come in
+        s.with_editor(|e| {
+            e.tools_mut().select_sub_tool(0);
+        });
+        let then = s.look(|st| Hand::of(st.editor.tools()));
+        s.with(|st| {
+            begin_stroke(st);
+            let placed = place_all(st, &then, read_pens(), &mut Vec::new());
+            assert_eq!(placed[0].names, ["P0 2"]);
+            assert!(st.editor.stroking() && Hand::of(st.editor.tools()) == then);
+        });
+        assert_eq!(group_names(&s).len(), before.len() + 6);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn two_batches_at_once_beside_drawing_all_come_in_and_are_there_at_the_next_start() {
+        let (s, parent, dir) = pen_session("twice");
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        let before = group_names(&s).len();
+        std::thread::scope(|t| {
+            for tag in ["A", "B"] {
+                let s = &s;
+                t.spawn(move || {
+                    let names = (0..20).map(|i| format!("{tag}{i}.sut")).collect();
+                    let files = (0..20u8).map(|i| pen_file(&format!("{tag}{i}"), 3.0 + f32::from(i))).collect();
+                    assert!(s.import_sub_tool_files(names, files, vec![]));
+                });
+            }
+            // drawn on meanwhile, the app left as well
+            for i in 0..40u8 {
+                let x = 400.0 + f32::from(i);
+                for phase in [Phase::Down, Phase::Move, Phase::Up] {
+                    s.with(|st| {
+                        let ev = PointerEvent::new(1, phase, PointerKind::Pen, x, 400.0, 0.5, 0.0, 0.0);
+                        st.touches.handle(&mut st.editor, ev);
+                    });
+                }
+                if i % 10 == 0 {
+                    s.keep_settings();
+                }
+            }
+        });
+        let names = group_names(&s);
+        assert_eq!(names.len(), before + 40);
+        // each batch together
+        let first = names[before..].iter().position(|n| n == "A0").unwrap();
+        assert!(first == 0 || first == 20, "{names:?}");
+        drop(s);
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        again.with_ui(|_, e, _| e.select_tool_named("Pen"));
+        assert_eq!(group_names(&again), names);
         let _ = std::fs::remove_dir_all(&parent);
     }
 
