@@ -1,10 +1,10 @@
 # Release pipeline. Pushing a tag test-release-<n> (test-release-1) builds every platform as
 # "<version>, test release <n>" (<version> in android/gradle.properties) and makes a DRAFT
-# pre-release titled "Test release #<n>", its notes from packaging/RELEASE_NOTES.md, with every
-# file below and one SHA256SUMS.txt: read it on GitHub and publish it. <stem> is
-# craftstudiopaint-test-release-<n>. Tags v* are kept for real versions: v<version> drafts the same
-# under the version's name, v<version>-nightly.<YYYYMMDD>.<n> a nightly with notes written by the
-# run (packaging/nightly-notes.sh). packaging/build-name.sh checks the tag
+# pre-release titled "Test release #<n>", its few lines of notes written by the run
+# (packaging/nightly-notes.sh), with every file below and one SHA256SUMS.txt: read it on GitHub and
+# publish it. <stem> is craftstudiopaint-test-release-<n>. Tags v* are kept for real versions:
+# v<version> drafts the same under the version's name with packaging/RELEASE_NOTES.md,
+# v<version>-nightly.<YYYYMMDD>.<n> a nightly with the run's own notes. packaging/build-name.sh checks the tag
 # (packaging/release-test.sh tests it). Windows on ARM, Linux on ARM and the Mac failing leaves
 # their files out rather than holding up the release.
 #
@@ -801,7 +801,7 @@ jobs:
             *) mac= ;;
           esac
           if ! ls dist/*.dmg >/dev/null 2>&1; then mac=; fi
-          if [ "$NIGHTLY" = true ]; then
+          if [ "$NIGHTLY" = true ] || [ "${GITHUB_REF_NAME#test-release-}" != "$GITHUB_REF_NAME" ]; then
             bash packaging/nightly-notes.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" >"$notes"
             if [ -n "$mac" ]; then printf '\n%s\n' "$mac" >>"$notes"; fi
           else
