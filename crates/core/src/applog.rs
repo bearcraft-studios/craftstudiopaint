@@ -265,7 +265,12 @@ pub(crate) fn log_folder() -> Option<PathBuf> {
 /// The name Share Log's file goes by: the app's and this build's (`craftstudiopaint-0.0.1-log.txt`).
 #[uniffi::export]
 pub fn shared_log_name() -> String {
-    format!("craftstudiopaint-{}-log.txt", crate::build_name().replace('+', "-"))
+    shared_log_name_of(&crate::build_name())
+}
+
+/// The same for the build named `build`: a test release's name has a comma and spaces, no file's.
+fn shared_log_name_of(build: &str) -> String {
+    format!("craftstudiopaint-{}-log.txt", build.replace(',', "").replace(['+', ' '], "-"))
 }
 
 /// What to tell the person when the log couldn't be made ready to share.
@@ -435,9 +440,10 @@ mod tests {
 
     #[test]
     fn the_shared_file_s_name_tells_the_app_and_its_version() {
-        let name = shared_log_name();
-        assert!(name.starts_with(&format!("craftstudiopaint-{}", crate::core_version())), "{name}");
-        assert!(name.ends_with("-log.txt") && !name.contains(['+', ' ', '/']), "{name}");
+        assert_eq!(shared_log_name(), shared_log_name_of(&crate::build_name()));
+        assert_eq!(shared_log_name_of("0.0.1"), "craftstudiopaint-0.0.1-log.txt");
+        let test = crate::named_build("0.0.1, test release 1", Some("137118c12aabbccddee"));
+        assert_eq!(shared_log_name_of(&test), "craftstudiopaint-0.0.1-test-release-1-137118c12-log.txt");
     }
 
     #[test]
