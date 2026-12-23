@@ -1449,6 +1449,19 @@ impl Session {
         true
     }
 
+    /// As `open_kept`, the copy read by the core from the file at `path` (`kept_save_path`): a very large
+    /// one doesn't pass through the app's own memory, where it may not fit (and the app would stop at
+    /// every start, the copy still there).
+    pub fn open_kept_at(&self, name: String, path: String) -> bool {
+        match std::fs::read(&path) {
+            Ok(bytes) => self.open_kept(name, bytes),
+            Err(e) => {
+                log::warn!("reading the kept copy of a save: {e}");
+                false
+            }
+        }
+    }
+
     /// Where the export of `kind` asked by `UiRequest::ChooseExport` goes (`location`: a path,
     /// or the system's address for it; `name`: its file's name): its settings are asked next.
     pub fn export_chosen(&self, name: String, location: String, kind: FileKind) {

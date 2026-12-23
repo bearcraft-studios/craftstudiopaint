@@ -93,7 +93,6 @@ import io.github.artcraftandroid.craftstudiopaint.core.iconMaskPlaced
 import io.github.artcraftandroid.craftstudiopaint.core.statusBarColour
 import io.github.artcraftandroid.craftstudiopaint.core.textsKept
 import io.github.artcraftandroid.craftstudiopaint.core.keepSave
-import io.github.artcraftandroid.craftstudiopaint.core.keptSaveBytes
 import io.github.artcraftandroid.craftstudiopaint.core.keptSavePath
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaves
 import io.github.artcraftandroid.craftstudiopaint.core.saveDone
@@ -845,10 +844,12 @@ private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
                         ?.use { to -> copy.inputStream().use { it.copyTo(to, 1 shl 16) } } != null
                 }.getOrDefault(false)
             }
-            val bytes = if (written || !k.document) null else withContext(Dispatchers.IO) { keptSaveBytes(folder, k.id) }
+            // (the core reads the copy from its file: a large one doesn't fit the app's own memory)
+            val opened = !written && k.document &&
+                withContext(Dispatchers.Default) { vm.session.openKeptAt(k.name, copy.absolutePath) }
             when {
                 written -> vm.session.tell("$name wasn't saved whole last time. Its save is finished now.")
-                bytes != null && withContext(Dispatchers.Default) { vm.session.openKept(k.name, bytes) } ->
+                opened ->
                     vm.session.tell("$name wasn't saved whole last time. It is open from the copy kept: save it again.")
                 else -> vm.session.tell("$name wasn't saved whole last time.")
             }

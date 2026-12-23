@@ -295,6 +295,23 @@ fn the_copy_of_a_save_cut_short_opens_not_saved() {
 }
 
 #[test]
+fn the_copy_of_a_save_cut_short_opens_from_its_file_without_passing_through_the_app() {
+    let dir = std::env::temp_dir().join(format!("craftstudiopaint-kept-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let folder = dir.to_string_lossy().into_owned();
+    let id =
+        crate::saving::keep_save(folder.clone(), "content://a/1".into(), "A.craft".into(), true, project(&painted()))
+            .unwrap();
+    let s = Session::new();
+    assert!(s.open_kept_at("A.craft".into(), crate::saving::kept_save_path(folder.clone(), id)));
+    s.with_ui(|ui, e, _| assert!(ui.unsaved(e)));
+    // one that isn't there, or isn't a document: nothing opens
+    assert!(!s.open_kept_at("A.craft".into(), crate::saving::kept_save_path(folder.clone(), id + 1)));
+    crate::saving::save_done(folder, id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_file_opened_while_a_filter_previews_leaves_its_canvas_as_it_was() {
     let s = Session::new();
     s.open_file("A.craft".into(), project(&painted()));
