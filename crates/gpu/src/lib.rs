@@ -251,6 +251,13 @@ fn uploads(tiles: &[(u32, u32)]) -> Vec<Part> {
     out
 }
 
+/// How a block of tiles `across` pixels wide lies in its upload. Its height isn't said: a block at the
+/// picture's bottom edge sends fewer rows than its tiles have, and OpenGL ES drivers told of the rows
+/// left out can wait for them for good (the Android emulator's, the canvas black).
+fn upload_layout(across: u32) -> wgpu::TexelCopyBufferLayout {
+    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(across * 4), rows_per_image: None }
+}
+
 /// `part` of the whole picture as it lies in the smaller copy `level` (0: itself) of a picture of
 /// `size`: every pixel there that takes anything from it.
 fn part_at(part: Part, level: u32, size: (u32, u32)) -> Part {
@@ -810,11 +817,7 @@ impl Renderer {
                     aspect: wgpu::TextureAspect::All,
                 },
                 data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(across / shrink * 4),
-                    rows_per_image: Some(down / shrink),
-                },
+                upload_layout(across / shrink),
                 extent(w, h),
             );
             // a whole large picture goes in parts, or its copies on the way take as much again
@@ -1224,6 +1227,16 @@ mod tests {
         assert_eq!(px.len(), 1250 * 25 * 4);
         assert_eq!(px[px.len() - 4..], [239, 239, 239, 255], "a sixteenth of the last pixel's black");
         assert!(!stray.load(Ordering::Acquire));
+    }
+
+    /// The canvas stayed black in the Android emulator on OpenGL ES: its bottom tiles, cut off by the
+    /// picture's edge, were sent with the height of whole ones, and the driver waited for good for the
+    /// rows never sent.
+    #[test]
+    fn an_upload_names_no_rows_it_does_not_send() {
+        let layout = upload_layout(1600);
+        assert_eq!((layout.offset, layout.bytes_per_row), (0, Some(6400)));
+        assert_eq!(layout.rows_per_image, None, "a cut-off block sends fewer rows than its tiles have");
     }
 
     #[test]
