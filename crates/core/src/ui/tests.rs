@@ -1086,6 +1086,40 @@ fn clip_documents_save_back_as_clip_and_duplicates_leave_the_file_alone() {
 }
 
 #[test]
+fn a_revert_whose_file_comes_once_another_document_shows_leaves_that_one_alone() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Page.craft", true, FileKind::Project, Some("C:/art/Page.craft".into()));
+    let doc = craftstudiopaint_engine::document::Document::new(32, 32, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Other.craft", true, FileKind::Project, Some("C:/art/Other.craft".into()));
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(1));
+    r.ui.act(&mut r.e, &mut r.t, Action::Revert);
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::OpenLocation { location: "C:/art/Page.craft".into() }]);
+    // while the app reads the file (off the interface's thread), another document is shown and drawn on
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(2));
+    r.e.add_layer();
+    assert!(r.ui.unsaved(&r.e));
+    // the file comes: a tab of its own, the document drawn on still open and not saved
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Page.craft", true, FileKind::Project, Some("C:/art/Page.craft".into()));
+    assert_eq!(r.ui.doc_count(), 4);
+    assert!(r.ui.doc_unsaved(&r.e, 2));
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(2));
+    assert_eq!(r.e.document().width, 32);
+    // shown again by the time its file comes: that takes its place
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(1));
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Revert);
+    r.click(Hit::Act(Action::DialogOk));
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(2));
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(1));
+    let doc = craftstudiopaint_engine::document::Document::new(48, 48, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Page.craft", true, FileKind::Project, Some("C:/art/Page.craft".into()));
+    assert_eq!((r.ui.doc_count(), r.e.document().width), (4, 48));
+}
+
+#[test]
 fn revert_reads_the_document_again_from_its_file_in_its_own_tab() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let revert_line = |r: &Rig| {

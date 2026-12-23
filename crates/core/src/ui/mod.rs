@@ -725,7 +725,7 @@ pub struct Ui {
     clip_told: Option<(u64, Vec<crate::clip::losses::Loss>)>,
     clip_place: Option<(String, String)>,
     /// File › Revert under way: the file at this location, once read, takes the shown document's place.
-    reverting: Option<String>,
+    reverting: Option<(String, u64)>,
     /// The dialog a notice was shown over ([`Ui::tell_over`]): it comes back when the notice closes.
     told_over: Option<Box<Dialog>>,
     /// A Save Duplicate under way: the file written isn't the document's own.
@@ -5619,7 +5619,7 @@ impl Ui {
             Dialog::ChangedOutside { work, .. } => self.save_changed_elsewhere(e, work),
             Dialog::RevertAsk => {
                 if let Some(location) = self.location.clone() {
-                    self.reverting = Some(location.clone());
+                    self.reverting = Some((location.clone(), self.doc_id));
                     self.requests.push(UiRequest::OpenLocation { location });
                 }
             }
@@ -6319,7 +6319,8 @@ impl Ui {
             self.remember_file(file, l);
         }
         let name = if stem.is_empty() { "Illustration" } else { &stem };
-        let revert = self.reverting.take().is_some_and(|r| location.as_ref() == Some(&r));
+        // (another document shown by now: it stays, the file opens beside it)
+        let revert = self.reverting.take().is_some_and(|(l, id)| location.as_ref() == Some(&l) && id == self.doc_id);
         let old = self.active_tab;
         let replaced = self.add_doc(e, doc, name, ours, location.filter(|_| ours), format);
         e.select_layer(chosen);
