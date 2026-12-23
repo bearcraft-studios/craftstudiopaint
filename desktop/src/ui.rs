@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use craftstudiopaint_core::applog::stall;
 use craftstudiopaint_core::{
     FileCheck, FileKind, HeldKeys, Icon, Phase, PointerButtons, PointerEvent, PointerKind, Session, Shape, UiFrame,
     UiRequest, ui::Align,
@@ -856,6 +857,10 @@ pub fn import_sub_tool_paths(session: &Session, paths: &[PathBuf]) {
 /// Runs what the core asked for: the system's open and save dialogs, leaving.
 fn requests(session: &Session, state: &mut UiState) {
     for r in session.take_requests() {
+        // (a system dialog may stand open: the interface isn't stuck meanwhile)
+        if !matches!(r, UiRequest::Quit | UiRequest::Window { .. }) {
+            stall::at(stall::Doing::Asked);
+        }
         match r {
             UiRequest::Quit => state.quit = true,
             UiRequest::ShareLog => {

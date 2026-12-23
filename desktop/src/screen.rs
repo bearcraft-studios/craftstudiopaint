@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use craftstudiopaint_core::Session;
+use craftstudiopaint_core::applog::stall;
 use craftstudiopaint_core::gpu::{Gpu, Renderer};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
@@ -100,12 +101,19 @@ impl Screen {
 
     /// Runs the interface over `session` and shows it.
     pub fn frame(&mut self, session: &Session, state: &mut UiState) {
+        let began = Instant::now();
+        stall::at(stall::Doing::Interface);
         let raw = self.egui.take_egui_input(&self.window);
         let output = self.egui.egui_ctx().clone().run_ui(raw, |ui| ui::editor(ui, session, state));
-        self.draw(output, session);
+        let interface = began.elapsed();
+        let waited = self.draw(output, session);
+        let drawing = began.elapsed().saturating_sub(interface + waited);
+        stall::window_frame(&[("the interface", interface), ("waiting for a picture", waited), ("drawing", drawing)]);
     }
 
-    fn draw(&mut self, output: egui::FullOutput, session: &Session) {
+    /// Draws the frame and shows it: how long it waited for the window's next picture.
+    fn draw(&mut self, output: egui::FullOutput, session: &Session) -> Duration {
+        stall::at(stall::Doing::Canvas);
         let egui::FullOutput { platform_output, mut textures_delta, shapes, pixels_per_point, viewport_output } =
             output;
         // the interface asked for another frame: at once (an animation running) or after a while
@@ -126,9 +134,14 @@ impl Screen {
         for id in std::mem::take(&mut textures_delta.free) {
             self.renderer.free_texture(&id);
         }
-        let Some(config) = self.config.as_ref() else { return };
+        let Some(config) = self.config.as_ref() else { return Duration::ZERO };
         let size = (config.width, config.height);
-        let frame = match self.surface.get_current_texture() {
+        let asked = Instant::now();
+        stall::at(stall::Doing::Picture);
+        let got = self.surface.get_current_texture();
+        let waited = asked.elapsed();
+        stall::at(stall::Doing::Canvas);
+        let frame = match got {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
                 self.refused = 0;
                 f
@@ -136,19 +149,19 @@ impl Screen {
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.resize(size.0, size.1);
                 self.window.request_redraw();
-                return;
+                return waited;
             }
             // a hidden window gives none; the others are worth a line in the log
-            wgpu::CurrentSurfaceTexture::Occluded => return,
+            wgpu::CurrentSurfaceTexture::Occluded => return waited,
             wgpu::CurrentSurfaceTexture::Timeout => {
                 log::warn!("the window's surface gave no frame in time");
-                return;
+                return waited;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 log::warn!("the window's surface refused a frame");
                 self.refused += 1;
                 self.window.request_redraw();
-                return;
+                return waited;
             }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -180,6 +193,7 @@ impl Screen {
         queue.present(frame);
         craftstudiopaint_core::gpu_start::drew();
         session.frame_shown();
+        waited
     }
 }
 

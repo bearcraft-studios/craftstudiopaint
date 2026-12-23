@@ -14,6 +14,7 @@ mod ui;
 
 use std::sync::Arc;
 
+use craftstudiopaint_core::applog::{self, stall};
 use craftstudiopaint_core::{APP_NAME, Session};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -23,13 +24,17 @@ use winit::window::{Window, WindowId};
 
 fn main() {
     let system = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
-    craftstudiopaint_core::applog::install(Some(Box::new(system)));
+    applog::install(Some(Box::new(system)));
     if args_say_snapshot() {
         // (a headless snapshot keeps no log file)
     } else if let Some(dir) = settings_folder().parent() {
-        craftstudiopaint_core::applog::set_log_folder(dir.join("logs").to_string_lossy().into_owned());
+        applog::set_log_folder(dir.join("logs").to_string_lossy().into_owned());
+        stall::watch();
     }
     log::info!("{APP_NAME} {} (core {})", env!("CRAFTSTUDIOPAINT_VERSION"), craftstudiopaint_core::core_version());
+    let cores = std::thread::available_parallelism().map_or(0, usize::from);
+    let chip = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "chip not told".to_owned());
+    applog::tell("device", &format!("{chip}, {cores} cores"));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // the system's faces where it has those the app we match uses
     let faces = craftstudiopaint_core::use_system_interface_faces();
@@ -139,6 +144,17 @@ impl App {
     }
 }
 
+/// The screen the window opens on, for the log.
+fn tell_screen(window: &Window) {
+    let size = window.inner_size();
+    let screen = window.current_monitor().map_or("a screen not told".to_owned(), |m| {
+        let hz = m.refresh_rate_millihertz().map_or(String::new(), |r| format!(", {} Hz", (r + 500) / 1000));
+        format!("a screen of {}\u{d7}{} px{hz}", m.size().width, m.size().height)
+    });
+    let (w, h, scale) = (size.width, size.height, window.scale_factor() * 100.0);
+    applog::tell("device", &format!("a window of {w}\u{d7}{h} px on {screen}, drawn at {scale:.0}%"));
+}
+
 /// How often in a row the window's GPU device is made before the app gives up.
 const GPU_TRIES: u32 = 8;
 
@@ -147,6 +163,7 @@ impl ApplicationHandler for App {
         if self.screen.is_some() || self.screen_due.is_some() {
             return;
         }
+        let _busy = stall::Busy::with(stall::Doing::Start);
         // on Windows the interface draws the window's own title bar (as the app we match does)
         let own_title = cfg!(windows);
         let attributes = Window::default_attributes()
@@ -166,6 +183,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        tell_screen(&window);
         let session = Session::new();
         // the interface's sizes follow whether there is a touch screen (the core's rule), unless
         // the kept settings say otherwise
@@ -233,6 +251,7 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
+        let _busy = stall::Busy::with(stall::Doing::Other);
         // Ctrl+C, Ctrl+X and Ctrl+V are the canvas's, as keys, while nothing is typed in a field
         screen.egui.set_clipboard_shortcuts(self.ui.typing());
         // whether a touch is a finger or a pen: asked now, the system forgets it with the lift
@@ -269,9 +288,11 @@ impl ApplicationHandler for App {
                     // the memory in use, asked again each minute at most
                     if self.memory_read.is_none_or(|at| at.elapsed() >= memory::EVERY) {
                         self.memory_read = Some(std::time::Instant::now());
-                        if let Some((system, app, total)) = memory::in_use() {
-                            session.set_device_memory(total);
+                        if let Some(m) = memory::in_use() {
+                            let (system, app) = m.percents();
+                            session.set_device_memory(m.total);
                             session.set_memory_use(system, app);
+                            session.tell_memory(&m, false);
                         }
                     }
                     let before = session.revision();
@@ -310,14 +331,14 @@ impl ApplicationHandler for App {
                     }
                     if self.ui.quit {
                         session.keep_settings();
-                        craftstudiopaint_core::applog::log_app_closed();
+                        applog::log_app_closed();
                         event_loop.exit();
                     }
                 }
             }
             // the window losing the focus: as the app going to the background, for the log
             WindowEvent::Focused(false) => {
-                craftstudiopaint_core::applog::log_app_in_background();
+                applog::log_app_in_background();
                 // what isn't saved kept for a start after the app stops, as the settings are
                 if let Some(session) = &self.session {
                     session.keep_settings();
