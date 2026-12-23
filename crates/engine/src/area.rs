@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::flood::{FillSettings, MAX_GAP, MIN_GAP, ScaleMode, brightness, tolerance_margin};
+use crate::geom::IRect;
 use crate::raster::{Raster, TILE, Tile};
 
 const SIDE: usize = TILE as usize;
@@ -60,6 +61,41 @@ impl Cover {
                     }
                 }
                 tiles.insert((ty as u32, tx as u32), px.into());
+            }
+        }
+        Some(Cover { width, height, tiles })
+    }
+
+    /// From a list row by row of what `part` of the canvas holds (inside it); none when its length
+    /// doesn't fit. Only the tiles `part` touches are gone through.
+    pub fn from_part(width: u32, height: u32, part: IRect, rows: &[u8]) -> Option<Cover> {
+        let whole = IRect::from_size(width, height);
+        if part.intersect(whole) != part || rows.len() != part.width() as usize * part.height() as usize {
+            return None;
+        }
+        let mut tiles = BTreeMap::new();
+        if part.is_empty() {
+            return Some(Cover { width, height, tiles });
+        }
+        let (x0, y0, across) = (part.x0 as usize, part.y0 as usize, part.width() as usize);
+        for tx in x0 / SIDE..(x0 + across).div_ceil(SIDE) {
+            let (from, to) = (x0.max(tx * SIDE), (x0 + across).min((tx + 1) * SIDE));
+            let mut row = rows.chunks(across).enumerate().map(|(k, r)| (y0 + k, r)).peekable();
+            while let Some((y, _)) = row.peek() {
+                let ty = y / SIDE;
+                let mut px = vec![0u8; SIDE * SIDE];
+                let mut any = 0;
+                while let Some((y, r)) = row.next_if(|(y, _)| y / SIDE == ty) {
+                    let at = (y % SIDE) * SIDE + from % SIDE;
+                    let of = r.get(from - x0..to - x0).unwrap_or(&[]);
+                    for (a, b) in px.get_mut(at..at + of.len()).unwrap_or(&mut []).iter_mut().zip(of) {
+                        *a = *b;
+                        any |= *b;
+                    }
+                }
+                if any != 0 {
+                    tiles.insert((ty as u32, tx as u32), px.into());
+                }
             }
         }
         Some(Cover { width, height, tiles })

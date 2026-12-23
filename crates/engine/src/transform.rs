@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::geom::{Affine, IRect, Vec2};
-use crate::raster::{Raster, TILE, Tile};
+use crate::raster::{Raster, TILE, Tile, next_version};
 use crate::selection::Selection;
 
 /// How pixels are taken when resampled (the transform's Interpolation method, measured list:
@@ -213,28 +213,39 @@ pub fn split(src: &Raster, selection: Option<&Selection>) -> (Raster, Raster, Op
     };
     let mut taken = Raster::new(src.width(), src.height());
     let mut rest = src.clone();
-    let area = sel.bounds();
     let mut bounds = IRect::EMPTY;
-    for y in area.y0.max(0)..area.y1.min(src.height() as i32) {
-        for x in area.x0.max(0)..area.x1.min(src.width() as i32) {
-            let k = u32::from(sel.at(x, y));
-            if k == 0 {
-                continue;
-            }
-            let p = src.pixel(x as u32, y as u32);
-            if p[3] == 0 {
-                continue;
-            }
-            let part = |v: u8| ((u32::from(v) * k + 127) / 255) as u8;
-            let off = |v: u8| v - part(v);
-            taken.set_pixel(x as u32, y as u32, p.map(part));
-            rest.set_pixel(x as u32, y as u32, p.map(off));
-            bounds = bounds.union(IRect::new(x, y, x + 1, y + 1));
-        }
+    let at: Vec<(u32, u32)> = src.tiles_in(sel.bounds()).filter(|(tx, ty)| src.tile(*tx, *ty).is_some()).collect();
+    let parts = crate::par::map(&at, |(tx, ty)| split_tile(src.tile(*tx, *ty)?, &sel.tile(*tx, *ty)?));
+    for ((tx, ty), part) in at.into_iter().zip(parts) {
+        let Some((on, off, b)) = part else { continue };
+        taken.set_tile(tx, ty, Some(Arc::new(on)));
+        rest.set_tile(tx, ty, Some(Arc::new(off)));
+        let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        bounds = bounds.union(IRect::new(b.x0 + left, b.y0 + top, b.x1 + left, b.y1 + top));
     }
     rest.drop_clear_tiles();
     let b = (!bounds.is_empty()).then_some([bounds.x0 as f32, bounds.y0 as f32, bounds.x1 as f32, bounds.y1 as f32]);
     (taken, rest, b)
+}
+
+/// What [`split`] takes of one tile (`chosen` says how much of each pixel), what stays of it, and the
+/// box of what is taken in it; none when nothing is.
+fn split_tile(tile: &Tile, chosen: &[u8]) -> Option<(Tile, Tile, IRect)> {
+    let (mut on, mut off) = (Tile::transparent(), Tile { px: tile.px.clone(), version: next_version() });
+    let mut bounds = IRect::EMPTY;
+    let pixels = on.px.as_chunks_mut::<4>().0.iter_mut().zip(off.px.as_chunks_mut::<4>().0);
+    for (i, ((on, off), k)) in pixels.zip(chosen).enumerate() {
+        if *k == 0 || off[3] == 0 {
+            continue;
+        }
+        *on = off.map(|v| ((u32::from(v) * u32::from(*k) + 127) / 255) as u8);
+        for (off, on) in off.iter_mut().zip(&*on) {
+            *off -= *on;
+        }
+        let (x, y) = ((i as u32 % TILE) as i32, (i as u32 / TILE) as i32);
+        bounds = bounds.union(IRect::new(x, y, x + 1, y + 1));
+    }
+    (!bounds.is_empty()).then_some((on, off, bounds))
 }
 
 /// Where a placed picture is worked out: (x0, y0, x1, y1).
@@ -936,6 +947,51 @@ mod tests {
         // moved
         let moved = Placement { offset: Vec2::new(5.0, 3.0), ..Placement::new(from) };
         assert_eq!(place(&taken, &rest, &moved, Interp::Bicubic).painted_bounds(), IRect::new(15, 23, 35, 43));
+    }
+
+    /// [`split`] as it was, a pixel at a time.
+    fn split_singly(src: &Raster, sel: &Selection) -> (Raster, Raster, Option<[f32; 4]>) {
+        let (mut taken, mut rest) = (Raster::new(src.width(), src.height()), src.clone());
+        let mut b = IRect::EMPTY;
+        for (x, y) in (0..src.height()).flat_map(|y| (0..src.width()).map(move |x| (x, y))) {
+            let (k, p) = (u32::from(sel.at(x as i32, y as i32)), src.pixel(x, y));
+            if k == 0 || p[3] == 0 {
+                continue;
+            }
+            let part = |v: u8| ((u32::from(v) * k + 127) / 255) as u8;
+            taken.set_pixel(x, y, p.map(part));
+            rest.set_pixel(x, y, p.map(|v| v - part(v)));
+            b = b.union(IRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1));
+        }
+        rest.drop_clear_tiles();
+        let b = (!b.is_empty()).then_some([b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32]);
+        (taken, rest, b)
+    }
+
+    #[test]
+    fn a_selections_part_is_taken_by_the_tile_and_is_what_it_was_pixel_by_pixel() {
+        let (w, h) = (200, 150);
+        let mut src = Raster::new(w, h);
+        for (x, y) in (0..h).flat_map(|y| (60..w).map(move |x| (x, y))).filter(|(x, y)| (x * y) % 5 > 0) {
+            let a = ((x * 7 + y * 3) % 256) as u8;
+            src.set_pixel(x, y, [a / 2, a, a / 3, a]);
+        }
+        src.set_pixel_at(-5, 10, [9, 9, 9, 255]);
+        let v = Vec2::new;
+        for sel in [
+            Selection::ellipse(w, h, v(50.3, 20.7), v(150.2, 140.1), true),
+            Selection::all(w, h),
+            Selection::none(w, h),
+            Selection::rectangle(w, h, v(0.0, 0.0), v(50.0, 150.0), false),
+            // a canvas of another size
+            Selection::all(90, 70),
+        ] {
+            let was = split_singly(&src, &sel);
+            let before = crate::raster::SINGLY.with(std::cell::Cell::get);
+            let now = split(&src, Some(&sel));
+            assert_eq!(crate::raster::SINGLY.with(std::cell::Cell::get), before, "no pixel one by one");
+            assert!(now == was, "{:?} for {:?}", now.2, was.2);
+        }
     }
 
     #[test]

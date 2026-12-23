@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
+use crate::area::Cover;
 use crate::geom::{IRect, Vec2};
+use crate::raster::{Raster, TILE};
 
 /// How a new selection goes with the one there is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -113,6 +115,43 @@ impl Selection {
     /// From a coverage list (row by row); none when its length doesn't fit.
     pub fn from_cover(width: u32, height: u32, cover: Vec<u8>) -> Option<Selection> {
         (cover.len() == width as usize * height as usize).then(|| Selection { width, height, cover: Arc::new(cover) })
+    }
+
+    /// What `picture` covers, each pixel as far as it is opaque.
+    pub fn from_picture(picture: &Raster) -> Selection {
+        let (width, height) = (picture.width(), picture.height());
+        let wide = width as usize;
+        let mut cover = vec![0u8; wide * height as usize];
+        for (tx, ty) in picture.tiles_in(picture.bounds()) {
+            let Some(tile) = picture.tile(tx, ty) else { continue };
+            let (x0, y0) = ((tx * TILE) as usize, (ty * TILE) as usize);
+            for (row, px) in tile.px.chunks((TILE * 4) as usize).enumerate() {
+                let from = (y0 + row) * wide;
+                let to = cover.get_mut(from + x0..from + (x0 + TILE as usize).min(wide));
+                for (c, p) in to.unwrap_or(&mut []).iter_mut().zip(px.as_chunks::<4>().0) {
+                    *c = p[3];
+                }
+            }
+        }
+        Selection { width, height, cover: Arc::new(cover) }
+    }
+
+    /// How much is selected of the pixels of a picture's tile at `tx`, `ty`, row by row (0 past the
+    /// canvas); none when nothing there is.
+    pub(crate) fn tile(&self, tx: u32, ty: u32) -> Option<Box<[u8]>> {
+        const SIDE: usize = TILE as usize;
+        let (x0, y0, wide) = (tx as usize * SIDE, ty as usize * SIDE, self.width as usize);
+        let mut out = vec![0u8; SIDE * SIDE];
+        let mut any = 0;
+        for (y, to) in out.chunks_mut(SIDE).enumerate() {
+            let from = (y0 + y) * wide;
+            let Some(row) = self.cover.get(from + x0..from + (x0 + SIDE).min(wide)) else { break };
+            for (a, b) in to.iter_mut().zip(row) {
+                *a = *b;
+                any |= *b;
+            }
+        }
+        (any != 0).then(|| out.into_boxed_slice())
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -441,6 +480,35 @@ impl Selection {
         out
     }
 
+    /// [`Selection::border_cover`] in tiles, worked out only as far round the selection as the line
+    /// reaches; none where there is no line.
+    pub fn border_area(
+        &self,
+        width: f32,
+        place: BorderPlace,
+        round: bool,
+        smooth: bool,
+        at_edge: bool,
+    ) -> Option<Cover> {
+        let b = self.bounds();
+        if b.is_empty() || !(width.is_finite() && width > 0.0) {
+            return None;
+        }
+        // (past the line, and a pixel not selected on each side where the canvas has one)
+        let far = (place.split(width).1.max(0.0).ceil() as i32).min(self.width.max(self.height) as i32) + 2;
+        let all = IRect::from_size(self.width, self.height);
+        let part = IRect::new(b.x0 - far, b.y0 - far, b.x1 + far, b.y1 + far).intersect(all);
+        let (wide, across) = (self.width as usize, part.width() as usize);
+        let mut cover = Vec::with_capacity(across * part.height() as usize);
+        for y in part.y0..part.y1 {
+            let from = y as usize * wide + part.x0 as usize;
+            cover.extend_from_slice(self.cover.get(from..from + across).unwrap_or(&[]));
+        }
+        let near = Selection::from_cover(part.width(), part.height(), cover)?;
+        let line = near.border_cover(width, place, round, smooth, at_edge);
+        Cover::from_part(self.width, self.height, part, &line).filter(|c| c.tiles().next().is_some())
+    }
+
     /// The selection's border: the edges between pixels selected at least half and the rest
     /// (the canvas's edge included), as segments (x0, y0, x1, y1) in canvas pixels, joined along
     /// their rows and columns.
@@ -701,6 +769,12 @@ fn span(cover: &mut [f32], row: usize, width: u32, xa: f32, xb: f32, weight: f32
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many pixels' distances were worked out on this thread (the tests').
+    static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Each pixel's distance to the nearest pixel that is `on` (0 on them), in pixels: straight-line
 /// (`round`) or the larger of across and down (square). With `edge`, the canvas's border counts as
 /// `on` just outside it. Nothing on: infinite everywhere.
@@ -710,6 +784,8 @@ pub fn distance_to(on: &[bool], width: u32, height: u32, round: bool, edge: bool
     if on.len() != n || n == 0 {
         return vec![f32::INFINITY; n];
     }
+    #[cfg(test)]
+    MEASURED.with(|m| m.set(m.get() + n));
     let big = (w + h + 2) as f32;
     if !round {
         // square: two passes over the 8 neighbours
@@ -855,6 +931,55 @@ fn transform_1d(f: &[f32], out: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outline_is_worked_out_round_the_selection_alone_and_is_the_whole_canvass() {
+        let (w, h) = (300, 200);
+        let v = Vec2::new;
+        let shapes = [
+            Selection::rectangle(w, h, v(100.0, 60.0), v(131.0, 90.0), false),
+            Selection::ellipse(w, h, v(120.3, 70.7), v(170.2, 110.1), true),
+            // against the canvas's edges
+            Selection::rectangle(w, h, v(0.0, 0.0), v(40.0, 30.0), false),
+            Selection::ellipse(w, h, v(270.0, 150.0), v(340.0, 230.0), true),
+            Selection::rectangle(w, h, v(0.0, 90.0), v(300.0, 110.0), false),
+            Selection::all(w, h),
+            Selection::none(w, h),
+        ];
+        let measured = || MEASURED.with(std::cell::Cell::get);
+        for (k, sel) in shapes.iter().enumerate() {
+            for place in [BorderPlace::Inside, BorderPlace::Centre, BorderPlace::Outside] {
+                for (width, bits) in (0..8).flat_map(|b| [(1.0, b), (3.0, b), (20.0, b), (1e9, b)]) {
+                    let (round, smooth, at_edge) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+                    let start = measured();
+                    let whole = sel.border_cover(width, place, round, smooth, at_edge);
+                    let before = measured() - start;
+                    let near = sel.border_area(width, place, round, smooth, at_edge);
+                    let now = measured() - start - before;
+                    let rows = near.as_ref().map_or_else(|| vec![0; whole.len()], Cover::to_rows);
+                    assert!(rows == whole, "shape {k}, {width} px {place:?} {round} {smooth} {at_edge}");
+                    assert_eq!(near.is_none(), whole.iter().all(|c| *c == 0));
+                    if k < 2 && width <= 20.0 {
+                        assert!(now * 4 < before, "{now} pixels measured for {before}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pictures_selection_is_taken_by_the_tile() {
+        let mut r = Raster::new(150, 90);
+        for (x, y) in (0..90).flat_map(|y| (70..150).map(move |x| (x, y))).filter(|(x, y)| (x + y) % 3 > 0) {
+            let a = ((x * 5 + y) % 256) as u8;
+            r.set_pixel(x, y, [0, a / 2, a, a]);
+        }
+        let one_by_one: Vec<u8> = (0..150 * 90).map(|k| r.pixel(k % 150, k / 150)[3]).collect();
+        let before = crate::raster::SINGLY.with(std::cell::Cell::get);
+        let s = Selection::from_picture(&r);
+        assert_eq!(crate::raster::SINGLY.with(std::cell::Cell::get), before, "no pixel one by one");
+        assert_eq!((s.size(), s.cover()), ((150, 90), one_by_one.as_slice()));
+    }
 
     #[test]
     fn blur_border_is_the_read_gaussian_cut_at_the_canvas() {

@@ -447,13 +447,11 @@ pub fn apply_cover(
 pub fn fill_selection(target: &mut Raster, colour: Rgba, keep_alpha: bool, selection: &Selection) -> IRect {
     let c = colour.clamped();
     let mut changed = IRect::EMPTY;
-    let area = selection.bounds().intersect(target.bounds());
-    for y in area.y0..area.y1 {
-        for x in area.x0..area.x1 {
-            if lay_pixel(target, x as u32, y as u32, c, c.a * selection.amount(x, y), keep_alpha) {
-                changed = changed.union(IRect::new(x, y, x + 1, y + 1));
-            }
-        }
+    for (tx, ty) in target.tiles_in(selection.bounds()) {
+        let Some(chosen) = selection.tile(tx, ty) else { continue };
+        changed = changed.union(lay_tile(target, (tx, ty), &chosen, None, &|was, v, _| {
+            laid_on(was, c, c.a * (f32::from(v) / 255.0), keep_alpha)
+        }));
     }
     changed
 }
@@ -472,21 +470,6 @@ fn laid_on(was: [u8; 4], c: Rgba, a: f32, keep_alpha: bool) -> [u8; 4] {
         out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
     }
     out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
-}
-
-/// Lays `c` (within its bounds) at `a` onto one pixel, which keeps its opacity when `keep_alpha`;
-/// whether that changed it.
-fn lay_pixel(target: &mut Raster, x: u32, y: u32, c: Rgba, a: f32, keep_alpha: bool) -> bool {
-    if a <= 0.0 {
-        return false;
-    }
-    let before = target.pixel(x, y);
-    let bytes = laid_on(before, c, a, keep_alpha);
-    if bytes == before {
-        return false;
-    }
-    target.set_pixel(x, y, bytes);
-    true
 }
 
 /// Lays `cover` onto `target` in the clear colour: each pixel loses that much of itself (times
@@ -525,36 +508,47 @@ fn lay(
         return IRect::EMPTY;
     }
     let mut changed = IRect::EMPTY;
-    for ((tx, ty), covered) in cover.tiles() {
-        let mut px = target.tile(tx, ty).map_or_else(|| vec![0u8; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
-        let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
-        let mut here = IRect::EMPTY;
-        // (most pixels are like the one before them)
-        let mut last = None;
-        for (i, (p, v)) in px.as_chunks_mut::<4>().0.iter_mut().zip(covered).enumerate() {
-            if *v == 0 {
-                continue;
-            }
-            let (x, y) = (left + (i as u32 % TILE) as i32, top + (i as u32 / TILE) as i32);
-            let key = (*p, *v, selection.map_or(255, |s| s.at(x, y)));
-            let new = match last {
-                Some((k, new)) if k == key => new,
-                _ => one(key.0, key.1, f32::from(key.2) / 255.0),
-            };
-            last = Some((key, new));
-            if new != *p {
-                *p = new;
-                here = here.union(IRect::new(x, y, x + 1, y + 1));
-            }
-        }
-        if !here.is_empty()
-            && let Some(tile) = target.tile_mut(tx, ty)
-        {
-            tile.px = px;
-            changed = changed.union(here);
-        }
+    for (at, covered) in cover.tiles() {
+        changed = changed.union(lay_tile(target, at, covered, selection, &one));
     }
     changed
+}
+
+/// [`lay`] for the tile at `tx`, `ty`, covered by `covered` (row by row).
+fn lay_tile(
+    target: &mut Raster,
+    (tx, ty): (u32, u32),
+    covered: &[u8],
+    selection: Option<&Selection>,
+    one: &impl Fn([u8; 4], u8, f32) -> [u8; 4],
+) -> IRect {
+    let mut px = target.tile(tx, ty).map_or_else(|| vec![0u8; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
+    let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
+    let mut here = IRect::EMPTY;
+    // (most pixels are like the one before them)
+    let mut last = None;
+    for (i, (p, v)) in px.as_chunks_mut::<4>().0.iter_mut().zip(covered).enumerate() {
+        if *v == 0 {
+            continue;
+        }
+        let (x, y) = (left + (i as u32 % TILE) as i32, top + (i as u32 / TILE) as i32);
+        let key = (*p, *v, selection.map_or(255, |s| s.at(x, y)));
+        let new = match last {
+            Some((k, new)) if k == key => new,
+            _ => one(key.0, key.1, f32::from(key.2) / 255.0),
+        };
+        last = Some((key, new));
+        if new != *p {
+            *p = new;
+            here = here.union(IRect::new(x, y, x + 1, y + 1));
+        }
+    }
+    if !here.is_empty()
+        && let Some(tile) = target.tile_mut(tx, ty)
+    {
+        tile.px = px;
+    }
+    here
 }
 
 #[cfg(test)]
@@ -956,7 +950,9 @@ mod tests {
                 for keep in [false, true] {
                     let (mut one, mut two) = (painted.clone(), painted.clone());
                     let changed = apply_cover(&mut one, &cover, colour, 1.0, keep, Some(&sel));
+                    let before = crate::raster::SINGLY.with(std::cell::Cell::get);
                     assert_eq!(fill_selection(&mut two, colour, keep, &sel), changed);
+                    assert_eq!(crate::raster::SINGLY.with(std::cell::Cell::get), before, "no pixel one by one");
                     assert_eq!(changed.is_empty(), sel.is_empty());
                     assert!(one == two);
                 }

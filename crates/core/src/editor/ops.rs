@@ -348,12 +348,7 @@ impl Editor {
         // (a layer its keyframes move: where it shows)
         let moved = self.document.shown_map(l.id).map(|m| craftstudiopaint_engine::compose::layer_through(l, m));
         let picture = craftstudiopaint_engine::compose::layer_picture(moved.as_ref().unwrap_or(l), w, h, dpi);
-        let mut cover = vec![0u8; w as usize * h as usize];
-        for (k, c) in cover.iter_mut().enumerate() {
-            let (x, y) = ((k % w as usize) as u32, (k / w as usize) as u32);
-            *c = picture.pixel(x, y)[3];
-        }
-        let Some(from) = Selection::from_cover(w, h, cover) else { return false };
+        let from = Selection::from_picture(&picture);
         let new = match (&self.selection, mode) {
             (Some(now), SelectMode::Add | SelectMode::Remove | SelectMode::Intersect) => {
                 now.selection.combine(&from, mode)
@@ -1303,12 +1298,8 @@ impl Editor {
             return self.outline_selection_in_lines(id, &sel.selection, o);
         }
         let Some(id) = self.paintable_raster() else { return false };
-        let cover = sel.selection.border_cover(o.width, o.place, o.round, o.smooth, o.at_edge);
-        if cover.iter().all(|c| *c == 0) {
-            return false;
-        }
-        let (w, h) = self.canvas_size();
-        let Some(cover) = Cover::from_rows(w, h, &cover) else { return false };
+        let line = sel.selection.border_area(o.width, o.place, o.round, o.smooth, o.at_edge);
+        let Some(cover) = line else { return false };
         let before = self.snapshot();
         let colour = self.colour();
         let clear = self.clear_colour;
