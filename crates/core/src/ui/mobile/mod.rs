@@ -705,7 +705,8 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
             out.rect(r, th.chosen_row);
         }
         let size = if *icon == Icon::ChevronLeft { BACK_ICON } else { BAR_ICON };
-        out.icon(r, *icon, size, if enabled || on { th.icon } else { th.icon_disabled });
+        let ink = if enabled || on { th.icon } else { th.icon_disabled };
+        super::bar_lists::picture(out, r, *icon, *a, size, ink, th);
         if enabled {
             out.hit(r, Hit::Act(*a));
         }

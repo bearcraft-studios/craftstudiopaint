@@ -7,6 +7,7 @@ use crate::touch::PointerKind;
 
 mod anim1;
 mod anim2;
+mod bar1;
 mod clip1;
 mod colours1;
 mod docks1;

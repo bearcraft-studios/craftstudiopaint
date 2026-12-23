@@ -138,7 +138,7 @@ pub fn comic_mode(group: u8, sub: u8) -> ToolMode {
 }
 
 /// The icon of the comic tool's group `group` (on its button).
-fn comic_group_icon(group: u8) -> Icon {
+pub(super) fn comic_group_icon(group: u8) -> Icon {
     use crate::editor::comic;
     match group {
         comic::BALLOON => Icon::ToolBalloon,
@@ -1109,6 +1109,25 @@ fn lock_mark(out: &mut Out, x: f32, y: f32, th: &Theme) {
 /// The sub tools (their names and icons) of a tool that isn't kept with the drawing tools: what the
 /// pointer does in `mode`.
 pub(crate) fn mode_subs(ui: &Ui, mode: ToolMode) -> Vec<(String, Icon)> {
+    subs_of(mode, ui.comic_group)
+}
+
+/// The groups of the tool at `slot` when it isn't a drawing one, each its name and its sub tools (the
+/// comic tool's five, any other's one, named as the tool: as the Tool Group palette shows them).
+pub(crate) fn slot_groups(slot: u8) -> Vec<(&'static str, Vec<(String, Icon)>)> {
+    let mode = slot_mode(slot);
+    if mode == ToolMode::Draw {
+        return Vec::new();
+    }
+    if is_comic(mode) {
+        let groups = crate::editor::comic::COMIC_GROUPS.iter().enumerate();
+        return groups.map(|(g, name)| (*name, subs_of(mode, g as u8))).collect();
+    }
+    vec![(SLOTS.get(usize::from(slot)).map_or("", |s| s.name), subs_of(mode, 0))]
+}
+
+/// The sub tools of `mode`'s tool (the comic tool's those of its group `comic_group`).
+fn subs_of(mode: ToolMode, comic_group: u8) -> Vec<(String, Icon)> {
     match mode {
         ToolMode::Eyedropper => EYEDROPPER_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), *i)).collect(),
         ToolMode::Ruler(_) => {
@@ -1120,10 +1139,10 @@ pub(crate) fn mode_subs(ui: &Ui, mode: ToolMode) -> Vec<(String, Icon)> {
         ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), *i)).collect(),
         ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), *i)).collect(),
         ToolMode::Liquify => vec![("Liquify".to_owned(), Icon::ToolLiquify)],
-        _ if is_comic(mode) => crate::editor::comic::group_subs(ui.comic_group)
+        _ if is_comic(mode) => crate::editor::comic::group_subs(comic_group)
             .iter()
             .enumerate()
-            .map(|(k, n)| ((*n).to_owned(), comic_icon(ui.comic_group, k)))
+            .map(|(k, n)| ((*n).to_owned(), comic_icon(comic_group, k)))
             .collect(),
         _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), *i)).collect(),
     }

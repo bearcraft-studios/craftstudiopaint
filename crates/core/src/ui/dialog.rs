@@ -852,6 +852,8 @@ pub enum ColourTarget {
     GradientNode,
     /// The onion skin settings' colour of the cels before (true) or after.
     Onion(bool),
+    /// A colour's button on the bar Command Bar Settings is about.
+    BarButton,
 }
 
 /// The colour settings dialog's colour (measured: a square and a hue bar, the colour's numbers as

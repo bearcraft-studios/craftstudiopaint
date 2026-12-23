@@ -9,7 +9,6 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use super::Ui;
 use super::bar_settings::{self, Bar, BarDrag};
 use super::build;
 use super::draw::{Out, R};
@@ -19,6 +18,7 @@ use super::layout::Palette;
 use super::menus::Item;
 use super::palettes::{self, SLOTS};
 use super::theme::Theme;
+use super::{Dialog, OVERFLOW_MENU, Press, Ui};
 use crate::editor::Editor;
 use crate::touch::{ToolMode, Touches};
 
@@ -39,11 +39,38 @@ enum Named {
     Group(usize, usize),
     /// A group's sub tool, by their places.
     Sub(usize, usize, usize),
+    /// A group, or a sub tool in it, of a tool that doesn't draw (Operation, Figure, Ruler, Comic, ...),
+    /// by its Tool palette button and their places.
+    Other(u8, u8, Option<u8>),
+}
+
+/// The Tool palette button named `name` whose tool doesn't draw.
+fn other_slot(name: &str) -> Option<u8> {
+    SLOTS.iter().position(|s| s.name == name && s.mode != ToolMode::Draw).map(|i| i as u8)
+}
+
+/// What a key's names stand for among the tools that don't draw, and its picture (as the Tool Group
+/// palette's).
+fn other(tool: &str, group: &str, sub: Option<&str>) -> Option<(Named, Icon)> {
+    let slot = other_slot(tool)?;
+    let groups = palettes::slot_groups(slot);
+    let g = groups.iter().position(|g| g.0 == group)?;
+    let Some(sub) = sub else {
+        let icon = if palettes::is_comic(palettes::slot_mode(slot)) {
+            palettes::comic_group_icon(g as u8)
+        } else {
+            SLOTS.get(usize::from(slot))?.icon
+        };
+        return Some((Named::Other(slot, g as u8, None), icon));
+    };
+    let subs = &groups.get(g)?.1;
+    let s = subs.iter().position(|s| s.0 == sub)?;
+    Some((Named::Other(slot, g as u8, Some(s as u8)), subs.get(s)?.1))
 }
 
 /// `key` as long as the app runs (the bars' buttons and commands hold their keys so); none past
 /// [`MOST`] different ones.
-fn lasting(key: &str) -> Option<&'static str> {
+pub(super) fn lasting(key: &str) -> Option<&'static str> {
     static KEYS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
     let mut keys = KEYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(k) = keys.get(key) {
@@ -83,11 +110,17 @@ pub(crate) fn button(key: &str) -> Option<(&'static str, Icon, Action)> {
         SLOTS.iter().find(|s| s.name == name && (s.tool.is_some() || s.mode != ToolMode::Draw))?.icon
     } else if let Some(names) = key.strip_prefix(GROUP) {
         let (tool, group) = names.split_once(BETWEEN)?;
-        palettes::group_icon(group, of_tool(tool)?)
+        match of_tool(tool) {
+            Some(icon) => palettes::group_icon(group, icon),
+            None => other(tool, group, None)?.1,
+        }
     } else {
         let (tool, rest) = key.strip_prefix(SUB)?.split_once(BETWEEN)?;
-        rest.split_once(BETWEEN)?;
-        of_tool(tool)?
+        let (group, sub) = rest.split_once(BETWEEN)?;
+        match of_tool(tool) {
+            Some(icon) => icon,
+            None => other(tool, group, Some(sub))?.1,
+        }
     };
     let key = lasting(key)?;
     Some((key, icon, Action::TakeTool(key)))
@@ -107,13 +140,17 @@ fn named(e: &Editor, key: &str) -> Option<Named> {
     }
     if let Some(names) = key.strip_prefix(GROUP) {
         let (tool, group) = names.split_once(BETWEEN)?;
-        let t = tools.iter().position(|t| plain(&t.name) == tool)?;
+        let Some(t) = tools.iter().position(|t| plain(&t.name) == tool) else {
+            return other(tool, group, None).map(|o| o.0);
+        };
         let g = tools.get(t)?.groups.iter().position(|g| plain(&g.name) == group)?;
         return Some(Named::Group(t, g));
     }
     let (tool, rest) = key.strip_prefix(SUB)?.split_once(BETWEEN)?;
     let (group, sub) = rest.split_once(BETWEEN)?;
-    let t = tools.iter().position(|t| plain(&t.name) == tool)?;
+    let Some(t) = tools.iter().position(|t| plain(&t.name) == tool) else {
+        return other(tool, group, Some(sub)).map(|o| o.0);
+    };
     let groups = &tools.get(t)?.groups;
     let within = |g: usize| groups.get(g)?.sub_tools.iter().position(|s| plain(&s.name) == sub).map(|s| (g, s));
     let home = groups.iter().position(|g| plain(&g.name) == group).and_then(within);
@@ -135,6 +172,10 @@ pub(crate) fn in_hand(ui: &Ui, e: &Editor, key: &str) -> bool {
         Some(Named::Slot(i)) => ui.slot == i,
         Some(Named::Group(t, g)) => group(t, g),
         Some(Named::Sub(t, g, s)) => group(t, g) && set.group().is_some_and(|x| x.selected == s),
+        Some(Named::Other(slot, g, s)) => {
+            let its_group = !palettes::is_comic(palettes::slot_mode(slot)) || ui.comic_group == g;
+            ui.slot == slot && its_group && s.is_none_or(|s| ui.mode_sub == s)
+        }
         None => false,
     }
 }
@@ -169,7 +210,14 @@ pub(crate) fn lines(e: &Editor) -> Vec<Item> {
             };
             t.groups.iter().map(|g| line(&g.name, group_key(&t.name, &g.name), subs(g))).collect()
         });
-        v.push(line(s.name, Some(key), groups.unwrap_or_default()));
+        let others = || {
+            let subs = |g: &str, subs: &[(String, Icon)]| {
+                subs.iter().map(|(name, _)| line(name, sub_key(s.name, g, name), Vec::new())).collect()
+            };
+            let groups = palettes::slot_groups(i as u8);
+            groups.iter().map(|(g, list)| line(g, group_key(s.name, g), subs(g, list))).collect()
+        };
+        v.push(line(s.name, Some(key), groups.unwrap_or_else(others)));
     }
     v
 }
@@ -225,6 +273,14 @@ impl Ui {
             Some(Named::Slot(i)) => return self.press_tool(e, t, i),
             Some(Named::Group(tool, group)) => (tool, group, None),
             Some(Named::Sub(tool, group, sub)) => (tool, group, Some(sub)),
+            Some(Named::Other(slot, group, sub)) => {
+                self.press_tool(e, t, slot);
+                self.activate(e, t, Hit::Group(group));
+                if let Some(sub) = sub {
+                    self.activate(e, t, Hit::SubTool(sub));
+                }
+                return;
+            }
             None => return,
         };
         let Some(name) = e.tools().tools.get(tool).map(|t| t.name.clone()) else { return };
@@ -236,8 +292,9 @@ impl Ui {
         self.sub_ticks.1.clear();
     }
 
-    /// The press on a Tool palette button or a tool group's (`hit`) moved to (`x`, `y`): it follows the
-    /// pointer, for the command bar to take. `ready`: it went far enough (a finger held it first).
+    /// The press on a Tool palette button, a tool group's or a sub tool of a tool that doesn't draw
+    /// (`hit`) moved to (`x`, `y`): it follows the pointer, for the command bar to take. `ready`: it went
+    /// far enough (a finger held it first). (A drawing tool's sub tool moves along its list: `reorder`.)
     pub(crate) fn bar_tool_follow(&mut self, e: &Editor, hit: Hit, ready: bool, x: f32, y: f32) -> bool {
         if let Some(d) = self.bar_tool.as_mut() {
             d.at = (x, y);
@@ -251,10 +308,24 @@ impl Ui {
             Hit::Group(i) if palettes::slot_mode(self.slot) == ToolMode::Draw => {
                 e.tools().tool().and_then(|t| t.groups.get(usize::from(i)).and_then(|g| group_key(&t.name, &g.name)))
             }
+            Hit::Group(i) => {
+                let groups = palettes::slot_groups(self.slot);
+                let tool = SLOTS.get(usize::from(self.slot));
+                groups.get(usize::from(i)).zip(tool).and_then(|(g, s)| group_key(s.name, g.0))
+            }
+            Hit::SubTool(i) if palettes::slot_mode(self.slot) != ToolMode::Draw => {
+                let mut groups = palettes::slot_groups(self.slot);
+                let comic = palettes::is_comic(palettes::slot_mode(self.slot));
+                let at = if comic { usize::from(self.comic_group) } else { 0 };
+                let group = (at < groups.len()).then(|| groups.swap_remove(at));
+                group
+                    .zip(SLOTS.get(usize::from(self.slot)))
+                    .and_then(|((g, subs), s)| subs.get(usize::from(i)).and_then(|(name, _)| sub_key(s.name, g, name)))
+            }
             _ => None,
         };
         let Some(key) = key else { return false };
-        self.bar_tool = Some(BarDrag { key, label: label(key).to_owned(), at: (x, y) });
+        self.bar_tool = Some(BarDrag { key, label: label(key).to_owned(), at: (x, y), from: None });
         true
     }
 
@@ -271,25 +342,109 @@ impl Ui {
         }
         let (t, g) = (e.tools().tool()?, e.tools().group()?);
         let key = sub_key(&t.name, &g.name, &g.sub_tools.get(i)?.name)?;
-        Some(BarDrag { key, label: label(key).to_owned(), at: (x, y) })
+        Some(BarDrag { key, label: label(key).to_owned(), at: (x, y), from: None })
     }
 
-    /// A tool dragged let go at (`x`, `y`): on the command bar its button goes there (from its place on
-    /// it, when it has one). False elsewhere.
-    pub(crate) fn bar_tool_drop(&mut self, e: &mut Editor, key: &str, x: f32, y: f32) -> bool {
-        let Some((g, i, _)) = build::bar_drop_at(self, e, Bar::Command, R::default(), x, y) else { return false };
-        let mut layout = Bar::Command.layout(self.desktop, self.mobile_shown(), e.prefs());
-        bar_settings::place_button(&mut layout, key, g, i);
-        e.set_prefs(Bar::Command.keep(e.prefs(), Some(layout)));
-        e.mark_settings_changed();
+    /// The bar whose buttons move by dragging them now: the one Command Bar Settings is about while it
+    /// shows, else the command bar (none under another dialog, in Simple Mode or on the phone).
+    fn moving_bar(&self) -> Option<Bar> {
+        if self.simple || self.mobile_shown() {
+            return None;
+        }
+        match &self.dialog {
+            Some(Dialog::BarSettings(b)) => Some(b.bar),
+            Some(_) => None,
+            None => Some(Bar::Command),
+        }
+    }
+
+    /// Whether what takes a press at `at` is the command bar itself: its ground or one of its buttons
+    /// (greyed ones too), not something lying over it.
+    pub(super) fn on_command_bar(&self, at: (f32, f32)) -> bool {
+        let bar = self.layout_frame().command_bar;
+        let top = Out::hit_at(&self.hits, at.0, at.1);
+        self.moving_bar() == Some(Bar::Command)
+            && self.dialog.is_none()
+            && bar.contains(at.0, at.1)
+            && top.is_some_and(|(r, h)| {
+                r.y == bar.y && r.h == bar.h && h != Hit::MenuTitle(OVERFLOW_MENU) && h != Hit::Backdrop
+            })
+    }
+
+    /// Press `p` on a bar's button moved to (`x`, `y`), far enough: the button follows the pointer.
+    /// `ready`: Ctrl is held (read) or the button was held still first (ours: for a finger and a pen);
+    /// while the bar's settings show it follows at once (read).
+    pub(crate) fn bar_button_follow(&mut self, e: &Editor, p: &Press, ready: bool, x: f32, y: f32) -> bool {
+        let Some(bar) = self.moving_bar() else { return false };
+        let picking = matches!(p.hit, Hit::BarButton(..));
+        // (by where the press was taken: the Save button's list, open now, lies over the bar)
+        let line = self.layout_frame().command_bar;
+        let own = self.dialog.is_none() && p.rect.y == line.y && p.rect.h == line.h;
+        if !(picking || (ready && own)) {
+            return false;
+        }
+        let Some((_, _, b)) = build::bar_button_at(self, e, bar, p.start.0, p.start.1) else { return false };
+        // (the Save button's list opened by the press closes)
+        self.menu = None;
+        self.tip = None;
+        self.refresh_tip();
+        let label = build::button_words(self, e, &b);
+        self.bar_tool = Some(BarDrag { key: b.key, label, at: (x, y), from: Some(bar) });
         true
+    }
+
+    /// A button dragged let go at (`x`, `y`): on its bar it goes there (from its place on it, when it has
+    /// one); one lifted from the bar and let go well off it is taken away (ours: the bar's own height
+    /// further), nearer it stays. False when a tool from a palette is let go off the bar.
+    pub(crate) fn bar_tool_drop(&mut self, e: &mut Editor, d: &BarDrag, x: f32, y: f32) -> bool {
+        let bar = d.from.unwrap_or(Bar::Command);
+        let was = bar.layout(self.desktop, self.mobile_shown(), e.prefs());
+        let mut layout = was.clone();
+        if let Some((g, i, _)) = build::bar_drop_at(self, e, bar, R::default(), x, y) {
+            bar_settings::place_button(&mut layout, d.key, g, i);
+        } else if d.from.is_none() {
+            return false;
+        } else if build::bar_rect(self, e, bar).is_none_or(|r| !r.inset(-r.h).contains(x, y)) {
+            bar_settings::take_button(&mut layout, d.key);
+        }
+        if layout != was {
+            self.keep_bar(e, bar, layout);
+        }
+        true
+    }
+
+    /// `bar` kept as `layout`; nothing on it is chosen for the settings' Delete any more.
+    pub(super) fn keep_bar(&mut self, e: &mut Editor, bar: Bar, layout: Vec<Vec<String>>) {
+        if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
+            b.button = None;
+        }
+        e.set_prefs(bar.keep(e.prefs(), Some(layout)));
+        e.mark_settings_changed();
+        self.bump();
     }
 }
 
-/// Draws a tool dragged towards the command bar: its name at the pointer, a red line on the bar where
-/// it will land (ours, as a line dragged from Command Bar Settings).
+/// A command bar button's own menu (read: Delete, and the bar's menu opens its settings; both in one:
+/// ours); the bar's ground has the settings alone.
+pub(super) fn bar_menu(ui: &Ui) -> Vec<Item> {
+    let line = |label: &str, action: Action| Item {
+        label: label.to_owned(),
+        keys: "",
+        action: Some(action),
+        enabled: true,
+        checked: false,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let delete = ui.bar_menu_of.map(|(g, i)| line("Delete", Action::BarTakeOff(g, i)));
+    delete.into_iter().chain([line("Command Bar Settings...", Action::BarSettings)]).collect()
+}
+
+/// Draws a tool dragged towards the command bar, or a bar's button on its way: its name at the pointer, a
+/// red line on the bar where it will land (ours, as a line dragged from Command Bar Settings).
 pub(super) fn draw_drag(out: &mut Out, ui: &Ui, e: &Editor, th: &Theme) {
     let Some(d) = ui.bar_tool.clone().or_else(|| ui.sub_tool_out(e)) else { return };
-    let line = build::bar_drop_at(ui, e, Bar::Command, R::default(), d.at.0, d.at.1).map(|l| l.2);
-    build::bar_drag_marks(out, &d, ui.layout_frame().command_bar, line, th);
+    let to = d.from.unwrap_or(Bar::Command);
+    let line = build::bar_drop_at(ui, e, to, R::default(), d.at.0, d.at.1).map(|l| l.2);
+    build::bar_drag_marks(out, &d, build::bar_rect(ui, e, to).unwrap_or_default(), line, th);
 }

@@ -11,7 +11,7 @@ use super::layout::{self, Booth, Palette, Side, Workspace};
 use super::menus::Item;
 use super::simple::{HOLD, held_to_drag};
 use super::theme::Theme;
-use super::{ICON_MENU, LAYER_MENU, SCROLL_SLOP, Ui, layers, palettes};
+use super::{BAR_MENU, ICON_MENU, LAYER_MENU, SCROLL_SLOP, Ui, layers, palettes};
 use crate::editor::Editor;
 use crate::touch::Touches;
 
@@ -19,6 +19,12 @@ use crate::touch::Touches;
 pub(crate) const ROOM_H: f32 = 420.0;
 
 impl Workspace {
+    /// How wide palette `p`'s dock is and how tall its booth, when that is set.
+    pub(super) fn home_size(&self, p: Palette) -> Option<(f32, Option<f32>)> {
+        let (side, c, booth) = self.home(p)?;
+        Some((self.column(side, c)?.width, booth.height))
+    }
+
     /// The docked booth palette `p` belongs to, shown there or hidden, with its side and column.
     fn home(&self, p: Palette) -> Option<(Side, u8, &Booth)> {
         [(Side::Left, &self.left), (Side::Right, &self.right)].into_iter().find_map(|(side, cols)| {
@@ -82,7 +88,7 @@ pub(super) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     let icons: Vec<(R, Hit)> =
         out.hits.iter().filter(|(r, h)| ui.icon_palette(*h, (r.x, r.y)).is_some()).copied().collect();
     let icon = icons.iter().find(|(r, h)| ui.icon_palette(*h, (r.x, r.y)) == Some(p)).map(|i| i.0);
-    let place = icon.and_then(|icon| {
+    let by_icon = icon.and_then(|icon| {
         let (side, c, booth) = ui.work.home(p)?;
         let width = ui.work.column(side, c)?.width + 2.0 * FRAME;
         let frame = ui.layout_frame();
@@ -92,6 +98,8 @@ pub(super) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
         let x = if side == Side::Left { strip.right() } else { strip.x - width };
         Some(R::new(x.min(ui.area.right() - width).max(ui.area.x), icon.y.min(strip.bottom() - h), width, h))
     });
+    // (opened from a button on a bar: beside that)
+    let place = if ui.pop_bar { super::bar_lists::place(out, ui, p) } else { by_icon };
     let Some(win) = place else {
         ui.work.pop = None;
         return;
@@ -157,6 +165,7 @@ impl Ui {
     /// The same for the button of palette `p`.
     pub(super) fn pop_from_button(&mut self, p: Palette) -> bool {
         let was = self.work.pop.take();
+        self.pop_bar = false;
         let pops = self.work.pops(p);
         if pops && was != Some(p) {
             self.work.pop = Some(p);
@@ -168,11 +177,12 @@ impl Ui {
     /// Whether `hit` has a menu of its own that a finger held on it, or the right button, opens.
     fn has_own_menu(&self, hit: Hit, at: (f32, f32)) -> bool {
         let row = matches!(hit, Hit::LayerRow(_) | Hit::LayerThumb(..)) && !self.simple;
-        row || self.icon_palette(hit, at).is_some()
+        row || self.icon_palette(hit, at).is_some() || self.on_command_bar(at)
     }
 
     /// Opens what `hit` has for a menu of its own at `at`: a layer's row the layer palette's menu, the
-    /// layer chosen (read: a long press on a palette opens its menu), a folded dock's icon its two lines.
+    /// layer chosen (read: a long press on a palette opens its menu), a folded dock's icon its two lines,
+    /// the command bar's button its Delete (read).
     pub(super) fn own_menu(&mut self, e: &mut Editor, hit: Hit, at: (f32, f32)) -> bool {
         if !self.has_own_menu(hit, at) {
             return false;
@@ -183,6 +193,11 @@ impl Ui {
                     layers::select(e, id);
                 }
                 LAYER_MENU
+            }
+            _ if self.on_command_bar(at) => {
+                let of = super::build::bar_button_at(self, e, super::bar_settings::Bar::Command, at.0, at.1);
+                self.bar_menu_of = of.map(|(g, i, _)| (g as u8, i as u8));
+                BAR_MENU
             }
             _ => {
                 self.icon_menu = self.icon_palette(hit, at);
@@ -201,7 +216,9 @@ impl Ui {
         let still = held_to_drag(HOLD, p.start, p.last, SCROLL_SLOP);
         let dragging = self.dock_drag.is_some() || self.layer_drag.is_some();
         let under = self.menu.is_none() && self.popup.is_none();
-        (still && !dragging && under && self.has_own_menu(p.hit, p.start)).then_some(p.at)
+        // (the command bar's opens at the lift: a button held is dragged too)
+        let own = self.has_own_menu(p.hit, p.start) && !self.on_command_bar(p.start);
+        (still && !dragging && under && own).then_some(p.at)
     }
 
     /// A finger held still long enough by `now` opens the menu of what it is on; its lift then goes

@@ -257,12 +257,14 @@ pub struct BarSettings {
     pub restore_ask: bool,
 }
 
-/// A command dragged from the tree: the key of its button, its words and where the pointer is.
+/// A button dragged to a bar: its key, its words, where the pointer is, and the bar it was on (none: from
+/// the tree or a palette).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarDrag {
     pub key: &'static str,
     pub label: String,
     pub at: (f32, f32),
+    pub from: Option<Bar>,
 }
 
 /// The key of the button Add would put on the bar: the chosen line's command, when our pictures draw
@@ -319,8 +321,7 @@ pub fn insert_button(layout: &mut Vec<Vec<String>>, key: &str, g: usize, i: usiz
 /// The bar's `layout` with `key` at group `g`'s place `i`, taken from its place when the bar holds it
 /// already (a group left empty dropped): where a dragged tool lands.
 pub fn place_button(layout: &mut Vec<Vec<String>>, key: &str, g: usize, mut i: usize) {
-    let had = layout.iter().enumerate().find_map(|(g, group)| Some((g, group.iter().position(|k| k == key)?)));
-    if let Some((from, at)) = had
+    if let Some((from, at)) = place_of(layout, key)
         && let Some(group) = layout.get_mut(from)
     {
         group.remove(at);
@@ -330,6 +331,18 @@ pub fn place_button(layout: &mut Vec<Vec<String>>, key: &str, g: usize, mut i: u
     }
     insert_button(layout, key, g, i);
     layout.retain(|group| !group.is_empty());
+}
+
+/// Where `key` stands on the bar: its group and its place in it.
+fn place_of(layout: &[Vec<String>], key: &str) -> Option<(usize, usize)> {
+    layout.iter().enumerate().find_map(|(g, group)| Some((g, group.iter().position(|k| k == key)?)))
+}
+
+/// The bar's `layout` without `key` (one dragged off it).
+pub fn take_button(layout: &mut Vec<Vec<String>>, key: &str) {
+    if let Some((g, i)) = place_of(layout, key) {
+        delete_button(layout, g, i);
+    }
 }
 
 /// The bar's `layout` (groups of keys) without group `g`'s button `i`, a group left empty dropped;
@@ -417,13 +430,13 @@ fn branch(label: String, sub: Vec<Item>) -> Item {
 
 /// The commands of list `source` as a tree: the menus' (on the tablet its own menu first, named
 /// after the app in capitals as measured; then the menu bar's), the tools with their groups and sub
-/// tools; none yet from the other lists.
+/// tools, the other lists' (`bar_lists`).
 pub(crate) fn tree(ui: &Ui, e: &Editor, source: usize) -> Vec<Item> {
     if source == TOOLS {
         return super::bar_tools::lines(e);
     }
     if source != 0 {
-        return Vec::new();
+        return super::bar_lists::lines(e, source);
     }
     let mut v = Vec::new();
     if !ui.desktop {
@@ -578,7 +591,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // group's last); the rest greyed (not built); Restore default layout lit (measured lit with the bar
     // as made)
     let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
-    let adds = adding(ui, e, d).is_some() || quick_adding(ui, e, d).is_some();
+    let adds = adding(ui, e, d).is_some() || quick_adding(ui, e, d).is_some() || super::bar_lists::chooses(d);
     let chosen = d.button.filter(|(g, i)| groups.get(usize::from(*g)).is_some_and(|g| usize::from(*i) < g.len()));
     let splits = chosen.is_some_and(|(g, i)| groups.get(usize::from(g)).is_some_and(|g| usize::from(i) + 1 < g.len()));
     let looks = [

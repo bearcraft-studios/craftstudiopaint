@@ -5,9 +5,9 @@ use super::super::bar_settings::{self, Bar};
 use super::super::docking::{Dragged, Spot, spot_at};
 use super::*;
 
-const KINDS: [PointerKind; 3] = [PointerKind::Touch, PointerKind::Pen, PointerKind::Mouse];
+pub(super) const KINDS: [PointerKind; 3] = [PointerKind::Touch, PointerKind::Pen, PointerKind::Mouse];
 
-fn send(r: &mut Rig, kind: PointerKind, phase: Phase, (x, y): (f32, f32)) {
+pub(super) fn send(r: &mut Rig, kind: PointerKind, phase: Phase, (x, y): (f32, f32)) {
     r.clock += 0.01;
     let ev = PointerEvent::new(1, phase, kind, x, y, 1.0, 0.0, r.clock);
     if !r.ui.pointer(&mut r.e, &mut r.t, &ev) {
@@ -17,7 +17,7 @@ fn send(r: &mut Rig, kind: PointerKind, phase: Phase, (x, y): (f32, f32)) {
 }
 
 /// A drag with pointer `kind` from `from` to `to`, held still `hold` seconds first.
-fn drag(r: &mut Rig, kind: PointerKind, from: (f32, f32), to: (f32, f32), hold: f64) {
+pub(super) fn drag(r: &mut Rig, kind: PointerKind, from: (f32, f32), to: (f32, f32), hold: f64) {
     send(r, kind, Phase::Down, from);
     r.clock += hold;
     for k in 1..=8 {
@@ -27,7 +27,7 @@ fn drag(r: &mut Rig, kind: PointerKind, from: (f32, f32), to: (f32, f32), hold: 
     send(r, kind, Phase::Up, to);
 }
 
-fn tablet() -> Rig {
+pub(super) fn tablet() -> Rig {
     Rig::tablet(1024.0, 640.0)
 }
 
@@ -265,12 +265,12 @@ fn hidden_material_palettes_leave_the_strip_and_the_right_side_goes_with_the_las
     }
 }
 
-fn bar(r: &Rig) -> Vec<Vec<String>> {
+pub(super) fn bar(r: &Rig) -> Vec<Vec<String>> {
     Bar::Command.layout(r.ui.desktop, false, r.e.prefs())
 }
 
 /// The middle of the command bar's button Undo's left half: what lands there goes before it.
-fn before_undo(r: &mut Rig) -> (f32, f32) {
+pub(super) fn before_undo(r: &mut Rig) -> (f32, f32) {
     // (from the bar's own layout: with nothing to undo the button is greyed and takes no press)
     r.frame();
     let (g, i) = bar(r)

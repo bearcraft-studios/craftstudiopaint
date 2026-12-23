@@ -86,6 +86,12 @@ pub enum Action {
     /// A tool, tool group or sub tool put on a bar taken in hand, by its button's key
     /// (`super::bar_tools`).
     TakeTool(&'static str),
+    /// A pop-up palette's button on a bar: that palette beside it, or closed (`super::bar_lists`).
+    PopPalette(super::layout::Palette),
+    /// A colour's button on a bar: draw with it, `0xRRGGBB`.
+    TakeColour(u32),
+    /// Command Bar Settings' Drawing color list's line that chooses a colour in the color settings dialog.
+    BarColour,
     /// A material palette's button or menu line (`super::materials`).
     Material(u8, super::materials::MatAction),
     /// The Quick Access palette's item, set tab, menu line or button (`super::quick_access`).
@@ -428,6 +434,8 @@ pub enum Action {
     BarDelete,
     /// Command Bar Settings' Add Separator: a line after the bar's chosen button.
     BarSeparator,
+    /// A command bar button's own menu's Delete: the button of this group at this place taken off.
+    BarTakeOff(u8, u8),
     /// Command Bar Settings' Restore default layout: the bar as made.
     BarRestore,
     /// Edit › Cut, Copy, Paste and Paste to shown position.

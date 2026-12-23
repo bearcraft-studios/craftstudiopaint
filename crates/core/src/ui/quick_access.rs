@@ -177,6 +177,15 @@ const OPTIONS: [(&str, &str, Icon, Action); 5] = [
     ("subToolProperties", "Sub tool properties", Icon::BarSettings, Action::ToolProperties),
 ];
 
+/// The options a bar can hold (key, words, picture, what they do): those and the brush size steps.
+pub(super) fn options() -> impl Iterator<Item = (&'static str, &'static str, Icon, Action)> {
+    let steps = [
+        (BRUSH_UP, "Increase brush size", Icon::ZoomIn, Action::Cmd(Command::BrushSizeUp)),
+        (BRUSH_DOWN, "Reduce brush size", Icon::ZoomOut, Action::Cmd(Command::BrushSizeDown)),
+    ];
+    OPTIONS.into_iter().chain(steps)
+}
+
 /// The lines Quick Access Settings lists for source `source` (1 Pop-up palettes, 2 Options, 3 Tools,
 /// 4 Auto actions, 5 Drawing color): each item's key and its words. Auto actions: none (the app has no
 /// auto actions); Drawing color: the main and the sub colour as they are now (ours: the reference opens

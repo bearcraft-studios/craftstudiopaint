@@ -7,6 +7,7 @@
 pub mod adjust;
 mod advanced;
 pub mod animation;
+pub(crate) mod bar_lists;
 pub mod bar_settings;
 pub(crate) mod bar_tools;
 pub mod batch;
@@ -543,6 +544,8 @@ pub(crate) const CANVAS_MENU: u8 = 116;
 pub(crate) const QUICK_MENU: u8 = 119;
 /// A folded dock's icon's own menu (`strip_pop`).
 pub(crate) const ICON_MENU: u8 = 117;
+/// The command bar's own menu, and its buttons' (`bar_tools`).
+pub(crate) const BAR_MENU: u8 = 118;
 pub(crate) const MATERIAL_MENU: u8 = 120;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
@@ -837,10 +840,14 @@ pub struct Ui {
     pub(crate) reorder: Option<(usize, f32, f32)>,
     /// Where the palette open as a pop-up beside its icon stands, as last laid out (`strip_pop`).
     pub(crate) pop_at: Option<R>,
+    /// It was opened from a bar's button, and stands beside that (`bar_lists`).
+    pub(crate) pop_bar: bool,
     /// The palette whose icon's own menu is open.
     pub(crate) icon_menu: Option<Palette>,
-    /// A tool or a tool group being dragged towards the command bar.
+    /// A tool or a tool group being dragged towards the command bar, or a bar's button on its way.
     pub(crate) bar_tool: Option<bar_settings::BarDrag>,
+    /// The command bar's button whose menu is open: its group and its place (none: the bar's ground).
+    pub(crate) bar_menu_of: Option<(u8, u8)>,
     /// View › Selection Launcher and Text launcher: the bars under a selection and under the text
     /// being typed show (both on, measured).
     pub(crate) selection_launcher: bool,
@@ -1083,7 +1090,9 @@ impl Ui {
             show_category: false,
             reorder: None,
             bar_tool: None,
+            bar_menu_of: None,
             pop_at: None,
+            pop_bar: false,
             icon_menu: None,
             selection_launcher: true,
             selection_border: true,
@@ -2815,7 +2824,9 @@ impl Ui {
                     x,
                     y,
                 ) {
-                    // a tool or a tool group dragged towards the command bar
+                    // a tool, a tool group or a sub tool that doesn't draw dragged towards the command bar
+                } else if far && self.bar_button_follow(e, &p, held || t.keys.ctrl, x, y) {
+                    // a bar's button dragged along it, or off it
                 } else if (ev.kind != PointerKind::Touch
                     || self.materials.drag.is_some()
                     || self.quick.drag.is_some()
@@ -2902,7 +2913,7 @@ impl Ui {
                     return false;
                 }
                 // (held long enough, the clock not read since)
-                if self.held_menu(e, self.now) {
+                if self.held_menu(e, self.now) || self.bar_held_up(e, p) {
                     return true;
                 }
                 if p.waits {
@@ -2922,7 +2933,7 @@ impl Ui {
                 } else if let Some(d) = self.quick.drag.take() {
                     self.quick_drop(d, x, y);
                 } else if let Some(d) = self.bar_tool.take()
-                    && self.bar_tool_drop(e, d.key, x, y)
+                    && self.bar_tool_drop(e, &d, x, y)
                 {
                     // (let go elsewhere, the press was on its button: the same as a press)
                 } else if let Some((from, ..)) = self.reorder {
@@ -2932,7 +2943,7 @@ impl Ui {
                     match out {
                         // out of its palette: on the command bar a button of its own, elsewhere nothing
                         Some(d) => {
-                            self.bar_tool_drop(e, d.key, x, y);
+                            self.bar_tool_drop(e, &d, x, y);
                         }
                         None => {
                             let to = self.drop_slot(x, y);
@@ -4108,6 +4119,11 @@ impl Ui {
             Action::TogglePalette(p) => self.toggle_palette(e, p),
             Action::HidePalette(p) => self.hide_palette(e, p),
             Action::TakeTool(key) => self.take_bar_tool(e, t, key),
+            // (the phone has no docks to stand one beside: its palette shown or hidden)
+            Action::PopPalette(p) if self.mobile_shown() || self.simple => self.toggle_palette(e, p),
+            Action::PopPalette(p) => self.pop_from_bar(p),
+            Action::TakeColour(c) => self.set_colour(e, Rgba::from_rgb_hex(c)),
+            Action::BarColour => {}
             Action::ShowMaterial(k) => {
                 let palette = Palette::Material(k);
                 if self.pop_from_button(palette) {
@@ -5341,15 +5357,23 @@ impl Ui {
                     e.mark_settings_changed();
                 }
             }
+            Action::BarTakeOff(g, i) => {
+                let mut layout = bar_settings::Bar::Command.layout(self.desktop, self.mobile_shown(), e.prefs());
+                if bar_settings::delete_button(&mut layout, usize::from(g), usize::from(i)) {
+                    self.keep_bar(e, bar_settings::Bar::Command, layout);
+                }
+            }
+            // (read: a colour is chosen in the color settings dialog, this one shown again when it closes)
+            Action::BarAdd if matches!(&self.dialog, Some(Dialog::BarSettings(b)) if bar_lists::chooses(b)) => {
+                let back = self.dialog.take().map(Box::new);
+                let start = e.colour().rgb_hex();
+                self.dialog =
+                    Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(start, ColourTarget::BarButton, back))));
+            }
             Action::BarAdd => {
                 let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() else { return };
                 let Some(key) = bar_settings::adding(self, e, b) else { return };
-                let at = b.button.map(|(g, i)| (usize::from(g), usize::from(i)));
-                let bar = b.bar;
-                let mut layout = bar.layout(self.desktop, self.mobile_shown(), e.prefs());
-                bar_settings::add_button(&mut layout, key, at);
-                e.set_prefs(bar.keep(e.prefs(), Some(layout)));
-                e.mark_settings_changed();
+                self.bar_add(e, key);
             }
             // read: asked first; only Yes puts the bar back (see `dialog_ok`)
             Action::BarRestore => {
@@ -5436,6 +5460,12 @@ impl Ui {
                         t.colour = Some(c.colour);
                     }
                     self.dialog = Some(back);
+                }
+                (ColourTarget::BarButton, Some(back)) => {
+                    self.dialog = Some(*back);
+                    if let Some(key) = bar_lists::colour_key(c.colour) {
+                        self.bar_add(e, key);
+                    }
                 }
                 (ColourTarget::GradientNode, Some(back)) => {
                     let mut back = *back;
@@ -6472,6 +6502,19 @@ impl Ui {
         }
     }
 
+    /// A finger held still on the command bar let go: the menu of what it is on (at its lift, as moved it
+    /// drags the button: ours). True when it opened.
+    fn bar_held_up(&mut self, e: &mut Editor, p: Press) -> bool {
+        let held = simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP);
+        if !p.finger || !held || self.bar_tool.is_some() || self.menu.is_some() || !self.on_command_bar(p.start) {
+            return false;
+        }
+        self.press = None;
+        self.tip = None;
+        self.refresh_tip();
+        self.own_menu(e, p.hit, p.start)
+    }
+
     /// Whether a line of Command Bar Settings' tree is being dragged.
     fn bar_dragging(&self) -> bool {
         matches!(&self.dialog, Some(Dialog::BarSettings(b)) if b.drag.is_some())
@@ -6491,7 +6534,7 @@ impl Ui {
         };
         let Some((key, label)) = picked else { return false };
         if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
-            b.drag = Some(bar_settings::BarDrag { key, label, at: (x, y) });
+            b.drag = Some(bar_settings::BarDrag { key, label, at: (x, y), from: None });
         }
         true
     }

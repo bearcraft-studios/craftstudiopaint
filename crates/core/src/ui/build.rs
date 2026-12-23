@@ -343,7 +343,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         // a palette dragged: its ghost and where it would land; a material dragged towards the canvas
         super::docking::draw_drag(&mut out, ui, e, t, th);
         super::materials::draw_drag(&mut out, ui);
-        super::bar_tools::draw_drag(&mut out, ui, e, th);
+        if ui.dialog.is_none() {
+            super::bar_tools::draw_drag(&mut out, ui, e, th);
+        }
     }
     // the brush's size while it is dragged
     super::size_ring::draw(&mut out, ui, e, t);
@@ -515,6 +517,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 let r = d.rect_on(ui.area, ui.dialog_lift(), ui.work.app);
                 super::bar_settings::draw(&mut out, ui, e, r, b, th);
                 bar_picks(&mut out, ui, e, b, r, th);
+                super::bar_tools::draw_drag(&mut out, ui, e, th);
             }
             // About › Licenses' page scrolls
             super::Dialog::Licences => {
@@ -784,6 +787,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         INFO_MENU => info_menu(ui),
         super::QUICK_MENU => super::quick_access::menu(ui),
         super::ICON_MENU => super::strip_pop::icon_menu(ui),
+        super::BAR_MENU => super::bar_tools::bar_menu(ui),
         m if (super::MATERIAL_MENU..super::MATERIAL_MENU + layout::MATERIAL_PALETTES.len() as u8).contains(&m) => {
             super::materials::menu(ui, m - super::MATERIAL_MENU)
         }
@@ -2875,9 +2879,12 @@ fn every_button() -> impl Iterator<Item = &'static CommandButton> {
     TABLET_FIRST.iter().chain(COMMANDS.iter().flat_map(|g| g.iter())).chain(ADDABLE.iter()).chain(LAUNCHER_ONLY.iter())
 }
 
-/// The button kept as `key`: one of the app's own, or a tool's.
+/// The button kept as `key`: one of the app's own, a tool's, or one of the settings' other lists'.
 fn known_button(key: &str) -> Option<CommandButton> {
-    let tool = || super::bar_tools::button(key).map(|(key, icon, action)| button(key, icon, action));
+    let tool = || {
+        let own = super::bar_tools::button(key).or_else(|| super::bar_lists::button(key));
+        own.map(|(key, icon, action)| button(key, icon, action))
+    };
     every_button().find(|b| b.key == key).copied().or_else(tool)
 }
 
@@ -2932,7 +2939,8 @@ pub(crate) fn button_key(action: Action) -> Option<&'static str> {
     if let Action::TakeTool(key) = action {
         return Some(key);
     }
-    every_button().find(|b| b.list.is_none() && b.action == action).map(|b| b.key)
+    let own = every_button().find(|b| b.list.is_none() && b.action == action).map(|b| b.key);
+    own.or_else(|| super::bar_lists::key(action))
 }
 
 /// The command bar's groups as made in this app (its default layout).
@@ -3120,7 +3128,7 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
         (None, true) => th.icon,
         (None, false) => th.icon_disabled,
     };
-    out.icon(r, b.icon, size, ink);
+    super::bar_lists::picture(out, r, b.icon, b.action, size, ink, th);
     if enabled {
         out.hit(r, hit);
     }
@@ -3149,6 +3157,8 @@ pub(super) fn button_lit(ui: &Ui, e: &Editor, t: &Touches, a: Action) -> bool {
         Action::SnapCanvas => e.snap_switches().canvas,
         Action::Layout(kind) => ui.work.kind == kind,
         Action::TakeTool(key) => super::bar_tools::in_hand(ui, e, key),
+        // (ours)
+        Action::PopPalette(p) => ui.pop_bar && ui.work.pop == Some(p),
         // Window's and View's switches lit while their menu lines are ticked (ours)
         Action::CommandBar
         | Action::Advanced
@@ -3223,6 +3233,10 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         }
         // measured: greyed while the document has nothing to save
         Action::Save => ui.unsaved(e),
+        // the drawing tools' own (as their menu lines, and greyed in Quick Access: measured)
+        Action::Cmd(Command::BrushSizeUp | Command::BrushSizeDown)
+        | Action::DuplicateSubTool
+        | Action::ToolProperties => e.tools().op().is_none(),
         // (greyed once its tool was deleted)
         Action::TakeTool(key) => super::bar_tools::there(e, key),
         Action::Nothing => false,
@@ -3269,6 +3283,43 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     out.unclip();
 }
 
+/// Where bar `of` stands (none: it doesn't show; Quick Access has its own palette).
+pub(crate) fn bar_rect(ui: &Ui, e: &Editor, of: super::bar_settings::Bar) -> Option<R> {
+    match of {
+        super::bar_settings::Bar::Command => Some(ui.layout_frame().command_bar).filter(|r| r.h > 0.0),
+        super::bar_settings::Bar::Launcher => launcher_rect(ui, e, ui.canvas_rect()),
+        super::bar_settings::Bar::QuickAccess => None,
+    }
+}
+
+/// Bar `of`'s buttons shown in `r`: each one's group, place in it and rectangle.
+fn bar_buttons(ui: &Ui, e: &Editor, of: super::bar_settings::Bar, r: R) -> Vec<(usize, usize, R)> {
+    if of == super::bar_settings::Bar::Command {
+        return command_layout(ui, e.prefs().command_bar.as_deref(), r).buttons;
+    }
+    launcher_layout(&launcher_groups(e.prefs().selection_launcher.as_deref(), ui.mobile_shown()), r).0
+}
+
+/// Bar `of`'s button at (`x`, `y`), greyed or not: its group and place in it.
+pub(crate) fn bar_button_at(
+    ui: &Ui,
+    e: &Editor,
+    of: super::bar_settings::Bar,
+    x: f32,
+    y: f32,
+) -> Option<(usize, usize, CommandButton)> {
+    let bar = bar_rect(ui, e, of).filter(|r| r.contains(x, y))?;
+    let (g, i, _) = bar_buttons(ui, e, of, bar).into_iter().find(|b| b.2.contains(x, y))?;
+    let groups = of.groups(ui.desktop, ui.mobile_shown(), e.prefs());
+    Some((g, i, *groups.get(g)?.get(i)?))
+}
+
+/// A bar button's words while it is dragged: its tip's.
+pub(crate) fn button_words(ui: &Ui, e: &Editor, b: &CommandButton) -> String {
+    let words = if b.list.is_some() { None } else { super::tips::text(ui, e, Hit::Act(b.action)) };
+    words.unwrap_or_default()
+}
+
 /// Where a command dragged from Command Bar Settings' tree lands when let go at (`x`, `y`): over the
 /// bar, outside the dialog (`dialog`), before the button whose middle the pointer is left of (else
 /// after the last one shown); its group, its place in it and the x of the line marking it. Aimed at
@@ -3281,26 +3332,20 @@ pub(crate) fn bar_drop_at(
     x: f32,
     y: f32,
 ) -> Option<(usize, usize, f32)> {
-    let (bar, buttons) = match to {
-        super::bar_settings::Bar::Command => {
-            let bar = ui.layout_frame().command_bar;
-            if bar.h <= 0.0 || dialog.contains(x, y) {
-                return None;
-            }
-            (bar, command_layout(ui, e.prefs().command_bar.as_deref(), bar).buttons)
-        }
-        // (Quick Access takes its commands by Add)
-        super::bar_settings::Bar::QuickAccess => return None,
-        super::bar_settings::Bar::Launcher => {
-            let bar = launcher_rect(ui, e, ui.canvas_rect())?;
-            let groups = launcher_groups(e.prefs().selection_launcher.as_deref(), ui.mobile_shown());
-            (bar, launcher_layout(&groups, bar).0)
-        }
-    };
-    if !bar.contains(x, y) {
+    if to == super::bar_settings::Bar::Command && dialog.contains(x, y) {
         return None;
     }
-    if let Some(&(g, i, r)) = buttons.iter().find(|(_, _, r)| x < r.x + r.w / 2.0) {
+    let bar = bar_rect(ui, e, to).filter(|r| r.contains(x, y))?;
+    let buttons = bar_buttons(ui, e, to, bar);
+    if let Some(k) = buttons.iter().position(|(_, _, r)| x < r.x + r.w / 2.0) {
+        let &(g, i, r) = buttons.get(k)?;
+        // left of the line before it: after the last button of the group before
+        if let Some(&(pg, pi, p)) = k.checked_sub(1).and_then(|k| buttons.get(k))
+            && pg != g
+            && x < (p.right() + r.x) / 2.0
+        {
+            return Some((pg, pi + 1, p.right()));
+        }
         return Some((g, i, r.x));
     }
     match buttons.last() {
@@ -3325,6 +3370,12 @@ pub(super) fn bar_drag_marks(
     let (x, y) = drag.at;
     if let Some(lx) = line {
         out.rect(R::new(lx - 1.0, bar.y + 2.0, 2.0, bar.h - 4.0), BAR_DROP_LINE);
+    }
+    // (a button without words of its own, the Save button's list: its picture)
+    if drag.label.is_empty() {
+        let icon = known_button(drag.key).map_or(Icon::ChevronDown, |b| b.icon);
+        out.icon(R::new(x - 12.0, y - 12.0, 24.0, 24.0), icon, 18.0, th.icon);
+        return;
     }
     let w = text_width(&drag.label, layout::TEXT) + 12.0;
     let ghost = R::new(x - w / 2.0, y - 12.0, w, 24.0);
@@ -3395,7 +3446,7 @@ fn launcher_picks(out: &mut Out, ui: &Ui, e: &Editor, d: &super::bar_settings::B
         if b.right() > r.right() + 0.5 {
             break;
         }
-        out.icon(b, button.icon, 18.0, th.icon);
+        super::bar_lists::picture(out, b, button.icon, button.action, 18.0, th.icon, th);
         let (Ok(g), Ok(i)) = (u8::try_from(g), u8::try_from(i)) else { continue };
         if d.button == Some((g, i)) {
             out.outline(b.inset(line / 2.0), th.chosen, line, 0.0);
@@ -4830,7 +4881,8 @@ fn launcher(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
         } else if enabled && ui.hover == Some(hit) {
             out.rect(b.inset(1.0), th.hover);
         }
-        out.icon(b, button.icon, 18.0, if enabled { th.icon } else { th.text_disabled });
+        let ink = if enabled { th.icon } else { th.text_disabled };
+        super::bar_lists::picture(out, b, button.icon, button.action, 18.0, ink, th);
         if enabled {
             out.hit(b, hit);
         }
