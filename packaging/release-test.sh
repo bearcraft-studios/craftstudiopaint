@@ -26,7 +26,7 @@ has() {
 for r in 1 12; do
   names tag "test-release-$r" || { echo "FAIL test release $r: refused"; failed=1; }
   has "test release $r" "stem=craftstudiopaint-test-release-$r" "version=$v-test.release.$r" \
-    "app_version=$v, test release $r" "build=$r" "title=Test release #$r" "nightly=false"
+    "app_version=$v, test release $r" "build=$r" "title=test release #$r" "nightly=false"
 done
 names tag "v$v" || { echo "FAIL release: refused"; failed=1; }
 has release "stem=craftstudiopaint-$v" "version=$v" "app_version=$v" "build=99" "title=v$v" "nightly=false"

@@ -11,7 +11,7 @@
 #                 "<version>, test release <n>", a v tag's, or <version> for a test build
 #   build=        the last two digits of Android's version code before the ABI's (app/build.gradle.kts):
 #                 <n> for a test release, 0 for a test build, else 99
-#   title=        the GitHub release's title: "Test release #<n>", the tag, or
+#   title=        the GitHub release's title: "test release #<n>", the tag, or
 #                 "Craft Studio Paint <tag> (nightly)"
 #   nightly=      true for a nightly, else false
 #
@@ -45,7 +45,7 @@ tag=""
 if [ "${GITHUB_REF_TYPE:-}" = tag ] && [[ "$tag" =~ $TEST_RELEASE ]]; then
   build="${BASH_REMATCH[1]}"
   version="$listed-test.release.$build" app_version="$listed, test release $build"
-  stem="craftstudiopaint-$tag" title="Test release #$build"
+  stem="craftstudiopaint-$tag" title="test release #$build"
 elif [ "${GITHUB_REF_TYPE:-}" = tag ]; then
   rest="${tag#v"$listed"}"
   [ "$rest" != "$tag" ] ||

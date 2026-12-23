@@ -1,6 +1,6 @@
 # Release pipeline. Pushing a tag test-release-<n> (test-release-1) builds every platform as
 # "<version>, test release <n>" (<version> in android/gradle.properties) and makes a DRAFT
-# pre-release titled "Test release #<n>", its few lines of notes written by the run
+# pre-release titled "test release #<n>", its few lines of notes written by the run
 # (packaging/nightly-notes.sh), with every file below and one SHA256SUMS.txt: read it on GitHub and
 # publish it. <stem> is craftstudiopaint-test-release-<n>. Tags v* are kept for real versions:
 # v<version> drafts the same under the version's name with packaging/RELEASE_NOTES.md,
