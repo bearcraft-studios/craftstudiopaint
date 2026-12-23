@@ -830,11 +830,16 @@ zz-7f r-xp 0 0 0 /nowhere
     #[cfg(windows)]
     #[test]
     fn a_crash_in_native_code_is_written_into_the_log_and_told_by_the_next_run() {
-        use super::super::{LOG_FILE, LogFile, actions};
+        use super::super::file::{self, LogFile};
+        use super::super::{actions, last_lines};
         if let Ok(dir) = std::env::var(CRASHING_RUN) {
-            let mut log = LogFile::open(std::path::Path::new(&dir), 1 << 20).unwrap();
+            let mut log = LogFile::open(std::path::Path::new(&dir), 8000).unwrap();
+            log.watch();
+            // (a log gone on into its newest lines' files: the crash follows it there)
+            for i in 0..500 {
+                log.line(&format!("10:00:00.000 INFO test: line {i}"));
+            }
             log.line("10:00:00.000 INFO app: the app went to the background");
-            watch(&log.file);
             windows::no_fault_box();
             // a write to an address no process has
             let nowhere = std::hint::black_box(8_usize) as *mut u32;
@@ -854,7 +859,9 @@ zz-7f r-xp 0 0 0 /nowhere
             .unwrap();
         // the system ended it with the exception's code, after the app's filter
         assert_eq!(run.status.code(), Some(0xC000_0005_u32 as i32), "{run:?}");
-        let log = std::fs::read_to_string(dir.join(LOG_FILE)).unwrap();
+        let log = file::read(&dir).unwrap();
+        let end = log.find("10:00:00.000 INFO app: ").unwrap();
+        let log = last_lines(&log, log.len() - end).to_owned();
         let lines: Vec<&str> = log.lines().collect();
         assert_eq!(lines.len(), 3, "{log}");
         let what = lines[1].split_once(" ERROR crash: native: ").unwrap().1;

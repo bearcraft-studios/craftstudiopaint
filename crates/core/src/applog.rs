@@ -3,14 +3,15 @@
 //! It holds times and the app's state only: never a drawing, a file's name or a text typed, and the
 //! user's home folder and files' addresses are left out as a line is written ([`private`]).
 
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
 
+use file::LogFile;
+
 pub(crate) mod actions;
 pub(crate) mod device;
+pub(crate) mod file;
 pub(crate) mod memory_told;
 pub(crate) mod native;
 pub(crate) mod private;
@@ -26,10 +27,9 @@ pub(crate) mod worst;
 pub const LOG_FILE: &str = "craftstudiopaint.log";
 /// The run before's.
 pub const PREVIOUS_LOG_FILE: &str = "craftstudiopaint.previous.log";
-/// The most a run's log file takes, bytes; past it one last line says so and the rest goes to the
-/// system's log alone.
+/// The most a run's log takes, bytes; past it its beginning and its newest lines are kept ([`file`]).
 pub const LOG_FILE_MOST: u64 = 8 << 20;
-/// The most of each run's log Share Log hands over, bytes (its end: the latest lines).
+/// The most of each run's log Share Log hands over, bytes (its beginning and its newest lines).
 pub const SHARED_MOST: usize = 3 << 20;
 
 /// How much of the run before's log is read for how it ended, bytes (its end).
@@ -37,48 +37,11 @@ const RUN_BEFORE_READ: usize = 1 << 20;
 
 /// The line a run's log gets as the app goes to the background.
 pub const IN_BACKGROUND: &str = "the app went to the background";
+/// The line a run's log gets as another window comes to the front (the desktop): the app runs on, so a
+/// run that ends after it didn't end well.
+pub const WINDOW_LEFT: &str = "another window is in front";
 /// The line a run's log gets as the app closes.
 pub const CLOSED: &str = "the app closed";
-
-/// A run's log file: written line by line, up to its bound.
-pub(crate) struct LogFile {
-    file: File,
-    written: u64,
-    most: u64,
-    full: bool,
-}
-
-impl LogFile {
-    /// This run's file in `dir`, started afresh (the run before's kept beside it), at most `most`
-    /// bytes.
-    pub(crate) fn open(dir: &Path, most: u64) -> std::io::Result<LogFile> {
-        std::fs::create_dir_all(dir)?;
-        let path = dir.join(LOG_FILE);
-        if path.exists() {
-            let _ = std::fs::rename(&path, dir.join(PREVIOUS_LOG_FILE));
-        }
-        let file = File::create(&path)?;
-        Ok(LogFile { file, written: 0, most, full: false })
-    }
-
-    /// Writes `line` (and an end of line), unless the file is full; the first line past the bound
-    /// says the rest isn't written.
-    pub(crate) fn line(&mut self, line: &str) {
-        if self.full {
-            return;
-        }
-        let bytes = line.len() as u64 + 1;
-        if self.written + bytes > self.most {
-            self.full = true;
-            let _ = writeln!(self.file, "(the log file is full at {} KB: the rest isn't written)", self.written >> 10);
-            let _ = self.file.flush();
-            return;
-        }
-        if writeln!(self.file, "{line}").is_ok() {
-            self.written += bytes;
-        }
-    }
-}
 
 /// The file the log goes to as well, once its folder is named, with the folder.
 static FILE: Mutex<Option<(PathBuf, LogFile)>> = Mutex::new(None);
@@ -96,6 +59,22 @@ fn wanted(metadata: &log::Metadata<'_>) -> bool {
     metadata.level() <= if chatty { log::Level::Warn } else { log::Level::Info }
 }
 
+/// What the log's file says of a line: the GPU library's words on a GPU that can do less than a
+/// browser's as one line with what it lacks, its listing of all the rest left out.
+fn in_file<'a>(target: &str, said: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    if target.starts_with("wgpu") {
+        if said.starts_with("DownlevelCapabilities") {
+            return None;
+        }
+        if let Some(rest) = said.strip_prefix("Missing downlevel flags: ") {
+            let flags = rest.lines().next().unwrap_or("");
+            let flags = flags.strip_prefix("DownlevelFlags(").and_then(|f| f.strip_suffix(')')).unwrap_or(flags);
+            return Some(format!("the GPU lacks {flags}").into());
+        }
+    }
+    Some(said.into())
+}
+
 impl log::Log for AppLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         wanted(metadata)
@@ -108,9 +87,11 @@ impl log::Log for AppLogger {
         if let Some(system) = &self.system {
             system.log(record);
         }
+        let args = record.args().to_string();
+        let Some(said) = in_file(record.target(), &args) else { return };
         let mut file = FILE.lock();
         if let Some((_, f)) = file.as_mut() {
-            let line = format!("{} {} {}: {}", clock(unix_now_ms()), record.level(), record.target(), record.args());
+            let line = format!("{} {} {}: {said}", clock(unix_now_ms()), record.level(), record.target());
             f.line(&private::scrub(&line));
         }
     }
@@ -120,7 +101,7 @@ impl log::Log for AppLogger {
             system.flush();
         }
         if let Some((_, f)) = FILE.lock().as_mut() {
-            let _ = f.file.flush();
+            f.flush();
         }
     }
 }
@@ -249,7 +230,7 @@ pub fn set_log_folder(dir: String) -> bool {
                 native::system_said()
             ));
             // (a crash in native code writes itself into this file from here on)
-            native::watch(&f.file);
+            f.watch();
             // how the run before ended, read back from its log when it didn't close as it should
             if let Ok(before) = std::fs::read(dir.join(PREVIOUS_LOG_FILE))
                 && let Some(said) = actions::run_before(last_lines(&String::from_utf8_lossy(&before), RUN_BEFORE_READ))
@@ -293,16 +274,19 @@ pub fn share_log_failed() -> String {
     "The log couldn't be made ready to share.".to_owned()
 }
 
-/// The app goes to the background (the Android app stopped, the desktop's window losing the
-/// focus): the log says so (a run that ends after this ended as the system may end it).
+/// The app goes to the background (the Android app stopped): the log says so (a run that ends after this ended as the system may end it).
 #[uniffi::export]
 pub fn log_app_in_background() {
-    // (the desktop's window only loses the focus: the system doesn't end it for that)
-    if cfg!(target_os = "android") {
-        crate::gpu_start::left();
-    }
+    crate::gpu_start::left();
     worst::tell_worst(IN_BACKGROUND);
     tell("app", IN_BACKGROUND);
+    log::logger().flush();
+}
+
+/// Another window comes to the front (the desktop): the log says so, and the app runs on.
+pub fn log_window_left() {
+    worst::tell_worst(WINDOW_LEFT);
+    tell("app", WINDOW_LEFT);
     log::logger().flush();
 }
 
@@ -345,18 +329,12 @@ pub fn shared_log(dir: &Path, home: Option<&str>, now_ms: i64) -> String {
         clock(now_ms),
         crate::build_name()
     );
-    for (file, title) in [(LOG_FILE, "this run"), (PREVIOUS_LOG_FILE, "the run before")] {
+    let previous = std::fs::read(dir.join(PREVIOUS_LOG_FILE)).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    for (log, title) in [(file::read(dir), "this run"), (previous, "the run before")] {
         text.push_str(&format!("\n== {title} ==\n"));
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => {
-                let all = String::from_utf8_lossy(&bytes);
-                let kept = last_lines(&all, SHARED_MOST);
-                if kept.len() < all.len() {
-                    text.push_str(&format!("(its first {} KB left out)\n", (all.len() - kept.len()) >> 10));
-                }
-                text.push_str(kept);
-            }
-            Err(_) => text.push_str("(none)\n"),
+        match log {
+            Some(all) => text.push_str(&file::shortened(&all, SHARED_MOST)),
+            None => text.push_str("(none)\n"),
         }
     }
     match home.filter(|h| h.len() > 2) {
@@ -401,24 +379,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_s_file_keeps_the_run_before_s_and_stops_at_its_bound() {
-        let dir = temp("bound");
-        let mut first = LogFile::open(&dir, 1000).unwrap();
-        first.line("the first run");
-        drop(first);
-        let mut f = LogFile::open(&dir, 40).unwrap();
-        f.line("0123456789");
-        f.line("0123456789");
-        f.line("0123456789 past the bound");
-        f.line("never written");
-        drop(f);
-        let now = std::fs::read_to_string(dir.join(LOG_FILE)).unwrap();
-        assert_eq!(now, "0123456789\n0123456789\n(the log file is full at 0 KB: the rest isn't written)\n");
-        assert_eq!(std::fs::read_to_string(dir.join(PREVIOUS_LOG_FILE)).unwrap(), "the first run\n");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn the_shared_log_holds_both_runs_with_the_home_folder_left_out() {
         let dir = temp("shared");
         std::fs::create_dir_all(&dir).unwrap();
@@ -445,6 +405,32 @@ mod tests {
             assert_eq!(crate::named_build("0.0.1", unknown), "0.0.1", "{unknown:?}");
         }
         assert!(crate::build_name().starts_with(&crate::core_version()));
+    }
+
+    #[test]
+    fn a_long_run_is_shared_with_its_beginning_and_its_end() {
+        let dir = temp("long");
+        std::fs::create_dir_all(&dir).unwrap();
+        let long: String = (0..400_000).map(|i| format!("line {i}\n")).collect();
+        assert!(long.len() > SHARED_MOST);
+        std::fs::write(dir.join(LOG_FILE), long).unwrap();
+        let text = shared_log(&dir, None, 0);
+        assert!(text.contains("== this run ==\nline 0\n") && text.contains("\nline 399999\n"));
+        assert_eq!(text.matches("KB of the log left out here)").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_gpu_lacks_takes_one_line() {
+        let missing = "Missing downlevel flags: DownlevelFlags(SURFACE_VIEW_FORMATS | VIEW_FORMATS)\nThe underlying API or \
+                       device in use does not support enough features.";
+        assert_eq!(
+            in_file("wgpu_core::instance", missing).as_deref(),
+            Some("the GPU lacks SURFACE_VIEW_FORMATS | VIEW_FORMATS")
+        );
+        assert_eq!(in_file("wgpu_core::instance", "DownlevelCapabilities {\n    flags: DownlevelFlags(\n"), None);
+        assert_eq!(in_file("wgpu_core::device", "a\nb").as_deref(), Some("a\nb"));
+        assert_eq!(in_file("gpu", "Missing downlevel flags: x").as_deref(), Some("Missing downlevel flags: x"));
     }
 
     #[test]
