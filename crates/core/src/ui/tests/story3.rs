@@ -2,6 +2,7 @@
 //! folder, then turn the open illustration into the first page of a work.
 
 use super::*;
+use crate::story::Side;
 use crate::ui::story::{StoryAction, StoryDialog, TabKind};
 
 fn act(r: &mut Rig, a: StoryAction) {
