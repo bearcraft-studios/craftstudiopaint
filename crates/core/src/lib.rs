@@ -736,7 +736,7 @@ impl Session {
                     log::warn!("a project file opened that isn't whole");
                     let name: String = name.chars().take(60).collect();
                     st.ui.tell(format!(
-                        "\u{201C}{name}\u{201D} is damaged. What could be read of it is open; saving it makes a new file."
+                        "Not all of \u{201C}{name}\u{201D} could be read: it is damaged, or from a later version of the app. What could be read is open; saving it makes a new file."
                     ));
                 }
                 true

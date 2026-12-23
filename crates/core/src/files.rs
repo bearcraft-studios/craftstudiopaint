@@ -903,7 +903,7 @@ struct Pictures<'a> {
     blobs: Vec<&'a [u8]>,
     /// The brushes its vector lines name.
     brushes: Vec<BrushSettings>,
-    /// A picture named isn't there, or isn't whole.
+    /// A picture named isn't there, or isn't whole, or a layer isn't one this version reads.
     damaged: Cell<bool>,
     ready: RefCell<Vec<Option<Raster>>>,
     width: u32,
@@ -1057,11 +1057,13 @@ fn layer_from(
     count: &mut usize,
 ) -> Option<Layer> {
     *count += 1;
-    if *count > MAX_LAYERS || depth > craftstudiopaint_engine::document::MAX_DEPTH {
+    let known = |v: &Value| Some((kind_from(v.get("kind")?.as_str()?)?, v.get("id")?.as_u64()?));
+    let known = known(v).filter(|_| *count <= MAX_LAYERS && depth <= craftstudiopaint_engine::document::MAX_DEPTH);
+    let Some((kind, id)) = known else {
+        // (a newer version's layer, say: the file isn't to be saved over without it)
+        pictures.damaged.set(true);
         return None;
-    }
-    let kind = kind_from(v.get("kind")?.as_str()?)?;
-    let id = v.get("id")?.as_u64()?;
+    };
     let name = v.get("name").and_then(Value::as_str).unwrap_or("Layer").chars().take(256).collect();
     let mut l = doc.blank_layer(id, name, kind);
     l.visible = b(v, "visible", true);
@@ -3430,6 +3432,28 @@ mod tests {
         }
         walk(&without.layers, &mut |l| any_text |= l.text.is_some() && l.visible);
         assert!(!any_text);
+    }
+
+    /// A file of a later version with a layer of a kind of its own, on top and in a folder: what this one
+    /// reads opens, and the file counts as not whole, so that it isn't saved over without that layer.
+    #[test]
+    fn a_file_with_a_layer_of_a_kind_unknown_isnt_whole() {
+        let mut d = Document::new(64, 64, 72);
+        d.layers.push(d.blank_layer(50, "Folder".into(), LayerKind::Folder));
+        let inside = d.blank_layer(51, "Inside".into(), LayerKind::Raster);
+        d.layers.last_mut().unwrap().children.push(inside);
+        let bytes = project_bytes(&d, 1);
+        assert!(read_project_told(&bytes).unwrap().2);
+        let raster = b"\"kind\":\"raster\"";
+        let at: Vec<usize> = (0..bytes.len() - raster.len()).filter(|&i| bytes[i..].starts_with(raster)).collect();
+        assert_eq!(at.len(), 2);
+        for i in at {
+            let mut newer = bytes.clone();
+            newer[i..i + raster.len()].copy_from_slice(b"\"kind\":\"puppet\"");
+            let (doc, _, whole) = read_project_told(&newer).unwrap();
+            assert_eq!(doc.all().len(), d.all().len() - 1);
+            assert!(!whole);
+        }
     }
 
     /// The tiles laid as they are unpacked are those laid from the whole picture unpacked first, however it is cut
