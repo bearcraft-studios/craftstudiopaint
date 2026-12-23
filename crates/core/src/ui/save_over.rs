@@ -9,6 +9,16 @@ use crate::editor::Editor;
 use super::dialog::Dialog;
 use super::{FileKind, Ui, UiRequest};
 
+impl FileKind {
+    /// The format a save asked for as this kind is written in at the place named `name`. A place just
+    /// `picked` says a document's format by its name (`.clip`, else a project file). The document's own
+    /// file keeps the format it has whatever it is called: written as the other, what the file holds
+    /// that this app doesn't read would be gone without a word.
+    pub fn written_at(self, name: &str, picked: bool) -> FileKind {
+        if picked && self.is_document() { FileKind::document_of(name) } else { self }
+    }
+}
+
 impl Ui {
     /// Save: back to the document's file in its format, or asked where when it has none (or it
     /// has the old project extension: saved anew as `.craft`, the old file left as it was); a
@@ -166,5 +176,24 @@ impl Ui {
     /// Whether the save asked for last goes over the document's own `.clip` file.
     pub(crate) fn saving_over(&self) -> bool {
         self.saving_over
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileKind;
+
+    #[test]
+    fn a_documents_own_file_keeps_its_format_whatever_it_is_called() {
+        // saved in place: a .clip opened from a copy named otherwise stays a .clip, a project a project
+        assert_eq!(FileKind::Clip.written_at("Page.clip.bak", false), FileKind::Clip);
+        assert_eq!(FileKind::Clip.written_at("document 1000012345", false), FileKind::Clip);
+        assert_eq!(FileKind::Project.written_at("Renamed.clip", false), FileKind::Project);
+        // a place just picked: the name chosen says which
+        assert_eq!(FileKind::Project.written_at("Page.CLIP", true), FileKind::Clip);
+        assert_eq!(FileKind::Clip.written_at("Page.craft", true), FileKind::Project);
+        // an export is what was asked for
+        assert_eq!(FileKind::Png.written_at("Page.clip", true), FileKind::Png);
+        assert_eq!(FileKind::Png.written_at("Page.clip", false), FileKind::Png);
     }
 }

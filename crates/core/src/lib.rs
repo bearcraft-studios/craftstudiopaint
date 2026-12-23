@@ -2172,6 +2172,14 @@ pub fn clip_extension() -> String {
     clip::EXTENSION.to_owned()
 }
 
+/// The format a save asked for as `asked` is written in at the place named `name`: what the name says
+/// when the place was just `picked`, the document's own format when it goes back to its own file
+/// ([`FileKind::written_at`]).
+#[uniffi::export]
+pub fn written_kind(asked: FileKind, name: String, picked: bool) -> FileKind {
+    asked.written_at(&name, picked)
+}
+
 /// The system's faces the interface's text was set in ([`use_system_interface_faces`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SystemFaces {

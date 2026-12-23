@@ -1095,13 +1095,9 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
         vm.changed()
         return
     }
-    // the document saved as either of its formats: the name chosen says which
-    val clip = io.github.artcraftandroid.craftstudiopaint.core.clipExtension()
-    val kind = when {
-        asked != FileKind.PROJECT && asked != FileKind.CLIP -> asked
-        name.endsWith(".$clip", ignoreCase = true) -> FileKind.CLIP
-        else -> FileKind.PROJECT
-    }
+    // the document saved as either of its formats: the name chosen says which; back to its own file it
+    // keeps its format, whatever the file is called (the core's rule)
+    val kind = io.github.artcraftandroid.craftstudiopaint.core.writtenKind(asked, name, !known)
     // a name typed as a .clip's, which would lose something: the core asks first
     if (!known && kind == FileKind.CLIP && !vm.session.placeChosen(name, uri.toString(), kind)) {
         vm.changed()

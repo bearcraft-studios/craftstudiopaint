@@ -584,8 +584,9 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                         p
                     }
                 };
-                // the document saved as either of its formats: the name chosen says which
-                let kind = if kind.is_document() { FileKind::document_of(&file_name(&path)) } else { kind };
+                // the document saved as either of its formats: the name chosen says which; back to its own
+                // file it keeps its format, whatever the file is called
+                let kind = kind.written_at(&file_name(&path), !own);
                 // a name typed as a .clip's, which would lose something: asked first
                 if ask && kind.is_document() && !session.place_chosen(file_name(&path), place(&path), kind) {
                     continue;
@@ -724,6 +725,23 @@ mod tests {
         h.finish();
         assert!(std::fs::read(&path).expect("the file") != was && !h.session.unsaved());
         assert!(h.state.quit, "it closes then");
+    }
+
+    #[test]
+    fn a_document_goes_back_to_its_own_file_in_its_own_format_whatever_that_is_called() {
+        let mut h = Held::new("renamed");
+        let path = h.dir.join("work.clip.bak");
+        let was = h.session.file_bytes(FileKind::Clip).expect("a file");
+        std::fs::write(&path, &was).expect("written");
+        h.state.files.open(&h.session, path.clone());
+        h.finish();
+        h.draw();
+        assert!(h.session.unsaved() && h.session.key("s".into(), true, false, false));
+        h.frame();
+        h.finish();
+        let now = std::fs::read(&path).expect("the file");
+        assert!(now != was && !h.session.unsaved(), "written");
+        assert_eq!(now.get(..8), was.get(..8), "of the same format");
     }
 
     #[test]
