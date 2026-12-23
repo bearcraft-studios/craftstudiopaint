@@ -74,11 +74,12 @@ pub(crate) fn keep_sub_tool_file(dir: &Path, key: &str, bytes: &[u8]) -> std::io
     write_whole(&path, bytes)
 }
 
-/// The sub tool files kept in folder `dir`, by their keys.
+/// The sub tool files kept in folder `dir`, by their keys: every one of them (a sub tool whose file
+/// isn't read is taken for gone, and the next keeping of the settings leaves it out for good).
 pub(crate) fn load_sub_tool_files(dir: &Path) -> HashMap<String, Arc<Vec<u8>>> {
     let mut out = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir.join(SUB_TOOL_FOLDER)) else { return out };
-    for entry in entries.flatten().take(1000) {
+    for entry in entries.flatten() {
         let path = entry.path();
         let (Some(stem), Some(ext)) = (path.file_stem().and_then(|s| s.to_str()), path.extension()) else { continue };
         if ext.eq_ignore_ascii_case(crate::sut::EXTENSION)
@@ -520,9 +521,10 @@ fn added_json(e: &Editor) -> Value {
 }
 
 /// Puts the groups brought in from files back at the end of their tools, read again from the files
-/// kept (a file that has gone: its group goes too), their sub tools named as kept.
+/// kept (a file that has gone: its group goes too), their sub tools named as kept. However many there
+/// are: one left out here is left out of the settings kept next.
 fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
-    for entry in v.as_array().into_iter().flatten().take(256) {
+    for entry in v.as_array().into_iter().flatten() {
         let (Some(tool), Some(group), Some(key)) = (
             entry.get("tool").and_then(Value::as_str).map(renamed),
             entry.get("group").and_then(Value::as_str).map(renamed),
@@ -1983,5 +1985,32 @@ mod tests {
         apply_tools(&mut f, &kept, &HashMap::new());
         rect(&mut f);
         assert!(matches!(f.tools().op(), Some(OpSettings::Select(s)) if s.interlock && s.start_centre));
+    }
+
+    /// Someone who brings in all their brushes has more than a thousand files and hundreds of groups:
+    /// each is there again at the next start (one not read would be left out of the settings kept next).
+    #[test]
+    fn every_sub_tool_file_and_group_brought_in_comes_back_however_many() {
+        let dir = temp("many-brought-in");
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join(SUB_TOOL_FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..1_050u32 {
+            std::fs::write(folder.join(format!("{i:016x}.{}", crate::sut::EXTENSION)), b"kept").unwrap();
+        }
+        assert_eq!(load_sub_tool_files(&dir).len(), 1_050);
+        let _ = std::fs::remove_dir_all(&dir);
+        // three hundred groups, each from a tool group file
+        let pen = craftstudiopaint_engine::subtool::BrushSettings::round(9.0);
+        let one_pen =
+            crate::sut::GroupItem { name: "One", kind: ToolKind::Pen, icon: 101, settings: &pen, original: None };
+        let files = HashMap::from([("k".to_owned(), Arc::new(crate::sut::write_group(&[one_pen])))]);
+        let added: Vec<Value> = (0..300)
+            .map(|i| json!({ "tool": "Pen", "group": format!("Brought in {i}"), "file": "k", "subs": [] }))
+            .collect();
+        let mut e = Editor::new(craftstudiopaint_engine::document::Document::new(64, 64, 72));
+        apply_added(&mut e, &Value::Array(added), &files);
+        let back = e.tools().tools.iter().flat_map(|t| &t.groups).filter(|g| g.file.is_some()).count();
+        assert_eq!(back, 300);
     }
 }
