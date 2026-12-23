@@ -247,6 +247,8 @@ pub struct Out {
     pub handles: Option<f32>,
     /// The selection's border is left out (see `build::over_canvas`).
     pub no_border: bool,
+    /// Where the selection's border is among `shapes`.
+    pub border: std::ops::Range<usize>,
     /// Which of `shapes` are what the tools show over the canvas.
     #[cfg(test)]
     pub over: std::ops::Range<usize>,

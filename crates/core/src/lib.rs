@@ -83,8 +83,8 @@ pub use modkeys::PointerButtons;
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
 pub use ui::{
-    DeviceFacts, FileCheck, FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage,
-    UiRequest, WindowEdge, WindowOp,
+    DeviceFacts, FileCheck, FileKind, Icon, LayoutKind, Scaling, SelectionBorder, Shape, TextField, ThemeKind, Ui,
+    UiFrame, UiImage, UiRequest, WindowEdge, WindowOp,
 };
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
@@ -575,6 +575,19 @@ impl Session {
         );
         making().map_err(|reason| SessionError::File { reason })
     }
+
+    /// [`Session::ui_frame`] when it may show something else than when it was last read; none: the one
+    /// read last still stands.
+    pub fn ui_frame_if_new(&self) -> Option<UiFrame> {
+        let now = self.shared.now();
+        let new = self.with_canvas_state(|st| {
+            st.ui.set_clock(now);
+            st.fingers_held(now);
+            st.editor.flush();
+            st.ui.unread(&st.editor, &st.touches)
+        });
+        new.then(|| self.ui_frame())
+    }
 }
 
 /// The recovery data as the checks look at it.
@@ -845,7 +858,7 @@ impl Session {
 
     /// Changes whenever anything shown changes (the document or the interface).
     pub fn revision(&self) -> u64 {
-        self.with(|st| st.editor.revision().wrapping_add(st.ui.revision().wrapping_mul(0x1_0000_0001)))
+        self.look(|st| st.editor.revision().wrapping_add(st.ui.revision().wrapping_mul(0x1_0000_0001)))
     }
 
     // ---- the screen ----
@@ -1079,6 +1092,13 @@ impl Session {
         frame
     }
 
+    /// The selection's border as it shows now (it marches on by itself, the rest of the frame standing);
+    /// none when none shows.
+    pub fn ui_border(&self) -> Option<SelectionBorder> {
+        let now = self.shared.now();
+        self.look(|st| st.ui.border(&st.editor, now))
+    }
+
     /// A picture the last frame named (`Shape::Image`), at the size it named.
     pub fn ui_image(&self, id: u64) -> Option<UiImage> {
         self.look(|st| st.ui.image(id, &st.editor))
@@ -1096,9 +1116,9 @@ impl Session {
         })
     }
 
-    /// Seconds until the interface changes on its own (a selection's border marching, a finger held
-    /// still on the canvas becoming a long press): an app reads the frame again then. Negative: it
-    /// won't.
+    /// Seconds until the interface changes on its own (a tip coming up, a finger held still on the canvas
+    /// becoming a long press): an app reads the frame again then. Negative: it won't. The selection's
+    /// border isn't told here: see `ui_border`.
     pub fn ui_wake_after(&self) -> f64 {
         let now = self.shared.now();
         self.look(|st| {
@@ -1890,7 +1910,7 @@ impl Session {
     /// The window's title: the document's name (a star when unsaved), its size, resolution and
     /// zoom, and the app's name.
     pub fn title(&self) -> String {
-        self.with(|st| st.ui.window_title(&st.editor))
+        self.look(|st| st.ui.window_title(&st.editor))
     }
 
     /// Whether the window draws its own title bar and frame (the desktop on Windows, as the app we

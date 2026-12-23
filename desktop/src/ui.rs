@@ -34,6 +34,10 @@ pub struct UiState {
     /// The window's size and scale the core was last told.
     viewport: Option<(f32, f32, f32)>,
     fonts: bool,
+    /// The interface as last read: painted again until it changes.
+    frame: Option<UiFrame>,
+    /// The selection's border over it, and when (the session's clock) it marches on.
+    border: Option<(Vec<Shape>, f64)>,
     /// The files read and written, on a thread of their own.
     pub files: crate::files::Files,
     icons: HashMap<(Icon, u32), TextureHandle>,
@@ -104,7 +108,14 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         keys(ui, session, state);
     }
     pointers(ui, session, state, ppp);
-    let frame = session.ui_frame();
+    let frame = match (session.ui_frame_if_new(), state.frame.take()) {
+        (None, Some(shown)) => shown,
+        (new, _) => {
+            state.border = None;
+            new.unwrap_or_else(|| session.ui_frame())
+        }
+    };
+    march(session, state, &frame);
     // the window's edges show which way a press resizes it
     if let Some(edge) = frame.resize_edge {
         use craftstudiopaint_core::WindowEdge as E;
@@ -118,13 +129,24 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     paint(ui, session, state, &frame);
     field(ui, session, state, &frame);
     crate::files::requests(session, state);
+    state.frame = Some(frame);
     // a stroke spraying while the pen is held still wants frames; a selection's border marches
     if session.tick() {
         ui.ctx().request_repaint();
     }
-    let wake = session.ui_wake_after();
-    if wake >= 0.0 {
+    let border = state.border.as_ref().map(|(_, due)| (due - session.now()).max(0.0));
+    let wake = Some(session.ui_wake_after()).filter(|w| *w >= 0.0).into_iter().chain(border).reduce(f64::min);
+    if let Some(wake) = wake {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wake));
+    }
+}
+
+/// The selection's border over `frame` as it shows now: drawn anew when it marches, the frame standing.
+fn march(session: &Session, state: &mut UiState, frame: &UiFrame) {
+    if frame.border_from == frame.border_to {
+        state.border = None;
+    } else if state.border.as_ref().is_none_or(|(_, due)| *due <= session.now()) {
+        state.border = session.ui_border().map(|b| (b.shapes, session.now() + b.after));
     }
 }
 
@@ -188,7 +210,13 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     let o = full.min.to_vec2();
     let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y) + o, vec2(w, h));
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    for (i, s) in frame.shapes.iter().enumerate() {
+    let own = frame.border_from as usize..frame.border_to as usize;
+    let border = state.border.take();
+    let marched = border.as_ref().map_or_else(|| frame.shapes.get(own.clone()).unwrap_or(&[]), |b| b.0.as_slice());
+    // (the border's lines go under the first of its places: none of them is looked up by it)
+    let under = frame.shapes.iter().enumerate().take(own.start);
+    let over = frame.shapes.iter().enumerate().skip(own.end);
+    for (i, s) in under.chain(marched.iter().map(|s| (own.start, s))).chain(over) {
         // (a palette or a menu of the phone layout coming up)
         let fading = (frame.fade_from as usize..frame.fade_to as usize).contains(&i);
         painter.set_opacity(if fading { frame.fade } else { 1.0 });
@@ -278,6 +306,7 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
             Shape::Unclip => painter = ui.painter().with_clip_rect(full),
         }
     }
+    state.border = border;
 }
 
 /// How often the frame's shape `i`, a text, is laid over itself (see [`passes`]).
@@ -793,11 +822,18 @@ mod tests {
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) {
+            self.frame_read(events);
+        }
+
+        /// A frame, and whether the interface was built for it.
+        fn frame_read(&mut self, events: Vec<egui::Event>) -> bool {
+            let before = self.state.frame.as_ref().map(|f| f.shapes.as_ptr());
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)));
             let raw = egui::RawInput { screen_rect, events, ..Default::default() };
             let (session, state) = (&self.session, &mut self.state);
             // (nothing is painted: the pictures are let go)
             self.ctx.run_ui(raw, |ui| editor(ui, session, state)).textures_delta.clear();
+            before != self.state.frame.as_ref().map(|f| f.shapes.as_ptr())
         }
 
         fn drawn(&self) -> bool {
@@ -830,6 +866,74 @@ mod tests {
         p.frame(vec![button(MIDDLE, true), egui::Event::PointerMoved(MIDDLE + vec2(60.0, 0.0))]);
         p.frame(vec![egui::Event::WindowFocused(false)]);
         assert!(p.drawn() && !p.state.mouse_down);
+    }
+
+    /// The frame shown is the one that would be read now, but for the border's march.
+    fn shown_is_now(p: &mut Played, what: &str) {
+        let stroking = p.session.with_ui(|_, e, _| e.stroking());
+        let without = |f: &UiFrame| {
+            let mut f = f.clone();
+            // (the thumbnails follow a stroke once it is over)
+            for s in f.shapes.iter_mut().filter(|_| stroking) {
+                if let Shape::Image { version, .. } = s {
+                    *version = 0;
+                }
+            }
+            f.shapes.drain(f.border_from as usize..f.border_to as usize);
+            (f.shapes, f.field, f.resize_edge, f.border_from)
+        };
+        let shown = without(p.state.frame.as_ref().expect("a frame"));
+        // (told as read: a frame late would only show here)
+        let now = without(&p.session.ui_frame());
+        let at = shown.0.iter().zip(&now.0).position(|(a, b)| a != b);
+        assert!(shown == now, "{what}: {at:?} {:?} {:?}", at.map(|i| &shown.0[i]), at.map(|i| &now.0[i]));
+    }
+
+    #[test]
+    fn the_interface_is_built_only_when_something_in_it_changed_and_shows_nothing_late() {
+        let mut p = Played::new();
+        p.frame(vec![egui::Event::PointerMoved(MIDDLE)]);
+        p.frame(vec![]);
+        let built = |p: &mut Played, what: &str, frames: Vec<Vec<egui::Event>>| {
+            let all = frames.len();
+            let mut n = 0;
+            for events in frames {
+                n += usize::from(p.frame_read(events));
+                shown_is_now(p, what);
+            }
+            eprintln!("LAG desktop interface, {what}: built {n} times in {all} frames ({all} before)");
+            n
+        };
+        let to = |k: usize| egui::Event::PointerMoved(MIDDLE + vec2(k as f32 * 3.0, k as f32));
+        assert_eq!(built(&mut p, "nothing done", vec![vec![]; 20]), 0);
+        assert!(built(&mut p, "the pointer over the canvas", (0..20).map(|k| vec![to(k)]).collect()) <= 1);
+        p.session.with_editor(|e| e.select_all());
+        p.frame(vec![]);
+        // the border marching, nothing else
+        let marches = |p: &mut Played| {
+            p.state.border.as_mut().expect("a border").1 = 0.0;
+            p.frame_read(vec![])
+        };
+        assert!((0..10).all(|_| !marches(&mut p)), "the border alone is drawn anew");
+        shown_is_now(&mut p, "a selection");
+        // a stroke under the selection: its press and its lift at most
+        p.frame(vec![button(MIDDLE, true)]);
+        assert!(built(&mut p, "a stroke", (0..20).map(|k| vec![to(k)]).collect()) <= 1);
+        p.frame(vec![button(MIDDLE, false)]);
+        shown_is_now(&mut p, "the stroke's end");
+        assert!(p.drawn());
+        // over the whole window, the palettes, the bars and the menus lighting up as they do
+        let over = (0..60).map(|k| pos2(1430.0 - 24.0 * k as f32, 14.0 * k as f32 + 5.0));
+        built(&mut p, "the pointer over the window", over.map(|at| vec![egui::Event::PointerMoved(at)]).collect());
+        // a press on each part of the window
+        for at in (0..40).map(|k| pos2(5.0 + 36.0 * k as f32, 8.0 + (k * 211 % 880) as f32)) {
+            p.frame(vec![egui::Event::PointerMoved(at), button(at, true)]);
+            shown_is_now(&mut p, "a press");
+            p.frame(vec![button(at, false)]);
+            shown_is_now(&mut p, "a lift");
+            p.frame(vec![egui::Event::PointerMoved(MIDDLE)]);
+            shown_is_now(&mut p, "moved away");
+        }
     }
 
     #[test]
@@ -1167,6 +1271,8 @@ mod tests {
             fade_from: 0,
             fade_to: 0,
             fade: 1.0,
+            border_from: 0,
+            border_to: 0,
             navigation_bar: false,
         };
         let ctx = egui::Context::default();

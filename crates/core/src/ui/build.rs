@@ -4182,6 +4182,33 @@ pub(super) fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: 
     }
 }
 
+/// The selection's border as far as it has marched.
+pub(super) fn selection_border(out: &mut Out, ui: &Ui, e: &Editor) {
+    let d = ui.density.max(1e-3);
+    let m = e.to_screen();
+    let at = |p: Vec2| {
+        let s = m.apply(p);
+        (s.x / d, s.y / d)
+    };
+    // View › Selection Border unticked: the border goes (ours, not measured). The border stands on
+    // the screen pixels just inside the selection's edge (measured at 100 %: a 400 x 260 selection's
+    // dashes on its first and last columns and rows), so each side moves half a pixel inwards.
+    if let Some(sel) = e.selection().filter(|_| ui.selection_border) {
+        let phase = (ui.ants % 8) as f32;
+        let dashed = sel.outline.len() <= MAX_DASHED;
+        for seg in sel.outline.iter() {
+            let (p, q) = (Vec2::new(seg[0], seg[1]), Vec2::new(seg[2], seg[3]));
+            let (a, b) = (at(p), at(q));
+            let inside = at(p + Vec2::new(seg[4], seg[5]));
+            let (nx, ny) = (inside.0 - a.0, inside.1 - a.1);
+            let len = (nx * nx + ny * ny).sqrt();
+            let k = if len > 1e-6 { 0.5 / (d * len) } else { 0.0 };
+            let (ox, oy) = (nx * k, ny * k);
+            dashes(out, (a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy), d, phase, dashed);
+        }
+    }
+}
+
 fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     super::animation::output_frame(out, ui.density.max(1e-3), e, canvas);
     let d = ui.density.max(1e-3);
@@ -4420,23 +4447,11 @@ fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         }
         None => {}
     }
-    // View › Selection Border unticked: the border goes (ours, not measured). The border stands on
-    // the screen pixels just inside the selection's edge (measured at 100 %: a 400 x 260 selection's
-    // dashes on its first and last columns and rows), so each side moves half a pixel inwards.
-    if let Some(sel) = e.selection().filter(|_| ui.selection_border && !out.no_border) {
-        let phase = (ui.ants % 8) as f32;
-        let dashed = sel.outline.len() <= MAX_DASHED;
-        for seg in sel.outline.iter() {
-            let (p, q) = (Vec2::new(seg[0], seg[1]), Vec2::new(seg[2], seg[3]));
-            let (a, b) = (at(p), at(q));
-            let inside = at(p + Vec2::new(seg[4], seg[5]));
-            let (nx, ny) = (inside.0 - a.0, inside.1 - a.1);
-            let len = (nx * nx + ny * ny).sqrt();
-            let k = if len > 1e-6 { 0.5 / (d * len) } else { 0.0 };
-            let (ox, oy) = (nx * k, ny * k);
-            dashes(out, (a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy), d, phase, dashed);
-        }
+    let from = out.shapes.len();
+    if !out.no_border {
+        selection_border(out, ui, e);
     }
+    out.border = from..out.shapes.len();
     if let Some(o) = &job {
         let pts: Vec<(f32, f32)> = o.points.iter().map(|p| at(*p)).collect();
         let n = pts.len();

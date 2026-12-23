@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -315,7 +316,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
     }
 
-    // what shows over the canvas may change on its own (a selection's border marching)
+    // what shows may change on its own (a tip coming up)
     LaunchedEffect(version) { readWhenDue(vm) }
     // a press or lift that left the interface as it was may still start or end such a wait (a finger
     // held still becoming a long press); asked outside the composition, so nothing is painted for it
@@ -350,7 +351,30 @@ fun EditorScreen(vm: CanvasViewModel) {
                 factory = { c -> CanvasSurfaceView(c, vm).also { v -> v.setOnDragListener { _, e -> dropped(c, vm, e) } } },
                 modifier = Modifier.fillMaxSize(),
             )
-            Canvas(Modifier.fillMaxSize()) { paint(frame, vm, measurer, pictures, inter) }
+            val from = frame.borderFrom.toInt()
+            val to = frame.borderTo.toInt()
+            if (from == to) {
+                Canvas(Modifier.fillMaxSize()) { paint(frame, frame.shapes, 0, vm, measurer, pictures, inter) }
+            } else {
+                // the selection's border marches on by itself: a layer of its own between what is painted
+                // under it and over it, which stay as they are
+                var border by remember(frame) { mutableStateOf(frame.shapes.subList(from, to)) }
+                LaunchedEffect(frame) {
+                    while (true) {
+                        val now = vm.session.uiBorder() ?: break
+                        border = now.shapes
+                        delay((now.after * 1000.0).toLong().coerceAtLeast(10L))
+                    }
+                }
+                val layer = Modifier.fillMaxSize().graphicsLayer()
+                val clip = remember(frame) { clipAt(frame, from) }
+                val under = remember(frame) { frame.shapes.subList(0, from) }
+                val over = remember(frame) { clip + frame.shapes.subList(to, frame.shapes.size) }
+                Canvas(layer) { paint(frame, under, 0, vm, measurer, pictures, inter) }
+                // (its own places say nothing: no menu or palette coming up is among it)
+                Canvas(layer) { paint(frame, clip + border, -1, vm, measurer, pictures, inter) }
+                Canvas(layer) { paint(frame, over, to - clip.size, vm, measurer, pictures, inter) }
+            }
             frame.field?.let { Field(it, vm, inter) }
         }
     }
@@ -364,20 +388,31 @@ private suspend fun readWhenDue(vm: CanvasViewModel) {
     vm.changedIfInterface()
 }
 
-/** Paints the frame's shapes in order. */
-private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextMeasurer, pictures: Pictures, inter: FontFamily) {
+/** The clip in force before the frame's shape [at], if any. */
+private fun clipAt(frame: UiFrame, at: Int): List<Shape> =
+    listOfNotNull(frame.shapes.subList(0, at).lastOrNull { it is Shape.Clip || it is Shape.Unclip } as? Shape.Clip)
+
+/**
+ * Paints [shapes] in order: the frame's, or a part of them whose first is the frame's shape [first] (negative:
+ * none of its places).
+ */
+private fun DrawScope.paint(frame: UiFrame, shapes: List<Shape>, first: Int, vm: CanvasViewModel, measurer: TextMeasurer, pictures: Pictures, inter: FontFamily) {
     val d = density
     var clipped = false
     // a palette or a menu coming up: its shapes painted as one picture at the strength the core names
     val fading = frame.fadeFrom < frame.fadeTo && frame.fade < 1f
-    for ((i, s) in frame.shapes.withIndex()) {
-        if (fading && (i.toUInt() == frame.fadeFrom || i.toUInt() == frame.fadeTo)) {
+    var layered = false
+    for ((k, s) in shapes.withIndex()) {
+        val i = if (first < 0) -1 else first + k
+        if (fading && (i == frame.fadeFrom.toInt() || (layered && i == frame.fadeTo.toInt()))) {
             if (clipped) drawContext.canvas.restore()
             clipped = false
-            if (i.toUInt() == frame.fadeFrom) {
+            if (i == frame.fadeFrom.toInt()) {
                 drawContext.canvas.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = frame.fade })
+                layered = true
             } else {
                 drawContext.canvas.restore()
+                layered = false
             }
         }
         when (s) {
@@ -489,7 +524,7 @@ private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextM
     }
     if (clipped) drawContext.canvas.restore()
     // (its shapes were the frame's last)
-    if (fading && frame.fadeTo.toInt() >= frame.shapes.size) drawContext.canvas.restore()
+    if (layered) drawContext.canvas.restore()
 }
 
 /** An icon's mask as a white picture with its alpha, to tint. */

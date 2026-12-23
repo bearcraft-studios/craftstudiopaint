@@ -70,6 +70,8 @@ use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::geom::{Affine, Vec2};
 use craftstudiopaint_engine::transform::Placement;
 
+#[cfg(test)]
+pub(crate) use build::ANTS_STEP;
 pub(crate) use build::TEXT_BOX_PAD;
 pub use dialog::{ColourTarget, Dialog, NewCanvas, Pending};
 pub use draw::{Align, R, Shape};
@@ -350,18 +352,17 @@ struct Over {
     typing: Option<u64>,
 }
 
-/// The selection's border as it shows: its lines, where the view puts them, how far it marched.
+/// The selection's border as it shows, but for how far it marched: its lines, where the view puts them.
 #[derive(Clone, Debug)]
 struct Border {
     outline: Arc<Vec<[f32; 6]>>,
     view: Affine,
-    ants: u64,
 }
 
 impl PartialEq for Border {
     /// (the lines themselves aren't gone through: a selection changed has others)
     fn eq(&self, o: &Border) -> bool {
-        Arc::ptr_eq(&self.outline, &o.outline) && self.view == o.view && self.ants == o.ants
+        Arc::ptr_eq(&self.outline, &o.outline) && self.view == o.view
     }
 }
 
@@ -397,6 +398,10 @@ pub struct UiFrame {
     pub fade_from: u32,
     pub fade_to: u32,
     pub fade: f32,
+    /// The selection's border is the shapes from `border_from` up to `border_to` (none: the two alike).
+    /// It marches on without the rest changing: `Session::ui_border` gives it anew.
+    pub border_from: u32,
+    pub border_to: u32,
     /// The system's navigation bar shows under the app (the phone layout's, measured: the app laid
     /// out between the status bar and the navigation bar); else it is hidden, coming back with a
     /// swipe from the edge (the tablet app's, measured).
@@ -406,6 +411,15 @@ pub struct UiFrame {
 /// A file taken as it stands and still to be made: slow for a large one, so not while the session is
 /// held.
 pub(crate) type Making = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+
+/// The selection's border as it shows now, to be painted in place of the frame's shapes from
+/// `border_from` up to `border_to`, under the clip in force there.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SelectionBorder {
+    pub shapes: Vec<Shape>,
+    /// Seconds until it marches on.
+    pub after: f64,
+}
 
 /// A spin arrow that repeats while it is held: which way it steps, when the hold began by the
 /// session's clock (none until the clock is next read) and the repeats made so far.
@@ -1270,10 +1284,26 @@ impl Ui {
         }
     }
 
-    /// A number that changes whenever what shows over the canvas does (the selection's border
-    /// marching, a shape, ruler or frame being drawn, a transform's box, the view moving under any
-    /// of them), and only then: a stroke under a selection leaves it as it is. The apps read the
-    /// frame again when it changes.
+    /// The selection's border at `now` (the session's clock); none when there is none to show.
+    pub(crate) fn border(&mut self, e: &Editor, now: f64) -> Option<SelectionBorder> {
+        if !(now.is_finite() && now >= 0.0) || !self.selection_border || e.selection().is_none() {
+            return None;
+        }
+        self.ants = (now / build::ANTS_STEP) as u64;
+        let mut out = draw::Out::default();
+        build::selection_border(&mut out, self, e);
+        let z = self.zoom() * self.dialog_k;
+        if z != 1.0 {
+            out.shapes.iter_mut().for_each(|s| s.scale(z));
+        }
+        let next = (self.ants + 1) as f64 * build::ANTS_STEP;
+        Some(SelectionBorder { shapes: out.shapes, after: (next - now).clamp(0.01, build::ANTS_STEP) })
+    }
+
+    /// A number that changes whenever what shows over the canvas does (a shape, ruler or frame being
+    /// drawn, a transform's box, the view moving under any of them or under the selection's border),
+    /// and only then: a stroke under a selection leaves it as it is, and so does the border marching
+    /// (see [`Ui::border`]). The apps read the frame again when it changes.
     pub fn overlay_key(&self, e: &Editor, t: &Touches) -> u64 {
         const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
         #[cfg(test)]
@@ -1287,11 +1317,10 @@ impl Ui {
         }
         let now = Over {
             shapes: build::over_canvas(self, e, t),
-            border: e.selection().filter(|_| self.selection_border).map(|s| Border {
-                outline: s.outline.clone(),
-                view: e.to_screen(),
-                ants: self.ants,
-            }),
+            border: e
+                .selection()
+                .filter(|_| self.selection_border)
+                .map(|s| Border { outline: s.outline.clone(), view: e.to_screen() }),
             typing: e.editing_text().map(|_| e.revision()),
         };
         let nothing = now == Over::default();
@@ -1310,10 +1339,6 @@ impl Ui {
         }
         // a tooltip showing or going
         let tip = self.tip.and_then(|t| t.changes_in(now)).map(|s| s.max(0.01));
-        let ants = e.selection().filter(|_| self.selection_border).map(|_| {
-            let next = (self.ants + 1) as f64 * build::ANTS_STEP;
-            (next - now).clamp(0.01, build::ANTS_STEP)
-        });
         let held_menu = self.held_menu_in(now);
         // a spin arrow held: its next repeat
         let hold = self.spin_hold.map(|h| match h.since {
@@ -1327,7 +1352,7 @@ impl Ui {
         let fade = self.fade_wake();
         // the export preview's file being written
         let export = self.export_look.working().then_some(0.05);
-        [export, ants, tip, held_menu, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
+        [export, tip, held_menu, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -2362,6 +2387,8 @@ impl Ui {
             fade_from,
             fade_to,
             fade,
+            border_from: u32::try_from(out.border.start).unwrap_or(0),
+            border_to: u32::try_from(out.border.end).unwrap_or(0),
             navigation_bar: self.work.kind == LayoutKind::Mobile,
         }
     }
@@ -2434,13 +2461,16 @@ impl Ui {
         frame
     }
 
-    /// What the tools show over the canvas as it would be read now, counted as neither.
+    /// What the tools show over the canvas as it would be read now, but the selection's border, counted
+    /// as neither.
     #[cfg(test)]
     pub(crate) fn peek_over(&mut self, e: &Editor, t: &Touches) -> Vec<draw::Shape> {
         let builds = self.builds;
         let mut out = self.build(e, t);
         self.builds = builds;
-        out.shapes.drain(out.over).collect()
+        let border = out.border.len();
+        out.shapes.drain(out.border);
+        out.shapes.drain(out.over.start..out.over.end - border).collect()
     }
 
     /// Whether the interface may show something else than when it was last read. What a stroke under

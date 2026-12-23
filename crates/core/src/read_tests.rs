@@ -86,6 +86,16 @@ impl App {
             (st.ui.peek(&st.editor, &st.touches), st.editor.stroking() || st.touches.moving_canvas())
         });
         let mut shown = self.shown.clone();
+        // (the border marches by itself: see `ui_border`; its dashes are now more, now fewer)
+        for f in [&mut now, &mut shown] {
+            let (from, to) = (f.border_from, f.border_to);
+            f.shapes.drain(from as usize..to as usize);
+            let places = f.system_text.iter_mut().chain(&mut f.system_face);
+            for i in places.chain([&mut f.fade_from, &mut f.fade_to, &mut f.border_to]) {
+                assert!(*i <= from || *i >= to, "nothing else is told of the border's shapes");
+                *i = if *i >= to { *i - (to - from) } else { *i };
+            }
+        }
         if busy {
             // the thumbnails follow a stroke once it is over
             for s in now.shapes.iter_mut().chain(&mut shown.shapes) {
@@ -299,7 +309,6 @@ fn a_stroke_under_a_selection_rulers_or_the_grid_reads_nothing_and_they_follow_t
                     !matches!(what, "nothing" | "the ruler bars"),
                     "{name}, {what}"
                 );
-                // (the border marches by the clock: its steps are read whatever the pen does)
                 let ants = |app: &App| app.s.look(|st| st.ui.ants) as u32;
                 let (reads, marched) = (app.reads, ants(&app));
                 app.one("pen", Phase::Down, PointerKind::Pen, -60.0, 0.0);
@@ -325,8 +334,7 @@ fn a_stroke_under_a_selection_rulers_or_the_grid_reads_nothing_and_they_follow_t
                 now.2.len()
             );
             assert_eq!(now.2, Vec::<String>::new(), "{name}, {what}");
-            let steps = if what == "a selection" { now.0.1 } else { 0 };
-            assert!(now.0.0 <= steps, "{name}, {what}: {:?}", now.0);
+            assert_eq!(now.0.0, 0, "{name}, {what}: the border's {} steps read nothing", now.0.1);
             if what == "a selection" {
                 assert!(before.0.0 >= 30, "{name}: as it was {:?}", before.0);
             }
@@ -527,4 +535,47 @@ fn a_start_after_a_crash_offers_the_log_once() {
         assert_eq!(s.with_ui(|ui, _, _| ui.log_offer.is_some()), offered);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_marching_border_is_drawn_anew_and_nothing_else_is_built() {
+    for (name, kind, simple, screen) in FORMS {
+        let mut app = App::new(kind, simple, screen);
+        mark_canvas(&mut app, "a selection");
+        app.read();
+        let builds = |app: &App| app.s.look(|st| st.ui.builds);
+        let before = builds(&app);
+        let mut phases = Vec::new();
+        for step in 0..8 {
+            let (border, mut whole) = app.s.look(|st| {
+                let now = 100.0 + (f64::from(step) + 0.5) * ui::ANTS_STEP;
+                let border = st.ui.border(&st.editor, now).expect("a selection's border");
+                // the frame built whole at that time
+                (border, st.ui.peek(&st.editor, &st.touches))
+            });
+            assert!((border.after - ui::ANTS_STEP / 2.0).abs() < 1e-6, "{name}: {}", border.after);
+            let (from, to) = (whole.border_from as usize, whole.border_to as usize);
+            assert!(from < to, "{name}: a border in the frame");
+            assert!(border.shapes == whole.shapes[from..to], "{name}, step {step}: the frame's own border");
+            // all else is the frame read before it marched, under the same clip
+            assert_eq!(from, app.shown.border_from as usize);
+            assert!(whole.shapes[to..] == app.shown.shapes[app.shown.border_to as usize..], "{name}, step {step}");
+            assert!(whole.shapes.drain(..from).eq(app.shown.shapes[..from].iter().cloned()), "{name}, step {step}");
+            phases.push(border.shapes);
+        }
+        phases.dedup();
+        assert_eq!(phases.len(), 8, "{name}: it marches");
+        assert_eq!(builds(&app), before, "{name}: nothing built");
+        // what a step wakes: the border alone (before: the interface, built whole)
+        let unread = app.s.look(|st| {
+            st.ui.ants += 1;
+            st.ui.unread(&st.editor, &st.touches)
+        });
+        assert!(!unread && app.s.ui_border().is_some(), "{name}");
+        assert_eq!(builds(&app), before, "{name}");
+        app.s.with_ui(|ui, _, _| ui.selection_border = false);
+        assert!(app.s.ui_border().is_none());
+        let off = app.s.ui_frame_if_new().expect("another frame");
+        assert_eq!(off.border_from, off.border_to);
+    }
 }

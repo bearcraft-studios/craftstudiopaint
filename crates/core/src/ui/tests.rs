@@ -3240,7 +3240,8 @@ fn view_selection_border_hides_and_shows_the_selections_border() {
     r.e.shrink_selection(300.0, false, true);
     assert_eq!(line(&r), Some((true, true)));
     let (white, black) = (lines(&mut r, 0xFF_FFFF), lines(&mut r, 0));
-    assert!(r.ui.wake_after(&r.e, 0.0).is_some(), "the border marches");
+    assert!(r.ui.border(&r.e, 0.0).is_some_and(|b| !b.shapes.is_empty()), "the border marches");
+    assert!(r.ui.wake_after(&r.e, 0.0).is_none(), "and wakes nothing else");
     // unticked: the border's lines go, nothing marches, the selection and its launcher stay
     r.ui.act(&mut r.e, &mut r.t, Action::SelectionBorder);
     assert_eq!(line(&r), Some((true, false)));
@@ -3248,6 +3249,7 @@ fn view_selection_border_hides_and_shows_the_selections_border() {
     // one white line a side of the outline, all gone with their dashes
     let sides = r.e.selection().map_or(0, |s| s.outline.len());
     assert!(sides >= 4 && w + sides == white && b < black, "{sides} {w} {white} {b} {black}");
+    assert!(r.ui.border(&r.e, 0.0).is_none());
     assert!(r.ui.wake_after(&r.e, 0.0).is_none());
     let key = r.ui.overlay_key(&r.e, &r.t);
     r.ui.set_clock(100.0);
