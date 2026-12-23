@@ -46,6 +46,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(rest) => (true, rest),
         None => (false, scene),
     };
+    // the phone as it starts: in the light interface (app-mobile-light-)
+    let (light, scene) = match scene.strip_prefix("light-").filter(|_| mobile) {
+        Some(rest) => (true, rest),
+        None => (false, scene),
+    };
     let ctx = egui::Context::default();
     let mut state = UiState::default();
     state.headless = true;
@@ -70,6 +75,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // the phone layout, its canvas a new one as a new canvas shows (the phone's screen size)
     if mobile {
         session.with_ui(|ui, e, t| ui.act(e, t, Action::Layout(LayoutKind::Mobile)));
+    }
+    if light {
+        session.with_ui(|ui, e, t| ui.act(e, t, Action::Theme(craftstudiopaint_core::ui::theme::ThemeKind::Light)));
     }
     stage(&session, scene, (pw as f32, ph as f32));
     // (a palette or a menu coming up is there)
@@ -256,7 +264,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         // the phone layout's (app-mobile-): its layer palette and Tool Settings popped up, its main
         // menu and its File menu, the bars hidden
         "palette-layer" | "palette-settings" | "palette-wheel" | "palette-quick" | "palette-material"
-        | "palette-menu" | "menu-main" | "menu-file" | "work-only" => {
+        | "palette-property" | "palette-set" | "palette-menu" | "menu-main" | "menu-file" | "work-only" => {
             match scene {
                 "palette-layer" => act(Action::BarPalette(1)),
                 // the layer palette's own menu over it (its menu number, as the core numbers it)
@@ -265,6 +273,8 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                     session.with_ui(|ui, _, _| ui.open_menu(104));
                 }
                 "palette-settings" => act(Action::BarPalette(3)),
+                "palette-property" => act(Action::BarPalette(2)),
+                "palette-set" => act(Action::BarPalette(5)),
                 "palette-wheel" => act(Action::BarPalette(4)),
                 "palette-quick" => act(Action::BarPalette(0)),
                 "palette-material" => act(Action::BarPalette(7)),
