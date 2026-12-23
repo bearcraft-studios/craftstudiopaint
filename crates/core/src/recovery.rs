@@ -77,6 +77,9 @@ struct State {
     took: f64,
     /// Let go while it was written: gone once that is done.
     gone: Vec<u64>,
+    /// Why the last writing failed, and whether that was told (once, until one succeeds again).
+    failed: Option<String>,
+    told: bool,
 }
 
 /// This run's recovery data.
@@ -319,8 +322,13 @@ impl Recovery {
                     match written {
                         Ok(()) => {
                             st.kept.insert(u.doc, u.edits);
+                            (st.failed, st.told) = (None, false);
                         }
-                        Err(e) => log::warn!("keeping recovery data: {e}"),
+                        Err(e) => {
+                            log::warn!("keeping recovery data: {e}");
+                            let full = e.kind() == std::io::ErrorKind::StorageFull;
+                            st.failed = Some(if full { "the storage is full".to_owned() } else { e.to_string() });
+                        }
                     }
                 }
                 let mut st = state.lock();
@@ -342,6 +350,14 @@ impl Recovery {
                 self.state.lock().writing = false;
             }
         }
+    }
+
+    /// Why what isn't saved can't be kept, once until it can be again: to be told.
+    pub fn trouble(&mut self) -> Option<String> {
+        let mut st = self.state.lock();
+        let why = st.failed.clone().filter(|_| !st.told)?;
+        st.told = true;
+        Some(why)
     }
 
     /// The documents still not saved are those `left` says: the others' files go.
@@ -563,6 +579,46 @@ mod tests {
         s.keep_recovery();
         s.finish_recovery();
         assert!(written() > was);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The storage full, or the folder not to be written: told once, not at each try, and again only after it
+    /// worked in between.
+    #[test]
+    fn recovery_data_that_cant_be_written_is_told_once() {
+        let dir = folder("full");
+        let s = session(&dir);
+        let told = |s: &Session| {
+            s.finish_recovery();
+            s.with(|st| st.mind_recovery(1.0, false));
+            s.with_ui(|ui, _, _| match ui.dialog.take() {
+                Some(Dialog::Message(m)) => Some(m),
+                _ => None,
+            })
+        };
+        let change = |s: &Session| {
+            s.with_editor(|e| e.add_layer());
+            s.keep_recovery();
+        };
+        change(&s);
+        assert_eq!((told(&s), kept(&dir).len()), (None, 2));
+        // where the data goes there is a folder in the way
+        for n in kept(&dir) {
+            let path = dir.join(super::FOLDER).join(n);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir_all(path.join("in the way")).unwrap();
+        }
+        change(&s);
+        let why = told(&s).expect("told");
+        assert!(why.starts_with("What isn't saved can't be kept"), "{why}");
+        change(&s);
+        assert_eq!(told(&s), None, "once");
+        for n in kept(&dir) {
+            std::fs::remove_dir_all(dir.join(super::FOLDER).join(n)).unwrap();
+        }
+        change(&s);
+        assert_eq!((told(&s), kept(&dir).len()), (None, 2));
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

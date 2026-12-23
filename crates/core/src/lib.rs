@@ -330,6 +330,14 @@ impl State {
         if !self.recovery.on() || self.ui.pressing() || self.editor.stroking() {
             return;
         }
+        // (a dialog open is answered first)
+        if self.ui.dialog.is_none()
+            && let Some(why) = self.recovery.trouble()
+        {
+            self.ui.tell(format!(
+                "What isn't saved can't be kept for the next start: {why}. Should the app stop, changes since the last save would be lost: make room, or save now."
+            ));
+        }
         let more = &self.editor.prefs().more;
         let (on, each) = (more.recovery, more.recovery_each);
         let wait = self.recovery.every(more.recovery_minutes);
