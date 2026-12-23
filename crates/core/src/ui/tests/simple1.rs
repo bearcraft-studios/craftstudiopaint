@@ -410,7 +410,8 @@ fn simple_modes_buttons_take_the_tools_they_show() {
     // each button's picture is its slot's own, whatever place the tool has in the palette
     for (icon, s) in simple::TOOLS {
         let Some(s) = s else { continue };
-        assert_eq!(palettes::SLOTS[usize::from(s)].icon, icon);
+        // (moving has a picture of its own)
+        assert!(palettes::SLOTS[usize::from(s)].icon == icon || icon == super::super::icons::Icon::MoveWays);
     }
     assert_eq!((simple::SELECTION, simple::ERASER), (slot("Selection area"), slot("Eraser")));
     for (name, s) in simple::CATEGORIES {
@@ -809,9 +810,9 @@ fn the_phones_launcher_keeps_clear_of_its_controls() {
 }
 
 #[test]
-fn a_phone_on_its_side_and_other_layouts_take_the_tablets_form() {
+fn a_phone_on_its_side_keeps_its_form_and_other_layouts_take_the_tablets() {
     let (w, h, d, bar) = PHONE;
-    assert!(!Hand::phone((h, w, d, bar), PointerKind::Touch).r.ui.simple_phone());
+    assert!(Hand::phone((h, w, d, bar), PointerKind::Touch).r.ui.simple_phone());
     assert!(!Hand::new(PHONE, PointerKind::Touch).r.ui.simple_phone());
     let mut p = Hand::phone(PHONE, PointerKind::Touch);
     assert!(p.r.ui.simple_phone());

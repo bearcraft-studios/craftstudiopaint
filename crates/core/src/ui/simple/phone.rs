@@ -16,9 +16,6 @@ use super::{
 };
 use crate::commands::Command;
 
-/// The least height the phone's form needs (its colour card's ring and tabs over the pill); a lower
-/// screen, a phone turned on its side, takes the tablet's form (ours).
-pub(crate) const LEAST_H: f32 = 540.0;
 /// The top row: its top, the outer buttons' distance from the sides, the room between two.
 const HEAD_TOP: f32 = 6.3;
 const HEAD_SIDE: f32 = 5.8;
@@ -66,6 +63,8 @@ const SUBS_SIDE: f32 = 20.8;
 /// room beside the tabs and the colour set, and under it.
 const COLOUR_H: f32 = 592.4;
 const GRAB: (f32, f32, f32) = (50.0, 5.0, 17.5);
+/// The room the bar has to itself: the rest scrolls under it (measured).
+const GRAB_ROOM: f32 = 29.0;
 const DISCS: (f32, f32, f32, f32, f32) = (44.8, 86.5, 46.3, 55.2, 41.0);
 const HEX: (f32, f32) = (22.9, 90.0);
 const PARTS_DOWN: f32 = 58.4;
@@ -77,7 +76,9 @@ pub(crate) const STRIP_FOOT: f32 = 12.4;
 /// The room left between the strip and the size slider for the selection's launcher (ours).
 const LAUNCHER_ROOM: f32 = 52.0;
 /// What can't be pressed now, over the buttons (ours: lighter than the tablet's, to be made out).
-const GREYED: u32 = 0x8C8C8C;
+/// The ring round a colour's disc in the light interface.
+const LIGHT_RING: u32 = 0xE7E7E7;
+pub(super) const GREYED: u32 = 0x8C8C8C;
 
 /// One of the tools' card's tools: its picture, its name (in one or two lines) and what it does.
 type Tool = (Icon, [&'static str; 2], Option<Action>);
@@ -96,7 +97,7 @@ fn tools(ui: &Ui) -> [Tool; 11] {
     const EYEDROPPER: Option<Action> = take("Eyedropper");
     const TEXT: Option<Action> = take("Text");
     [
-        (Icon::ToolOperation, ["Move /", "Transform"], TRANSFORM),
+        (Icon::MoveWays, ["Move /", "Transform"], TRANSFORM),
         (Icon::ToolSelection, ["Selection area", ""], SELECT),
         (Icon::ToolLiquify, ["Liquify", ""], LIQUIFY),
         (Icon::ToolFigure, ["Figure", ""], FIGURE),
@@ -104,7 +105,7 @@ fn tools(ui: &Ui) -> [Tool; 11] {
         (Icon::ToolEraser, ["Eraser", ""], ERASER),
         (Icon::ToolFill, ["Fill", ""], FILL),
         (Icon::ToolEyedropper, ["Eyedropper", ""], EYEDROPPER),
-        (Icon::Tone, ["Filters", ""], Some(Action::SimpleFilters)),
+        (Icon::FilterRings, ["Filters", ""], Some(Action::SimpleFilters)),
         (Icon::ToolDecoration, ["Effects", ""], None),
         (Icon::ToolText, ["Text", ""], TEXT),
     ]
@@ -198,7 +199,8 @@ pub(crate) fn card_rect(a: R, card: Card) -> Option<R> {
     let foot = foot_rect(a);
     let top = match card {
         Card::Tools => foot.y - TOOLS_H,
-        Card::Colour => foot.y - COLOUR_H,
+        // (on the phone's side no higher than the sub tools': measured)
+        Card::Colour => (foot.y - COLOUR_H).max(a.y + SUBS_TOP),
         Card::Brushes => a.y + SUBS_TOP,
         _ => return None,
     };
@@ -240,7 +242,14 @@ pub(super) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
         return;
     }
     head(out, e, a);
-    super::sliders(out, e, [slider(a, 0), slider(a, 1)], TRACK_REACH, 1.0 / ui.density.max(0.1));
+    super::sliders(
+        out,
+        e,
+        [slider(a, 0), slider(a, 1)],
+        TRACK_REACH,
+        1.0 / ui.density.max(0.1),
+        ui.theme() == super::super::theme::ThemeKind::Light,
+    );
     if ui.simple_layers {
         super::layer_strip(out, ui, e, a);
     }
@@ -271,7 +280,7 @@ fn head(out: &mut Out, e: &Editor, a: R) {
     }
     round_button(out, materials_button(a), Icon::ImageMaterial, GREYED);
     let menu = menu_button(a);
-    round_button(out, menu, Icon::Menu, ICON);
+    round_button(out, menu, Icon::MoreDots, ICON);
     out.hit(menu, Hit::Act(Action::SimpleMenu));
 }
 
@@ -282,13 +291,17 @@ fn foot_buttons(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
         match i {
             0 => pen_and_eraser(out, cx, cy),
             1 => {
-                let icon = palettes::SLOTS.get(usize::from(ui.slot)).map_or(Icon::ToolBrush, |s| s.icon);
+                // (any brush has the brush's picture: measured with the pencil in hand)
+                let held = palettes::SLOTS.get(usize::from(ui.slot)).filter(|_| !super::is_brush(ui.slot));
+                let icon = held.map_or(Icon::ToolBrush, |s| s.icon);
                 out.icon(r, icon, FOOT_ICON, ICON);
             }
-            2 => out.icon(r, Icon::TabToolGroup, FOOT_ICON, ICON),
+            2 => out.icon(r, Icon::BrushKinds, FOOT_ICON, ICON),
             3 => {
                 let (d, rim) = FOOT_DISC;
-                out.disc(cx, cy, d / 2.0 + rim, ICON);
+                // (measured: the light interface's without a ring)
+                let light = ui.theme() == super::super::theme::ThemeKind::Light;
+                out.disc(cx, cy, d / 2.0 + rim, if light { LIGHT_RING } else { ICON });
                 if e.clear_colour() {
                     super::round_checker(out, cx, cy, d / 2.0);
                 } else {
@@ -332,16 +345,8 @@ fn tools_card(out: &mut Out, ui: &Ui, card: R) {
             TOOLS_STEP,
         );
         let mid = card.y + TOOLS_FIRST + TOOLS_STEP * (i / 4) as f32;
-        // the tool in hand's blue (GUESS: as the tablet's bar and the brush list)
-        let taken = match action {
-            Some(Action::SimpleSlot(s)) => s == ui.slot,
-            _ => false,
-        };
-        let rgb = match (action, taken) {
-            (None, _) => GREYED,
-            (_, true) => BLUE,
-            _ => ICON,
-        };
+        // (measured: the tool in hand looks like the others)
+        let rgb = if action.is_none() { GREYED } else { ICON };
         out.icon(R::new(r.x, mid - 16.0, w, 32.0), icon, FOOT_ICON, rgb);
         let [first, second] = name;
         let up = if second.is_empty() { 0.0 } else { TOOLS_LINE / 2.0 };
@@ -355,14 +360,29 @@ fn tools_card(out: &mut Out, ui: &Ui, card: R) {
     }
 }
 
+/// How far list `id` of `content` in all is scrolled in `room`.
+fn scrolled(ui: &mut Ui, id: ScrollId, content: f32, room: f32) -> f32 {
+    ui.extents.insert(id, (content, room));
+    let off = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, (content - room).max(0.0));
+    ui.scroll.insert(id, off);
+    off
+}
+
 fn subs_card(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
-    super::categories(out, ui, card, SUBS_FIRST);
+    // (a screen on its side has room for a few: they scroll, measured)
+    let list = R::new(card.x, card.y, SUBS_LEFT, card.h);
+    let content = SUBS_FIRST + super::CATEGORY_STEP * super::CATEGORIES.len() as f32;
+    let off = scrolled(ui, ScrollId::SimpleCategories, content, card.h);
+    out.hit(list, Hit::Scroll(ScrollId::SimpleCategories));
+    out.clip(list);
+    super::categories(out, ui, R::new(card.x, card.y - off, card.w, card.h.max(content)), SUBS_FIRST);
+    out.unclip();
     super::sub_list(out, ui, e, card, SUBS_LEFT, SUBS_SIDE);
     // sub tools brought in from files (GUESS what the reference's plus offers first), over the list
     let (right, down) = SUBS_PLUS;
     let plus = R::new(card.right() - right - 20.0, card.y + down - 20.0, 40.0, 40.0);
     out.rect_a(plus.inset(4.0), super::BUTTON_FILL, 16.0);
-    out.icon(plus, Icon::New, 22.0, ICON);
+    out.icon(plus, Icon::AddPlain, 22.0, ICON);
     out.hit(plus, Hit::Act(Action::ImportSubTool));
 }
 
@@ -381,7 +401,14 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
     let (gw, gh, gy) = GRAB;
     let mid = card.x + card.w / 2.0;
     out.round(R::new(mid - gw / 2.0, card.y + gy - gh / 2.0, gw, gh), GREYED, gh / 2.0);
-    out.hit(R::new(mid - 40.0, card.y, 80.0, 34.0), Hit::Act(Action::SimpleCloseCard));
+    // what is under it scrolls where it doesn't fit (measured on the phone's side)
+    let over = card;
+    let view = R::new(card.x, card.y + GRAB_ROOM, card.w, (card.h - GRAB_ROOM).max(1.0));
+    let tall = COLOUR_H.max(card.h);
+    let off = scrolled(ui, ScrollId::SimpleColours, tall - GRAB_ROOM, view.h);
+    let card = R::new(card.x, card.y - off, card.w, tall);
+    out.hit(view, Hit::Scroll(ScrollId::SimpleColours));
+    out.clip(view);
     // the main and the sub colour, the clear one at the right, blue round the one drawn with
     let (main, sub, clear, down, d) = DISCS;
     let cy = card.y + down;
@@ -399,7 +426,9 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
         (0, card.x + main, Hit::MainColour),
         (2, card.right() - clear, Hit::ClearColour),
     ] {
-        out.disc(x, cy, r + 2.6, if lit == i { BLUE } else { RIM });
+        let light = ui.theme() == super::super::theme::ThemeKind::Light;
+        let rim = if light { LIGHT_RING } else { RIM };
+        out.disc(x, cy, r + 2.6, if lit == i { BLUE } else { rim });
         if i == 2 {
             super::round_checker(out, x, cy, r);
         } else {
@@ -409,8 +438,23 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
     }
     let hex = R::new(card.x + HEX.0, card.y + HEX.1 - 10.0, 64.0, 20.0);
     out.text(hex, format!("#{:06X}", e.colour().rgb_hex()), 13.0, ICON, Align::Left);
+    out.icon(R::new(hex.x + 56.0, hex.y, 20.0, 20.0), Icon::PenEdit, 14.0, ICON);
     let (parts, wide) = colour_parts(card);
     super::colour_parts(out, ui, e, parts, wide);
+    out.unclip();
+    // (the ring and the square count from their whole places, not from what shows of them)
+    let ring = super::ring_rect(parts);
+    for (r, hit) in &mut out.hits {
+        match hit {
+            Hit::ColourRing => *r = ring,
+            Hit::ColourSquare => *r = super::square_rect(parts),
+            _ => {}
+        }
+    }
+    let a = ui.area;
+    out.hit(R::new(a.x, a.y, a.w, over.y - a.y), Hit::Act(Action::SimpleCloseCard));
+    out.hit(R::new(over.x, over.y, over.w, GRAB_ROOM), Hit::Block);
+    out.hit(R::new(mid - 40.0, over.y, 80.0, 34.0), Hit::Act(Action::SimpleCloseCard));
 }
 
 /// The New canvas page (measured, but its tiles wrap here where the reference's row slides sideways, and

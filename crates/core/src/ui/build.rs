@@ -223,7 +223,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         // out and its launcher, a ruler or figure being made, the object tool's and transform's boxes
         // (its canvas is the whole window, not what Studio Mode's palettes leave of it)
         canvas_overlay(&mut out, ui, e, ui.canvas_rect(), th);
+        let from = out.shapes.len();
         super::simple::draw(&mut out, ui, e);
+        if ui.theme() == ThemeKind::Light {
+            super::simple::light::turn(&mut out.shapes, from);
+        }
     } else if ui.mobile_shown() {
         super::mobile::draw(&mut out, ui, e, t, th);
     } else {
@@ -578,7 +582,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         } else {
             (m.anchor.x, m.anchor.y)
         };
+        let from = out.shapes.len();
         super::simple::menu_panel(&mut out, ui.area, &items, right, top);
+        if ui.theme() == ThemeKind::Light {
+            super::simple::light::turn(&mut out.shapes, from);
+        }
     } else if let Some(m) = ui.menu {
         let items = menu_items(ui, e, m.menu);
         let look = menu_look(ui);

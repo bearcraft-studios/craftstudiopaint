@@ -14,6 +14,7 @@ use crate::layers::{self, LayerAction};
 use crate::touch::ToolMode;
 use craftstudiopaint_engine::colour::Rgba;
 
+pub mod light;
 pub mod phone;
 
 /// The top row's round buttons: their size, their top, the outer ones' distance from the
@@ -151,7 +152,8 @@ pub const BLUE: u32 = 0x2196F3;
 const RIM: u32 = 0x525252;
 const PLUS_RIM: u32 = 0x474747;
 const DOTS_RIM: u32 = 0x4D4D4D;
-const PAPER_RIM: u32 = 0x424242;
+// (a level from the menu's ground, which the light interface turns another way)
+const PAPER_RIM: u32 = 0x434343;
 const BOX: u32 = 0x212121;
 pub const SWITCH_FILL: u32 = 0xB241_4141;
 pub const SWITCH_RING: f32 = 1.2;
@@ -167,7 +169,7 @@ const CARD_ROW: u32 = 0x3A3A3A;
 pub const TOOLS: [(Icon, Option<u8>); 9] = [
     (Icon::ToolPen, Some(slot_of("Pen"))),
     (Icon::ToolEraser, Some(ERASER)),
-    (Icon::ToolOperation, Some(slot_of("Operation"))),
+    (Icon::MoveWays, Some(slot_of("Operation"))),
     (Icon::ToolSelection, Some(SELECTION)),
     (Icon::ToolFill, Some(slot_of("Fill"))),
     (Icon::ToolRuler, Some(slot_of("Ruler"))),
@@ -530,12 +532,19 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     }
     round_button(out, top_right(a, 1), Icon::ImageMaterial, 0x6A6A6A);
     let menu = top_right(a, 0);
-    round_button(out, menu, Icon::Menu, ICON);
+    round_button(out, menu, Icon::MoreDots, ICON);
     out.hit(menu, Hit::Act(Action::SimpleMenu));
 
     tool_bar(out, ui, e, a);
     layer_strip(out, ui, e, a);
-    sliders(out, e, [0, 1].map(|i| (track(a, i), value_box(a, i))), KNOB, 1.0 / ui.density.max(0.1));
+    sliders(
+        out,
+        e,
+        [0, 1].map(|i| (track(a, i), value_box(a, i))),
+        KNOB,
+        1.0 / ui.density.max(0.1),
+        ui.theme() == super::theme::ThemeKind::Light,
+    );
 
     switch_button(out, switch_rect(a), Action::SimpleSwitch);
 
@@ -625,11 +634,11 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let (leg, inset) = CORNER;
     let (cx, cy) = (plus.right() - inset, plus.bottom() - inset);
     half_square(out, R::new(cx - leg, cy - leg, leg, leg), cx + cy - leg, false, PLUS_RIM);
-    out.icon(plus, Icon::New, 24.0, ICON);
+    out.icon(plus, Icon::AddPlain, 24.0, ICON);
     out.hit(plus, Hit::Act(Action::Layer(LayerAction::NewLayer)));
     let dots = R::new(x, strip.y + DOTS_TOP, LAYER_BOX, DOTS_H);
     out.outline(dots, DOTS_RIM, 2.0, 8.0);
-    out.icon(dots, Icon::Menu, 18.0, ICON);
+    out.icon(dots, Icon::MoreDots, 18.0, ICON);
     out.hit(dots, Hit::Act(Action::SimpleLayerMenu));
     let view = thumbs_view(ui, strip);
     let off = thumbs_scrolled(ui, view, rows.len());
@@ -711,7 +720,7 @@ fn half_square(out: &mut Out, r: R, c: f32, upper: bool, rgb: u32) {
 }
 
 /// The two sliders, each on its track and with its value box; `reach` is how tall a press finds them.
-fn sliders(out: &mut Out, e: &Editor, at: [(R, R); 2], reach: f32, px: f32) {
+fn sliders(out: &mut Out, e: &Editor, at: [(R, R); 2], reach: f32, px: f32, light: bool) {
     let size = e.settings().size_px();
     let opacity = e.settings().ink.opacity / 100.0;
     for ((t, b), (id, at, text)) in at.into_iter().zip([
@@ -721,6 +730,8 @@ fn sliders(out: &mut Out, e: &Editor, at: [(R, R); 2], reach: f32, px: f32) {
         let cy = t.y + t.h / 2.0;
         if id == SliderId::SimpleSize {
             size_wedge(out, t, cy, px);
+        } else if light {
+            light_opacity(out, t, cy);
         } else {
             let bar = R::new(t.x, cy - 5.0, t.w, 10.0);
             let r = bar.inset(-RIM_W);
@@ -737,6 +748,34 @@ fn sliders(out: &mut Out, e: &Editor, at: [(R, R); 2], reach: f32, px: f32) {
         out.round(b, BOX, b.h / 2.0);
         out.text(b, text, 11.0, 0xFFFFFF, Align::Centre);
     }
+}
+
+/// The opacity's track in the light interface (measured on a phone, 2.056 px a unit): round at both ends, a
+/// checker darkening to the right.
+fn light_opacity(out: &mut Out, t: R, cy: f32) {
+    let (h, steps) = (11.0, 40);
+    let bar = R::new(t.x, cy - h / 2.0, t.w, h);
+    let r = bar.inset(-RIM_W / 2.0);
+    out.shapes.push(Shape::Outline {
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+        colour: LIGHT_RIM,
+        width: RIM_W,
+        radius: r.h / 2.0,
+    });
+    out.round(R::new(bar.x, bar.y, h, h), 0xE6E6E6, h / 2.0);
+    out.round(R::new(bar.right() - h, bar.y, h, h), 0x8C8C8D, h / 2.0);
+    let inside = R::new(bar.x + h / 2.0, bar.y, (bar.w - h).max(0.0), h);
+    out.clip(inside);
+    out.checker(inside, h / 2.0, 0xE6E6E6, 0xD4D4D4);
+    let w = inside.w / steps as f32;
+    for k in 0..steps {
+        let a = 0x60 * k as u32 / steps as u32;
+        out.rect_a(R::new(inside.x + w * k as f32, inside.y, w, h), a << 24, 0.0);
+    }
+    out.unclip();
 }
 
 /// The size slider's wedge (measured on the tablet, 2.5 px a unit): from 5 to 25 px tall, round at
@@ -914,7 +953,9 @@ fn sub_list(out: &mut Out, ui: &mut Ui, e: &Editor, card: R, left: f32, side: f3
             let area = images::ROW_AREA;
             let k = ((r.w - 4.0) / area.0).min(SUB_STROKE.1 / area.1);
             let p = R::new(r.x + (r.w - area.0 * k) / 2.0, r.y + SUB_STROKE.0, area.0 * k, area.1 * k);
-            let v = ui.images.want(picture, p.w, p.h, ui.density, 1, ui.density * k);
+            // (its stroke dark on the light interface's white box)
+            let dark = if ui.theme() == super::theme::ThemeKind::Light { images::ROW_DARK } else { 0 };
+            let v = ui.images.want_thumb(picture, p.w, p.h, ui.density, 1, ui.density * k, dark);
             out.image(p, picture, v);
         } else {
             out.icon(R::new(r.x, r.y + SUB_STROKE.0, r.w, SUB_STROKE.1), row.icon, 24.0, ICON);
