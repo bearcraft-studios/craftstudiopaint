@@ -625,7 +625,8 @@ jobs:
     name: macOS (universal)
     continue-on-error: ${{ github.event_name == 'push' }}
     if: ${{ github.event_name == 'push' || inputs.macos }}
-    runs-on: macos-15
+    # (an Intel Mac: free when GitHub's others are all taken; it builds for both kinds)
+    runs-on: macos-15-intel
     # a first notarization can wait for hours; this only stops one that hangs
     timeout-minutes: 330
     outputs:
@@ -722,7 +723,8 @@ jobs:
     name: iPad and iPhone (unsigned)
     continue-on-error: ${{ github.event_name == 'push' }}
     if: ${{ github.event_name == 'push' || inputs.ios }}
-    runs-on: macos-15
+    # (an Intel Mac, as above)
+    runs-on: macos-15-intel
     timeout-minutes: 90
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
