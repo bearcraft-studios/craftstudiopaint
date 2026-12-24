@@ -131,6 +131,7 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke, brushes: &mut Brushes) -> Value 
         .iter()
         .map(|p| json!([p.x, p.y, p.pressure, p.tilt, p.azimuth, p.twist, p.time, p.speed, p.scale, p.opacity]))
         .collect();
+    let held = s.held.as_ref().map(|h| brushes.held.line(h));
     json!({
         "brush": brushes.number(&s.settings),
         // (for builds from before the brushes were kept)
@@ -147,6 +148,7 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke, brushes: &mut Brushes) -> Value 
         "zoom": s.zoom,
         "seed": s.seed,
         "curve": s.curve.code(),
+        "held": held,
     })
 }
 
@@ -678,6 +680,11 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
     let mut blobs = crate::par::map(&pictures, |r| tiles_blob(r));
     let (kept, kept_pictures) = brushes.json(blobs.len());
     blobs.extend(brushes.blobs());
+    // the reference layers' lines its vector lines are held by, all in one picture
+    let held = brushes.held.picture().map(|(count, picture)| {
+        blobs.push(tiles_blob(&picture));
+        json!({ "count": count, "blob": blobs.len() - 1 })
+    });
     // the basic expression colour new layers take
     let basic = match doc.basic {
         Expression::Colour => "colour",
@@ -700,6 +707,7 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         "layers": layers,
         "brushes": kept,
         "brushPictures": kept_pictures,
+        "heldTiles": held,
         "animation": doc.animation.as_ref().map(crate::animfile::to_json),
     });
     let text = head.to_string();
@@ -903,6 +911,8 @@ struct Pictures<'a> {
     blobs: Vec<&'a [u8]>,
     /// The brushes its vector lines name.
     brushes: Vec<BrushSettings>,
+    /// The tiles of the reference layers' lines they are held by.
+    held: Raster,
     /// A picture named isn't there, or isn't whole, or a layer isn't one this version reads.
     damaged: Cell<bool>,
     ready: RefCell<Vec<Option<Raster>>>,
@@ -939,7 +949,8 @@ impl<'a> Pictures<'a> {
                 *slot = Some(r.0);
             }
         }
-        Pictures { blobs, brushes: Vec::new(), damaged, ready: RefCell::new(ready), width, height, room }
+        let held = Raster::new(1, 1);
+        Pictures { blobs, brushes: Vec::new(), held, damaged, ready: RefCell::new(ready), width, height, room }
     }
 
     /// The picture `at` names, `width` × `height`: the one unpacked ahead when it is the
@@ -976,7 +987,7 @@ fn kind_from(s: &str) -> Option<LayerKind> {
     })
 }
 
-fn stroke_from(set: &ToolSet, v: &Value, brushes: &[BrushSettings]) -> Option<VectorStroke> {
+fn stroke_from(set: &ToolSet, v: &Value, brushes: &[BrushSettings], held: &Raster) -> Option<VectorStroke> {
     let names: Option<Vec<String>> = v
         .get("tool")
         .and_then(Value::as_array)
@@ -1045,6 +1056,7 @@ fn stroke_from(set: &ToolSet, v: &Value, brushes: &[BrushSettings]) -> Option<Ve
             .and_then(Value::as_u64)
             .and_then(|c| u32::try_from(c).ok())
             .map_or_else(CurveKind::default, CurveKind::from_code),
+        held: crate::heldfile::read(v.get("held"), held),
     })
 }
 
@@ -1396,7 +1408,10 @@ fn layer_from(
         l.strokes = v
             .get("strokes")
             .and_then(Value::as_array)
-            .map(|s| s.iter().filter_map(|s| stroke_from(set, s, &pictures.brushes)).map(Arc::new).collect())
+            .map(|s| {
+                let line = |s| stroke_from(set, s, &pictures.brushes, &pictures.held);
+                s.iter().filter_map(line).map(Arc::new).collect()
+            })
             .unwrap_or_default();
     }
     if let Some(t) = v.get("text").filter(|t| t.is_object()) {
@@ -1501,7 +1516,12 @@ pub(crate) fn read_project_within(bytes: &[u8], room: &Room) -> Result<(Document
     let brushes = crate::brushfile::read(&head, &blobs);
     room.canvas(shell.width, shell.height);
     no_room()?;
-    let pictures = Pictures { brushes, ..Pictures::new(blobs, head.get("layers"), shell.width, shell.height, room) };
+    let mut pictures =
+        Pictures { brushes, ..Pictures::new(blobs, head.get("layers"), shell.width, shell.height, room) };
+    if let Some(held) = head.get("heldTiles").filter(|h| h.is_object()) {
+        let (w, h) = crate::heldfile::size(held.get("count").and_then(Value::as_u64).unwrap_or(0));
+        pictures.held = pictures.raster(held.get("blob"), w, h);
+    }
     no_room()?;
     let mut count = 0;
     let layers: Vec<Layer> = head
@@ -3095,12 +3115,12 @@ mod tests {
         let json = stroke_json(&ToolSet::defaults(), &spline, &mut Brushes::default());
         assert_eq!(json.get("curve").and_then(Value::as_u64), Some(0x80));
         let set = ToolSet::defaults();
-        assert_eq!(stroke_from(&set, &json, &[]).map(|s| s.curve), Some(CurveKind::Spline));
+        assert_eq!(stroke_from(&set, &json, &[], &Raster::new(1, 1)).map(|s| s.curve), Some(CurveKind::Spline));
         let mut old = json.clone();
         if let Some(o) = old.as_object_mut() {
             o.remove("curve");
         }
-        assert_eq!(stroke_from(&set, &old, &[]).map(|s| s.curve), Some(CurveKind::Quadratic));
+        assert_eq!(stroke_from(&set, &old, &[], &Raster::new(1, 1)).map(|s| s.curve), Some(CurveKind::Quadratic));
         // a new layer after reading gets a fresh id
         let mut d = doc;
         let id = d.add_layer();

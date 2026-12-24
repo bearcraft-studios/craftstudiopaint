@@ -164,6 +164,7 @@ pub fn map_shapes(list: &mut [Layer], f: &dyn Fn(Vec2) -> Vec2, scale: f32) {
     for l in list {
         for s in &mut l.strokes {
             let s = Arc::make_mut(s);
+            s.move_held(f);
             for p in &mut s.path {
                 let q = f(Vec2::new(p.x, p.y));
                 p.x = q.x;

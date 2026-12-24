@@ -157,6 +157,9 @@ fn ours(l: &Layer, kept: bool) -> Option<&'static str> {
     match l.kind {
         LayerKind::Correction => return Some("a correction layer"),
         LayerKind::Streams => return Some("focus and speed lines"),
+        LayerKind::Vector if l.strokes.iter().any(|s| s.held.is_some() && s.settings.overflow.on) => {
+            return Some("vector lines kept inside a reference layer's lines");
+        }
         LayerKind::Vector if l.strokes.iter().any(|s| !vector::kept_whole(&s.settings)) => {
             return Some("vector lines of textured brushes");
         }

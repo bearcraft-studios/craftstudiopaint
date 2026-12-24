@@ -534,15 +534,14 @@ const REPEAT_NAMES: [&str; 6] = ["Repeat", "Reverse", "No repeat", "Random", "On
 const HOW_NAMES: [&str; 3] = ["Specify length", "By percentage", "Fade"];
 const STYLE_NAMES: [&str; 2] = ["Standard", "Vivid"];
 const SCALING_NAMES: [&str; 3] = ["Round", "Rectangle", "To darkest pixel"];
-
-/// Where `mode` stands among them.
-fn scaling_place(mode: craftstudiopaint_engine::flood::ScaleMode) -> usize {
+const SCALING_MODES: [craftstudiopaint_engine::flood::ScaleMode; 3] = {
     use craftstudiopaint_engine::flood::ScaleMode;
-    match mode {
-        ScaleMode::Round => 0,
-        ScaleMode::Rectangle => 1,
-        ScaleMode::Darkest => 2,
-    }
+    [ScaleMode::Round, ScaleMode::Rectangle, ScaleMode::Darkest]
+};
+
+/// Where `mode` stands among them (as [`SCALING_MODES`]).
+fn scaling_place(mode: craftstudiopaint_engine::flood::ScaleMode) -> usize {
+    SCALING_MODES.iter().position(|m| *m == mode).unwrap_or(0)
 }
 
 /// The starting and ending targets in the measured order, with their names.
@@ -875,21 +874,21 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
             r
         }
         BY_SPEED => new_row(id, "Starting and ending by speed", toggle(s.start_end.by_speed)),
-        // anti-overflow: shown as measured, not something our brushes do yet
-        // (but a brush brought in with them set shows them as it has them)
-        REFER_LAYER => grey(new_row(id, "Do not cross lines of reference layer", toggle(s.overflow.on)), false),
-        VECTOR_PATH => grey(new_row(id, "Fill up to vector path", toggle(s.overflow.vector_path)), false),
+        // anti-overflow: greyed while it is off (the look measured; the tolerance then at nought)
+        REFER_LAYER => new_row(id, "Do not cross lines of reference layer", toggle(s.overflow.on)),
+        VECTOR_PATH => grey(new_row(id, "Fill up to vector path", toggle(s.overflow.vector_path)), s.overflow.on),
         TOLERANCE => {
             let v = if s.overflow.on { s.overflow.tolerance } else { 0.0 };
-            grey(new_row(id, "Tolerance", slider(0.0, 100.0, 1.0, v)), false)
+            grey(new_row(id, "Tolerance", slider(0.0, 100.0, 1.0, v)), s.overflow.on)
         }
         AREA_SCALING => {
             let o = &s.overflow;
             let row = new_row(id, "Area scaling", slider(0.0, 100.0, 0.1, o.scaling.pixels()));
-            grey(with_check(row, o.scaling_on), false)
+            grey(with_check(row, o.scaling_on), o.on)
         }
         SCALING_MODE => {
-            grey(new_row(id, "Scaling mode", list(&SCALING_NAMES, scaling_place(s.overflow.scale_mode))), false)
+            let o = &s.overflow;
+            grey(new_row(id, "Scaling mode", list(&SCALING_NAMES, scaling_place(o.scale_mode))), o.on && o.scaling_on)
         }
         _ => return None,
     };
@@ -1006,15 +1005,24 @@ pub fn set(e: &mut Editor, id: u32, value: f32) -> bool {
             }
         }
         BY_SPEED => s.start_end.by_speed = on,
+        REFER_LAYER => s.overflow.on = on,
+        VECTOR_PATH => s.overflow.vector_path = on,
+        TOLERANCE => s.overflow.tolerance = unit(value, 0.0, 100.0),
+        AREA_SCALING => s.overflow.scaling = Length::px(unit(value, 0.0, 100.0)),
+        SCALING_MODE => {
+            if let Some(m) = SCALING_MODES.get(index) {
+                s.overflow.scale_mode = *m;
+            }
+        }
         _ => return false,
     }
     true
 }
 
 /// Turns row `id`'s checkbox on or off (colour mixing, the watercolour edge, post correction, the
-/// vector magnet, starting, ending).
+/// vector magnet, starting, ending, anti-overflow's area scaling).
 pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
-    if !drawing(e) || !matches!(id, MIXING | WATER_EDGE | POST | MAGNET | START | END) {
+    if !drawing(e) || !matches!(id, MIXING | WATER_EDGE | POST | MAGNET | START | END | AREA_SCALING) {
         return false;
     }
     let s = e.tools_mut().settings_mut();
@@ -1030,6 +1038,7 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
         POST => s.correction.post = on,
         MAGNET => s.correction.vector_magnet = on,
         START => s.start_end.start = on,
+        AREA_SCALING => s.overflow.scaling_on = on,
         _ => s.start_end.end = on,
     }
     true
@@ -1433,6 +1442,32 @@ mod tests {
         let was = e.settings().correction.sharp_corners;
         assert!(crate::panels::set_property(&mut e, row.item, if was { 0.0 } else { 1.0 }));
         assert_ne!(e.settings().correction.sharp_corners, was);
+    }
+
+    #[test]
+    fn the_anti_overflow_rows_change_the_settings_and_grey_while_it_is_off() {
+        let mut e = editor();
+        let on = |e: &Editor| {
+            [REFER_LAYER, VECTOR_PATH, TOLERANCE, AREA_SCALING, SCALING_MODE].map(|id| find(e, id).unwrap().enabled)
+        };
+        assert_eq!(on(&e), [true, false, false, false, false]);
+        use crate::panels::{set_check, set_property};
+        assert!(!set_property(&mut e, TOLERANCE, 30.0));
+        assert!(set_property(&mut e, REFER_LAYER, 1.0));
+        assert_eq!(on(&e), [true, true, true, true, false]);
+        assert!(set_check(&mut e, AREA_SCALING, true));
+        assert_eq!(on(&e), [true; 5]);
+        assert!(set_property(&mut e, VECTOR_PATH, 1.0) && set_property(&mut e, TOLERANCE, 30.0));
+        assert!(set_property(&mut e, AREA_SCALING, 2.5) && set_property(&mut e, SCALING_MODE, 1.0));
+        let o = e.settings().overflow.clone();
+        assert!(o.on && o.vector_path && o.scaling_on);
+        assert_eq!((o.tolerance, o.scaling.pixels()), (30.0, 2.5));
+        assert_eq!(o.scale_mode, craftstudiopaint_engine::flood::ScaleMode::Rectangle);
+        // in the tool settings palette too, under the files' own numbers
+        e.tools_mut().settings_mut().shown = vec![1000, 1250, 5120];
+        let row = crate::panels::property_rows(&e).into_iter().find(|r| r.label == "Tolerance").unwrap();
+        assert!(row.enabled && set_property(&mut e, row.item, 12.0));
+        assert_eq!(e.settings().overflow.tolerance, 12.0);
     }
 
     #[test]

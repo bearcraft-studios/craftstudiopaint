@@ -701,6 +701,7 @@ impl Editor {
                     seed: 0,
                     // traced lines are splines
                     curve: craftstudiopaint_engine::vector::CurveKind::Spline,
+                    held: None,
                 })
             })
             .collect();

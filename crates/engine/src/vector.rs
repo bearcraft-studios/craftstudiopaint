@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use crate::area::{Fence, Held};
 use crate::colour::Rgba;
 use crate::geom::Vec2;
 use crate::paint::StrokePaint;
@@ -44,6 +45,9 @@ pub struct VectorStroke {
     pub seed: u64,
     /// The kind of curve its control points are joined by (a pen's stroke: quadratic).
     pub curve: CurveKind,
+    /// The reference layers' lines its paint stops at (its brush set so), as they were when it was drawn:
+    /// the layer is drawn again from its lines alone. They move with it.
+    pub held: Option<Arc<Held>>,
 }
 
 /// The kind of curve a line's control points are joined by, kept with each line (stored as the
@@ -137,8 +141,48 @@ impl VectorStroke {
         self.lay_spikes(&mut dabs);
         // a line faded at its control points lays fainter dabs that build up (measured)
         let mut p = StrokePaint::new(target, &self.settings, self.colour, self.seed as u32);
+        if let Some(held) = self.held.as_ref().filter(|_| self.settings.overflow.on) {
+            let lines = held.on(target.width(), target.height());
+            p.hold(Some(Arc::new(Fence::new(lines, &self.settings.overflow))));
+        }
         p.paint(&dabs, target);
         p.finish(target);
+    }
+
+    /// Keeps the lines of `fence` near its path, corners' spikes and all, for its paint to stop at from now
+    /// on (sharing what `like`, another line's, has of them).
+    pub fn hold(&mut self, fence: &Fence, like: Option<&Held>) {
+        let path: Vec<Vec2> = self.path.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+        let kept = fence.kept(&path, self.most_reach() + crate::raster::TILE as f32);
+        let kept = match like {
+            Some(like) => kept.sharing(like),
+            None => kept,
+        };
+        let any = kept.tiles().next().is_some();
+        self.held = any.then(|| Arc::new(kept));
+    }
+
+    /// How far from its path its paint lies at the most, pixels: either brush's tip at its widest, or its
+    /// spray with a particle at the rim; a corner's spike further.
+    fn most_reach(&self) -> f32 {
+        let of = |size: f32, tip: &crate::subtool::BrushTip, spray: &crate::subtool::Spray| {
+            let wide = (tip.thickness / 100.0).max(1.0) * std::f32::consts::SQRT_2;
+            if spray.on { size / 2.0 + spray.size.pixels().max(0.0) / 2.0 * wide } else { size / 2.0 * wide }
+        };
+        let s = &self.settings;
+        let main = of(s.size_px(), &s.tip, &s.spray);
+        let second = if s.dual.on { of(s.dual.size.pixels(), &s.dual.tip, &s.dual.spray) } else { 0.0 };
+        let widened = self.path.iter().map(|p| p.scale).fold(1.0, f32::max);
+        let spikes = if self.corners.is_empty() { 1.0 } else { SPIKE_MOST };
+        let r = main.max(second) * widened * spikes;
+        if r.is_finite() { r + 1.0 } else { 1.0 }
+    }
+
+    /// The lines it is held by moved by `f` with it (before its path is).
+    pub(crate) fn move_held(&mut self, f: &dyn Fn(Vec2) -> Vec2) {
+        if let (Some(held), Some((x0, y0, x1, y1))) = (&self.held, self.bounds()) {
+            self.held = Some(Arc::new(held.moved(f, Vec2::new(x0, y0), Vec2::new(x1, y1))));
+        }
     }
 
     /// Its corners' spikes (see [`corner_spike`]) laid onto `dabs`: from each corner out to where
@@ -643,6 +687,10 @@ impl VectorStroke {
     /// line; its width scaled by `width` when the line is resized with it).
     pub fn mapped(&self, f: impl Fn(f32, f32) -> (f32, f32), width: f32) -> VectorStroke {
         let mut out = self.clone();
+        out.move_held(&|p| {
+            let (x, y) = f(p.x, p.y);
+            Vec2::new(x, y)
+        });
         for p in &mut out.path {
             (p.x, p.y) = f(p.x, p.y);
         }
@@ -2408,6 +2456,9 @@ impl VectorStroke {
             out.pins.extend([offset.saturating_sub(1), offset]);
             out.fitted = true;
         }
+        if let (Some(a), Some(b)) = (&self.held, &next.held) {
+            out.held = Some(Arc::new(a.joined(b)));
+        }
         out
     }
 }
@@ -2476,6 +2527,42 @@ pub fn render(strokes: &[Arc<VectorStroke>], width: u32, height: u32) -> Raster 
     }
     r.drop_clear_tiles();
     r
+}
+
+/// The paths of `strokes` alone, a pixel wide and opaque in each line's colour, on a clear `width` ×
+/// `height` raster: what "Fill up to vector path" stops at on a vector layer, instead of the lines as
+/// drawn (the official help: the line's centre). The parts faded to nothing and the lines drawn to erase
+/// stop nothing (GUESS).
+pub fn centre_lines(strokes: &[Arc<VectorStroke>], width: u32, height: u32) -> Raster {
+    use crate::subtool::BlendMode;
+    let mut out = Raster::new(width, height);
+    let (w, h) = (width as f32, height as f32);
+    for s in strokes.iter().filter(|s| !matches!(s.settings.ink.blend, BlendMode::Erase | BlendMode::EraseCompare)) {
+        let ink = s.colour.with_alpha(1.0).premultiplied_bytes();
+        let mut dot = |p: Vec2| {
+            if p.x >= 0.0 && p.y >= 0.0 && p.x < w && p.y < h {
+                out.set_pixel(p.x as u32, p.y as u32, ink);
+            }
+        };
+        let mut last: Option<Vec2> = None;
+        for p in &s.path {
+            let to = Vec2::new(p.x, p.y);
+            if p.opacity <= 0.0 || !to.is_finite() {
+                last = None;
+                continue;
+            }
+            let from = last.replace(to).unwrap_or(to);
+            // (a stretch wholly past one side of the canvas passes none of it)
+            let past = |a: f32, b: f32, side: f32| (a < 0.0 && b < 0.0) || (a >= side && b >= side);
+            if past(from.x, to.x, w) || past(from.y, to.y, h) {
+                continue;
+            }
+            // each step at most a pixel across or down: no way between two of its pixels but cornerwise
+            let steps = (to.x - from.x).abs().max((to.y - from.y).abs()).ceil().clamp(1.0, 1e6) as usize;
+            (0..=steps).for_each(|k| dot(from.lerp(to, k as f32 / steps as f32)));
+        }
+    }
+    out
 }
 
 /// What the vector eraser takes away.
@@ -2777,6 +2864,7 @@ mod tests {
             zoom: 1.0,
             seed: 1,
             curve: CurveKind::default(),
+            held: None,
         })
     }
 

@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use craftstudiopaint_engine::area::Cover;
+use craftstudiopaint_engine::area::{Cover, Fence};
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::compose::{ByTile, Composite};
+use craftstudiopaint_engine::compose::{ByTile, Composite, Seen};
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind};
 use craftstudiopaint_engine::fills::Gradient;
 use craftstudiopaint_engine::flood;
@@ -19,7 +19,7 @@ use craftstudiopaint_engine::optools::{
 };
 use craftstudiopaint_engine::raster::{Raster, TILE};
 use craftstudiopaint_engine::selection::{BorderPlace, SelectMode, Selection, ellipse_points};
-use craftstudiopaint_engine::subtool::AntiAliasing;
+use craftstudiopaint_engine::subtool::{AntiAliasing, AntiOverflow};
 use craftstudiopaint_engine::text::TextBox;
 
 use super::{Editor, Snapshot};
@@ -53,6 +53,14 @@ pub const SELECTION_LAYER_COLOUR: Rgba = Rgba::new(0.0, 128.0 / 255.0, 0.0, 1.0)
 /// percent times 256 over 100 cut to a whole number; 50 % at first).
 pub fn selection_layer_opacity(percent: u32) -> f32 {
     (percent.min(100) * 256 / 100) as f32 / 256.0
+}
+
+/// The reference layers' lines a stroke stopped at (see [`Editor::fence_for`]): what they were read from and
+/// how, and what was worked out of them.
+pub(super) struct Fenced {
+    pub(super) seen: Seen,
+    pub(super) with: AntiOverflow,
+    pub(super) fence: Arc<Fence>,
 }
 
 /// A selection with its border and bounds worked out once.
@@ -1079,7 +1087,7 @@ impl Editor {
         };
         let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
         let reference = if self.refers_multiple(f.refer_multiple) {
-            self.reference_picture(f.refer, f.exclude)
+            self.reference_picture(f.refer, f.exclude, false)
         } else {
             match self.document.layer(id) {
                 Some(l) => l.pixels.clone(),
@@ -1109,7 +1117,7 @@ impl Editor {
         let (w, h) = self.canvas_size();
         let shape = Selection::polygon(w, h, points, false);
         let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
-        let reference = self.reference_picture(Refer::All, ReferExclude::STORED);
+        let reference = self.reference_picture(Refer::All, ReferExclude::STORED, false);
         let (_, outside) = flood::closed_areas(&reference, &within, &optools::shrink_settings());
         let cover: Vec<u8> = within.iter().zip(&outside).map(|(i, o)| if *i && !*o { 255 } else { 0 }).collect();
         Selection::from_cover(w, h, cover)
@@ -1375,6 +1383,7 @@ impl Editor {
                 seed: 0,
                 // Outline Selection lays splines
                 curve: craftstudiopaint_engine::vector::CurveKind::Spline,
+                held: None,
             }));
         }
         self.document.redraw(id);
@@ -1442,15 +1451,41 @@ impl Editor {
     /// What a fill referring to other layers looks at: the layers worked out together without
     /// the kinds `exclude` leaves out (only the reference layers, when that is asked and there
     /// are some).
-    fn reference_picture(&self, refer: Refer, exclude: ReferExclude) -> Raster {
-        let (doc, named) = self.reference_document(refer, exclude);
+    fn reference_picture(&self, refer: Refer, exclude: ReferExclude, vector_path: bool) -> Raster {
+        let (doc, named) = self.reference_document(refer, exclude, vector_path);
         let mut c = Composite::new(doc.width, doc.height);
         c.update(&doc);
         if named { c.picture().clone() } else { c.plain().clone() }
     }
 
-    /// The document [`Editor::reference_picture`] works out, and whether its selection layers show.
-    fn reference_document(&self, refer: Refer, exclude: ReferExclude) -> (Document, bool) {
+    /// The reference layers' lines a stroke set to `o` stops at (none: it isn't set so, or no layer is a
+    /// reference layer: it draws freely then, GUESS, where a fill would look at every layer instead). They
+    /// are read as a fill reads them, as they stand when the stroke starts; the paper is left out, a draft
+    /// layer made a reference isn't (GUESS: a brush has no setting to leave kinds of layer out).
+    pub(super) fn fence_for(&mut self, o: &AntiOverflow) -> Option<Arc<Fence>> {
+        let exclude = ReferExclude { draft: false, ..ReferExclude::STORED };
+        if !o.on || !self.document.all().iter().any(|l| l.reference) {
+            self.fence = None;
+            return None;
+        }
+        let read = |e: &Editor, path: bool| {
+            let (doc, named) = e.reference_document(Refer::Reference, exclude, path);
+            ByTile::new(doc, named)
+        };
+        let picture = read(self, false);
+        let seen = picture.seen();
+        if let Some(was) = self.fence.as_ref().filter(|f| f.seen == seen && f.with == *o) {
+            return Some(was.fence.clone());
+        }
+        let picture = if o.vector_path { read(self, true) } else { picture };
+        let fence = Arc::new(Fence::new(Arc::new(picture), o));
+        self.fence = Some(Fenced { seen, with: o.clone(), fence: fence.clone() });
+        Some(fence)
+    }
+
+    /// The document [`Editor::reference_picture`] works out, and whether its selection layers show; its
+    /// vector layers' lines as their paths alone (`vector_path`, "Fill up to vector path").
+    fn reference_document(&self, refer: Refer, exclude: ReferExclude, vector_path: bool) -> (Document, bool) {
         let mut doc = self.document.clone();
         if exclude.paper {
             doc.paper.visible = false;
@@ -1497,6 +1532,21 @@ impl Editor {
         // the selection layers laid over the picture aren't in it (GUESS from the read render: it
         // leaves them out unless it names them, as referring to the chosen selection layer alone)
         let named = refer == Refer::Selected && self.document.layer(self.layer).is_some_and(|l| l.selection);
+        if vector_path {
+            // (whole however faint the layer is, without a border's band: the path alone counts, GUESS)
+            fn to_paths(list: &mut [Layer], (w, h): (u32, u32)) {
+                for l in list {
+                    if l.kind == LayerKind::Vector && l.shows() {
+                        l.pixels = craftstudiopaint_engine::vector::centre_lines(&l.strokes, w, h);
+                        l.opacity = 1.0;
+                        l.border.on = false;
+                    }
+                    to_paths(&mut l.children, (w, h));
+                }
+            }
+            let size = doc.size();
+            to_paths(&mut doc.layers, size);
+        }
         (doc, named)
     }
 
@@ -1511,7 +1561,7 @@ impl Editor {
         let (x, y) = (p.x as u32, p.y as u32);
         match refer {
             Some((refer, exclude)) => {
-                let (doc, named) = self.reference_document(refer, exclude);
+                let (doc, named) = self.reference_document(refer, exclude, false);
                 flood::region(&ByTile::new(doc, named), x, y, s)
             }
             None => flood::region(&self.document.layer(own)?.pixels, x, y, s),
@@ -2878,6 +2928,7 @@ mod tests {
             zoom: 1.0,
             seed: 1,
             curve: Default::default(),
+            held: None,
         };
         if let Some(l) = e.document.layer_mut(id) {
             l.strokes = vec![std::sync::Arc::new(line)];

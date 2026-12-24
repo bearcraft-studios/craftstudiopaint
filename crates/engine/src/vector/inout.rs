@@ -546,6 +546,7 @@ mod tests {
             zoom: 1.0,
             seed: 1,
             curve: CurveKind::Polyline,
+            held: None,
         };
         let (pts, _) = line.kept_points_shared(&|p| p.scale);
         assert_eq!(pts.first().unwrap().in_out, 0.0);

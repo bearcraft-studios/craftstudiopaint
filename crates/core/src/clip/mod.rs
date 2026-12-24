@@ -3699,6 +3699,7 @@ mod tests {
                 zoom: 1.0,
                 seed: 77,
                 curve,
+                held: None,
             })
         };
         // a closed rectangle of straight pieces at half opacity, its corners kept
@@ -3800,6 +3801,7 @@ mod tests {
             zoom: 1.0,
             seed: 5,
             curve: CurveKind::Quadratic,
+            held: None,
         });
         let mut doc = Document::new(300, 120, 72);
         let first = doc.layers.last().map(|l| l.id);

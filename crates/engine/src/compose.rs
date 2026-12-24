@@ -236,6 +236,11 @@ impl ByTile {
         let paper = Composite::new(1, 1).paper_tile(&doc);
         ByTile { doc, overlay, paper }
     }
+
+    /// What it is worked out from: another with the same is the same picture.
+    pub fn seen(&self) -> Seen {
+        Seen::of(&self.doc, properties_key(&self.doc, &mut CorrectionKeys::default()))
+    }
 }
 
 impl crate::area::Source for ByTile {
@@ -260,7 +265,7 @@ impl crate::area::Source for ByTile {
 /// What a picture was worked out from: the properties and every layer's and mask's pixels, by their
 /// stamps, in the layers' order.
 #[derive(Clone, Debug, PartialEq)]
-struct Seen {
+pub struct Seen {
     props: u64,
     stamps: Vec<(u64, u64)>,
 }

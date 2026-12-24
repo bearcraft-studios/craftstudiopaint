@@ -92,6 +92,7 @@ fn lined(s: &BrushSettings) -> Document {
         zoom: 1.0,
         seed: 7,
         curve: CurveKind::Quadratic,
+        held: None,
     }));
     d.layers.push(l);
     d.redraw(id);

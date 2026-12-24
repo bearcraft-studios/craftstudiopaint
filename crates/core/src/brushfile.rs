@@ -451,7 +451,7 @@ fn fields(s: &mut BrushSettings, io: &mut Io) {
 
 // ---- writing ----
 
-/// The brushes of a file being written, each once, and the pictures they name.
+/// The brushes of a file being written, each once, and the pictures they name; and what else its lines share.
 #[derive(Default)]
 pub(crate) struct Brushes {
     /// By the place of the settings a line shares (they stay where they are while the file is made).
@@ -460,6 +460,8 @@ pub(crate) struct Brushes {
     brushes: Vec<Value>,
     /// Tips (true) and papers, by their numbers here.
     pictures: Vec<(bool, u16)>,
+    /// The reference layers' lines the lines are held by.
+    pub held: crate::heldfile::HeldTiles,
 }
 
 impl Brushes {

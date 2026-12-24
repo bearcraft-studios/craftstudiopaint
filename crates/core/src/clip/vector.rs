@@ -372,6 +372,7 @@ pub(crate) fn lines(objects: &[KeptObject], offset: Vec2, styles: &HashMap<u32, 
             zoom: 1.0,
             seed: 0,
             curve: kind,
+            held: None,
         }));
     }
     out
@@ -648,6 +649,7 @@ pub(crate) mod tests {
             zoom: 1.0,
             seed: 3,
             curve: CurveKind::Polyline,
+            held: None,
         };
         let o = objects(&record(&line, 1).unwrap());
         let pts = &o[0].points;
@@ -697,6 +699,7 @@ pub(crate) mod tests {
             zoom: 1.0,
             seed: 3,
             curve: CurveKind::Polyline,
+            held: None,
         };
         let bytes = record(&line, 1).unwrap();
         let o = objects(&bytes);

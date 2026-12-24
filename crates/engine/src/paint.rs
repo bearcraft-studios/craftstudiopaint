@@ -14,6 +14,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::area::{Fence, Side};
 use crate::blend::{self, Px};
 use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
@@ -190,15 +191,27 @@ struct Stamp<'a> {
     /// Each buffer's numbers a pixel (0: no buffer): coverage (or the mask), colours, cap, texture
     /// density.
     channels: [usize; 4],
+    /// The pixels it may paint (none: all it reaches).
+    side: Option<Arc<Side>>,
 }
 
 impl Stamp<'_> {
+    /// [`Stamp::tile_held`], a dab that nothing holds asked nothing more a pixel.
+    fn tile(&self, rect: IRect, slots: &mut [Slot; 4]) {
+        if self.side.is_some() { self.tile_held::<true>(rect, slots) } else { self.tile_held::<false>(rect, slots) }
+    }
+
     /// Stamps the dab's pixels in `rect` (within one tile) into the buffers' tiles there; a tile is
     /// made, or copied when shared, only when the dab reaches a pixel of it.
-    fn tile(&self, rect: IRect, slots: &mut [Slot; 4]) {
-        let first = (rect.y0..rect.y1)
-            .flat_map(|y| (rect.x0..rect.x1).map(move |x| (x, y)))
-            .find(|&(x, y)| self.cover.at(x, y).is_some());
+    fn tile_held<const HELD: bool>(&self, rect: IRect, slots: &mut [Slot; 4]) {
+        let at = |x: i32, y: i32| {
+            if HELD && self.side.as_ref().is_some_and(|s| !s.has(x, y)) {
+                return None;
+            }
+            self.cover.at(x, y)
+        };
+        let first =
+            (rect.y0..rect.y1).flat_map(|y| (rect.x0..rect.x1).map(move |x| (x, y))).find(|&(x, y)| at(x, y).is_some());
         let Some((fx, fy)) = first else { return };
         let mut open = slots.each_mut().into_iter().zip(self.channels).map(|(slot, n)| {
             (n > 0).then(|| Arc::make_mut(slot.get_or_insert_with(|| Arc::new(vec![0.0; TILE_PX * n]))).as_mut_slice())
@@ -211,7 +224,7 @@ impl Stamp<'_> {
         for y in fy..rect.y1 {
             let row = (y as u32 % TILE) * TILE;
             for x in if y == fy { fx } else { rect.x0 }..rect.x1 {
-                let Some(v) = self.cover.at(x, y) else { continue };
+                let Some(v) = at(x, y) else { continue };
                 let i = (row + x as u32 % TILE) as usize;
                 let Some(a) = alpha.get_mut(i) else { continue };
                 if self.dual {
@@ -287,6 +300,11 @@ pub struct StrokePaint {
     /// Every pixel the stroke reaches at all goes whole: opaque, or clear when it loses opacity
     /// (a black-and-white layer).
     whole: bool,
+    /// The reference layers' lines each dab's paint stops at.
+    fence: Option<Arc<Fence>>,
+    /// The spray last held by them, how far out it was looked at, and what it may paint (its particles
+    /// share it).
+    sprayed: Option<(SprayDisc, f32, Option<Arc<Side>>)>,
 }
 
 impl StrokePaint {
@@ -317,6 +335,8 @@ impl StrokePaint {
             lock_alpha: false,
             selection: None,
             whole: false,
+            fence: None,
+            sprayed: None,
             s,
         }
     }
@@ -357,6 +377,40 @@ impl StrokePaint {
     /// layer's strokes (measured: a soft dab draws a solid disc as wide as its faintest edge).
     pub fn whole_pixels(&mut self, on: bool) {
         self.whole = on;
+    }
+
+    /// Each dab's paint stops at the lines of `fence`, on the side its centre is on.
+    pub fn hold(&mut self, fence: Option<Arc<Fence>>) {
+        self.fence = fence;
+    }
+
+    /// The lines its paint stops at.
+    pub fn fence(&self) -> Option<&Arc<Fence>> {
+        self.fence.as_ref()
+    }
+
+    /// The pixels `dab` of `shape` may paint (none: all it reaches). A spray's particles are held by the
+    /// spray's middle, where the pen is.
+    fn side(&mut self, dab: &Dab, shape: &Shape) -> Option<Arc<Side>> {
+        let fence = self.fence.as_ref()?;
+        let reach = shape.reach();
+        if !(dab.x.is_finite() && dab.y.is_finite() && reach.is_finite() && dab.flow > 0.0) {
+            return None;
+        }
+        let Some(d) = dab.spray.filter(|d| d.x.is_finite() && d.y.is_finite() && d.radius.is_finite()) else {
+            return fence.side(Vec2::new(dab.x, dab.y), reach).map(Arc::new);
+        };
+        let out = (dab.x - d.x).hypot(dab.y - d.y) + reach;
+        if let Some((k, r, side)) = &self.sprayed
+            && *k == d
+            && *r >= out
+        {
+            return side.clone();
+        }
+        let r = out.max(d.radius.max(0.0) + reach);
+        let side = fence.side(Vec2::new(d.x, d.y), r).map(Arc::new);
+        self.sprayed = Some((d, r, side.clone()));
+        side
     }
 
     /// Paint lands only inside `selection` (as much as each pixel is selected).
@@ -485,6 +539,7 @@ impl StrokePaint {
         }
         self.alpha.clear();
         self.carried = None;
+        self.sprayed = None;
         // the layer back as it was where the stroke had been
         for (tx, ty) in self.before.tiles_in(old) {
             target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
@@ -533,12 +588,16 @@ impl StrokePaint {
     fn rasterise(&mut self, dab: &Dab) -> (IRect, Vec<(i32, i32, f32)>) {
         let mut hits = std::mem::take(&mut self.scratch);
         hits.clear();
-        let Some((area, cover)) = Coverage::of(&self.s, self.before.bounds(), self.shape(dab), dab) else {
+        let shape = self.shape(dab);
+        let side = self.side(dab, &shape);
+        let Some((area, cover)) = Coverage::of(&self.s, self.before.bounds(), shape, dab) else {
             return (IRect::EMPTY, hits);
         };
         for y in area.y0..area.y1 {
             for x in area.x0..area.x1 {
-                if let Some(v) = cover.at(x, y) {
+                if let Some(v) = cover.at(x, y)
+                    && side.as_ref().is_none_or(|s| s.has(x, y))
+                {
                     hits.push((x, y, v));
                 }
             }
@@ -551,7 +610,9 @@ impl StrokePaint {
     fn add_dab(&mut self, dab: &Dab, target: &Raster) -> IRect {
         let colour = self.dab_colour(dab, target);
         let toned = self.toned(dab);
-        let Some((area, cover)) = Coverage::of(&self.s, self.before.bounds(), self.shape(dab), dab) else {
+        let shape = self.shape(dab);
+        let side = self.side(dab, &shape);
+        let Some((area, cover)) = Coverage::of(&self.s, self.before.bounds(), shape, dab) else {
             return IRect::EMPTY;
         };
         let darken =
@@ -575,6 +636,7 @@ impl StrokePaint {
             opacity: dab.opacity,
             density: dab.texture_density,
             channels,
+            side,
         };
         // each tile of the dab with the buffers' tiles there, taken out while it's stamped
         let (t0x, t0y) = (area.x0 as u32 / TILE, area.y0 as u32 / TILE);
@@ -2273,8 +2335,16 @@ mod tests {
         if let Some(id) = toned {
             smear.tip.pictures = vec![id];
         }
-        for (n, s) in [plain, every, per_dab, smear].iter().enumerate() {
+        // (each free, and held by slanting lines)
+        let mut lines = Raster::new(900, 700);
+        for (k, y) in (0..6u32).flat_map(|k| (0..700u32).map(move |y| (k, y))) {
+            lines.set_pixel(k * 130 + y / 3, y, [0, 0, 0, 255]);
+            lines.set_pixel(k * 130 + y / 3 + 1, y, [0, 0, 0, 255]);
+        }
+        let brushes = [plain, every, per_dab, smear];
+        for ((n, s), held) in brushes.iter().enumerate().flat_map(|b| [(b, false), (b, true)]) {
             let mut tiles = StrokePaint::new(&layer, s, red(), 3);
+            tiles.hold(held.then(|| fence(&lines)));
             let mut pixels = tiles.clone();
             let mut copies = None;
             for (k, d) in dabs.iter().enumerate() {
@@ -2288,6 +2358,82 @@ mod tests {
             let (tiles_copy, pixels_copy) = copies.unwrap_or_else(|| panic!("{n}"));
             assert_eq!(buffers_bits(&tiles_copy), buffers_bits(&pixels_copy), "{n}");
             assert_ne!(buffers_bits(&tiles_copy), buffers_bits(&tiles), "{n}");
+        }
+    }
+
+    /// The lines of `lines`, holding a stroke's paint.
+    fn fence(lines: &Raster) -> Arc<Fence> {
+        use crate::subtool::AntiOverflow;
+        Arc::new(Fence::new(Arc::new(lines.clone()), &AntiOverflow { on: true, ..AntiOverflow::off() }))
+    }
+
+    #[test]
+    fn a_held_stroke_keeps_to_its_side_of_the_line_whatever_brush_lays_it() {
+        let mut lines = Raster::new(200, 100);
+        (0..100).flat_map(|y| [(100, y), (101, y)]).for_each(|(x, y)| lines.set_pixel(x, y, [0, 0, 0, 255]));
+        let with = |f: &dyn Fn(&mut BrushSettings)| {
+            let mut s = pen(100.0, AntiAliasing::Weak);
+            f(&mut s);
+            s
+        };
+        let brushes = [
+            ("plain", with(&|_| {})),
+            ("second brush", with(&|s| s.dual.on = true)),
+            ("spray", with(&|_| {})),
+            ("blend", with(&|s| s.ink.mixing = ColourMixing::Blend)),
+            ("running colour", with(&|s| s.ink.mixing = ColourMixing::RunningColour)),
+            ("smear", with(&|s| s.ink.mixing = ColourMixing::Smear)),
+        ];
+        // a stroke of three frames, left of the line, reaching over it; a spray's particles over it too
+        let dabs = |name: &str| -> Vec<Dab> {
+            (0..18)
+                .map(|k| {
+                    let y = 20.0 + k as f32 * 3.0;
+                    let own = Dab { paint_amount: 1.0, paint_density: 1.0, ..dab(86.0, y, 20.0) };
+                    match name {
+                        "second brush" => Dab { dual: k % 2 == 1, ..own },
+                        "spray" => Dab {
+                            x: 86.0 + (k % 6) as f32 * 7.0,
+                            radius: 6.0,
+                            spray: Some(SprayDisc { x: 86.0, y: 20.0 + (k / 6) as f32 * 18.0, radius: 30.0 }),
+                            ..own
+                        },
+                        _ => own,
+                    }
+                })
+                .collect()
+        };
+        let most = |r: &Raster| (0..200 * 100u32).filter(|i| r.pixel(i % 200, i / 200)[3] > 0).map(|i| i % 200).max();
+        for (name, s) in &brushes {
+            let dabs = dabs(name);
+            let lay = |fence: Option<Arc<Fence>>| {
+                let mut layer = Raster::new(200, 100);
+                let mut p = StrokePaint::new(&layer, s, red(), 3);
+                p.hold(fence);
+                let mut shown = IRect::EMPTY;
+                for frame in dabs.chunks(6) {
+                    let (kept, tail) = frame.split_at(4);
+                    p.add(kept, &layer);
+                    shown = p.flush_with_tail(shown, tail, &mut layer);
+                    // (the tail as shown keeps to it too)
+                    assert!(p.fence().is_none() || most(&layer).is_none_or(|x| x < 100), "{name}: {:?}", most(&layer));
+                    p.refresh(shown);
+                    p.add(tail, &layer);
+                }
+                p.finish(&mut layer);
+                // laid again from the start, the same
+                let mut again = Raster::new(200, 100);
+                let mut q = StrokePaint::new(&again, s, red(), 3);
+                q.hold(p.fence().cloned());
+                q.redo(&dabs, &mut again);
+                q.finish(&mut again);
+                if s.ink.mixing != ColourMixing::Smear {
+                    assert!(again.read_rect(again.bounds()) == layer.read_rect(layer.bounds()), "{name}");
+                }
+                most(&layer)
+            };
+            assert_eq!(lay(Some(fence(&lines))), Some(99), "{name}");
+            assert!(lay(None) > Some(104), "{name}");
         }
     }
 

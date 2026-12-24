@@ -9,6 +9,9 @@ use crate::flood::{FillSettings, MAX_GAP, MIN_GAP, ScaleMode, brightness, tolera
 use crate::geom::IRect;
 use crate::raster::{Raster, TILE, Tile};
 
+mod held;
+pub use held::{Fence, Held, Side};
+
 const SIDE: usize = TILE as usize;
 /// A tile's pixels, a bit each: row by row, the lowest bit leftmost.
 type Bits = [u64; SIDE];
@@ -421,6 +424,47 @@ fn straight(p: [u8; 4]) -> [i32; 4] {
     [c(p[0]), c(p[1]), c(p[2]), a]
 }
 
+/// Whether pixel `p` is of about the colour `seed` (a straight pixel): no channel further from it than
+/// `limit`, or both about clear.
+fn alike(p: [u8; 4], seed: [i32; 4], limit: i32) -> bool {
+    let p = straight(p);
+    (seed[3] <= limit && p[3] <= limit) || p.iter().zip(seed).all(|(a, b)| (a - b).abs() <= limit)
+}
+
+/// The pixels of tile `at` of a picture on `grid` (none: clear) that are [`alike`] `seed`.
+fn all_alike(grid: Grid, at: At, tile: Option<&Tile>, seed: [i32; 4], limit: i32) -> Bits {
+    let is = |p: [u8; 4]| alike(p, seed, limit);
+    let mut out = grid.canvas(at);
+    match tile {
+        Some(tile) => {
+            let (mut last, mut last_is) = ([0; 4], is([0; 4]));
+            for (row, px) in out.iter_mut().zip(tile.px.as_chunks::<4>().0.chunks(SIDE)) {
+                let mut bits = 0u64;
+                for (x, p) in px.iter().enumerate() {
+                    if *p != last {
+                        (last, last_is) = (*p, is(*p));
+                    }
+                    bits |= u64::from(last_is) << x;
+                }
+                *row &= bits;
+            }
+        }
+        None if !is([0; 4]) => out = NONE,
+        None => {}
+    }
+    out
+}
+
+/// Whether the pixel `to`, beside an area's pixel `from`, joins it as the area grows onto its lines'
+/// darkest pixels: at least as opaque and at least as dark; one just like it unless the pixel `past` it
+/// (none: off the canvas) is lighter or clearer.
+fn darker_on(from: [u8; 4], to: [u8; 4], past: Option<[u8; 4]>) -> bool {
+    if to[3] < from[3] || brightness(to) > brightness(from) + 1e-6 {
+        return false;
+    }
+    to != from || past.is_none_or(|q| q[3] >= to[3] && brightness(q) <= brightness(to) + 1e-6)
+}
+
 /// What was looked at so far.
 struct Look<'a, S> {
     source: &'a S,
@@ -455,31 +499,9 @@ impl<S: Source> Look<'_, S> {
     fn want_similar(&mut self, at: &[At]) {
         let new: Vec<At> = at.iter().filter(|t| !self.similar.contains_key(t)).copied().collect();
         self.want(&new);
-        let (seed, limit) = (self.seed, self.limit);
-        let is = |p: [u8; 4]| {
-            let p = straight(p);
-            (seed[3] <= limit && p[3] <= limit) || p.iter().zip(seed).all(|(a, b)| (a - b).abs() <= limit)
-        };
         let found = crate::par::map(&new, |at| {
-            let mut out = self.grid.canvas(*at);
-            match self.tiles.get(at).and_then(Option::as_ref) {
-                Some(tile) => {
-                    let (mut last, mut last_is) = ([0; 4], is([0; 4]));
-                    for (row, px) in out.iter_mut().zip(tile.px.as_chunks::<4>().0.chunks(SIDE)) {
-                        let mut bits = 0u64;
-                        for (x, p) in px.iter().enumerate() {
-                            if *p != last {
-                                (last, last_is) = (*p, is(*p));
-                            }
-                            bits |= u64::from(last_is) << x;
-                        }
-                        *row &= bits;
-                    }
-                }
-                None if !is([0; 4]) => out = NONE,
-                None => {}
-            }
-            Box::new(out)
+            let tile = self.tiles.get(at).and_then(Option::as_deref);
+            Box::new(all_alike(self.grid, *at, tile, self.seed, self.limit))
         });
         self.similar.extend(new.into_iter().zip(found));
     }
@@ -652,20 +674,11 @@ impl<S: Source> Look<'_, S> {
         out
     }
 
-    /// Whether the pixel at `to`, beside the area's pixel `from`, joins it: at least as opaque and at
-    /// least as dark; one just like it unless the pixel `past` it is lighter or clearer.
+    /// Whether the pixel at `to`, beside the area's pixel `from`, joins it (see [`darker_on`]).
     fn joins(&mut self, from: [u8; 4], to: (usize, usize), past: Option<(usize, usize)>) -> bool {
         let to = self.px(to.0, to.1);
-        if to[3] < from[3] || brightness(to) > brightness(from) + 1e-6 {
-            return false;
-        }
-        if to != from {
-            return true;
-        }
-        past.is_none_or(|q| {
-            let q = self.px(q.0, q.1);
-            q[3] >= to[3] && brightness(q) <= brightness(to) + 1e-6
-        })
+        let past = past.map(|q| self.px(q.0, q.1));
+        darker_on(from, to, past)
     }
 }
 

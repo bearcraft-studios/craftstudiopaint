@@ -288,6 +288,10 @@ impl Editor {
         let mut paint = StrokePaint::new(pixels, &settings, colour, seed as u32);
         paint.lock_alpha(target.lock_alpha && !on_mask);
         paint.select(self.selection.as_ref().map(|s| s.selection.clone()));
+        let erasing = matches!(settings.ink.blend, BlendMode::Erase | BlendMode::EraseCompare);
+        if on_mask || kind != LayerKind::Vector || !erasing {
+            paint.hold(self.fence_for(&settings.overflow));
+        }
         let before = self.snapshot();
         let copies = self.symmetry_for();
         self.stroke = Some(Stroke {

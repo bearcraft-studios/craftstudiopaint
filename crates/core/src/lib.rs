@@ -27,6 +27,7 @@ pub mod editor;
 mod file_tests;
 pub mod files;
 pub mod gpu_start;
+mod heldfile;
 pub mod icc;
 pub mod imports;
 #[cfg(test)]

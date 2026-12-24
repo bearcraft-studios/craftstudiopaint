@@ -30,6 +30,8 @@ mod extras;
 pub mod figures;
 pub mod frames;
 pub mod grid;
+#[cfg(test)]
+mod held_tests;
 mod hold_shape;
 pub mod keying;
 mod layering;
@@ -308,6 +310,8 @@ pub struct Editor {
     width_redraw_drag: Option<correct::WidthRedrawDrag>,
     /// The document worked out for showing.
     composite: Composite,
+    /// The reference layers' lines the last stroke stopped at, for the next one while they stay the same.
+    fence: Option<ops::Fenced>,
     /// A solid picture of the canvas's size (the palette colour's tint over it).
     solid: Raster,
     /// The last edit, when it may run on into the next (see [`Edit`]).
@@ -465,6 +469,7 @@ impl Editor {
             redraw_width: correct::RedrawWidth::DEFAULT,
             width_redraw_drag: None,
             composite,
+            fence: None,
             last_edit: None,
             history: History::new(UNDO_STEPS),
             prefs: crate::prefs::Prefs::default(),
@@ -1077,6 +1082,7 @@ impl Editor {
         self.drafts_hidden.clear();
         self.picked = None;
         self.composite = Composite::new(document.width, document.height);
+        self.fence = None;
         self.document = document;
         self.selection = None;
         self.last_selection = None;
@@ -2046,6 +2052,11 @@ impl Editor {
             !on_mask && kind == LayerKind::Raster && matches!(target.expression, fills::Expression::Mono { .. }),
         );
         paint.select(self.selection.as_ref().map(|s| s.selection.clone()));
+        // (an eraser on a vector layer takes away lines, whole or in part: nothing holds it there)
+        let erasing = matches!(settings.ink.blend, BlendMode::Erase | BlendMode::EraseCompare);
+        if on_mask || kind != LayerKind::Vector || !erasing {
+            paint.hold(self.fence_for(&settings.overflow));
+        }
         let before = self.snapshot();
         let layer = self.layer;
         // a ruler near the start takes the stroke along it (else a guide near it, else the
@@ -2275,7 +2286,8 @@ impl Editor {
             pixels.drop_clear_tiles();
         }
         if stroke.kind == LayerKind::Vector && !stroke.on_mask {
-            self.keep_vector_stroke(stroke.layer, &stroke.engine, end.path, stroke.figure.as_ref());
+            let fence = stroke.paint.fence().map(Arc::as_ref);
+            self.keep_vector_stroke(stroke.layer, &stroke.engine, end.path, stroke.figure.as_ref(), fence);
         }
         if stroke.before.document != self.document {
             self.step_name = None;
@@ -2314,6 +2326,7 @@ impl Editor {
         engine: &StrokeEngine,
         path: Vec<craftstudiopaint_engine::stroke::PathPoint>,
         figure: Option<&figures::FigureLine>,
+        fence: Option<&craftstudiopaint_engine::area::Fence>,
     ) {
         let s = engine.settings();
         let erasing = matches!(s.ink.blend, BlendMode::Erase | BlendMode::EraseCompare);
@@ -2330,6 +2343,7 @@ impl Editor {
                 zoom: engine.zoom(),
                 seed: engine.seed(),
                 curve: vector::CurveKind::Quadratic,
+                held: None,
             };
             if let Some(f) = figure {
                 f.shape(&mut line);
@@ -2342,6 +2356,12 @@ impl Editor {
                 settings.start_end = vector::baked_start_end(&s.start_end, &line.path, figure.is_none());
                 fixed = settings.start_end != s.start_end;
                 line.settings = Arc::new(settings);
+            }
+            // the reference layers' lines it stopped at stay with it
+            if let Some(fence) = fence {
+                let lines = self.document.layer(id).map(|l| l.strokes.as_slice()).unwrap_or_default();
+                let like = lines.iter().rev().find_map(|s| s.held.clone());
+                line.hold(fence, like.as_deref());
             }
             if let Some(l) = self.document.layer_mut(id) {
                 l.strokes.push(Arc::new(line));

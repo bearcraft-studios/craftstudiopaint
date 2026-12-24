@@ -1587,6 +1587,7 @@ mod tests {
             zoom: 1.0,
             seed: 1,
             curve: Default::default(),
+            held: None,
         }
     }
 
