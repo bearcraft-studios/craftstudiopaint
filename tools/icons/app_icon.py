@@ -16,7 +16,9 @@ after this when the bear changes. Every tile behind the bear is black. Puts in p
 - Android: the adaptive icon's foreground at each density
   (android/app/src/main/res/mipmap-*/ic_launcher_foreground.png), the bear inside the 66 dp safe
   circle, and its themed layer (res/drawable/ic_launcher_monochrome.xml), the same outline in one
-  colour; the background is black (res/values/themes.xml).
+  colour; the background is black (res/values/themes.xml);
+- iPad and iPhone: assets/icons/app/craftstudiopaint-ios.png, 1024 px, the bear on a black square with
+  nothing clear in it (the system rounds its corners; ios/build-rust.sh puts it in the app).
 
 It draws the SVG itself (only what the master uses: paths of M, L, C and Z, rectangles, clip
 paths, linear and radial gradients), so it needs no browser: Python 3 with numpy and Pillow. Run
@@ -48,6 +50,7 @@ MARK_SVG = os.path.join(APP, 'craftstudiopaint-mark.svg')
 ICO = os.path.join(APP, 'craftstudiopaint.ico')
 ICNS = os.path.join(APP, 'craftstudiopaint.icns')
 WINDOW_PNG = os.path.join(APP, 'craftstudiopaint-128.png')
+IOS_PNG = os.path.join(APP, 'craftstudiopaint-ios.png')
 RES = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'res')
 
 SVG_NS = '{http://www.w3.org/2000/svg}'
@@ -74,6 +77,9 @@ ICNS_ENTRIES = [
     (b'ic07', 128, 'full'), (b'ic13', 256, 'full'), (b'ic08', 256, 'full'), (b'ic14', 512, 'full'),
     (b'ic09', 512, 'full'), (b'ic10', 1024, 'full'),
 ]
+
+# iPad and iPhone: the bear's width of the whole square's, clear of the corners the system rounds.
+IOS_FILL = 0.72
 
 # Android: the foreground is 108 dp square, its safe zone the middle circle 66 dp across.
 ANDROID_DP = 108.0
@@ -552,6 +558,16 @@ def picture(n, kind, full, small):
     return on_tile(n, full, n * FULL_FILL)
 
 
+def ios_picture(n, drawing):
+    """The iPad's and iPhone's icon n px square: the bear on black to every corner, nothing clear."""
+    l, t, r, b = ink_box(drawing)
+    s = n * IOS_FILL / (r - l)
+    under = np.zeros((n, n, 4), np.float32)
+    under[..., 3] = 1.0
+    place = Place(n, s, n / 2 - s * (l + r) / 2, n / 2 - s * (t + b) / 2)
+    return to_image(draw(drawing, place, under)).convert('RGB')
+
+
 def box_blur(a, reach, axis):
     """Each value the mean of those `reach` either side of it along `axis` (zero past the edges)."""
     pad = [(0, 0), (0, 0)]
@@ -789,6 +805,7 @@ def main():
     write_ico(ICO, [picture(n, 'small' if n in SMALL_PX else 'full', groups, small) for n in ICO_SIZES])
     write_icns(ICNS, [(kind, mac_picture(n, small if art == 'small' else groups)) for kind, n, art in ICNS_ENTRIES])
     picture(128, 'full', groups, small).save(WINDOW_PNG, optimize=True)
+    ios_picture(1024, groups).save(IOS_PNG, optimize=True)
     for n in HICOLOR_SIZES:
         folder = os.path.join(HICOLOR, f'{n}x{n}', 'apps')
         os.makedirs(folder, exist_ok=True)
