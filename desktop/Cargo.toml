@@ -39,7 +39,47 @@ wgpu = { workspace = true, features = ["metal"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
+# A timelapse's video, encoded by the system (AVFoundation)
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-media",
+    "objc2-core-video",
+    "AVAsset",
+    "AVAssetWriter",
+    "AVAssetWriterInput",
+    "AVMediaFormat",
+    "AVVideoSettings",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFString", "CFURL"] }
+objc2-core-media = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-video",
+    "CMBase",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMTime",
+    "CMTimeRange",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+] }
 
 # What a pen says beside winit's touches (its lean, its buttons), from the system's pointer messages,
 # and WinTab's tablets
@@ -47,7 +87,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
+    "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_Input_Pointer",
     "Win32_UI_WindowsAndMessaging",

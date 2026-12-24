@@ -36,6 +36,16 @@ impl Files {
         *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(wake));
     }
 
+    /// Wakes the window, from any thread.
+    fn waker(&self) -> impl Fn() + Send + use<> {
+        let wake = Arc::clone(&self.wake);
+        move || {
+            if let Some(wake) = &*wake.lock().unwrap_or_else(PoisonError::into_inner) {
+                wake();
+            }
+        }
+    }
+
     /// Does `work` after what was asked before it; the core tells of `what` until then.
     fn run(&mut self, session: &Arc<Session>, what: Option<What>, work: impl FnOnce(&Session) + Send + 'static) {
         // (one told of already is done all the same: the core waits for its answer)
@@ -217,7 +227,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     craftstudiopaint_core::saving::write_whole(path, bytes)
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()
 }
 
@@ -460,6 +470,11 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                     rfd::FileDialog::new().add_filter(filter, &[kind.extension()]).set_file_name(&name).save_file();
                 let Some(path) = picked else { continue };
                 session.export_chosen(file_name(&path), path.to_string_lossy().into_owned(), kind);
+            }
+            UiRequest::ExportTimelapse { name } => {
+                let picked = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(&name).save_file();
+                let Some(path) = picked else { continue };
+                crate::video::export(session, path, state.files.waker());
             }
             UiRequest::ExportToolGroup { name } => {
                 let picked =

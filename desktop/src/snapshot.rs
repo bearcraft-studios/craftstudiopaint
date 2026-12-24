@@ -705,6 +705,11 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::New);
             return;
         }
+        "lapse-export" | "lapse-making" | "lapse-off" => {
+            let k = ["lapse-export", "lapse-making"].iter().position(|s| *s == scene).unwrap_or(2) as u8;
+            session.with_ui(|ui, _, _| ui.lapse_scene(k));
+            return;
+        }
         // the phone layout's tool pages (app-mobile-): Select tool, and Edit tool properties over it
         "tool-page" | "tool-properties" => {
             act(Action::ToolPage(1));

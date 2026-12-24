@@ -14,6 +14,7 @@ mod snap;
 mod snapshot;
 mod touch_screen;
 mod ui;
+mod video;
 
 use std::sync::Arc;
 
