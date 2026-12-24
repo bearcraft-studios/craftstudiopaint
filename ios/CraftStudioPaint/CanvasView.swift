@@ -17,7 +17,7 @@ final class CanvasView: UIView, UIPencilInteractionDelegate {
     private(set) var scale: CGFloat = 1
     /// The app's number for each touch that is down.
     private var numbers: [ObjectIdentifier: UInt64] = [:]
-    private var next: UInt64 = 1
+    private var nextNumber: UInt64 = 1
 
     /// Whether anything touches it: the interface is shown at the screen's full rate then.
     var touched: Bool { !numbers.isEmpty }
@@ -129,8 +129,8 @@ final class CanvasView: UIView, UIPencilInteractionDelegate {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         var samples: [SystemTouch] = []
         for touch in inOrder(touches) {
-            let id = next
-            next += 1
+            let id = nextNumber
+            nextNumber += 1
             numbers[ObjectIdentifier(touch)] = id
             // the buttons held, for the core to say what the press does
             var held: UIEvent.ButtonMask = []
