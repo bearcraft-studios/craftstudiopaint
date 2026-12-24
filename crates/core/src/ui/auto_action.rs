@@ -1016,7 +1016,7 @@ impl Ui {
         e.mark_settings_changed();
     }
 
-    /// The names changed from those `before`: the bars' buttons and Quick Access's items follow.
+    /// The names changed from those `before`: the bars' buttons, the shortcuts and Quick Access's items follow.
     fn auto_follow_names(&mut self, e: &mut Editor, before: &[(String, String)]) {
         let after = self.auto.keys();
         let now = |k: &String| before.iter().position(|b| b.0 == *k).and_then(|i| after.get(i)).map(|a| a.0.clone());
@@ -1033,6 +1033,7 @@ impl Ui {
         let next = crate::prefs::Prefs {
             command_bar: bar(&p.command_bar),
             selection_launcher: bar(&p.selection_launcher),
+            shortcuts: p.shortcuts.renamed(|k| now(k).unwrap_or_else(|| k.clone())),
             ..p.clone()
         };
         if next != *p {

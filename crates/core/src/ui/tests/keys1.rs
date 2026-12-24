@@ -4,6 +4,7 @@
 use super::*;
 use crate::prefs::Prefs;
 use crate::shortcuts::{KeyMap, Keys};
+use crate::ui::auto_action::{AutoDo, Place};
 use crate::ui::shortcut_settings::{Ask, ShortcutAction as S, ShortcutSettings, lines};
 
 fn k(text: &str) -> Keys {
@@ -402,7 +403,7 @@ fn a_pop_up_palette_opens_by_its_key_where_the_pointer_is() {
 }
 
 #[test]
-fn an_auto_action_plays_by_the_key_it_was_given() {
+fn an_auto_action_plays_by_the_key_it_was_given_and_keeps_it_when_renamed() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let (id, name) = r.ui.auto.keys().into_iter().next().expect("an auto action");
     assert!(!press(&mut r, "F9"));
@@ -412,6 +413,16 @@ fn an_auto_action_plays_by_the_key_it_was_given() {
     press(&mut r, "F9");
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().shortcuts.get(&id), Some(&[k("F9")][..]));
+    assert!(press(&mut r, "F9"));
+    r.ui.dialog = None;
+    r.ui.auto.chosen = vec![Place::Action(0)];
+    r.ui.act(&mut r.e, &mut r.t, Action::Auto(AutoDo::Rename));
+    r.ui.set_field_text(&mut r.e, "Mine".into());
+    r.ui.key(&mut r.e, &mut r.t, "Enter", false, false, false);
+    let now = r.ui.auto.keys().swap_remove(0).0;
+    assert!(now != id && now.ends_with("Mine"), "{now}");
+    let kept = &r.e.prefs().shortcuts;
+    assert_eq!((kept.get(&now), kept.get(&id)), (Some(&[k("F9")][..]), None));
     assert!(press(&mut r, "F9"));
 }
 
