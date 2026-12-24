@@ -327,6 +327,7 @@ impl State {
     /// A pen's or a mouse's event: which of them are down, and none of them is called off.
     fn pen_told(&mut self, ev: &PointerEvent) {
         self.called_off = None;
+        self.touches.pen_tells(ev);
         match ev.phase {
             Phase::Down if !self.pens.contains(&ev.id) => self.pens.push(ev.id),
             Phase::Up | Phase::Cancel => self.pens.retain(|p| *p != ev.id),

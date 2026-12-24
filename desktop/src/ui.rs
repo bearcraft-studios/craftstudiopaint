@@ -402,6 +402,14 @@ fn mouse_or_pen(pen: &mut Option<f32>, pose: Option<&Pose>) -> (PointerKind, f32
     pen.map_or((PointerKind::Mouse, 1.0), |p| (PointerKind::Pen, p))
 }
 
+/// The pressure of a touch's sample that is a pen's, by the window's `force` and its pose: no number (NaN)
+/// for a pen that is read and says it gives none, which the core has press fully; none (0) for one told
+/// at this sample, as the window tells none where the pen presses with none.
+fn touch_pressure(force: Option<f32>, pose: Option<&Pose>) -> f32 {
+    let gives_none = pose.is_some_and(|p| p.pressure.is_none());
+    force.or(pose.and_then(|p| p.pressure)).unwrap_or(if gives_none { f32::NAN } else { 0.0 })
+}
+
 /// A pen's eraser end and side buttons as the core takes them (its modifier key settings say what a
 /// press with them does).
 fn pen_buttons(pose: Option<&Pose>) -> PointerButtons {
@@ -493,9 +501,7 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
                 if matches!(phase, Phase::Up | Phase::Cancel) {
                     state.touches.retain(|t| t.0 != key);
                 }
-                // a pen without a pressure at a sample presses with none
-                let said = force.or(pose.and_then(|p| p.pressure));
-                let pressure = if kind == PointerKind::Pen { said.unwrap_or(0.0) } else { 1.0 };
+                let pressure = if kind == PointerKind::Pen { touch_pressure(force, pose.as_ref()) } else { 1.0 };
                 send(key, phase, kind, pos, pressure);
                 if kind == PointerKind::Pen && matches!(phase, Phase::Up | Phase::Cancel) {
                     session.set_pointer_buttons(PointerButtons::default());
@@ -817,6 +823,16 @@ mod tests {
         assert_eq!(sample(Some(0.25)), (PointerKind::Pen, 0.25));
         assert_eq!(sample(None), (PointerKind::Pen, 0.25), "not the mouse's full pressure");
         assert_eq!(sample(Some(0.0)), (PointerKind::Pen, 0.0));
+    }
+
+    #[test]
+    fn a_pen_that_says_it_gives_no_pressure_isnt_one_that_presses_with_none() {
+        let none = Pose { pressure: None, ..pose(0.0) };
+        assert!(touch_pressure(None, Some(&none)).is_nan());
+        // landing or lifting, the window tells no force; what the pen says of itself stands
+        assert_eq!(touch_pressure(None, Some(&pose(0.0))), 0.0);
+        assert_eq!(touch_pressure(None, None), 0.0);
+        assert_eq!((touch_pressure(Some(0.5), None), touch_pressure(Some(0.5), Some(&none))), (0.5, 0.5));
     }
 
     /// The layer's pixels, the clear ones alike.

@@ -352,7 +352,16 @@ pub struct Touches {
     pen_lifted: Option<f64>,
     /// A pen has told how hard it presses: from then on a pressure of 0 is one.
     pen_presses: bool,
+    /// None has, and one drew at 0 for [`PEN_TELLS_WITHIN`]: a pen's 0 is a full one until one tells.
+    pen_silent: bool,
+    /// What a pen that touches at 0 did so far, while neither is known (see [`Touches::pen_waits`]).
+    unpressed: Vec<PointerEvent>,
 }
+
+/// How long a pen may touch at a pressure of 0, seconds, before it is taken for one that has none to
+/// tell. (OURS: longer than a pen that presses lands at 0; a pen that tells none shows a session's first
+/// stroke this much late.)
+const PEN_TELLS_WITHIN: f64 = 0.3;
 
 impl Touches {
     /// Where the canvas's menu opens (screen points): a press set to Show Menu made there has
@@ -388,7 +397,8 @@ impl Touches {
     fn works(&self, id: u64) -> bool {
         let dragging = self.view_drag.is_some_and(|d| d.id() == id);
         let held = [self.drawing, self.picking, self.ruling, self.operating, self.interlocking.map(|i| i.0)];
-        dragging || held.contains(&Some(id)) || self.menu.is_some_and(|m| m.0 == id)
+        let waits = self.unpressed.first().is_some_and(|w| w.id == id);
+        dragging || waits || held.contains(&Some(id)) || self.menu.is_some_and(|m| m.0 == id)
     }
 
     /// Pointer `id`'s lift won't come (another press of its came first, or the window lost it): what it
@@ -438,6 +448,10 @@ impl Touches {
 
     /// Ends what pointer `id` is doing where it got to, as its lift would.
     fn finish(&mut self, e: &mut Editor, id: u64) {
+        // (a pen that never pressed)
+        if self.unpressed.first().is_some_and(|w| w.id == id) {
+            self.unpressed.clear();
+        }
         if self.waiting.as_ref().is_some_and(|w| w.id == id) {
             self.waiting = None;
         }
@@ -519,21 +533,13 @@ impl Touches {
         if !at.is_finite() {
             return None;
         }
-        // (a pen that never told a pressure has none to tell: its 0 is a full one)
-        self.pen_presses |= ev.kind == PointerKind::Pen && ev.pressure > 0.0 && ev.pressure < 1.0;
-        let pressure = match ev.pressure {
-            p if p.is_finite() && p > 0.0 => p.min(1.0),
-            p if p == 0.0 && ev.kind == PointerKind::Pen && self.pen_presses => 0.0,
-            _ => 1.0,
-        };
-        let (pressure, ev) = match self.pen_pressed(e, &ev, pressure) {
-            Some(pressure) => (pressure, PointerEvent { pressure, ..ev }),
-            None => (pressure, ev),
-        };
         match ev.kind {
             PointerKind::Pen | PointerKind::Mouse => {
                 self.pen_about(&ev);
-                self.pen(e, ev, at, pressure);
+                self.pen_tells(&ev);
+                if !self.pen_waits(e, &ev) {
+                    self.pen_at_work(e, ev);
+                }
                 None
             }
             PointerKind::Touch => {
@@ -548,10 +554,91 @@ impl Touches {
         }
     }
 
+    /// Notes whether pens tell how hard they press, by `ev`: a press on the interface tells it too, most
+    /// often before the first stroke.
+    pub fn pen_tells(&mut self, ev: &PointerEvent) {
+        if ev.kind == PointerKind::Pen && ev.pressure > 0.0 && ev.pressure < 1.0 {
+            self.pen_presses = true;
+            self.pen_silent = false;
+        }
+    }
+
+    /// Whether `ev` waits, a pen's that touches at a pressure of 0 with none known to tell one yet. Some
+    /// pens begin a touch so, and drawn as a full one it would be a blot; others have no pressure to tell
+    /// and say 0 all the time. A pressure coming settles it, and all that waited goes on as it was told;
+    /// none by [`PEN_TELLS_WITHIN`], or by the lift, and it goes on at a full one. (A pen whose device says
+    /// it has none is handed over with no number for it: it never waits.)
+    fn pen_waits(&mut self, e: &mut Editor, ev: &PointerEvent) -> bool {
+        if ev.phase == Phase::Down {
+            // (one waiting still: its lift never came)
+            self.unpressed.clear();
+        }
+        let none = ev.kind == PointerKind::Pen && ev.pressure <= 0.0;
+        match self.unpressed.first() {
+            Some(w) if w.id == ev.id => {
+                let long = ev.time - w.time >= PEN_TELLS_WITHIN;
+                match ev.phase {
+                    // nothing began that would have to end
+                    Phase::Cancel => self.unpressed.clear(),
+                    Phase::Down | Phase::Move if none && !long => self.unpressed.push(*ev),
+                    _ => {
+                        self.pen_settled(e, ev.pressure > 0.0, long);
+                        return false;
+                    }
+                }
+                true
+            }
+            None if none && ev.phase == Phase::Down && !self.pen_presses && !self.pen_silent => {
+                self.unpressed.push(*ev);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What waited for a pen's pressure is done: one came (`presses`), or none did. Pens tell none from now
+    /// on if it was waited for `long`; a touch shorter than that may be a pen's that hardly pressed.
+    fn pen_settled(&mut self, e: &mut Editor, presses: bool, long: bool) {
+        self.pen_presses |= presses;
+        if long && !self.pen_presses {
+            self.pen_silent = true;
+            log::info!("a pen draws at a pressure of 0 all the time: taken for one that tells none, it presses fully");
+        }
+        for ev in std::mem::take(&mut self.unpressed) {
+            // a spray held still lays what it would have meanwhile
+            if e.wants_ticks() {
+                e.tick(ev.time);
+            }
+            self.pen_at_work(e, ev);
+        }
+    }
+
+    /// A pen held still at a pressure of 0 has waited its longest at `now`. True when it had.
+    fn pen_waited(&mut self, e: &mut Editor, now: f64) -> bool {
+        let over = self.unpressed.first().is_some_and(|w| now - w.time >= PEN_TELLS_WITHIN);
+        if over {
+            self.pen_settled(e, false, true);
+        }
+        over
+    }
+
+    /// A pen's or a mouse's event does what it does, at the pressure it tells: a full one where it has
+    /// none to tell.
+    fn pen_at_work(&mut self, e: &mut Editor, ev: PointerEvent) {
+        let pressure = match ev.pressure {
+            p if p.is_finite() && p > 0.0 => p.min(1.0),
+            p if p <= 0.0 && ev.kind == PointerKind::Pen && self.pen_presses => 0.0,
+            _ => 1.0,
+        };
+        let pressure = self.pen_pressed(e, &ev, pressure).unwrap_or(pressure);
+        // (what works by the event's own pressure, the liquify tool's as others', has the same one)
+        self.pen(e, PointerEvent { pressure, ..ev }, Vec2::new(ev.x, ev.y), pressure);
+    }
+
     /// A pen's `pressure` through the app's curve (Pen Pressure Settings; the one tried while its window
     /// shows); none with a straight one, and for a pointer with no pressure of its own: it stays as it is.
     fn pen_pressed(&mut self, e: &Editor, ev: &PointerEvent, pressure: f32) -> Option<f32> {
-        if ev.kind != PointerKind::Pen || !self.pen_presses {
+        if ev.kind != PointerKind::Pen || !self.pen_presses || !ev.pressure.is_finite() {
             return None;
         }
         if let Some(t) = self.trial.as_mut() {
@@ -1429,6 +1516,9 @@ impl Touches {
     /// finger and drags it at once; what it picked goes once the finger lifts (GUESS both: as with a key let
     /// go, and the reference's long press not measured).
     pub fn hold(&mut self, e: &mut Editor, now: f64) -> bool {
+        if self.pen_waited(e, now) {
+            return true;
+        }
         let Some(w) = self.waiting.as_mut() else { return false };
         let (id, long) = (w.id, now - w.since >= self.limits.hold && !w.still);
         let Some(at) = self.fingers.iter().find(|f| f.id == id).map(|f| f.at).filter(|_| long) else { return false };
@@ -1469,11 +1559,15 @@ impl Touches {
         true
     }
 
-    /// Seconds until a finger waiting still has been held long enough (none: none waits), and a little
-    /// more: an app's timer counts whole milliseconds and may look a moment early.
+    /// Seconds until a finger waiting still has been held long enough, or a pen has waited its longest for
+    /// a pressure (none: none waits), and a little more: an app's timer counts whole milliseconds and may
+    /// look a moment early.
     pub fn hold_in(&self, now: f64) -> Option<f64> {
-        let w = self.waiting.as_ref().filter(|w| !w.still)?;
-        Some((w.since + self.limits.hold - now).clamp(0.0, self.limits.hold) + 0.005)
+        let left = |since: f64, longest: f64| (since + longest - now).clamp(0.0, longest) + 0.005;
+        if let Some(pen) = self.unpressed.first() {
+            return Some(left(pen.time, PEN_TELLS_WITHIN));
+        }
+        self.waiting.as_ref().filter(|w| !w.still).map(|w| left(w.since, self.limits.hold))
     }
 
     /// The first two fingers' middle, spread and angle.
@@ -1610,6 +1704,95 @@ mod tests {
         t.handle(&mut e, ev(1, Phase::Move, PointerKind::Pen, 150.0, 100.0, 0.1));
         t.handle(&mut e, ev(1, Phase::Up, PointerKind::Pen, 160.0, 100.0, 0.2));
         assert!(painted(&mut e) && e.can_undo() && !e.stroking());
+    }
+
+    /// What a pen paints with `strokes` (each sample's seconds and pressure, along a line), one after
+    /// another, `known` saying whether it told a pressure before: every layer's pixels.
+    fn penned(known: bool, strokes: &[&[(f64, f32)]]) -> Vec<[u8; 4]> {
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.actual_size();
+        let pen =
+            |phase, x, y, pressure, time| PointerEvent::new(1, phase, PointerKind::Pen, x, y, pressure, 0.0, time);
+        if known {
+            t.pen_tells(&pen(Phase::Down, 0.0, 0.0, 0.5, 0.0));
+        }
+        for (n, samples) in strokes.iter().enumerate() {
+            for (i, &(time, pressure)) in samples.iter().enumerate() {
+                let phase = match i {
+                    0 => Phase::Down,
+                    _ if i + 1 == samples.len() => Phase::Up,
+                    _ => Phase::Move,
+                };
+                let (x, y) = (100.0 + 10.0 * i as f32, 80.0 + 30.0 * n as f32);
+                t.handle(&mut e, pen(phase, x, y, pressure, 1.0 + 10.0 * n as f64 + time));
+            }
+        }
+        assert!(!e.stroking() && t.unpressed.is_empty());
+        e.flush();
+        let size = e.document().size();
+        let layers = &e.document().layers;
+        let all = |l: &craftstudiopaint_engine::document::Layer| {
+            (0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| l.pixels.pixel(x, y)).collect()
+        };
+        layers.iter().flat_map(|l| -> Vec<[u8; 4]> { all(l) }).collect()
+    }
+
+    #[test]
+    fn a_sessions_first_stroke_begins_as_light_as_the_pen_lands() {
+        // landing at none, then pressing: as the same stroke of a pen that told its pressure before
+        let light = [(0.0, 0.0), (0.01, 0.0), (0.02, 0.1), (0.03, 0.3), (0.04, 0.3), (0.05, 0.0)];
+        let known = penned(true, &[&light]);
+        assert!(penned(false, &[&light]) == known, "a blot where it landed");
+        // (which a full pressure there would show)
+        let blot = [(0.0, 1.0), (0.01, 1.0), (0.02, 0.1), (0.03, 0.3), (0.04, 0.3), (0.05, 0.0)];
+        assert!(penned(true, &[&blot]) != known);
+        // straight from none to full is a pressure told too
+        let hard = [(0.0, 0.0), (0.01, 1.0), (0.02, 1.0), (0.03, 0.0)];
+        assert!(penned(false, &[&hard]) == penned(true, &[&hard]));
+        // a touch that never pressed doesn't make the next one's landing a blot
+        let graze = [(0.0, 0.0), (0.01, 0.0)];
+        assert!(penned(false, &[&graze, &light]) == penned(true, &[&[(0.0, 1.0), (0.01, 1.0)], &light]));
+    }
+
+    #[test]
+    fn a_pen_with_no_pressure_to_tell_draws_at_full_strength() {
+        let stroke = |pressure: f32, apart: f64| (0..8).map(|i| (apart * f64::from(i), pressure)).collect::<Vec<_>>();
+        // over its wait, and lifted before it; none of it lost, nor of the strokes after
+        for apart in [0.1, 0.01] {
+            let full = stroke(1.0, apart);
+            let full = penned(true, &[&full, &full]);
+            assert!(full.iter().any(|p| p[3] > 0));
+            // no number for the pressure (its device has none), or 0 all the time
+            for none in [f32::NAN, 0.0] {
+                let none = stroke(none, apart);
+                assert!(penned(false, &[&none, &none]) == full, "{apart}");
+            }
+            // (one without beside one that tells its pressure)
+            let none = stroke(f32::NAN, apart);
+            assert!(penned(true, &[&none, &none]) == full, "{apart}");
+        }
+        // held still it shows once the wait is over, the app looking again just then; its next stroke at once
+        let (mut e, mut t) = (editor(), Touches::default());
+        let pen = |phase, time| PointerEvent::new(1, phase, PointerKind::Pen, 100.0, 100.0, 0.0, 0.0, time);
+        t.handle(&mut e, pen(Phase::Down, 1.0));
+        assert!(!e.stroking() && t.owns(1) && t.hold_in(1.1).is_some_and(|s| s > 0.2 && s < 0.21));
+        assert!(!t.hold(&mut e, 1.2) && t.hold(&mut e, 1.305) && e.stroking() && t.hold_in(1.4).is_none());
+        t.handle(&mut e, pen(Phase::Up, 1.5));
+        assert!(!e.stroking());
+        t.handle(&mut e, pen(Phase::Down, 2.0));
+        assert!(e.stroking());
+        t.handle(&mut e, pen(Phase::Up, 2.1));
+        // taken back, or lost, before it pressed: nothing
+        for lost in [false, true] {
+            let (mut e, mut t) = (editor(), Touches::default());
+            t.handle(&mut e, pen(Phase::Down, 1.0));
+            if lost {
+                t.all_lost(&mut e);
+            } else {
+                t.handle(&mut e, pen(Phase::Cancel, 1.1));
+            }
+            assert!(!t.owns(1) && t.hold_in(1.1).is_none() && !painted(&mut e) && !e.can_undo());
+        }
     }
 
     #[test]
