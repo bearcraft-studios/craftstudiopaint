@@ -771,7 +771,7 @@ private fun inTurn(vm: CanvasViewModel, work: suspend () -> Unit) {
             } catch (e: Throwable) {
                 // (a mistake of the app's own, or its memory full: what is open stays, and is told)
                 logProblem("a file's reading or writing", "$e")
-                vm.session.tell("The file couldn't be read or written: ${if (e is OutOfMemoryError) NO_MEMORY else e.message}")
+                vm.session.tell("The file couldn't be read or written: ${if (e is OutOfMemoryError) NO_MEMORY else (e as? SessionException)?.said ?: e.message}")
                 vm.changed()
             }
         }
@@ -938,6 +938,13 @@ private suspend fun importColourSet(context: Context, vm: CanvasViewModel, uri: 
     vm.changed()
 }
 
+/** What went wrong, in the core's words alone (the exception's own message is "reason=..."). */
+internal val SessionException.said: String
+    get() = when (this) {
+        is SessionException.File -> reason
+        is SessionException.Window -> reason
+    }
+
 /** The shown colour set written to the file the user picked, of the kind its name says (Export color set). */
 private suspend fun exportColourSet(context: Context, vm: CanvasViewModel, uri: Uri) {
     val error = withContext(Dispatchers.IO) {
@@ -945,7 +952,7 @@ private suspend fun exportColourSet(context: Context, vm: CanvasViewModel, uri: 
             val bytes = vm.session.colourSetFile(displayName(context, uri))
             writeWhole(context, uri, displayName(context, uri), false, bytes)
         } catch (e: SessionException) {
-            e.message
+            e.said
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {
@@ -1114,7 +1121,7 @@ private suspend fun exportSubTool(context: Context, vm: CanvasViewModel, uri: Ur
             val bytes = vm.session.subToolFile()
             writeWhole(context, uri, displayName(context, uri), false, bytes)
         } catch (e: SessionException) {
-            e.message
+            e.said
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {
@@ -1212,7 +1219,7 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
             }
             writeKept(context, uri, kept)
         } catch (e: SessionException) {
-            e.message
+            e.said
         } catch (e: java.io.IOException) {
             gone = known && e is java.io.FileNotFoundException
             e.message ?: "no file"
@@ -1238,7 +1245,7 @@ private suspend fun exportToolGroup(context: Context, vm: CanvasViewModel, uri: 
             val bytes = vm.session.toolGroupFile()
             writeWhole(context, uri, displayName(context, uri), false, bytes)
         } catch (e: SessionException) {
-            e.message
+            e.said
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {
@@ -1272,7 +1279,7 @@ private suspend fun saveInFolder(context: Context, vm: CanvasViewModel, tree: Ur
             }
             writeKept(context, file, kept)
         } catch (e: SessionException) {
-            e.message
+            e.said
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {
@@ -1341,7 +1348,7 @@ private suspend fun writeInFolder(context: Context, vm: CanvasViewModel, tree: U
             val kept = vm.session.keepFolderFile(keptFolder(context), file.toString(), name.substringAfterLast('/'), name)
             writeKept(context, file, kept).also { if (it == null) tellTime(context, vm, file) }
         } catch (e: SessionException) {
-            e.message
+            e.said
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {
@@ -1396,7 +1403,7 @@ private suspend fun exportSubTools(context: Context, vm: CanvasViewModel, tree: 
             }
             null
         } catch (e: SessionException) {
-            e.message
+            e.said
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {
