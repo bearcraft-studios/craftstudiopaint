@@ -15,7 +15,8 @@
 # Usage: ios/build-rust.sh [iphoneos | iphonesimulator]
 #
 # Xcode runs it before each build (PLATFORM_NAME says which); build-ipa.sh runs it before making
-# the project. Needs Rust with the aarch64-apple-ios and aarch64-apple-ios-sim targets. The static
+# the project. Needs Rust with the aarch64-apple-ios and aarch64-apple-ios-sim targets (on an Intel
+# Mac x86_64-apple-ios for the simulator). The static
 # library comes from the same crate as Android's .so (`cargo rustc --crate-type staticlib`), so its
 # Cargo.toml is left as it is. CRAFTSTUDIOPAINT_APP_VERSION names the build in About and the log, as
 # on the other platforms (default: craftstudiopaint.version in android/gradle.properties).
@@ -25,7 +26,8 @@ OUT="$ROOT/ios/Generated"
 PLATFORM="${1:-${PLATFORM_NAME:-iphoneos}}"
 case "$PLATFORM" in
   iphoneos) TARGET=aarch64-apple-ios ;;
-  iphonesimulator) TARGET=aarch64-apple-ios-sim ;;
+  # (the simulator runs programs of the Mac's own kind)
+  iphonesimulator) if [ "$(uname -m)" = x86_64 ]; then TARGET=x86_64-apple-ios; else TARGET=aarch64-apple-ios-sim; fi ;;
   *) echo "unknown platform: $PLATFORM" >&2; exit 2 ;;
 esac
 # cargo as the user's shell has it; Xcode's settings are the app's, not those of cargo's host tools

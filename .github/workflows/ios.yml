@@ -82,7 +82,8 @@ jobs:
   simulator:
     name: Starts on the simulator
     if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
-    runs-on: macos-15
+    # (on an Intel Mac too, as above)
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -90,7 +91,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: aarch64-apple-ios-sim
+          targets: aarch64-apple-ios-sim, x86_64-apple-ios
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -104,10 +105,11 @@ jobs:
         run: |
           bash ios/build-rust.sh iphonesimulator
           (cd ios && xcodegen generate --spec project.yml)
-          # (the core is built for Apple silicon's simulator only)
+          # (the core is built for this Mac's own simulator only)
           xcodebuild -project ios/CraftStudioPaint.xcodeproj -scheme CraftStudioPaint -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/simulator build \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CORE_BUILT=YES >build.log 2>&1 ||
+            ARCHS="$(uname -m)" EXCLUDED_ARCHS= ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CORE_BUILT=YES \
+            >build.log 2>&1 ||
             { grep -E "error:|failed" build.log | sort -u | head -60; exit 1; }
 
       - name: Start it
@@ -125,7 +127,7 @@ jobs:
             xcrun simctl bootstatus "$device" -b
             xcrun simctl install "$device" "$app"
             xcrun simctl launch "$device" "$id"
-            sleep 25
+            sleep 60
             xcrun simctl io "$device" screenshot "screens/$name.png"
             if xcrun simctl spawn "$device" launchctl list | grep -q "$id"; then
               echo "$kind: runs" >>"$GITHUB_STEP_SUMMARY"
