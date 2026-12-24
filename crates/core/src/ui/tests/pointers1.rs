@@ -67,15 +67,21 @@ impl Replay {
         self.s.with_editor(|e| e.history_done())
     }
 
-    /// Painted canvas pixels within 6 screen pixels of `at`.
-    fn ink(&self, at: At) -> usize {
+    /// The opacity (0..255) of each canvas pixel painted within 6 screen pixels of `at`.
+    fn painted(&self, at: At) -> Vec<u8> {
         self.s.with_editor(|e| {
             e.flush();
             let c = |dx, dy| e.screen_to_canvas(Vec2::new(at.0 + dx, at.1 + dy)).expect("on the canvas");
             let (a, b) = (c(-6.0, -6.0), c(6.0, 6.0));
-            let inked = |x, y| e.document().layers.iter().any(|l| l.pixels.pixel(x, y)[3] > 0);
-            (a.y as u32..b.y as u32).map(|y| (a.x as u32..b.x as u32).filter(|x| inked(*x, y)).count()).sum()
+            let most = |x, y| e.document().layers.iter().map(|l| l.pixels.pixel(x, y)[3]).max().unwrap_or(0);
+            let row = |y| (a.x as u32..b.x as u32).map(move |x| most(x, y));
+            (a.y as u32..b.y as u32).flat_map(row).filter(|v| *v > 0).collect()
         })
+    }
+
+    /// Painted canvas pixels within 6 screen pixels of `at`.
+    fn ink(&self, at: At) -> usize {
+        self.painted(at).len()
     }
 }
 
@@ -228,14 +234,18 @@ fn a_pointer_whose_lift_never_came_keeps_its_stroke_and_starts_afresh() {
 fn a_pen_lifting_with_no_pressure_leaves_no_blot() {
     let ends = |last: f32| {
         let mut r = Replay::tablet();
+        // a pen whose size follows the pressure (a pencil's grain leaves a few specks at any)
+        assert!(r.s.with_editor(|e| e.select_tool_named("Pen")));
         r.send((Pen, 9, Down, r.on(-60.0, 0.0)), 0.3, 0.0);
         r.send((Pen, 9, Move, r.on(0.0, 0.0)), 0.3, 0.0);
         r.send((Pen, 9, Move, r.on(50.0, 0.0)), 0.1, 0.0);
         r.send((Pen, 9, Up, r.on(60.0, 0.0)), last, 0.0);
-        r.ink(r.on(60.0, 0.0))
+        // (added up: the thinnest line touches as many pixels as one twice as wide)
+        r.painted(r.on(60.0, 0.0)).iter().map(|v| f32::from(*v) / 255.0).sum::<f32>()
     };
+    // the line reaches the pen's last point, the thinner the lighter it lifted: 2.3, 2.8 and 8 pixels' ink
     let (none, light, full) = (ends(0.0), ends(0.1), ends(1.0));
-    assert!(none <= light && light < full, "{none} {light} {full}");
+    assert!(none > 0.0 && none <= light && light * 2.0 < full, "{none} {light} {full}");
 }
 
 #[test]
