@@ -630,8 +630,8 @@ mod tests {
         let lefts = |e: &Editor, ids: &[LayerId]| boxes(e, ids).iter().map(|b| b.0).collect::<Vec<_>>();
         for (how, want) in [
             (Arrange::Distribute(Edge::Left), [10, 80, 150]),
-            // right sides 30, 45 and 190: the second's at 110
-            (Arrange::Distribute(Edge::Right), [10, 90, 150]),
+            // right sides 20, 45 and 190: the second's at 105
+            (Arrange::Distribute(Edge::Right), [10, 85, 150]),
             // middles 15 and 170: the second's at 92.5
             (Arrange::Distribute(Edge::HorizontalCentre), [10, 83, 150]),
             // 180 wide, 70 filled: gaps of 55
