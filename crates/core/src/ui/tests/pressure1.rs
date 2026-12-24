@@ -190,6 +190,9 @@ fn every_layout_opens_it_and_a_narrow_screen_shows_all_of_it() {
             let whole = q.x >= area.x && q.y >= area.y && q.right() <= area.right() && q.bottom() <= area.bottom();
             assert!(whole, "{w} x {h}, phone {phone}: {hit:?} at {q:?} in {area:?}");
         }
+        // Stronger at the left on every one, as measured
+        let [stronger, lighter] = [P::Stronger, P::Lighter].map(|a| r.rect(Hit::Act(Action::PenPressure(a))));
+        assert!(stronger.right() < lighter.x && stronger.y == lighter.y, "{w} x {h}: {stronger:?}, {lighter:?}");
         // the graph takes a press on every one
         let [x, y, w, h] = r.ui.hit_pixels(Hit::Slider(SliderId::PenPressure)).expect("the graph");
         assert!(r.click_at(x + w * 0.5, y + h * 0.1));

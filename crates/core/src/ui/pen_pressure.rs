@@ -147,8 +147,8 @@ impl PenPressure {
             let half = (full - GAP) / 2.0;
             let row = |y: f32| [R::new(x, y, half, NARROW_BUTTON), R::new(x + half + GAP, y, half, NARROW_BUTTON)];
             let step = NARROW_BUTTON + GAP;
-            // (Lighter at the left, as the lines' thin ends)
-            let [lighter, stronger] = row(y);
+            // (Stronger at the left, as in the window measured)
+            let [stronger, lighter] = row(y);
             let y = if self.checking { y + step } else { y };
             let [second, third] = row(y + step);
             let first = R::new(x, y, full, NARROW_BUTTON);
