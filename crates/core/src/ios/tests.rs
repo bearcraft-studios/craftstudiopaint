@@ -51,7 +51,8 @@ fn ink(s: &Session) -> u64 {
     s.with_editor(|e| {
         let layer = e.document().layers.last().map(|l| l.pixels.clone()).expect("a layer");
         let b = layer.painted_bounds();
-        (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| (x, y))).map(|(x, y)| u64::from(layer.pixel(x, y)[3])).sum()
+        let at = |x: i32, y: i32| u64::from(layer.pixel(x.unsigned_abs(), y.unsigned_abs())[3]);
+        (b.y0..b.y1).map(|y| (b.x0..b.x1).map(|x| at(x, y)).sum::<u64>()).sum()
     })
 }
 

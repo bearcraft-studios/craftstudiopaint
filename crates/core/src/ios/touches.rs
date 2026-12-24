@@ -195,7 +195,7 @@ impl SystemTouches {
         }
         let moving = on.iter().all(|t| t.phase == Phase::Move);
         let at = self.session.now();
-        let report = self.session.report(on.iter().map(|t| event(t, scale, at, now - t.time)));
+        let report = self.session.report(on.iter().map(|t| event(t, scale, at, now - t.time)), at);
         TouchesTold { report: Some(report), moving, again }
     }
 }

@@ -1958,6 +1958,8 @@ mod tests {
         for _ in 0..2 {
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1))),
+                // as the window's own (`Screen::new`): the letters' texture is as wide as the GPU takes
+                max_texture_side: usize::try_from(gpu.device.limits().max_texture_dimension_2d).ok(),
                 ..Default::default()
             };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
@@ -2001,14 +2003,26 @@ mod tests {
             [(LayoutKind::Tablet, TABLET, 2.0), (LayoutKind::Desktop, TABLET, 2.0), (LayoutKind::Mobile, PHONE, 3.0)]
         {
             let s = app(kind, size, scale);
+            let before = s.ui_frame();
             let window = by_the_window(&gpu, &s, size, scale);
             let core = by_the_core(&gpu, &s, size, scale);
             assert_eq!(window.len(), core.len());
-            let apart = |(a, b): (&u8, &u8)| a.abs_diff(*b) > 2;
-            let different = window.iter().zip(&core).filter(|p| apart(*p)).count();
-            assert_eq!(different, 0, "{kind:?} at {size:?}");
+            let (window, core) = (window.as_chunks::<4>().0, core.as_chunks::<4>().0);
+            let apart = |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 2);
+            let wide = (size.0 * scale) as usize;
+            let different: Vec<_> = (window.iter().zip(core).enumerate())
+                .filter(|(_, (a, b))| apart(a, b))
+                .map(|(k, (a, b))| ((k % wide, k / wide), a, b))
+                .collect();
+            let some = different.get(..different.len().min(40));
+            assert!(
+                different.is_empty(),
+                "{kind:?} at {size:?} (the same frame: {}): {} pixels, {some:?}",
+                s.ui_frame() == before,
+                different.len()
+            );
             // and there is something to compare
-            assert!(window.chunks_exact(4).any(|p| Some(p) != window.get(..4)));
+            assert!(window.iter().any(|p| Some(p) != window.first()));
         }
     }
 }

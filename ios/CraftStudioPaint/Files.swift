@@ -222,10 +222,10 @@ final class Files {
                 // lent for as long as this takes: a copy is read when its turn comes
                 given = Self.lent(url)
             }
-            let file = given
+            let (files, file) = (self, given)
             let failed = error.map(plainWords)
             DispatchQueue.main.async {
-                self?.dropped(file, lasting: inPlace, failed: failed)
+                files?.dropped(file, lasting: inPlace, failed: failed)
             }
         }
     }

@@ -61,12 +61,12 @@ fn drawn(gpu: &Gpu, s: &Session, interface: &mut Interface, now: f64, size: (u32
 }
 
 fn covered(pixels: &[u8]) -> usize {
-    pixels.chunks_exact(4).filter(|p| **p != UNDER).count()
+    pixels.as_chunks::<4>().0.iter().filter(|p| **p != UNDER).count()
 }
 
 /// The pixels two pictures have different.
 fn differing(a: &[u8], b: &[u8]) -> usize {
-    a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| a != b).count()
+    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(a, b)| a != b).count()
 }
 
 #[test]
