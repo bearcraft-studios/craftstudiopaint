@@ -360,10 +360,11 @@ impl StrokePaint {
         self.touched
     }
 
-    /// The watercolour edge's reach past the stroke, pixels.
+    /// How far from a pixel's coverage the watercolour edge changes, pixels: its width, and its blur's two
+    /// passes over that.
     fn edge_margin(&self) -> i32 {
         let w = &self.s.water_edge;
-        if w.on { (w.width.pixels() + w.blur.pixels()).ceil() as i32 + 1 } else { 0 }
+        if w.on { edge_width(w).ceil() as i32 + 1 + 2 * edge_blur(w) as i32 } else { 0 }
     }
 
     /// Keeps each pixel's opacity as it was before the stroke (the layer's transparent pixels
@@ -501,10 +502,14 @@ impl StrokePaint {
         copy.flush(target)
     }
 
-    /// The pixels a flush of `changed` works out again (not those of the mixing paints).
+    /// Whether the watercolour edge shows while the stroke is drawn.
+    fn live_edge(&self) -> bool {
+        self.s.water_edge.on && !self.s.water_edge.after_stroke
+    }
+
+    /// The pixels a flush of `changed` works out again.
     fn flush_region(&self, changed: IRect) -> IRect {
-        let live_edge = self.s.water_edge.on && !self.s.water_edge.after_stroke;
-        let m = if live_edge { self.edge_margin() } else { 0 };
+        let m = if self.live_edge() { self.edge_margin() } else { 0 };
         grow(changed, m).intersect(self.before.bounds())
     }
 
@@ -514,15 +519,12 @@ impl StrokePaint {
         if changed.is_empty() {
             return changed;
         }
-        let region = if self.work.is_some() {
-            self.write_work(target, changed);
-            changed
+        let region = self.flush_region(changed);
+        if self.work.is_some() {
+            self.write_work(target, region, self.live_edge());
         } else {
-            let live_edge = self.s.water_edge.on && !self.s.water_edge.after_stroke;
-            let region = self.flush_region(changed);
-            self.composite(target, region, live_edge, skip);
-            region
-        };
+            self.composite(target, region, self.live_edge(), skip);
+        }
         self.touched = self.touched.union(region);
         region
     }
@@ -554,11 +556,15 @@ impl StrokePaint {
     pub fn finish(&mut self, target: &mut Raster) -> IRect {
         let flushed = self.flush(target);
         let w = &self.s.water_edge;
-        if !(w.on && w.after_stroke) || self.work.is_some() || self.touched.is_empty() {
+        if !(w.on && w.after_stroke) || self.touched.is_empty() {
             return flushed;
         }
         let region = grow(self.touched, self.edge_margin()).intersect(self.before.bounds());
-        self.composite(target, region, true, IRect::EMPTY);
+        if self.work.is_some() {
+            self.write_work(target, region, true);
+        } else {
+            self.composite(target, region, true, IRect::EMPTY);
+        }
         self.touched = self.touched.union(region);
         region
     }
@@ -1112,8 +1118,8 @@ impl StrokePaint {
     /// its inner side a hard step), softened by the edge's blur.
     fn rim(&self, region: IRect) -> Vec<[f32; 2]> {
         let we = &self.s.water_edge;
-        let width = we.width.pixels().clamp(0.1, 200.0);
-        let r = width.ceil() as i32 + 1;
+        let width = edge_width(we);
+        let r = self.edge_margin().max(1);
         let ext = grow(region, r);
         let (w, h) = (ext.width() as usize, ext.height() as usize);
         let mut cover = vec![0.0f32; w * h];
@@ -1131,7 +1137,7 @@ impl StrokePaint {
             .zip(&dist)
             .map(|(&c, &d)| if c > 0.0 { (width + 0.5 - d).clamp(0.0, 1.0) } else { 0.0 })
             .collect();
-        let soft = we.blur.pixels().round() as usize;
+        let soft = edge_blur(we);
         if soft > 0 {
             e = box_blur(&e, w, h, soft, 2);
         }
@@ -1294,15 +1300,21 @@ impl StrokePaint {
             writes.push((x, y, out, k));
         }
         self.scratch = hits;
-        // a paper over the whole stroke works on what the stroke built up (see `write_work`)
-        if let Some(density) = self.texture_density.as_mut() {
+        // a paper over the whole stroke and the watercolour edge work on what the stroke built up (see
+        // `write_work`)
+        if !darken && (self.texture_density.is_some() || self.s.water_edge.on) {
             for &(x, y, _, k) in &writes {
+                let (tx, ty, i) = slot(x, y);
+                if let Some(a) = self.alpha.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
+                    *a += k * (1.0 - *a);
+                }
+            }
+        }
+        if let Some(density) = self.texture_density.as_mut() {
+            for &(x, y, _, _) in &writes {
                 let (tx, ty, i) = slot(x, y);
                 if let Some(td) = density.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
                     *td = td.max(dab.texture_density);
-                }
-                if !darken && let Some(a) = self.alpha.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
-                    *a += k * (1.0 - *a);
                 }
             }
         }
@@ -1398,9 +1410,33 @@ impl StrokePaint {
         out
     }
 
-    /// Writes the working copy into the layer inside `rect`.
-    fn write_work(&self, target: &mut Raster, rect: IRect) {
+    /// The watercolour edge on a colour-mixing brush's pixel `px` (premultiplied, laid over `was`, `total` of it
+    /// the stroke's): the stroke's share of it darkened and strengthened as any brush's paint is in the rim
+    /// ([`water_edge`]), what still shows of the layer under it left alone. GUESS: that such a brush has the
+    /// edge at all, as its files set one; and that the rim lays no more paint than the brush itself carries
+    /// (its density of paint), so one that only blends darkens its rim and never colours a clear layer.
+    fn edged(&self, px: Px, was: Px, total: f32, e: f32, t: f32, grain: f32) -> Px {
+        let total = total.clamp(0.0, 1.0);
+        let under = 1.0 - total;
+        let own = (px[3] - was[3] * under).clamp(0.0, 1.0);
+        if own <= 1e-5 {
+            return px;
+        }
+        let share = |p: f32, w: f32| ((p - w * under) / own).clamp(0.0, 1.0);
+        let rgb = [share(px[0], was[0]), share(px[1], was[1]), share(px[2], was[2])];
+        let carried = (self.s.ink.paint_density / 100.0).clamp(0.0, 1.0);
+        let cover = own + (total - own).max(0.0) * carried;
+        let (to, alpha) = water_edge(&self.s.water_edge, rgb, own, cover, e, t, grain);
+        let all = (px[3] + alpha - own).clamp(0.0, 1.0);
+        let moved = |p: f32, from: f32, to: f32| (p + to * alpha - from * own).clamp(0.0, all);
+        [moved(px[0], rgb[0], to[0]), moved(px[1], rgb[1], to[1]), moved(px[2], rgb[2], to[2]), all]
+    }
+
+    /// Writes the working copy into the layer inside `rect`, the watercolour edge laid on it `with_edge`.
+    fn write_work(&self, target: &mut Raster, rect: IRect, with_edge: bool) {
         let Some(work) = &self.work else { return };
+        let rim = (with_edge && self.s.water_edge.on).then(|| self.rim(rect));
+        let wide = rect.width() as usize;
         let tex = &self.s.texture;
         let paper = tex.paper.filter(|_| !tex.per_dab).and_then(paper_image).map(|p| PaperMap::new(tex, p));
         let at = |t: Option<&[f32]>, i: usize| t.and_then(|t| t.get(i)).copied().unwrap_or(0.0);
@@ -1414,21 +1450,33 @@ impl StrokePaint {
             let laid = self.alpha.tile(tx, ty);
             let dense = self.texture_density.as_ref().and_then(|t| t.tile(tx, ty));
             for (i, (o, v)) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0).enumerate() {
+                let (x, y) =
+                    ((tx * TILE) as i32 + (i as u32 % TILE) as i32, (ty * TILE) as i32 + (i as u32 / TILE) as i32);
+                // (the edge is known in `rect` alone: the rest of the tile stays as it was laid)
+                if rim.is_some() && (x < rect.x0 || x >= rect.x1 || y < rect.y0 || y >= rect.y1) {
+                    continue;
+                }
                 let mut px = *v;
-                if self.lock_alpha || self.selection.is_some() || paper.is_some() {
+                if self.lock_alpha || self.selection.is_some() || paper.is_some() || rim.is_some() {
                     let was: Px = match before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4)) {
                         Some(&[r, g, b, a]) => [r, g, b, a].map(|c| f32::from(c) / 255.0),
                         _ => [0.0; 4],
                     };
-                    let (x, y) =
-                        ((tx * TILE) as i32 + (i as u32 % TILE) as i32, (ty * TILE) as i32 + (i as u32 / TILE) as i32);
-                    let total = at(laid, i);
+                    let mut total = at(laid, i);
                     if let Some(p) = paper.as_ref().filter(|_| total > 0.0) {
                         // as much of the mixed paint as the paper leaves of the stroke's coverage
                         let shown = blend::texture_on(tex.mode, total, p.at(x, y), at(dense, i), None);
                         let mixed = blend::lerp4(was, px, shown / total);
                         let a = mixed[3].clamp(0.0, 1.0);
                         px = [mixed[0].clamp(0.0, a), mixed[1].clamp(0.0, a), mixed[2].clamp(0.0, a), a];
+                        total = shown;
+                    }
+                    if let Some(rim) = rim.as_ref().filter(|_| total > 0.0) {
+                        let k = ((y - rect.y0) as usize) * wide + (x - rect.x0) as usize;
+                        let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
+                        if e > 0.0 {
+                            px = self.edged(px, was, total, e, t, edge_grain(x, y));
+                        }
                     }
                     if self.lock_alpha {
                         px = keep_alpha(px, was);
@@ -1439,6 +1487,16 @@ impl StrokePaint {
             }
         }
     }
+}
+
+/// The watercolour edge's width, pixels.
+fn edge_width(we: &crate::subtool::WaterEdge) -> f32 {
+    we.width.pixels().clamp(0.1, 200.0)
+}
+
+/// The radius of each of the two passes the watercolour edge's blur takes, pixels.
+fn edge_blur(we: &crate::subtool::WaterEdge) -> usize {
+    we.blur.pixels().max(0.0).round() as usize
 }
 
 /// How a colour-mixing brush's opacity holds its paint: the paint builds no further than the pixel's
@@ -2631,6 +2689,101 @@ mod tests {
         let before = layer.pixel(78, 50);
         assert!(!p.finish(&mut layer).is_empty());
         assert!(layer.pixel(78, 50)[3] > before[3]);
+    }
+
+    /// A brush that mixes colours, its watercolour edge 4 px wide.
+    fn mixing_edged() -> BrushSettings {
+        let mut s = pen(100.0, AntiAliasing::None);
+        s.ink.mixing = ColourMixing::Blend;
+        s.ink.paint_density = 100.0;
+        s.water_edge.on = true;
+        s.water_edge.width = Length::px(4.0);
+        s.water_edge.opacity = 100.0;
+        s.water_edge.darkness = 100.0;
+        s
+    }
+
+    #[test]
+    fn a_brush_that_mixes_colours_has_the_watercolour_edge_too() {
+        let grey = Rgba::from_rgb_hex(0x808080);
+        let whole = Dab { paint_amount: 1.0, paint_density: 1.0, ..dab(50.0, 50.0, 30.0) };
+        let mut s = mixing_edged();
+        let laid = |s: &BrushSettings, on: Option<[u8; 4]>, d: Dab| {
+            let mut layer = Raster::new(100, 100);
+            if let Some(c) = on {
+                (0..100 * 100u32).for_each(|i| layer.set_pixel(i % 100, i / 100, c));
+            }
+            StrokePaint::new(&layer, s, grey, 1).paint(&[d], &mut layer);
+            layer
+        };
+        let mut plain = s.clone();
+        plain.water_edge.on = false;
+        for on in [None, Some([255, 255, 255, 255])] {
+            let (with, without) = (laid(&s, on, whole), laid(&plain, on, whole));
+            // the band inside the outline darker, as wide as set; the middle and outside as they were
+            assert!(with.pixel(78, 50)[0] + 60 < without.pixel(78, 50)[0], "{:?}", with.pixel(78, 50));
+            assert_eq!(with.pixel(78, 50)[3], 255);
+            for (x, y) in [(50, 50), (74, 50), (84, 50)] {
+                assert_eq!(with.pixel(x, y), without.pixel(x, y), "{x} {y}");
+            }
+        }
+        // one that only blends darkens the rim of what it blended, and colours no clear layer
+        s.ink.paint_density = 0.0;
+        s.ink.paint_amount = 0.0;
+        let blends = Dab { paint_amount: 0.0, paint_density: 0.0, ..whole };
+        assert!(laid(&s, None, blends).read_rect(IRect::new(0, 0, 100, 100)).iter().all(|b| *b == 0));
+        let red = laid(&s, Some([200, 40, 40, 255]), blends);
+        assert!(red.pixel(78, 50)[0] < 120 && red.pixel(78, 50)[3] == 255, "{:?}", red.pixel(78, 50));
+        assert_eq!((red.pixel(50, 50), red.pixel(84, 50)), ([200, 40, 40, 255], [200, 40, 40, 255]));
+        // after the stroke: nothing until it ends
+        let mut s = mixing_edged();
+        s.water_edge.after_stroke = true;
+        let mut layer = Raster::new(100, 100);
+        let mut p = StrokePaint::new(&layer, &s, grey, 1);
+        p.paint(&[whole], &mut layer);
+        let before = layer.pixel(78, 50);
+        assert_eq!(before, laid(&plain, None, whole).pixel(78, 50));
+        assert!(!p.finish(&mut layer).is_empty());
+        assert!(layer.pixel(78, 50)[0] + 60 < before[0]);
+    }
+
+    #[test]
+    fn a_watercolour_edge_laid_frame_by_frame_is_as_laid_at_once() {
+        // blurred, on a brush that mixes colours (over paint, one with a paper too) and on a plain one
+        let mut under = Raster::new(300, 200);
+        for k in 0..3000u32 {
+            under.set_pixel(k * 7 % 300, k * 13 % 200, [40, 90, 10, 200]);
+        }
+        let mut mixing = mixing_edged();
+        mixing.water_edge.blur = Length::px(6.0);
+        let mut papered = mixing.clone();
+        papered.texture =
+            Texture { paper: Some(paper::ROUGH), density: 70.0, mode: TextureMode::Subtract, ..Texture::none() };
+        let mut plain = mixing.clone();
+        plain.ink.mixing = ColourMixing::None;
+        for (n, s) in [mixing, papered, plain].iter().enumerate() {
+            let at = |k: usize| Dab {
+                paint_amount: 0.7,
+                paint_density: 0.8,
+                ..dab(40.0 + k as f32 * 6.0, 100.0 + (k as f32 * 0.4).sin() * 40.0, 16.0)
+            };
+            let dabs: Vec<Dab> = (0..36).map(at).collect();
+            let mut once = under.clone();
+            let mut p = StrokePaint::new(&under, s, red(), 3);
+            p.paint(&dabs, &mut once);
+            p.finish(&mut once);
+            let mut layer = under.clone();
+            let mut p = StrokePaint::new(&under, s, red(), 3);
+            let mut shown = IRect::EMPTY;
+            for k in (0..36).step_by(4) {
+                p.add(&dabs[k..k + 4], &layer);
+                shown = p.flush_with_tail(shown, &dabs[k + 4..(k + 6).min(36)], &mut layer);
+            }
+            p.finish(&mut layer);
+            // (the blur's sums start elsewhere: a step at the most)
+            let (a, b) = (layer.read_rect(layer.bounds()), once.read_rect(once.bounds()));
+            assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 1), "{n}");
+        }
     }
 
     #[test]
