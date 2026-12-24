@@ -36,6 +36,12 @@ impl Editor {
         true
     }
 
+    /// Steps are taken back while commands are played (one waiting for its settings), or another document
+    /// comes in: what was played stays the steps it is, for joined it would take older ones along.
+    pub(super) fn run_parted(&mut self) {
+        self.run_before = None;
+    }
+
     /// How many times a layer's drawing was moved by hand, and how far the last time (canvas pixels).
     pub(crate) fn moves(&self) -> (u32, i32, i32) {
         self.moves
@@ -90,6 +96,23 @@ mod tests {
         e.run_begin();
         assert!(!e.run_end("Nothing"));
         assert_eq!(e.history_done(), steps + 2);
+    }
+
+    #[test]
+    fn steps_taken_back_as_commands_are_played_take_no_older_ones_along() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        e.add_layer();
+        e.fill_layer(Rgba::new(1.0, 0.0, 0.0, 1.0));
+        let steps = e.history_done();
+        e.run_begin();
+        e.add_layer();
+        e.add_layer();
+        assert!(e.undo() && e.undo());
+        e.add_layer();
+        assert!(!e.run_end("Three things"));
+        assert_eq!(e.history_done(), steps + 1, "the steps from before are all there");
+        assert!(e.undo());
+        assert_eq!(e.history_done(), steps);
     }
 
     #[test]

@@ -1103,6 +1103,7 @@ impl Editor {
         self.quick_mask = None;
         self.text_edit = None;
         self.history.clear();
+        self.run_parted();
         self.flipped = false;
         self.view = View::fit((1, 1), (1, 1));
         self.fit_turned(0.0);
@@ -1492,6 +1493,7 @@ impl Editor {
             return self.transform_undo();
         }
         self.end_work();
+        self.run_parted();
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
             self.restore(current);
@@ -1507,6 +1509,7 @@ impl Editor {
             return self.transform_redo();
         }
         self.end_work();
+        self.run_parted();
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
             self.restore(current);
