@@ -1009,7 +1009,11 @@ fn the_apps_files_saved_back_lose_nothing() {
         };
         let mut check = |label: &str, d: &Document, may: &dyn Fn(&Differs) -> bool| {
             let saved = save(d, label);
-            let lost = losses(d);
+            let mut lost = losses(d);
+            // (cels renamed write the timelines anew: told of where they hold what isn't read)
+            if label == "named" && d.animation.is_some() && kept.told.timelines {
+                lost.retain(|w| *w != Loss::Timelines);
+            }
             let found: Vec<_> = differences(&source, &saved).into_iter().filter(|f| !may(f)).collect();
             if !lost.is_empty() || !found.is_empty() || !sound(d, &saved) {
                 let shown: Vec<String> =
