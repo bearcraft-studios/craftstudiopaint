@@ -6,17 +6,18 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 Third-party material
 
 The Inter typeface by The Inter Project Authors (SIL Open Font License 1.1, assets/fonts/Inter-OFL.txt)
-is built into crates/engine as the font text layers are drawn in, and both apps draw their interface
-text in it (the Android app carries it as an asset). Every asset added goes in
+is built into crates/engine as the font text layers are drawn in, and every app draws its interface
+text in it (the Android and iPad apps carry it as a file too). Every asset added goes in
 ATTRIBUTION.md with its author, source and licence.
 
 Some interface icons are redrawn from openly licensed icon sets: Lucide (ISC; its icons derived
 from Feather also MIT, Cole Bemis) and Tabler Icons (MIT, Paweł Kuna).
 The SVGs used and each set's licence are in assets/icons/third_party; ATTRIBUTION.md lists which
 icons they are. Each set's licence is also built into the app (shown under About > Licenses) and
-ships beside it: in the desktop bundles as LICENSE-<set>.txt, in the Android app's assets.
+ships beside it: in the desktop bundles and the iPad app as LICENSE-<set>.txt, in the Android app's
+assets.
 
-The desktop app draws its interface text in egui's default fonts (epaint_default_fonts,
+Characters Inter lacks the desktop and iPad apps draw in egui's default fonts (epaint_default_fonts,
 https://github.com/emilk/egui): Ubuntu Light (Ubuntu Font Licence 1.0), Hack (MIT, with the
 Bitstream Vera licence), Noto Emoji (SIL Open Font License 1.1) and a subset of emoji-icon-font
 (MIT).
@@ -34,12 +35,16 @@ The Android app (android, with crates/core) uses:
 The desktop app (desktop, with crates/core) uses egui, egui-winit and egui-wgpu (MIT OR
 Apache-2.0), winit (Apache-2.0) and wgpu (MIT OR Apache-2.0).
 
-Both apps (crates/engine) use ab_glyph and ab_glyph_rasterizer (Apache-2.0,
+The iPad app (ios, with crates/core) uses egui and egui-wgpu (MIT OR Apache-2.0), wgpu (MIT OR
+Apache-2.0), objc2 (MIT, https://github.com/madsmtm/objc2) and UniFFI (MPL-2.0, as the Android app;
+its Swift bindings are generated at build time, not committed).
+
+Every app (crates/engine) uses ab_glyph and ab_glyph_rasterizer (Apache-2.0,
 https://github.com/alexheretic/ab-glyph) with owned_ttf_parser (Apache-2.0,
 https://github.com/alexheretic/owned-ttf-parser) and ttf-parser (MIT OR Apache-2.0,
 https://github.com/harfbuzz/ttf-parser) to draw text layers' glyphs.
 
-Both apps (crates/core) use serde_json (MIT OR Apache-2.0, https://github.com/serde-rs/json),
+Every app (crates/core) uses serde_json (MIT OR Apache-2.0, https://github.com/serde-rs/json),
 miniz_oxide (MIT OR Zlib OR Apache-2.0, https://github.com/Frommi/miniz_oxide) and png (MIT OR
 Apache-2.0, https://github.com/image-rs/image-png) for project files and exports, and jpeg-encoder
 ((MIT OR Apache-2.0) AND IJG, https://github.com/vstroebel/jpeg-encoder) for JPEG exports: this
