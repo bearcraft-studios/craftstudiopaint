@@ -142,3 +142,68 @@ fn tools9_fix_eye_level_holds_the_eye_level_and_horizontalize_levels_it() {
     let Ruler::Perspective { points: back, .. } = ruler(&r) else { panic!() };
     assert_eq!(back, tilted);
 }
+
+/// A group of `n` pens brought in from a file, in hand.
+fn pack(r: &mut Rig, n: usize) {
+    r.e.select_tool_named("Pen");
+    let pen = r.e.tools().sub_tool().clone();
+    let subs = (0..n).map(|i| {
+        let mut s = pen.clone();
+        s.name = format!("P{i}");
+        s
+    });
+    let subs = subs.collect();
+    assert!(r.e.tools_mut().add_group("Pack", subs, Some("pack".to_owned())));
+}
+
+fn png(colour: [u8; 4]) -> std::sync::Arc<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, 20, 20);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header().unwrap().write_image_data(&colour.repeat(400)).unwrap();
+    std::sync::Arc::new(out)
+}
+
+#[test]
+fn each_sub_tool_of_a_group_of_hundreds_has_its_own_picture_icon_and_press() {
+    use super::super::images;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    pack(&mut r, 300);
+    let numbers: std::collections::BTreeSet<u64> = (0..300).filter_map(|s| palettes::stroke_picture(&r.e, s)).collect();
+    assert_eq!(numbers.len(), 300, "the 257th had the first one's picture");
+    // (no kind's numbers reach the next one's, however far a list goes)
+    let far = |base| images::sub_tool_picture(base, 255, 65_535, 65_535).unwrap();
+    assert!(far(images::PREVIEW) < images::SUB_TOOL_ICON && far(images::SUB_TOOL_ICON) < images::CEL_THUMBNAIL);
+    assert_eq!(images::sub_tool_picture(images::PREVIEW, 0, 0, 65_536), None);
+    // the last row pressed is the last sub tool, not the one 256 above it
+    r.ui.scroll.insert(ScrollId::SubTools, 1e6);
+    r.click(Hit::SubTool(299));
+    assert_eq!(r.e.tools().sub_tool().name, "P299");
+    // its own icon on its group's button, not the other one's
+    let group = r.e.tools().tool().unwrap().selected;
+    let tool = r.e.tools().current();
+    r.e.with_tools_quiet(|set| {
+        let subs = &mut set.tools[tool].groups[group].sub_tools;
+        subs[299].icon_picture = Some(png([250, 10, 10, 255]));
+        subs[299 - 256].icon_picture = Some(png([10, 10, 250, 255]));
+    });
+    let id = images::sub_tool_picture(images::SUB_TOOL_ICON, tool, group, 299).unwrap();
+    let shown = r.frame().shapes.iter().filter(|s| matches!(s, Shape::Image { id: i, .. } if *i == id)).count();
+    assert!(shown >= 1, "the icon isn't shown");
+    let px = r.ui.images.get(id, &r.e).expect("the icon").rgba;
+    let middle = px.len() / 8 * 4 + 2 * (px.len() / 4).isqrt();
+    assert_eq!(px.get(middle..middle + 4), Some(&[250, 10, 10, 255][..]));
+}
+
+#[test]
+fn a_sub_tool_dragged_onto_another_groups_button_goes_into_that_group() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    pack(&mut r, 4);
+    let (row, button) = (r.rect(Hit::SubTool(1)), r.rect(Hit::Group(0)));
+    r.drag((row.x + 30.0, row.y + row.h / 2.0), (button.x + button.w / 2.0, button.y + button.h / 2.0));
+    let t = r.e.tools().tool().unwrap();
+    assert_eq!((t.selected, r.e.tools().sub_tool().name.as_str()), (0, "P1"));
+    assert_eq!(t.groups[0].selected, t.groups[0].sub_tools.len() - 1);
+    let left: Vec<&str> = t.groups.last().unwrap().sub_tools.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(left, ["P0", "P2", "P3"]);
+}

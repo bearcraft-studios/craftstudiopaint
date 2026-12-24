@@ -885,6 +885,21 @@ pub struct OpToolDef {
     pub more: Vec<(&'static str, Vec<OpSubToolDef>)>,
 }
 
+impl OpSettings {
+    /// Whether `other` is a sub tool of the same sort: the two can share a group.
+    pub fn same_sort(&self, other: &OpSettings) -> bool {
+        let sort = |f: &FillTool| match f.kind {
+            FillKind::Press | FillKind::Enclose | FillKind::Leftover => 0,
+            FillKind::Select => 1,
+            FillKind::Freeform => 2,
+        };
+        match (self, other) {
+            (OpSettings::Fill(a), OpSettings::Fill(b)) => sort(a) == sort(b),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
 /// The freeform gradient's sub tools (stored: Black and Transparent color left out, or replaced
 /// with the drawing colour for the third; the output curve straight, or rising fast to the
 /// lighter colour; the area as the fill's: other layers referred to without drafts or paper,

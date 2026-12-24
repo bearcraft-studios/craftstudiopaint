@@ -1949,13 +1949,7 @@ impl Session {
                 .sub_tools
                 .iter()
                 .filter(|s| s.op.is_none())
-                .map(|s| sut::GroupItem {
-                    name: &s.name,
-                    kind: s.settings.kind,
-                    icon: sut::icon_for(s.settings.kind, &tool.name, &group.name),
-                    settings: &s.settings,
-                    original: s.kept.as_ref().and_then(|k| st.sub_tool_files.get(k)).map(|o| o.as_slice()),
-                })
+                .map(|s| sut::GroupItem::of(s, &s.name, (&tool.name, &group.name), &st.sub_tool_files))
                 .collect();
             if items.is_empty() {
                 return Err(SessionError::File { reason: "Only drawing sub tools can be exported.".to_owned() });
@@ -1990,9 +1984,7 @@ impl Session {
             let sub = group
                 .and_then(|g| g.sub_tools.iter().filter(|s| s.op.is_none()).nth(index as usize))
                 .ok_or(SessionError::File { reason: "There is no such sub tool.".to_owned() })?;
-            let icon = sut::icon_for(sub.settings.kind, tool, group_name);
-            let original = sub.kept.as_ref().and_then(|k| st.sub_tool_files.get(k));
-            Ok(sut::write(&sub.name, sub.settings.kind, icon, &sub.settings, original.map(|o| o.as_slice())))
+            Ok(sut::write_one(&sut::GroupItem::of(sub, &sub.name, (tool, group_name), &st.sub_tool_files)))
         })
     }
 
@@ -2054,9 +2046,7 @@ impl Session {
             let sub = tools.sub_tool();
             let tool = tools.tool().map_or("", |t| t.name.as_str());
             let group = tools.group().map_or("", |g| g.name.as_str());
-            let icon = sut::icon_for(sub.settings.kind, tool, group);
-            let original = sub.kept.as_ref().and_then(|k| st.sub_tool_files.get(k));
-            Ok(sut::write(&sub.name, sub.settings.kind, icon, &sub.settings, original.map(|o| o.as_slice())))
+            Ok(sut::write_one(&sut::GroupItem::of(sub, &sub.name, (tool, group), &st.sub_tool_files)))
         })
     }
 
@@ -2068,10 +2058,7 @@ impl Session {
         if name.to_ascii_lowercase().ends_with(".zip") && zipread::looks_like_zip(&bytes) {
             return self.import_sub_tool_files(vec![name], vec![bytes], Vec::new());
         }
-        let lower = name.to_ascii_lowercase();
-        let sub_tool = [sut::EXTENSION, sut::GROUP_EXTENSION, "abr"].iter().any(|e| lower.ends_with(&format!(".{e}")))
-            || sut::is_sub_tool(&bytes)
-            || sut::is_brush_file(&bytes);
+        let sub_tool = subimport::is_tool_name(&name) || sut::is_sub_tool(&bytes) || sut::is_brush_file(&bytes);
         if sub_tool {
             self.import_sub_tool_files(vec![name], vec![bytes], Vec::new())
         } else if cls::is_colour_file(&name, &bytes) {

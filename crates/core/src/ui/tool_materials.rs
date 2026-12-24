@@ -105,9 +105,7 @@ fn register(st: &mut State, name: &str) {
     let name = if name.is_empty() { sub.name.clone() } else { name };
     let tool = tools.tool().map_or("", |t| t.name.as_str());
     let group = tools.group().map_or("", |g| g.name.as_str());
-    let icon = crate::sut::icon_for(sub.settings.kind, tool, group);
-    let original = sub.kept.as_ref().and_then(|k| st.sub_tool_files.get(k)).map(|o| o.as_slice());
-    let bytes = crate::sut::write(&name, sub.settings.kind, icon, &sub.settings, original);
+    let bytes = crate::sut::write_one(&crate::sut::GroupItem::of(sub, &name, (tool, group), &st.sub_tool_files));
     let key = crate::sut::key_of(&bytes);
     if let Some(dir) = &st.settings_dir
         && let Err(e) = crate::settings::keep_sub_tool_file(dir, &key, &bytes)

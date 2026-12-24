@@ -194,7 +194,7 @@ impl Ui {
 
     /// A press on sub tool `i` on Select tool: the one in hand pressed again opens Edit tool
     /// properties (measured) and is true; any other press is the palette's.
-    pub(crate) fn tool_page_again(&mut self, e: &Editor, i: u8) -> bool {
+    pub(crate) fn tool_page_again(&mut self, e: &Editor, i: u16) -> bool {
         if self.mobile.tool_page != Some(ToolPage::Select) {
             return false;
         }

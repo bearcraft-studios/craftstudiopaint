@@ -677,6 +677,7 @@ name = "craftstudiopaint-engine"
 version = "0.0.1"
 dependencies = [
  "ab_glyph",
+ "miniz_oxide 0.8.9",
  "rayon",
  "ttf-parser",
 ]

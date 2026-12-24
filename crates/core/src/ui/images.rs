@@ -71,8 +71,26 @@ pub const ROUND_OPACITY_TRACK: u64 = 31;
 pub const CLEAR_DISC: u64 = 33;
 /// A face's name drawn in that face (the font list): this plus its place in the list.
 pub const FONT_NAME: u64 = 1 << 36;
-/// A sub tool's stroke preview: this plus its tool, group and place (8 bits each).
+/// A sub tool's stroke preview: this plus its tool, group and place ([`sub_tool_picture`]).
 pub const PREVIEW: u64 = 1 << 40;
+/// A sub tool's own icon: this plus the same.
+pub const SUB_TOOL_ICON: u64 = 1 << 42;
+
+/// The number of the picture of kind `base` ([`PREVIEW`] or [`SUB_TOOL_ICON`]) of tool `t`'s group `g`'s sub
+/// tool `s`: 8, 16 and 16 bits (a file brought in may hold some hundreds), short of the next kind's
+/// numbers. None past them.
+pub(crate) fn sub_tool_picture(base: u64, t: usize, g: usize, s: usize) -> Option<u64> {
+    let (t, g, s) = (u8::try_from(t).ok()?, u16::try_from(g).ok()?, u16::try_from(s).ok()?);
+    Some(base | (u64::from(t) << 32) | (u64::from(g) << 16) | u64::from(s))
+}
+
+/// The sub tool a picture numbered so is of.
+fn pictured(e: &Editor, base: u64, id: u64) -> Option<&craftstudiopaint_engine::tools::SubTool> {
+    let k = id.checked_sub(base)?;
+    let (t, g, s) = ((k >> 32) as usize, (k >> 16) as usize & 0xFFFF, k as usize & 0xFFFF);
+    e.tools().tools.get(t)?.groups.get(g)?.sub_tools.get(s)
+}
+
 /// The export preview's picture (the export as it will be written).
 pub const EXPORT_PREVIEW: u64 = 13;
 /// The watermark settings page's preview: the output with the watermark laid on it.
@@ -224,6 +242,8 @@ impl Images {
         let rgba = if (super::story::PAGE_THUMB..THUMBNAIL).contains(&id) {
             let p = self.pages.get(&id)?;
             scaled(p, want.width.max(1), want.height.max(1))
+        } else if (SUB_TOOL_ICON..CEL_THUMBNAIL).contains(&id) {
+            sub_tool_icon(id, want, e)?
         } else if id == EXPORT_PREVIEW {
             export_preview(self.export.as_ref()?, want.width, want.height)
         } else if id == WATERMARK_PREVIEW {
@@ -264,6 +284,39 @@ impl Images {
 
 /// A page's picture scaled to `width` x `height` (each pixel the mean of those it covers), over
 /// white where clear.
+/// Sub tool `id`'s own icon in a picture as `w` wants it: whole, its sides in proportion, in the middle,
+/// clear round it.
+fn sub_tool_icon(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
+    let sub = pictured(e, SUB_TOOL_ICON, id)?;
+    let (pw, ph, px) = crate::imports::picture_rgba("icon", sub.icon_picture.as_ref()?).ok()?;
+    let (width, height) = (w.width.max(1), w.height.max(1));
+    let times = (width as f32 / pw as f32).min(height as f32 / ph as f32);
+    let (left, top) = ((width as f32 - pw as f32 * times) / 2.0, (height as f32 - ph as f32 * times) / 2.0);
+    // each pixel the mean of three by three points in it, its colours weighed by how opaque they are
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0u32; 4];
+            for k in 0..9u32 {
+                let u = (x as f32 + ((k % 3) as f32 + 0.5) / 3.0 - left) / times;
+                let v = (y as f32 + ((k / 3) as f32 + 0.5) / 3.0 - top) / times;
+                if u < 0.0 || v < 0.0 || u >= pw as f32 || v >= ph as f32 {
+                    continue;
+                }
+                let i = ((v as u32 * pw + u as u32) * 4) as usize;
+                let Some([r, g, b, a]) = px.get(i..i + 4).and_then(|p| <[u8; 4]>::try_from(p).ok()) else { continue };
+                for (s, c) in sum.iter_mut().zip([r, g, b]) {
+                    *s += u32::from(c) * u32::from(a);
+                }
+                sum[3] += u32::from(a);
+            }
+            let of = |c: u32| c.checked_div(sum[3]).unwrap_or(0) as u8;
+            out.extend_from_slice(&[of(sum[0]), of(sum[1]), of(sum[2]), (sum[3] / 9) as u8]);
+        }
+    }
+    Some(out)
+}
+
 fn scaled(p: &crate::story::Preview, width: u32, height: u32) -> Vec<u8> {
     let (pw, ph) = (p.width.max(1), p.height.max(1));
     let mut out = Vec::with_capacity(width as usize * height as usize * 4);
@@ -410,9 +463,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
             thumbnail(layer, width, height, w.value, w.flags, Ground { checker, flat })
         }
         _ if id >= PREVIEW => {
-            let k = id - PREVIEW;
-            let (t, g, s) = ((k >> 16) as usize & 0xFF, (k >> 8) as usize & 0xFF, k as usize & 0xFF);
-            let sub = e.tools().tools.get(t)?.groups.get(g)?.sub_tools.get(s)?;
+            let sub = pictured(e, PREVIEW, id)?;
             let colour = if w.flags & ROW_DARK != 0 { 0x000000 } else { row_colour(&sub.settings) };
             stroke_preview(&sub.settings, width, height, w.value, ROW_STROKE, colour, None)
         }
@@ -1204,8 +1255,9 @@ mod tests {
         let mut e = Editor::new(Document::new(64, 48, 72));
         let mut images = Images::default();
         // the pencil's preview draws something white on clear
-        let v = images.want(PREVIEW | (1 << 16), 60.0, 20.0, 2.0, 1, 0.0);
-        let img = images.get(PREVIEW | (1 << 16), &e).expect("preview");
+        let id = sub_tool_picture(PREVIEW, 1, 0, 0).expect("a number");
+        let v = images.want(id, 60.0, 20.0, 2.0, 1, 0.0);
+        let img = images.get(id, &e).expect("preview");
         assert_eq!((img.width, img.height, img.version), (120, 40, v));
         assert!(img.rgba.chunks(4).any(|p| p[3] > 40 && p[0] > 200));
         assert!(img.rgba.chunks(4).any(|p| p[3] == 0));

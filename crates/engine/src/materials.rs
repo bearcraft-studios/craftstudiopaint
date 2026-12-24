@@ -7,8 +7,11 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// A tip picture's side, pixels.
 pub const TIP_SIZE: usize = 128;
-/// The side, pixels, of a paper brought in from another app's picture.
-pub const PAPER_SIZE: usize = 256;
+/// The longest side a tip picture is kept at, pixels: ours are smaller, one brought in is scaled down
+/// to it.
+pub const MOST_TIP_SIDE: usize = 512;
+/// The side of a plain paper, pixels.
+const PAPER_SIZE: usize = 256;
 /// The most pixels a paper's side may have.
 pub const MOST_PAPER_SIDE: usize = 4096;
 
@@ -189,19 +192,34 @@ pub const PAPER_NAMES: [&str; paper::COUNT] = [
     "Canvas",
 ];
 
-/// A tip picture and its smaller copies (each half the last, down to one pixel), and where a
-/// picture of its own two tones holds each.
+/// A tip picture and its smaller copies (each half the last, down to one pixel), and for a picture of
+/// several tones where between the main and the sub colour each pixel lies, for one of colours of its
+/// own those.
 #[derive(Debug)]
 pub struct TipImage {
     levels: Vec<(usize, Vec<u8>)>,
     tone: Option<Vec<u8>>,
+    colours: Option<Vec<u8>>,
 }
 
 impl TipImage {
     fn with_tone(pixels: Vec<u8>, tone: Option<Vec<u8>>) -> TipImage {
         let mut t = TipImage::new(pixels);
-        t.tone = tone.filter(|v| v.len() == TIP_SIZE * TIP_SIZE);
+        let n = t.side();
+        t.tone = tone.filter(|v| v.len() == n * n);
         t
+    }
+
+    fn of(p: TipPicture) -> TipImage {
+        let mut t = TipImage::with_tone(p.paint, p.tone);
+        let n = t.side();
+        t.colours = p.colours.filter(|v| v.len() == n * n * 3);
+        t
+    }
+
+    /// The full-size picture's side, pixels.
+    pub fn side(&self) -> usize {
+        self.levels.first().map_or(0, |(n, _)| *n)
     }
 
     /// Whether the picture holds its own two tones.
@@ -213,40 +231,57 @@ impl TipImage {
     /// painted in the main colour, 1 where its light parts lie, painted in the sub colour; none for
     /// a picture of one colour, painted in the main colour throughout.
     pub fn tone(&self, u: f32, v: f32) -> Option<f32> {
-        let px = self.tone.as_ref()?;
-        let n = TIP_SIZE;
-        let (u, v) =
-            (if u.is_finite() { u.clamp(0.0, 1.0) } else { 0.5 }, if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 });
-        let (fx, fy) =
-            ((u * n as f32 - 0.5).clamp(0.0, (n - 1) as f32), (v * n as f32 - 0.5).clamp(0.0, (n - 1) as f32));
-        let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
-        let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
-        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-        let at = |x: usize, y: usize| px.get(y * n + x).map_or(0.0, |&p| f32::from(p) / 255.0);
-        let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
-        let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
-        Some(top + (bottom - top) * ty)
+        self.tone.as_ref().map(|px| bilinear(px, self.side(), 1, 0, u, v))
     }
 
+    /// The picture's own colour at `u`, `v` (red, green and blue, 0..1): none for a picture painted in
+    /// the drawing colours.
+    pub fn colour(&self, u: f32, v: f32) -> Option<[f32; 3]> {
+        self.colours.as_ref().map(|px| [0, 1, 2].map(|k| bilinear(px, self.side(), 3, k, u, v)))
+    }
+
+    /// The full-size picture's paint, tone and colours one after the other, and how many planes they are:
+    /// one of paint alone, two with a tone, five with colours too.
+    pub fn all_planes(&self) -> (usize, Vec<u8>) {
+        let mut all = self.pixels().to_vec();
+        let tone = self.tone.as_deref().unwrap_or_default();
+        all.extend_from_slice(tone);
+        match (&self.colours, tone.is_empty()) {
+            (Some(c), false) => {
+                all.extend_from_slice(c);
+                (5, all)
+            }
+            (_, false) => (2, all),
+            (_, true) => (1, all),
+        }
+    }
+
+    /// A picture's paint, row by row (a square of any side).
     fn new(pixels: Vec<u8>) -> TipImage {
-        let mut levels = vec![(TIP_SIZE, pixels)];
+        let mut levels = vec![(square_side(pixels.len()).unwrap_or(0), pixels)];
         while let Some((n, px)) = levels.last()
             && *n > 1
         {
             let h = n / 2;
             let mut down = vec![0u8; h * h];
-            for y in 0..h {
-                for x in 0..h {
-                    let at =
-                        |dx: usize, dy: usize| u32::from(px.get((2 * y + dy) * n + 2 * x + dx).copied().unwrap_or(0));
-                    if let Some(d) = down.get_mut(y * h + x) {
-                        *d = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+            if n % 2 == 1 {
+                let whole: Vec<f32> = px.iter().map(|&p| f32::from(p) / 255.0).collect();
+                down = to_bytes(&stretched(&whole, (*n, *n), (h, h)));
+            } else {
+                for y in 0..h {
+                    for x in 0..h {
+                        let at = |dx: usize, dy: usize| {
+                            u32::from(px.get((2 * y + dy) * n + 2 * x + dx).copied().unwrap_or(0))
+                        };
+                        if let Some(d) = down.get_mut(y * h + x) {
+                            *d = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                        }
                     }
                 }
             }
             levels.push((h, down));
         }
-        TipImage { levels, tone: None }
+        TipImage { levels, tone: None, colours: None }
     }
 
     /// The picture at `u`, `v` (0..1 across it), read from the copy whose pixels are about
@@ -255,7 +290,7 @@ impl TipImage {
         if !(u.is_finite() && v.is_finite()) || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
             return 0.0;
         }
-        let want = if footprint.is_finite() && footprint > 0.0 { (1.0 / footprint).max(1.0) } else { TIP_SIZE as f32 };
+        let want = if footprint.is_finite() && footprint > 0.0 { (1.0 / footprint).max(1.0) } else { f32::MAX };
         let (n, px) = self
             .levels
             .iter()
@@ -285,18 +320,46 @@ impl TipImage {
     }
 }
 
-/// A paper texture that tiles: a square of its own side.
+/// The side of a square of `len` pixels: none when they make no square.
+fn square_side(len: usize) -> Option<usize> {
+    let side = (len as f64).sqrt().round() as usize;
+    (side > 0 && side * side == len).then_some(side)
+}
+
+/// Part `k` of `step` of the pixels of a square of side `n`, at `u`, `v` (0..1 across it).
+fn bilinear(px: &[u8], n: usize, step: usize, k: usize, u: f32, v: f32) -> f32 {
+    if n == 0 {
+        return 0.0;
+    }
+    let place = |t: f32| {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.5 };
+        (t * n as f32 - 0.5).clamp(0.0, (n - 1) as f32)
+    };
+    let (fx, fy) = (place(u), place(v));
+    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let at = |x: usize, y: usize| px.get((y * n + x) * step + k).map_or(0.0, |&p| f32::from(p) / 255.0);
+    let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+    let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+    top + (bottom - top) * ty
+}
+
+/// A paper texture that tiles: its own width and height, and how many canvas pixels its width covers
+/// at 100 % (a paper known only by a smaller picture of it covers more than it has).
 #[derive(Debug)]
 pub struct PaperImage {
-    side: usize,
+    size: (usize, usize),
+    across: f32,
     pixels: Vec<u8>,
     /// The picture's mean value, 0..1.
     mean: f32,
 }
 
 impl PaperImage {
-    /// A paper from its pixels, row by row: none unless they make a square.
+    /// A square paper from its pixels, row by row: none unless they make a square.
     pub fn new(pixels: Vec<u8>) -> Option<PaperImage> {
+<<<<<<< 1aa5d6f37b034bb83ee82a61c2a3a51c64788035
         let side = (pixels.len() as f64).sqrt().round() as usize;
         (side > 0 && side <= MOST_PAPER_SIDE && side * side == pixels.len()).then(|| PaperImage::of(side, pixels))
     }
@@ -310,24 +373,41 @@ impl PaperImage {
     /// The picture's mean value, 0..1: what an emphasised texture is drawn apart about.
     pub fn mean(&self) -> f32 {
         self.mean
+=======
+        let side = square_side(pixels.len()).filter(|n| *n <= MOST_PAPER_SIDE)?;
+        Some(PaperImage { size: (side, side), across: side as f32, pixels })
+>>>>>>> 9bca2a5
     }
 
-    /// The paper's side, pixels.
-    pub fn side(&self) -> usize {
-        self.side
+    fn of(p: PaperPicture) -> PaperImage {
+        PaperImage { size: (p.width, p.height), across: p.across, pixels: p.pixels }
     }
 
-    /// The paper at texel (`x`, `y`), wrapping round, bilinear.
+    /// The paper's width and height, pixels.
+    pub fn size(&self) -> (usize, usize) {
+        self.size
+    }
+
+    /// How many canvas pixels its width covers at 100 %.
+    pub fn across(&self) -> f32 {
+        self.across
+    }
+
+    /// The paper at (`x`, `y`), canvas pixels at 100 %, wrapping round, bilinear.
     pub fn sample(&self, x: f32, y: f32) -> f32 {
         if !(x.is_finite() && y.is_finite()) {
             return 1.0;
         }
-        let n = self.side as i64;
-        let (fx, fy) = (x - 0.5, y - 0.5);
+        let (w, h) = (self.size.0 as i64, self.size.1 as i64);
+        if w == 0 || h == 0 {
+            return 1.0;
+        }
+        let k = w as f32 / self.across;
+        let (fx, fy) = (x * k - 0.5, y * k - 0.5);
         let (x0, y0) = (fx.floor(), fy.floor());
         let (tx, ty) = (fx - x0, fy - y0);
         let at = |x: i64, y: i64| -> f32 {
-            let i = (y.rem_euclid(n) * n + x.rem_euclid(n)) as usize;
+            let i = (y.rem_euclid(h) * w + x.rem_euclid(w)) as usize;
             self.pixels.get(i).map_or(1.0, |&p| f32::from(p) / 255.0)
         };
         let (ix, iy) = (x0 as i64, y0 as i64);
@@ -348,7 +428,7 @@ static PAPERS: [OnceLock<PaperImage>; paper::COUNT] = [const { OnceLock::new() }
 /// in with a sub tool file from [`ADDED`] on.
 pub fn tip_image(id: u16) -> Option<&'static TipImage> {
     if id >= ADDED {
-        return added(&ADDED_TIPS, id).map(|a| a.0);
+        return made(&ADDED_TIPS, id);
     }
     let slot = TIPS.get(usize::from(id))?;
     Some(slot.get_or_init(|| TipImage::with_tone(draw_tip(id), draw_tone(id))))
@@ -357,12 +437,16 @@ pub fn tip_image(id: u16) -> Option<&'static TipImage> {
 /// Paper `id`, drawn the first time it is asked for (from [`ADDED`] on: one brought in).
 pub fn paper_image(id: u16) -> Option<&'static PaperImage> {
     if id >= ADDED {
-        return added(&ADDED_PAPERS, id).map(|a| a.0);
+        return made(&ADDED_PAPERS, id);
     }
     let slot = PAPERS.get(usize::from(id))?;
     Some(slot.get_or_init(|| {
         let (side, pixels) = draw_paper(id);
+<<<<<<< 1aa5d6f37b034bb83ee82a61c2a3a51c64788035
         PaperImage::of(side, pixels)
+=======
+        PaperImage { size: (side, side), across: side as f32, pixels }
+>>>>>>> 9bca2a5
     }))
 }
 
@@ -373,67 +457,311 @@ pub const ADDED: u16 = 0x8000;
 /// The most pictures of each kind brought in while the app runs.
 const MOST_ADDED: usize = 4096;
 
-/// A picture brought in: its image, its name and its pixels' fingerprint (the same picture brought
-/// in again takes the same number).
-type Added<T> = (&'static T, String, u64);
-
-static ADDED_TIPS: Mutex<Vec<Added<TipImage>>> = Mutex::new(Vec::new());
-static ADDED_PAPERS: Mutex<Vec<Added<PaperImage>>> = Mutex::new(Vec::new());
-
-fn added<T>(list: &Mutex<Vec<Added<T>>>, id: u16) -> Option<(&'static T, String)> {
-    let list = list.lock().unwrap_or_else(PoisonError::into_inner);
-    list.get(usize::from(id.checked_sub(ADDED)?)).map(|a| (a.0, a.1.clone()))
+/// A tip picture to bring in: a square of paint (255 = all of it); for one of several tones where
+/// between the main colour (0) and the sub colour (255) each pixel lies; for one with colours of its
+/// own those (red, green, blue).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TipPicture {
+    pub side: usize,
+    pub paint: Vec<u8>,
+    pub tone: Option<Vec<u8>>,
+    pub colours: Option<Vec<u8>>,
 }
 
-fn fingerprint(pixels: &[u8]) -> u64 {
-    // FNV-1a
-    pixels.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+/// A paper to bring in, row by row, 255 where paint holds, and how many canvas pixels its width covers
+/// at 100 %.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaperPicture {
+    pub width: usize,
+    pub height: usize,
+    pub across: f32,
+    pub pixels: Vec<u8>,
 }
 
-fn add<T>(list: &Mutex<Vec<Added<T>>>, pixels: Vec<u8>, name: &str, make: fn(Vec<u8>) -> T) -> Option<u16> {
-    let print = fingerprint(&pixels);
+/// A visible pixel this light (of 255) or lighter makes a picture one of several tones.
+const LIGHT: u32 = 30;
+/// A visible pixel whose red, green and blue differ by this much or more makes it one of colours.
+const COLOURED: u8 = 24;
+
+/// How light a colour (red, green, blue) is: a coloured picture's tone where only two colours are laid.
+pub fn luma([r, g, b]: [u8; 3]) -> u8 {
+    ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000) as u8
+}
+
+impl TipPicture {
+    /// One of paint alone: none unless it makes a square of at most [`MOST_TIP_SIDE`].
+    pub fn plain(paint: Vec<u8>) -> Option<TipPicture> {
+        let side = square_side(paint.len()).filter(|n| *n <= MOST_TIP_SIDE)?;
+        Some(TipPicture { side, paint, tone: None, colours: None })
+    }
+
+    /// A picture of paint alone (`w` x `h`, 255 = all of it), fitted into the square with its sides in
+    /// proportion: a small one each pixel a block, a large one scaled down.
+    pub fn from_paint(w: usize, h: usize, paint: &[u8]) -> TipPicture {
+        let side = tip_side(w.max(h));
+        let src: Vec<f32> = paint.iter().map(|&p| f32::from(p) / 255.0).collect();
+        TipPicture { side, paint: to_bytes(&fitted(&src, w, h, side)), tone: None, colours: None }
+    }
+
+    /// A picture's straight RGBA pixels as a sub tool file's materials have them: the paint is where it
+    /// is opaque, its dark parts the main colour's and its light parts the sub colour's (measured: a
+    /// tip drawn light on clear paints in the sub colour), one of colours keeps its own.
+    pub fn from_rgba(w: usize, h: usize, rgba: &[u8]) -> TipPicture {
+        let px = rgba.as_chunks::<4>().0;
+        let seen = || px.iter().take(w * h).filter(|p| p[3] > 20);
+        let coloured = seen().any(|p| p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) >= COLOURED);
+        let toned = coloured || seen().any(|p| u32::from(luma([p[0], p[1], p[2]])) >= LIGHT);
+        let side = tip_side(w.max(h));
+        let part = |of: &dyn Fn(&[u8; 4]) -> f32| {
+            let src: Vec<f32> = px.iter().take(w * h).map(of).collect();
+            fitted(&src, w, h, side)
+        };
+        let alpha = |p: &[u8; 4]| f32::from(p[3]) / 255.0;
+        let paint = part(&alpha);
+        // (a part of a pixel's paint weighs its colour: a clear pixel's says nothing)
+        let share = |v: Vec<f32>| -> Vec<u8> {
+            to_bytes(&v.iter().zip(&paint).map(|(v, a)| if *a > 0.0 { v / a } else { 0.0 }).collect::<Vec<_>>())
+        };
+        let colours: Option<Vec<u8>> = coloured.then(|| {
+            let planes = [0usize, 1, 2].map(|k| share(part(&|p| alpha(p) * f32::from(p[k]) / 255.0)));
+            let [r, g, b] = &planes;
+            r.iter().zip(g).zip(b).flat_map(|((r, g), b)| [*r, *g, *b]).collect()
+        });
+        let tone = match &colours {
+            Some(c) => Some(c.as_chunks::<3>().0.iter().map(|p| luma(*p)).collect()),
+            None => toned.then(|| share(part(&|p| alpha(p) * f32::from(luma([p[0], p[1], p[2]])) / 255.0))),
+        };
+        TipPicture { side, paint: to_bytes(&paint), tone, colours }
+    }
+
+    /// From its paint, tone and colours one after the other, as [`TipImage::all_planes`] gives them (one
+    /// plane, two, or five).
+    pub fn from_planes(planes: usize, all: Vec<u8>) -> Option<TipPicture> {
+        let side = square_side(all.len().checked_div(planes)?)?;
+        let mut p = TipPicture {
+            side,
+            paint: Vec::new(),
+            tone: (planes >= 2).then(Vec::new),
+            colours: (planes >= 5).then(Vec::new),
+        };
+        p.put(all);
+        p.is_whole().then_some(p)
+    }
+
+    fn is_whole(&self) -> bool {
+        let n = self.side * self.side;
+        self.side > 0
+            && self.side <= MOST_TIP_SIDE
+            && self.paint.len() == n
+            && self.tone.as_ref().is_none_or(|t| t.len() == n)
+            && self.colours.as_ref().is_none_or(|c| c.len() == n * 3)
+    }
+}
+
+impl PaperPicture {
+    /// A picture of how far paint holds (`w` x `h`), scaled down when it is larger than a paper is kept.
+    fn of(w: usize, h: usize, held: &[f32]) -> PaperPicture {
+        let most = w.max(h);
+        let (nw, nh) = if most > KEPT_PAPER_SIDE {
+            let to = |v: usize| (v * KEPT_PAPER_SIDE).div_ceil(most).max(1);
+            (to(w), to(h))
+        } else {
+            (w, h)
+        };
+        let pixels = if (nw, nh) == (w, h) { to_bytes(held) } else { to_bytes(&stretched(held, (w, h), (nw, nh))) };
+        PaperPicture { width: nw, height: nh, across: w as f32, pixels }
+    }
+
+    /// From a brush file's pattern (`w` x `h` RGBA pixels): paint holds where it is light or clear, less
+    /// where it is dark and opaque.
+    pub fn from_pattern(w: usize, h: usize, rgba: &[u8]) -> PaperPicture {
+        let held: Vec<f32> = coverage(w, h, rgba).into_iter().map(|c| 1.0 - c).collect();
+        PaperPicture::of(w, h, &held)
+    }
+
+    /// From a sub tool file's material picture (drawn dark on clear): paint holds where it is dark and
+    /// opaque, none where it is clear (measured: the papers' strokes follow the pictures' opaque parts).
+    pub fn from_material(w: usize, h: usize, rgba: &[u8]) -> PaperPicture {
+        PaperPicture::of(w, h, &coverage(w, h, rgba))
+    }
+
+    fn is_whole(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.width.max(self.height) <= MOST_PAPER_SIDE
+            && self.pixels.len() == self.width * self.height
+            && self.across.is_finite()
+            && self.across >= 1.0
+    }
+}
+
+/// The longest side a brush file's pattern is kept at.
+const KEPT_PAPER_SIDE: usize = 2048;
+
+/// The side a tip picture brought in is kept at: its own longer side up to the most kept, a small one's
+/// a whole number of times it, so that its pixels stay the crisp blocks they are.
+fn tip_side(longest: usize) -> usize {
+    match longest {
+        0 => 1,
+        n if n >= TIP_SIZE => n.min(MOST_TIP_SIDE),
+        n => n * TIP_SIZE.div_ceil(n),
+    }
+}
+
+/// A picture brought in: what it was made from until it is first asked for, then its image (kept for as
+/// long as the app runs, as our own pictures are); its name; its pixels' fingerprint (the same picture
+/// brought in again takes the same number).
+struct Added<P, T: 'static> {
+    from: Option<Packed<P>>,
+    image: Option<&'static T>,
+    make: fn(P) -> T,
+    name: String,
+    print: u64,
+}
+
+/// A picture nobody has asked for yet, its pixels packed: of hundreds of brushes brought in few are
+/// drawn with.
+struct Packed<P> {
+    /// The picture without its pixels.
+    bare: P,
+    pixels: Vec<u8>,
+}
+
+/// A picture whose pixels can be taken out of it and put back.
+trait Pixels {
+    fn take(&mut self) -> Vec<u8>;
+    /// Its pixels back, as `take` gave them.
+    fn put(&mut self, pixels: Vec<u8>);
+}
+
+impl Pixels for TipPicture {
+    fn take(&mut self) -> Vec<u8> {
+        let mut all = std::mem::take(&mut self.paint);
+        for part in [&mut self.tone, &mut self.colours].into_iter().flatten() {
+            all.append(part);
+        }
+        all
+    }
+
+    fn put(&mut self, mut pixels: Vec<u8>) {
+        let n = self.side * self.side;
+        for (part, len) in [(&mut self.colours, n * 3), (&mut self.tone, n)] {
+            if let Some(p) = part {
+                *p = pixels.split_off(pixels.len().saturating_sub(len));
+            }
+        }
+        self.paint = pixels;
+    }
+}
+
+impl Pixels for PaperPicture {
+    fn take(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.pixels)
+    }
+
+    fn put(&mut self, pixels: Vec<u8>) {
+        self.pixels = pixels;
+    }
+}
+
+impl<P: Pixels> Packed<P> {
+    fn of(mut p: P) -> Packed<P> {
+        let pixels = miniz_oxide::deflate::compress_to_vec(&p.take(), 1);
+        Packed { bare: p, pixels }
+    }
+
+    fn whole(self) -> P {
+        let mut p = self.bare;
+        p.put(miniz_oxide::inflate::decompress_to_vec(&self.pixels).unwrap_or_default());
+        p
+    }
+}
+
+static ADDED_TIPS: Mutex<Vec<Added<TipPicture, TipImage>>> = Mutex::new(Vec::new());
+static ADDED_PAPERS: Mutex<Vec<Added<PaperPicture, PaperImage>>> = Mutex::new(Vec::new());
+
+/// The image of picture `id` of those brought in, made now when it is asked for the first time.
+fn made<P: Pixels, T>(list: &Mutex<Vec<Added<P, T>>>, id: u16) -> Option<&'static T> {
     let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(i) = list.iter().position(|a| a.2 == print) {
+    let a = list.get_mut(usize::from(id.checked_sub(ADDED)?))?;
+    if a.image.is_none() {
+        let image = (a.make)(a.from.take()?.whole());
+        a.image = Some(Box::leak(Box::new(image)));
+    }
+    a.image
+}
+
+fn name_of<P, T>(list: &Mutex<Vec<Added<P, T>>>, id: u16) -> Option<String> {
+    let list = list.lock().unwrap_or_else(PoisonError::into_inner);
+    list.get(usize::from(id.checked_sub(ADDED)?)).map(|a| a.name.clone())
+}
+
+/// A fingerprint of `parts` (FNV-1a), each told apart from the next.
+fn fingerprint(parts: &[&[u8]]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for p in parts {
+        for b in (p.len() as u64).to_le_bytes().iter().chain(p.iter()) {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn add<P: Pixels, T>(list: &Mutex<Vec<Added<P, T>>>, from: P, print: u64, name: &str, make: fn(P) -> T) -> Option<u16> {
+    let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(i) = list.iter().position(|a| a.print == print) {
         return u16::try_from(i).ok().map(|i| ADDED + i);
     }
     if list.len() >= MOST_ADDED {
         return None;
     }
-    // kept for as long as the app runs, as our own pictures are
-    let image: &'static T = Box::leak(Box::new(make(pixels)));
-    list.push((image, name.chars().filter(|c| !c.is_control()).take(64).collect(), print));
+    let name = name.chars().filter(|c| !c.is_control()).take(64).collect();
+    list.push(Added { from: Some(Packed::of(from)), image: None, make, name, print });
     u16::try_from(list.len() - 1).ok().map(|i| ADDED + i)
 }
 
-/// A tip picture brought in (`TIP_SIZE` × `TIP_SIZE` coverage, 255 = paint): its number, the same
-/// one for the same picture (none when there are too many).
+/// A tip picture of paint alone brought in (a square of coverage, 255 = paint): its number, the same one
+/// for the same picture (none when there are too many).
 pub fn add_tip(pixels: Vec<u8>, name: &str) -> Option<u16> {
-    if pixels.len() != TIP_SIZE * TIP_SIZE {
-        return None;
-    }
-    add(&ADDED_TIPS, pixels, name, TipImage::new)
+    add_tip_picture(TipPicture::plain(pixels)?, name)
 }
 
-/// A paper brought in (a square of any side up to [`MOST_PAPER_SIDE`], row by row, 255 where paint
-/// holds): its number.
+/// A tip picture brought in, with its tones or colours: its number.
+pub fn add_tip_picture(p: TipPicture, name: &str) -> Option<u16> {
+    if !p.is_whole() {
+        return None;
+    }
+    let none: &[u8] = &[];
+    let print = fingerprint(&[&p.paint, p.tone.as_deref().unwrap_or(none), p.colours.as_deref().unwrap_or(none)]);
+    add(&ADDED_TIPS, p, print, name, TipImage::of)
+}
+
+/// A square paper brought in (any side up to [`MOST_PAPER_SIDE`], row by row, 255 where paint holds),
+/// a canvas pixel each at 100 %: its number.
 pub fn add_paper(pixels: Vec<u8>, name: &str) -> Option<u16> {
-    let image = PaperImage::new(pixels)?;
-    add(&ADDED_PAPERS, image.pixels, name, |pixels| PaperImage {
-        side: (pixels.len() as f64).sqrt().round() as usize,
-        pixels,
-    })
+    let side = square_side(pixels.len())?;
+    add_paper_picture(PaperPicture { width: side, height: side, across: side as f32, pixels }, name)
+}
+
+/// A paper of any width and height brought in: its number.
+pub fn add_paper_picture(p: PaperPicture, name: &str) -> Option<u16> {
+    if !p.is_whole() {
+        return None;
+    }
+    let print = fingerprint(&[&p.pixels, &p.width.to_le_bytes(), &p.across.to_le_bytes()]);
+    add(&ADDED_PAPERS, p, print, name, PaperImage::of)
 }
 
 /// The papers brought in so far: their numbers and names, in the order they came.
 pub fn added_papers() -> Vec<(u16, String)> {
     let list = ADDED_PAPERS.lock().unwrap_or_else(PoisonError::into_inner);
-    list.iter().enumerate().filter_map(|(i, a)| Some((ADDED + u16::try_from(i).ok()?, a.1.clone()))).collect()
+    list.iter().enumerate().filter_map(|(i, a)| Some((ADDED + u16::try_from(i).ok()?, a.name.clone()))).collect()
 }
 
 /// A tip picture's name: ours, or the one it was brought in with.
 pub fn tip_name(id: u16) -> String {
     if id >= ADDED {
-        return added(&ADDED_TIPS, id).map(|a| a.1).unwrap_or_default();
+        return name_of(&ADDED_TIPS, id).unwrap_or_default();
     }
     TIP_NAMES.get(usize::from(id)).map(|n| (*n).to_owned()).unwrap_or_default()
 }
@@ -441,7 +769,7 @@ pub fn tip_name(id: u16) -> String {
 /// A paper's name: ours, or the one it was brought in with.
 pub fn paper_name(id: u16) -> String {
     if id >= ADDED {
-        return added(&ADDED_PAPERS, id).map(|a| a.1).unwrap_or_default();
+        return name_of(&ADDED_PAPERS, id).unwrap_or_default();
     }
     PAPER_NAMES.get(usize::from(id)).map(|n| (*n).to_owned()).unwrap_or_default()
 }
@@ -460,21 +788,17 @@ fn coverage(w: usize, h: usize, rgba: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// `src` (`w` × `h`) sampled at `n` × `n`: the whole picture fitted in with its sides in
-/// proportion and centred (`fit`), or stretched over the square; each pixel the mean of what it
-/// covers (outside the picture counts as nothing).
-fn resample(src: &[f32], w: usize, h: usize, n: usize, fit: bool) -> Vec<f32> {
+/// `src` (`w` × `h`) fitted whole into a square of side `n`, its sides in proportion, centred; each
+/// pixel the mean of what it covers (outside the picture counts as nothing).
+fn fitted(src: &[f32], w: usize, h: usize, n: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; n * n];
     if w == 0 || h == 0 || n == 0 {
         return out;
     }
-    let (sx, sy) = if fit {
-        let s = w.max(h) as f32 / n as f32;
-        (s, s)
-    } else {
-        (w as f32 / n as f32, h as f32 / n as f32)
-    };
-    let (ox, oy) = ((n as f32 - w as f32 / sx) / 2.0, (n as f32 - h as f32 / sy) / 2.0);
+    let step = w.max(h) as f32 / n as f32;
+    let (sx, sy) = (step, step);
+    // (whole pixels, so that a picture kept at its own size stays crisp)
+    let (ox, oy) = (((n as f32 - w as f32 / sx) / 2.0).floor(), ((n as f32 - h as f32 / sy) / 2.0).floor());
     for y in 0..n {
         for x in 0..n {
             // the source rectangle this pixel covers
@@ -504,24 +828,30 @@ fn to_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
 }
 
-/// A tip picture from a picture's RGBA pixels (dark and opaque is paint), fitted into the square
-/// with its sides in proportion.
-pub fn tip_from_rgba(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
-    to_bytes(&resample(&coverage(w, h, rgba), w, h, TIP_SIZE, true))
-}
-
-/// A paper from a picture's RGBA pixels, stretched over the tile: paint holds where the picture
-/// is light or clear, less where it is dark and opaque (a brush file's pattern).
-pub fn paper_from_rgba(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
-    let held: Vec<f32> = coverage(w, h, rgba).into_iter().map(|c| 1.0 - c).collect();
-    to_bytes(&resample(&held, w, h, PAPER_SIZE, false))
-}
-
-/// A paper from a sub tool file's material picture (drawn dark on clear), stretched over the
-/// tile: paint holds where it is dark and opaque, none where it is clear (measured: the papers'
-/// strokes follow the pictures' opaque parts).
-pub fn paper_from_material(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
-    to_bytes(&resample(&coverage(w, h, rgba), w, h, PAPER_SIZE, false))
+/// `src` (`w` x `h`) as a picture of another size, stretched over it, each pixel the mean of what it
+/// covers.
+fn stretched(src: &[f32], (w, h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<f32> {
+    // the pixels of `from` each of `to` covers, and how much of each
+    let shares = |from: usize, to: usize| -> Vec<Vec<(usize, f32)>> {
+        let step = from as f32 / to.max(1) as f32;
+        (0..to)
+            .map(|i| {
+                let (a, b) = (i as f32 * step, (i as f32 + 1.0) * step);
+                (a.floor() as usize..(b.ceil() as usize).min(from))
+                    .map(|k| (k, (((k + 1) as f32).min(b) - (k as f32).max(a)).max(0.0) / step))
+                    .collect()
+            })
+            .collect()
+    };
+    let (across, down) = (shares(w, nw), shares(h, nh));
+    let mut out = Vec::with_capacity(nw * nh);
+    for ys in &down {
+        for xs in &across {
+            let row = |y: usize| xs.iter().map(|(x, s)| src.get(y * w + x).copied().unwrap_or(0.0) * s).sum::<f32>();
+            out.push(ys.iter().map(|(y, s)| row(*y) * s).sum());
+        }
+    }
+    out
 }
 
 // ---- drawing the tips ----
@@ -1812,7 +2142,7 @@ mod tests {
         // measured on the paper we match: its grain holding 5 px across (correlation 0.5) and 2 down,
         // its finest part against its neighbours 0.05
         let p = paper_image(paper::COARSE).unwrap();
-        let n = p.side();
+        let n = p.size().0;
         let v: Vec<f32> = p.pixels().iter().map(|&b| f32::from(b) / 255.0).collect();
         let mean = v.iter().sum::<f32>() / v.len() as f32;
         let var = v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32;
@@ -2141,7 +2471,7 @@ mod tests {
     fn papers_tile_and_vary() {
         for id in 0..paper::COUNT as u16 {
             let p = paper_image(id).unwrap();
-            let n = p.side();
+            let n = p.size().0;
             assert_eq!(p.pixels().len(), n * n);
             let (lo, hi) = p.pixels().iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
             assert!(hi - lo > 80, "paper {id} is flat: {lo}..{hi}");
@@ -2162,12 +2492,13 @@ mod tests {
                 rgba[(y * w + x) * 4 + 3] = 255;
             }
         }
-        let tip = tip_from_rgba(w, h, &rgba);
-        assert_eq!(tip.len(), TIP_SIZE * TIP_SIZE);
+        let tip = TipPicture::from_rgba(w, h, &rgba).paint;
+        // (a small picture's pixels as whole blocks: four across each)
+        assert_eq!(tip.len(), 160 * 160);
         // fitted in proportion: the middle column painted top to bottom, the sides clear
-        let at = |x: usize, y: usize| tip[y * TIP_SIZE + x];
-        assert!(at(64, 2) > 250 && at(64, 125) > 250 && at(64, 64) > 250);
-        assert!(at(10, 64) == 0 && at(117, 64) == 0);
+        let at = |x: usize, y: usize| tip[y * 160 + x];
+        assert!(at(80, 0) > 250 && at(80, 159) > 250 && at(40, 80) > 250 && at(119, 80) > 250);
+        assert!(at(39, 80) == 0 && at(120, 80) == 0);
         // dark on white reads the same as dark on clear
         let mut white = vec![255u8; 4 * 4 * 4];
         white[..4].copy_from_slice(&[0, 0, 0, 255]);
@@ -2185,13 +2516,79 @@ mod tests {
             let dark = (i % 8 + i / 8) % 2 == 0;
             checker[i * 4..i * 4 + 4].copy_from_slice(if dark { &[0, 0, 0, 255] } else { &[255, 255, 255, 255] });
         }
-        let paper = paper_from_rgba(8, 8, &checker);
-        assert_eq!(paper.len(), PAPER_SIZE * PAPER_SIZE);
-        assert!(paper[0] == 0 && paper[PAPER_SIZE / 8] == 255, "{} {}", paper[0], paper[PAPER_SIZE / 8]);
+        let paper = PaperPicture::from_pattern(8, 8, &checker).pixels;
+        assert_eq!(paper.len(), 64, "at its own size");
+        assert!(paper[0] == 0 && paper[1] == 255, "{} {}", paper[0], paper[1]);
         let pid = add_paper(paper, "Checks").unwrap();
         assert!(paper_image(pid).is_some() && added_papers().iter().any(|(i, n)| *i == pid && n == "Checks"));
         assert_eq!(paper_name(pid), "Checks");
         assert!(tip_image(ADDED + 4000).is_none());
+    }
+
+    #[test]
+    fn a_picture_brought_in_keeps_its_own_detail() {
+        // lines a pixel wide, two pixels apart, 300 x 150: at 128 a side they ran into one grey
+        let (w, h) = (300usize, 150usize);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [0, 0, 0, if i % w % 2 == 0 { 255 } else { 0 }]).collect();
+        let id = add_tip_picture(TipPicture::from_rgba(w, h, &rgba), "Fine lines").unwrap();
+        let t = tip_image(id).unwrap();
+        assert_eq!(t.side(), 300);
+        let row = |x: usize| t.pixels()[150 * 300 + x];
+        assert!((0..300).all(|x| row(x) == if x % 2 == 0 { 255 } else { 0 }));
+        assert_eq!((t.pixels()[74 * 300], t.pixels()[75 * 300], t.pixels()[225 * 300]), (0, 255, 0));
+        // its smaller copies stay as dark (sides that don't halve evenly among them)
+        assert!((t.sample(0.5, 0.5, 1.0 / 9.0) - 0.5).abs() < 0.03, "{}", t.sample(0.5, 0.5, 1.0 / 9.0));
+        // a larger one comes down to the most kept
+        assert_eq!(TipPicture::from_paint(2000, 1000, &vec![255; 2_000_000]).side, MOST_TIP_SIDE);
+        assert!(add_tip(vec![0; 600 * 600], "too large").is_none());
+    }
+
+    #[test]
+    fn light_parts_and_colours_of_a_picture_are_kept() {
+        // left half black, right half white, a clear row at the foot: the white part paints too, in the
+        // sub colour (it came in as nothing)
+        let picture = |right: [u8; 4]| -> Vec<u8> {
+            (0..200 * 200)
+                .flat_map(|i| match (i % 200 < 100, i / 200 < 199) {
+                    (_, false) => [255, 255, 255, 0],
+                    (true, _) => [0, 0, 0, 255],
+                    (false, _) => right,
+                })
+                .collect()
+        };
+        let two = TipPicture::from_rgba(200, 200, &picture([255, 255, 255, 255]));
+        assert!(two.colours.is_none());
+        let id = add_tip_picture(two, "Two tones").unwrap();
+        let t = tip_image(id).unwrap();
+        assert!(t.sample(0.25, 0.5, 0.0) > 0.99 && t.sample(0.75, 0.5, 0.0) > 0.99);
+        assert_eq!((t.tone(0.25, 0.5), t.tone(0.75, 0.5), t.colour(0.75, 0.5)), (Some(0.0), Some(1.0), None));
+        // black alone: one colour, no tones
+        assert!(TipPicture::from_rgba(200, 200, &picture([9, 9, 9, 200])).tone.is_none());
+        // a picture of colours keeps them
+        let red = add_tip_picture(TipPicture::from_rgba(200, 200, &picture([200, 20, 30, 255])), "Red").unwrap();
+        let c = tip_image(red).unwrap().colour(0.75, 0.5).unwrap();
+        assert!((c[0] - 200.0 / 255.0).abs() < 0.01 && (c[1] - 20.0 / 255.0).abs() < 0.01, "{c:?}");
+        assert!(id != red);
+    }
+
+    #[test]
+    fn a_paper_keeps_its_size_and_proportion_and_says_how_much_it_covers() {
+        // a paper of 4 x 2 pixels repeats every 4 across and every 2 down
+        let on = [255, 255, 0, 0, 0, 0, 255, 255];
+        let p = PaperPicture { width: 4, height: 2, across: 4.0, pixels: on.to_vec() };
+        let small = paper_image(add_paper_picture(p, "Checks 4 x 2").unwrap()).unwrap();
+        for y in 0..6 {
+            for x in 0..12 {
+                let want = f32::from(on[y % 2 * 4 + x % 4]) / 255.0;
+                assert_eq!(small.sample(x as f32 + 0.5, y as f32 + 0.5), want, "{x} {y}");
+            }
+        }
+        // a small picture of a paper 100 px across: each of its pixels covers ten
+        let pixels: Vec<u8> = (0..100).map(|i| if i % 10 < 5 { 255 } else { 0 }).collect();
+        let p = PaperPicture { width: 10, height: 10, across: 100.0, pixels };
+        let wide = paper_image(add_paper_picture(p, "Wide").unwrap()).unwrap();
+        assert_eq!((wide.sample(25.0, 40.0), wide.sample(75.0, 40.0), wide.sample(125.0, 940.0)), (1.0, 0.0, 1.0));
+        assert!(add_paper_picture(PaperPicture { width: 3, height: 3, across: 3.0, pixels: vec![0; 8] }, "").is_none());
     }
 
     #[test]

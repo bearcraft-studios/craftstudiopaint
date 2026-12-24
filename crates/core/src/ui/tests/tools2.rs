@@ -222,7 +222,7 @@ fn the_tool_settings_palettes_padlock_and_menu_lock_the_sub_tool_in_hand_alone()
     let other = (hand + 1) % r.e.tools().group().unwrap().sub_tools.len();
     r.ui.show_palette(&mut r.e, Palette::ToolGroup);
     r.ui.act(&mut r.e, &mut r.t, Action::SubToolChecks);
-    r.click(Hit::SubToolCheck(other as u8));
+    r.click(Hit::SubToolCheck(other as u16));
     r.ui.show_palette(&mut r.e, Palette::ToolSettings);
     r.click(Hit::Act(Action::LockSubTool));
     let g = r.e.tools().group().unwrap();
@@ -232,8 +232,8 @@ fn the_tool_settings_palettes_padlock_and_menu_lock_the_sub_tool_in_hand_alone()
     let size = r.e.settings().size_px();
     r.e.set_brush_size(size * 2.0);
     r.ui.show_palette(&mut r.e, Palette::ToolGroup);
-    r.click(Hit::SubTool(other as u8));
-    r.click(Hit::SubTool(hand as u8));
+    r.click(Hit::SubTool(other as u16));
+    r.click(Hit::SubTool(hand as u16));
     assert!((r.e.settings().size_px() / size - 1.0).abs() < 0.01);
     r.ui.show_palette(&mut r.e, Palette::ToolSettings);
     // the palette's menu: Lock ticked; pressed, unlocked

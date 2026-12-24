@@ -356,6 +356,8 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                     .add_filter("Tool group file", &["sutg"])
                     .add_filter("Photoshop brush file", &["abr"])
                     .add_filter("Archive of tool files", &["zip"])
+                    // (one saved or sent on under another name)
+                    .add_filter("All files", &["*"])
                     .pick_files();
                 let Some(paths) = picked else { continue };
                 let place = paths.first().map(PathBuf::as_path).map(place);

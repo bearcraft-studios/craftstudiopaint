@@ -898,7 +898,7 @@ pub(crate) fn sub_rows(ui: &Ui, e: &Editor) -> Vec<SubRow> {
     if mode != ToolMode::Draw {
         let row = |(i, (name, icon)): (usize, (String, Icon))| {
             let chosen = i == usize::from(ui.mode_sub);
-            SubRow { name, picture: None, icon, hit: Hit::SubTool(i as u8), chosen }
+            SubRow { name, picture: None, icon, hit: Hit::SubTool(i as u16), chosen }
         };
         return palettes::mode_subs(ui, mode).into_iter().enumerate().map(row).collect();
     }
@@ -913,7 +913,7 @@ pub(crate) fn sub_rows(ui: &Ui, e: &Editor) -> Vec<SubRow> {
                 picture: palettes::stroke_picture_in(e, g, i),
                 icon: palettes::sub_tool_icon(sub.op.as_ref(), icon),
                 // (the group in hand's as in Studio Mode: held they are dragged to another place in it)
-                hit: if own { Hit::SubTool(i as u8) } else { Hit::Act(Action::SimpleSub(g as u8, i as u8)) },
+                hit: if own { Hit::SubTool(i as u16) } else { Hit::Act(Action::SimpleSub(g as u16, i as u16)) },
                 chosen: own && i == group.selected,
             });
         }

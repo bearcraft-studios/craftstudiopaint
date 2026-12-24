@@ -114,7 +114,7 @@ fn the_palettes_names_take_the_measured_room_and_end_where_measured() {
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            let row = r.rect(Hit::SubTool(i as u8));
+            let row = r.rect(Hit::SubTool(i as u16));
             let end = f.shapes.iter().find_map(|s| match s {
                 Shape::Text { x, w, text, align: Align::Right, .. } if text == name => Some(x + w),
                 _ => None,

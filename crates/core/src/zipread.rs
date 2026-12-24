@@ -6,14 +6,45 @@
 
 /// The largest archive taken (the platforms read a file no larger).
 pub const MAX_ARCHIVE: usize = 256 << 20;
-/// The most records of the central directory looked at.
+/// The most records of the central directories looked at, all archives of a batch together.
 pub const MAX_RECORDS: usize = 20_000;
-/// The most files taken out of one archive.
+/// The most files taken at once: out of the archives, those inside them too, and beside them.
 pub const MAX_TAKEN: usize = 500;
 /// The largest single file unpacked.
 pub const MAX_FILE: usize = 64 << 20;
-/// The most bytes unpacked from one archive, all files together.
+/// The most bytes taken at once, all those files together.
 pub const MAX_TOTAL: usize = 256 << 20;
+
+/// What a batch may still take: one count for all its archives (an archive's own archives too) and the
+/// files picked beside them. What doesn't fit ends it: nothing after that is taken.
+#[derive(Clone, Copy, Debug)]
+pub struct Left {
+    pub files: usize,
+    pub bytes: usize,
+    pub records: usize,
+    /// How many files' troubles are still named one by one.
+    pub named: usize,
+    /// Something didn't fit.
+    pub full: bool,
+}
+
+impl Default for Left {
+    fn default() -> Left {
+        Left { files: MAX_TAKEN, bytes: MAX_TOTAL, records: MAX_RECORDS, named: MAX_TAKEN, full: false }
+    }
+}
+
+impl Left {
+    /// Counts one more file of `bytes`, if it fits.
+    pub fn take(&mut self, bytes: usize) -> bool {
+        self.full |= self.files == 0 || bytes > self.bytes;
+        if !self.full {
+            self.files -= 1;
+            self.bytes -= bytes;
+        }
+        !self.full
+    }
+}
 
 const LOCAL: u32 = 0x0403_4b50;
 const CENTRAL: u32 = 0x0201_4b50;
@@ -27,6 +58,8 @@ pub struct Opened {
     pub problems: Vec<String>,
     /// How many files in the archive `keep` passed over.
     pub skipped: usize,
+    /// How many were left because the batch had taken all it may (or had named all the troubles it does).
+    pub over: usize,
 }
 
 /// Whether `bytes` start as an archive does.
@@ -51,8 +84,9 @@ pub fn bare_name(raw: &[u8]) -> String {
     if clean == "." || clean == ".." { String::new() } else { clean }
 }
 
-/// The archive's files that `keep` takes by name, unpacked. `Err` when it is no readable archive.
-pub fn open(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Result<Opened, String> {
+/// The archive's files that `keep` takes by name, unpacked, as far as `left` has room for them. `Err`
+/// when it is no readable archive.
+pub fn open(bytes: &[u8], keep: impl Fn(&str) -> bool, left: &mut Left) -> Result<Opened, String> {
     if bytes.len() > MAX_ARCHIVE {
         return Err(format!("The archive is larger than {} MB.", MAX_ARCHIVE >> 20));
     }
@@ -71,16 +105,17 @@ pub fn open(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Result<Opened, String>
         return Err("The archive is damaged (or of a kind that is not supported).".to_owned());
     };
     let mut out = Opened::default();
-    let (mut at, mut records, mut total) = (0usize, 0usize, 0usize);
+    let mut at = 0usize;
     while at < dir.len() {
         if u32_at(dir, at) != Some(CENTRAL) {
             break;
         }
-        records += 1;
-        if records > MAX_RECORDS {
-            out.problems.push(format!("More than {MAX_RECORDS} files in the archive: the rest are not looked at."));
+        if left.records == 0 {
+            left.full = true;
+            out.problems.push(format!("More than {MAX_RECORDS} files: The rest are not looked at."));
             break;
         }
+        left.records -= 1;
         let (Some(flags), Some(method), Some(packed), Some(unpacked), Some(n), Some(x), Some(c), Some(local)) = (
             u16_at(dir, at + 8),
             u16_at(dir, at + 10),
@@ -103,30 +138,25 @@ pub fn open(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Result<Opened, String>
             out.skipped += 1;
             continue;
         }
-        if out.files.len() >= MAX_TAKEN {
-            out.problems.push(format!("{name}: not taken, the most files from one archive is {MAX_TAKEN}."));
+        // (counted by what it says it unpacks to, before it is: a damaged one has cost that much too)
+        let fits = unpacked as usize <= MAX_FILE && flags & 1 == 0;
+        if left.full || (fits && !left.take(unpacked as usize)) {
+            out.over += 1;
             continue;
         }
-        match unpack(bytes, flags, method, packed, unpacked, local, total) {
-            Ok(data) => {
-                total += data.len();
-                out.files.push((name, data));
+        match unpack(bytes, flags, method, packed, unpacked, local) {
+            Ok(data) => out.files.push((name, data)),
+            Err(_) if left.named == 0 => out.over += 1,
+            Err(why) => {
+                left.named -= 1;
+                out.problems.push(format!("{name}: {why}"));
             }
-            Err(why) => out.problems.push(format!("{name}: {why}")),
         }
     }
     Ok(out)
 }
 
-fn unpack(
-    bytes: &[u8],
-    flags: u16,
-    method: u16,
-    packed: u32,
-    unpacked: u32,
-    local: u32,
-    total: usize,
-) -> Result<Vec<u8>, String> {
+fn unpack(bytes: &[u8], flags: u16, method: u16, packed: u32, unpacked: u32, local: u32) -> Result<Vec<u8>, String> {
     if flags & 1 != 0 {
         return Err("it is locked with a password.".to_owned());
     }
@@ -137,9 +167,6 @@ fn unpack(
     }
     if unpacked > MAX_FILE {
         return Err(format!("it is larger than {} MB.", MAX_FILE >> 20));
-    }
-    if total.saturating_add(unpacked) > MAX_TOTAL {
-        return Err(format!("not taken, the archive holds more than {} MB in all.", MAX_TOTAL >> 20));
     }
     let damaged = || "it is damaged.".to_owned();
     if u32_at(bytes, local) != Some(LOCAL) {
@@ -207,6 +234,10 @@ pub(crate) mod tests {
 
     fn any(_: &str) -> bool {
         true
+    }
+
+    fn open(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Result<Opened, String> {
+        super::open(bytes, keep, &mut Left::default())
     }
 
     #[test]
@@ -290,11 +321,31 @@ pub(crate) mod tests {
         let o = open(&z, any).unwrap();
         assert_eq!(o.files.len(), 1);
         assert!(o.problems[0].contains("larger than"), "{:?}", o.problems);
-        // more files than the count allows: the rest named once each
+        // more files than the count allows: the rest counted
         let many: Vec<(String, Vec<u8>)> = (0..MAX_TAKEN + 3).map(|i| (format!("f{i}.sut"), vec![1u8])).collect();
         let refs: Vec<(&str, &[u8], bool)> = many.iter().map(|(n, d)| (n.as_str(), d.as_slice(), false)).collect();
         let o = open(&make(&refs), any).unwrap();
-        assert_eq!(o.files.len(), MAX_TAKEN);
-        assert_eq!(o.problems.len(), 3);
+        assert_eq!((o.files.len(), o.problems.len(), o.over), (MAX_TAKEN, 0, 3));
+    }
+
+    #[test]
+    fn one_room_holds_for_archives_opened_one_after_the_other() {
+        let z = make(&[("a.sut", &[1u8; 1000], true), ("b.sut", &[2u8; 1000], true), ("c.sut", &[3u8; 1000], true)]);
+        let mut left = Left { bytes: 4500, ..Left::default() };
+        let first = super::open(&z, any, &mut left).unwrap();
+        assert_eq!((first.files.len(), first.over, left.bytes, left.full), (3, 0, 1500, false));
+        let second = super::open(&z, any, &mut left).unwrap();
+        assert_eq!((second.files.len(), second.over, left.bytes, left.full), (1, 2, 500, true));
+        // one that didn't fit ends it, though a smaller one would
+        let small = make(&[("d.sut", b"d", false)]);
+        let third = super::open(&small, any, &mut left).unwrap();
+        assert_eq!((third.files.len(), third.over), (0, 1));
+        // a damaged file has cost what it said it was: the same one a thousand times isn't unpacked for ever
+        let mut z = make(&[("a.sut", &[1u8; 1000], true)]);
+        let at = z.windows(5).position(|w| w == b"a.sut").unwrap() + 5;
+        z[at..at + 3].fill(0xff);
+        let mut left = Left::default();
+        assert_eq!(super::open(&z, any, &mut left).unwrap().problems.len(), 1);
+        assert_eq!(left.bytes, MAX_TOTAL - 1000);
     }
 }

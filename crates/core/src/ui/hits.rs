@@ -39,7 +39,7 @@ pub enum Action {
     SimpleSlot(u8),
     SimpleFilters,
     /// Simple Mode's brush list's sub tool of another group than the one in hand: the group, the sub tool.
-    SimpleSub(u8, u8),
+    SimpleSub(u16, u16),
     /// The new canvas dialog.
     New,
     Open,
@@ -912,10 +912,10 @@ pub enum Hit {
     SubColour,
     /// The clear colour's chip under the main and sub colours.
     ClearColour,
-    Group(u8),
-    SubTool(u8),
+    Group(u16),
+    SubTool(u16),
     /// Sub tool row `n`'s checkbox (Select with checkbox on).
-    SubToolCheck(u8),
+    SubToolCheck(u16),
     Tab {
         side: Side,
         col: u8,

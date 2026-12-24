@@ -13,17 +13,22 @@
 //! pictures are still the ones it came with.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use craftstudiopaint_engine::curve::Curve;
 use craftstudiopaint_engine::dynamics::Effector;
-use craftstudiopaint_engine::materials;
+use craftstudiopaint_engine::flood::ScaleMode;
+use craftstudiopaint_engine::materials::{self, PaperPicture, TipPicture};
+use craftstudiopaint_engine::optools::OpSettings;
 use craftstudiopaint_engine::subtool::{
-    AntiAliasing, BlendMode, BrushSettings, BrushTip, ColourJitter, ColourMixing, Correction, DualMode, Flip, Gap,
-    InOutKind, Ink, JitterTarget, Length, Quality, Repeat, Spray, StabilizationMode, StrokeSettings, Texture,
-    TextureMode, ToolKind,
+    AntiAliasing, AntiOverflow, BlendMode, BrushSettings, BrushTip, ColourJitter, ColourMixing, Correction, DualMode,
+    Flip, Gap, InOutKind, Ink, JitterTarget, Length, Quality, Repeat, Spray, StabilizationMode, StrokeSettings,
+    Texture, TextureMode, ToolKind,
 };
 
-use crate::clip::sqlite::{self, Value};
+use craftstudiopaint_engine::tools::SubTool;
+
+use crate::clip::sqlite::{self, Table, Value};
 use crate::clip::sqlitewrite::{self, NewTable};
 
 /// The file name extension.
@@ -33,13 +38,50 @@ pub const EXTENSION: &str = "sut";
 const VERSION: i64 = 145;
 
 /// A sub tool read from a file: its name (the file's, as an import takes it: measured), what kind
-/// of drawing tool it is, its icon's number and its settings.
+/// of drawing tool it is, its icon's number and its settings (`op`: a selection, fill or gradient
+/// tool's, which lays no strokes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubToolFile {
     pub name: String,
     pub kind: ToolKind,
     pub icon: i32,
     pub settings: BrushSettings,
+    pub op: Option<OpSettings>,
+    /// Its icon's background colour (0xRRGGBB).
+    pub icon_colour: Option<u32>,
+    /// An icon of its own (a PNG).
+    pub icon_picture: Option<Arc<Vec<u8>>>,
+    pub locked: bool,
+    /// Which of its file's sub tools it is.
+    pub item: usize,
+}
+
+/// The file a sub tool was brought in from, and which of its sub tools it was.
+#[derive(Clone, Copy)]
+pub struct Original<'a> {
+    pub bytes: &'a [u8],
+    pub item: usize,
+}
+
+/// What a sub tool is kept under: its file's key, for a tool group file's or brush file's with which of
+/// its sub tools it is.
+pub fn item_key(key: &str, item: usize) -> String {
+    format!("{key}#{item}")
+}
+
+/// A key as [`item_key`] makes it, taken apart: the file's key and the sub tool's place (none: the file
+/// holds the one).
+pub fn split_key(kept: &str) -> (&str, Option<usize>) {
+    match kept.split_once('#') {
+        Some((key, item)) => (key, item.parse().ok()),
+        None => (kept, None),
+    }
+}
+
+/// The file `sub` was brought in from, while it is among `files`.
+pub fn original<'a>(files: &'a HashMap<String, Arc<Vec<u8>>>, sub: &SubTool) -> Option<Original<'a>> {
+    let (key, item) = split_key(sub.kept.as_deref()?);
+    files.get(key).map(|b| Original { bytes: b.as_slice(), item: item.unwrap_or(0) })
 }
 
 // ---------------------------------------------------------------- the tables
@@ -531,16 +573,48 @@ fn tar_files(b: &[u8]) -> Vec<(String, &[u8])> {
     out
 }
 
-/// A material folder's plain thumbnail (PNG), if it carries one.
-fn thumbnail(folder: &[u8]) -> Option<&[u8]> {
-    tar_files(folder).into_iter().find(|(n, _)| n.ends_with("thumbnail.png")).map(|(_, d)| d)
+/// A material folder's plain thumbnail (PNG), if it carries one, and how many bytes its picture proper
+/// takes (which is never opened).
+fn thumbnail(folder: &[u8]) -> (Option<&[u8]>, usize) {
+    let files = tar_files(folder);
+    let picture = files.iter().filter(|(n, _)| n.ends_with(".layer")).map(|(_, d)| d.len()).max().unwrap_or(0);
+    (files.into_iter().find(|(n, _)| n.ends_with("thumbnail.png")).map(|(_, d)| d), picture)
+}
+
+/// The longer side a material's thumbnail is brought down to (measured: a smaller picture's thumbnail
+/// has the picture's own size).
+const THUMB_SIDE: u32 = 300;
+
+/// About how many pixels wide a material's picture is whose thumbnail (`w` x `h`, straight RGBA) had to
+/// be brought down, from how many bytes it takes (`stored`) beside the thumbnail's own, packed alike:
+/// within a third on papers whose size is known. Never less than the thumbnail.
+fn full_width(w: u32, h: u32, rgba: &[u8], stored: usize) -> f32 {
+    /// What a picture's file takes beside its pixels.
+    const FRAME: f32 = 107_000.0;
+    /// How much smaller a large picture packs, for its size, than its thumbnail.
+    const PACKED: f32 = 0.56;
+    if w.max(h) != THUMB_SIDE {
+        return w as f32;
+    }
+    let alpha: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&alpha, 6).len() as f32;
+    let times = ((stored as f32 - FRAME).max(0.0) / (PACKED * packed)).sqrt();
+    w as f32 * times.clamp(1.0, 14.0)
+}
+
+/// A material as its folder's plain thumbnail shows it: straight RGBA pixels, and how many bytes its
+/// picture proper takes.
+struct Thumb {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    stored: usize,
 }
 
 /// The pictures of a file's materials by their paths: each material's thumbnail made a tip picture
 /// or a paper as the lists using it want (none for a material without a thumbnail).
 struct Materials {
-    /// Path → thumbnail's straight RGBA pixels.
-    thumbs: HashMap<String, (u32, u32, Vec<u8>)>,
+    thumbs: HashMap<String, Thumb>,
 }
 
 impl Materials {
@@ -555,10 +629,11 @@ impl Materials {
                     else {
                         continue;
                     };
-                    if let Some(png) = thumbnail(data)
-                        && let Ok(px) = crate::imports::picture_rgba("thumbnail", png)
+                    let (png, stored) = thumbnail(data);
+                    if let Some(png) = png
+                        && let Ok((width, height, rgba)) = crate::imports::picture_rgba("thumbnail", png)
                     {
-                        thumbs.insert(path.to_owned(), px);
+                        thumbs.insert(path.to_owned(), Thumb { width, height, rgba, stored });
                     }
                 }
             }
@@ -569,16 +644,19 @@ impl Materials {
     fn tips(&self, list: &[MaterialRef]) -> Vec<u16> {
         list.iter()
             .filter_map(|r| {
-                let (w, h, px) = self.thumbs.get(&r.path)?;
-                materials::add_tip(materials::tip_from_rgba(*w as usize, *h as usize, px), &r.name)
+                let t = self.thumbs.get(&r.path)?;
+                let picture = TipPicture::from_rgba(t.width as usize, t.height as usize, &t.rgba);
+                materials::add_tip_picture(picture, &r.name)
             })
             .collect()
     }
 
     fn paper(&self, list: &[MaterialRef]) -> Option<u16> {
         let r = list.first()?;
-        let (w, h, px) = self.thumbs.get(&r.path)?;
-        materials::add_paper(materials::paper_from_material(*w as usize, *h as usize, px), &r.name)
+        let t = self.thumbs.get(&r.path)?;
+        let mut picture = PaperPicture::from_material(t.width as usize, t.height as usize, &t.rgba);
+        picture.across = full_width(t.width, t.height, &t.rgba, t.stored);
+        materials::add_paper_picture(picture, &r.name)
     }
 }
 
@@ -586,47 +664,92 @@ impl Materials {
 
 /// The table our files keep their tip pictures and papers in (the app we match passes it over).
 const OWN_TABLE: &str = "OwnPicture";
-const OWN_COLUMNS: &[(&str, &str)] =
-    &[("Place", "TEXT"), ("Item", "INTEGER"), ("Builtin", "INTEGER"), ("Name", "TEXT"), ("Picture", "BLOB")];
+const OWN_COLUMNS: &[(&str, &str)] = &[
+    ("Place", "TEXT"),
+    ("Item", "INTEGER"),
+    ("Builtin", "INTEGER"),
+    ("Name", "TEXT"),
+    ("Picture", "BLOB"),
+    // a tip's planes (1: a grey picture of paint; 2: its tone, clear where there is no paint; 5: its
+    // colours, the same), how many canvas pixels a paper covers across at 100 %
+    ("Planes", "INTEGER"),
+    ("Across", "REAL"),
+];
 /// Where a picture goes: the tip's pictures, the second tip's, the paper, the second paper.
 const PLACES: [&str; 4] = ["tip", "dualtip", "paper", "dualpaper"];
 
-/// A grey picture (`n` x `n`) as a PNG.
-fn grey_png(n: usize, pixels: &[u8]) -> Option<Vec<u8>> {
+/// A picture `w` x `h` as a PNG, `data` its bytes as `colour` wants them.
+fn png_of(w: usize, h: usize, colour: png::ColorType, data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     {
-        let side = u32::try_from(n).ok()?;
-        let mut e = png::Encoder::new(&mut out, side, side);
-        e.set_color(png::ColorType::Grayscale);
+        let mut e = png::Encoder::new(&mut out, u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+        e.set_color(colour);
         e.set_depth(png::BitDepth::Eight);
         let mut w = e.write_header().ok()?;
-        w.write_image_data(pixels).ok()?;
+        w.write_image_data(data).ok()?;
     }
     Some(out)
 }
 
-/// A kept grey PNG as a tip picture (white is paint): its values as they are at the tip's side,
-/// else resampled.
-fn tip_of(png_bytes: &[u8]) -> Option<Vec<u8>> {
-    let (w, h, rgba) = crate::imports::picture_rgba("picture", png_bytes).ok()?;
-    let (w, h) = (w as usize, h as usize);
-    let values: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
-    if w == materials::TIP_SIZE && h == materials::TIP_SIZE {
-        return Some(values);
+/// A PNG's own bytes (each pixel's straight, as they were written): width, height, bytes a pixel.
+fn png_bytes(bytes: &[u8]) -> Option<(usize, usize, usize, Vec<u8>)> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = d.read_info().ok()?;
+    let (w, h) = (reader.info().width as usize, reader.info().height as usize);
+    if w == 0 || h == 0 || w.max(h) > materials::MOST_PAPER_SIDE {
+        return None;
     }
-    // another size: as a tip drawn dark on clear, the values flipped for it
-    let dark: Vec<u8> = values.iter().flat_map(|v| [255 - v, 255 - v, 255 - v, 255]).collect();
-    Some(materials::tip_from_rgba(w, h, &dark))
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    reader.next_frame(&mut buf).ok()?;
+    let each = buf.len() / (w * h);
+    (each > 0 && buf.len() == w * h * each).then_some((w, h, each, buf))
 }
 
-/// A kept grey PNG as a paper: its values at its own side when it is square, else stretched over
-/// a paper of the usual side.
-fn paper_of(png_bytes: &[u8]) -> Option<Vec<u8>> {
-    let (w, h, rgba) = crate::imports::picture_rgba("picture", png_bytes).ok()?;
-    if w == h && (w as usize) <= materials::MOST_PAPER_SIDE {
-        return Some(rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect());
+/// Tip picture `id` as the PNG our files keep, and its planes.
+fn tip_png(id: u16) -> Option<(Vec<u8>, usize)> {
+    let t = materials::tip_image(id)?;
+    let (planes, all) = t.all_planes();
+    let n = t.side();
+    let paint = all.get(..n * n)?;
+    let rest = all.get(n * n..)?;
+    let png = match planes {
+        1 => png_of(n, n, png::ColorType::Grayscale, paint),
+        2 => {
+            let both: Vec<u8> = rest.iter().zip(paint).flat_map(|(t, p)| [*t, *p]).collect();
+            png_of(n, n, png::ColorType::GrayscaleAlpha, &both)
+        }
+        _ => {
+            let colours = rest.get(n * n..)?.as_chunks::<3>().0;
+            let all: Vec<u8> = colours.iter().zip(paint).flat_map(|(c, p)| [c[0], c[1], c[2], *p]).collect();
+            png_of(n, n, png::ColorType::Rgba, &all)
+        }
+    };
+    Some((png?, planes))
+}
+
+/// A kept PNG as a tip picture: its values as they are where they make one, else fitted.
+fn tip_of(png: &[u8]) -> Option<TipPicture> {
+    let (w, h, each, px) = png_bytes(png)?;
+    let plane = |k: usize| px.iter().skip(k).step_by(each).copied().collect::<Vec<u8>>();
+    match each {
+        1 | 3 if w == h && w <= materials::MOST_TIP_SIDE => TipPicture::plain(plane(0)),
+        1 | 3 => Some(TipPicture::from_paint(w, h, &plane(0))),
+        2 => TipPicture::from_planes(2, [plane(1), plane(0)].concat()),
+        _ => {
+            let colours = px.as_chunks::<4>().0;
+            let tone = colours.iter().map(|c| materials::luma([c[0], c[1], c[2]])).collect();
+            let own = colours.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
+            TipPicture::from_planes(5, [plane(3), tone, own].concat())
+        }
     }
-    Some(materials::paper_from_rgba(w as usize, h as usize, &rgba))
+}
+
+/// A kept grey PNG as a paper, covering `across` canvas pixels (none kept: a pixel each).
+fn paper_of(png: &[u8], across: Option<f32>) -> Option<PaperPicture> {
+    let (width, height, each, px) = png_bytes(png)?;
+    let pixels = px.iter().step_by(each).copied().collect();
+    Some(PaperPicture { width, height, across: across.unwrap_or(width as f32), pixels })
 }
 
 /// The rows of our pictures for `s`: each tip picture and paper that isn't written back as a
@@ -634,7 +757,7 @@ fn paper_of(png_bytes: &[u8]) -> Option<Vec<u8>> {
 /// and its pixels.
 fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> {
     let mut rows: Vec<Vec<Value>> = Vec::new();
-    let mut add = |place: &str, item: usize, id: u16, name: String, pixels: Option<Vec<u8>>| {
+    let mut add = |place: &str, item: usize, id: u16, name: String, png: Option<Vec<u8>>, shape: [Value; 2]| {
         let builtin = if id < materials::ADDED { i64::from(id) } else { -1 };
         let n = rows.len() as i64 + 1;
         rows.push(vec![
@@ -643,8 +766,11 @@ fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> 
             int(item as i64),
             int(builtin),
             Value::Text(name),
-            pixels.map_or(Value::Null, Value::Blob),
+            png.map_or(Value::Null, Value::Blob),
         ]);
+        if let Some(r) = rows.last_mut() {
+            r.extend(shape);
+        }
     };
     let tips = [
         ("tip", "BrushPatternImageArray", &s.tip.pictures),
@@ -655,8 +781,9 @@ fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> 
             continue;
         }
         for (k, id) in pictures.iter().enumerate() {
-            let png = materials::tip_image(*id).and_then(|t| grey_png(materials::TIP_SIZE, t.pixels()));
-            add(place, k, *id, materials::tip_name(*id), png);
+            let (png, planes) = tip_png(*id).unzip();
+            let planes = planes.map_or(Value::Null, |n| int(n as i64));
+            add(place, k, *id, materials::tip_name(*id), png, [planes, Value::Null]);
         }
     }
     let papers = [("paper", "TextureImage", s.texture.paper), ("dualpaper", "DualTextureImage", s.dual.texture.paper)];
@@ -665,20 +792,24 @@ fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> 
             continue;
         }
         if let Some(id) = paper {
-            let png = materials::paper_image(id).and_then(|p| grey_png(p.side(), p.pixels()));
-            add(place, 0, id, materials::paper_name(id), png);
+            let p = materials::paper_image(id);
+            let png = p.and_then(|p| png_of(p.size().0, p.size().1, png::ColorType::Grayscale, p.pixels()));
+            add(
+                place,
+                0,
+                id,
+                materials::paper_name(id),
+                png,
+                [Value::Null, p.map_or(Value::Null, |p| real(p.across()))],
+            );
         }
     }
     rows
 }
 
 /// Our pictures kept in a file of ours, put back where they were (our own picture by its number
-/// while its name still matches, else the kept pixels brought in).
-fn own_pictures_into(db: &sqlite::Database, s: &mut BrushSettings) {
-    own_pictures_of(db, s, None);
-}
-
-/// The same for the sub tool `node` (its place in a tool group file; none: a sub tool file's).
+/// while its name still matches, else the kept pixels brought in): the sub tool `node`'s (its place in a
+/// tool group file; none: a sub tool file's).
 fn own_pictures_of(db: &sqlite::Database, s: &mut BrushSettings, node: Option<usize>) {
     let Some(t) = db.table(OWN_TABLE) else { return };
     let col = |n: &str| t.columns.iter().position(|c| c == n);
@@ -707,7 +838,15 @@ fn own_pictures_of(db: &sqlite::Database, s: &mut BrushSettings, node: Option<us
             builtin.filter(|b| if tip { materials::tip_name(*b) == name } else { materials::paper_name(*b) == name });
         let id = ours.or_else(|| {
             let png = r.get(xc).and_then(Value::as_bytes)?;
-            if tip { materials::add_tip(tip_of(png)?, name) } else { materials::add_paper(paper_of(png)?, name) }
+            if tip {
+                return materials::add_tip_picture(tip_of(png)?, name);
+            }
+            let across = col("Across").and_then(|c| match r.get(c) {
+                Some(Value::Real(v)) => Some(*v as f32),
+                Some(Value::Int(v)) => Some(*v as f32),
+                _ => None,
+            });
+            materials::add_paper_picture(paper_of(png, across)?, name)
         });
         if let Some(id) = id {
             found.push((place, item, id));
@@ -855,6 +994,13 @@ fn settings_of(r: &Row, kind: ToolKind, mats: &Materials) -> BrushSettings {
     set(&mut e.vector_kind, r.code("BrushVectorEraserType"));
     set(&mut e.refer_all_layers, r.flag("BrushVectorEraserReferAllLayer"));
     set(&mut e.all_layers, r.flag("BrushEraseAllLayer"));
+    let o = &mut s.overflow;
+    set(&mut o.on, r.flag("BrushUseReferLayer"));
+    set(&mut o.vector_path, r.flag("FillReferVectorCenter"));
+    set(&mut o.tolerance, r.num("FillColorMargin"));
+    set(&mut o.scaling_on, r.flag("FillUseExpand"));
+    set(&mut o.scaling, r.length("FillExpandLength", "FillExpandLengthUnit"));
+    set(&mut o.scale_mode, r.code("FillExpandType").map(ScaleMode::from_code));
     let d = &mut s.dual;
     set(&mut d.on, r.flag("UseDualBrush"));
     set(&mut d.mode, r.code("DualBrushCompositeMode").map(DualMode::from_code));
@@ -992,28 +1138,113 @@ fn kind_of(output: i64) -> Option<ToolKind> {
     }
 }
 
+/// A sub tool or tool group file opened: its tables, and its sub tools' rows of the node table in order.
+struct Opened {
+    db: sqlite::Database,
+    nodes: Table,
+    variants: Table,
+    order: Vec<usize>,
+    /// The sub tools hang under a root (a tool group file).
+    group: bool,
+}
+
+/// What a file that is none of ours is, told by how it begins.
+fn unknown_file(bytes: &[u8]) -> String {
+    let starts = |s: &[u8]| bytes.starts_with(s);
+    if bytes.is_empty() {
+        "The file is empty.".to_owned()
+    } else if starts(b"SQLite format 3") {
+        "The file is damaged or cut off.".to_owned()
+    } else if starts(b"Rar!") || starts(&[0x37, 0x7A, 0xBC, 0xAF]) {
+        "It is an archive the app doesn't open: unpack it, or pack it as a .zip.".to_owned()
+    } else if starts(b"<!DOCTYPE") || starts(b"<html") {
+        "It is a web page, not the file: download it again.".to_owned()
+    } else {
+        "This isn't a sub tool file.".to_owned()
+    }
+}
+
+impl Opened {
+    fn of(bytes: &[u8]) -> Result<Opened, String> {
+        let db = sqlite::open(bytes).ok_or_else(|| unknown_file(bytes))?;
+        let (Some(nodes), Some(variants)) = (db.table("Node"), db.table("Variant")) else {
+            let whole = bytes.len() >= usize::try_from(be32(bytes, 28).unwrap_or(0)).unwrap_or(0) * page_size(bytes);
+            return Err(
+                if whole { "This isn't a sub tool file." } else { "The file is damaged or cut off." }.to_owned()
+            );
+        };
+        let under = group_nodes(&db, &nodes);
+        let group = !under.is_empty();
+        let order = if group { under } else { (0..nodes.rows.len().min(1)).collect() };
+        if order.is_empty() {
+            return Err("The sub tool file holds no sub tool.".to_owned());
+        }
+        Ok(Opened { db, nodes, variants, order, group })
+    }
+
+    /// The `k`-th sub tool's node.
+    fn node(&self, k: usize) -> Option<Row<'_>> {
+        Some(row_of(&self.nodes, self.nodes.rows.get(*self.order.get(k)?)?))
+    }
+
+    /// The settings row `node` names (a sub tool file's without one: its first).
+    fn settings(&self, node: &Row) -> Option<Row<'_>> {
+        let wanted = node.int("NodeVariantID");
+        let id = self.variants.columns.iter().position(|c| c == "VariantID");
+        let named = self.variants.rows.iter().find(|r| id.and_then(|i| r.get(i)).and_then(Value::as_int) == wanted);
+        named.or(self.variants.rows.first().filter(|_| !self.group)).map(|r| row_of(&self.variants, r))
+    }
+
+    /// The `k`-th sub tool, its pictures from `mats`: by the node's name, or why it can't be read.
+    fn sub_tool(&self, k: usize, mats: &Materials) -> Result<SubToolFile, (String, String)> {
+        let node = self.node(k).ok_or((String::new(), "It holds no sub tool.".to_owned()))?;
+        let name: String = node.get("NodeName").and_then(Value::as_text).unwrap_or("").chars().take(64).collect();
+        let name = if name.trim().is_empty() { "Sub tool".to_owned() } else { name };
+        let Some(row) = self.settings(&node) else { return Err((name, "It holds no settings.".to_owned())) };
+        let (input, output) = (node.int("NodeInputOp").unwrap_or(-1), node.int("NodeOutputOp").unwrap_or(-1));
+        let (kind, settings, op) = if let Some(kind) = kind_of(output) {
+            let mut settings = settings_of(&row, kind, mats);
+            settings.kind = kind;
+            own_pictures_of(&self.db, &mut settings, self.group.then_some(k));
+            (kind, settings, None)
+        } else if let Some((op, settings)) = ops::read(&row, input, output, node.int("NodeRangeOp").unwrap_or(0)) {
+            (settings.kind, settings, Some(op))
+        } else {
+            return Err((name, "The app has no such kind of sub tool yet.".to_owned()));
+        };
+        Ok(SubToolFile {
+            name,
+            kind,
+            icon: node.code("NodeIcon").unwrap_or(0),
+            settings,
+            op,
+            // (a byte that says there is one, then red, green and blue)
+            icon_colour: node.int("NodeIconColor").filter(|c| *c != 0).map(|c| (c & 0xFF_FFFF) as u32),
+            icon_picture: node.bytes("NodeCustomIcon").filter(|b| b.len() > 8).map(|b| Arc::new(b.to_vec())),
+            locked: node.flag("NodeLock").unwrap_or(false),
+            item: k,
+        })
+    }
+}
+
+/// A database's page size, bytes.
+fn page_size(bytes: &[u8]) -> usize {
+    match bytes.get(16..18) {
+        Some([0, 1]) => 65_536,
+        Some([a, b]) => usize::from(*a) << 8 | usize::from(*b),
+        _ => 0,
+    }
+}
+
+fn row_of<'a>(t: &'a Table, row: &'a [Value]) -> Row<'a> {
+    Row { values: t.columns.iter().map(String::as_str).zip(row.iter()).collect() }
+}
+
 /// Reads sub tool file `name` (its file's name: the sub tool takes it, without the extension).
 pub fn read(name: &str, bytes: &[u8]) -> Result<SubToolFile, String> {
-    let db = sqlite::open(bytes).ok_or("This isn't a sub tool file.")?;
-    let (Some(nodes), Some(variants)) = (db.table("Node"), db.table("Variant")) else {
-        return Err("This isn't a sub tool file.".to_owned());
-    };
-    let node = nodes.rows.first().ok_or("The sub tool file holds no sub tool.")?;
-    let node = Row { values: nodes.columns.iter().map(String::as_str).zip(node.iter()).collect() };
-    let kind = kind_of(node.int("NodeOutputOp").unwrap_or(-1)).ok_or("Only drawing sub tools can be imported.")?;
-    let wanted = node.int("NodeVariantID");
-    let id_col = variants.columns.iter().position(|c| c == "VariantID");
-    let row = variants
-        .rows
-        .iter()
-        .find(|r| id_col.and_then(|i| r.get(i)).and_then(Value::as_int) == wanted)
-        .or(variants.rows.first())
-        .ok_or("The sub tool file holds no settings.")?;
-    let row = Row { values: variants.columns.iter().map(String::as_str).zip(row.iter()).collect() };
-    let mats = Materials::of(&db);
-    let mut settings = settings_of(&row, kind, &mats);
-    settings.kind = kind;
-    own_pictures_into(&db, &mut settings);
+    let file = Opened::of(bytes)?;
+    let mats = Materials::of(&file.db);
+    let mut sub = file.sub_tool(0, &mats).map_err(|(_, why)| why)?;
     let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let stem = match stem.rfind('.') {
         Some(i) if stem.get(i + 1..).is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) => {
@@ -1022,68 +1253,77 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<SubToolFile, String> {
         _ => stem,
     };
     let name: String = stem.chars().filter(|c| !c.is_control()).take(64).collect();
-    let name = if name.trim().is_empty() {
-        node.get("NodeName").and_then(Value::as_text).unwrap_or("Sub tool").to_owned()
-    } else {
-        name
-    };
-    Ok(SubToolFile { name, kind, icon: node.code("NodeIcon").unwrap_or(0), settings })
+    if !name.trim().is_empty() {
+        sub.name = name;
+    }
+    Ok(sub)
 }
 
 // ---------------------------------------------------------------- writing
 
-/// The materials of a file a sub tool came from, written back while its pictures are still the
-/// ones they gave: each settings column's list and the material folders it names.
+/// What of the file a sub tool came from is written back: its materials while its pictures are still the
+/// ones they gave (each settings column's list and the material folders it names), what its node says of
+/// it, and the settings we don't know.
+#[derive(Default)]
 struct KeptMaterials {
     lists: HashMap<&'static str, Vec<u8>>,
     rows: Vec<Vec<Value>>,
+    node: HashMap<&'static str, Value>,
+    others: HashMap<&'static str, Value>,
 }
 
-/// The material lists of `original` (a file the sub tool was brought in from) that still give
-/// `s`'s pictures, and the folders they name.
-fn kept_materials(original: &[u8], s: &BrushSettings) -> KeptMaterials {
-    let mut kept = KeptMaterials { lists: HashMap::new(), rows: Vec::new() };
-    let Ok(again) = read("kept", original) else { return kept };
-    let Some(db) = sqlite::open(original) else { return kept };
-    let (Some(nodes), Some(variants)) = (db.table("Node"), db.table("Variant")) else { return kept };
-    let wanted = nodes
-        .rows
-        .first()
-        .and_then(|n| nodes.columns.iter().position(|c| c == "NodeVariantID").and_then(|i| n.get(i)))
-        .and_then(Value::as_int);
-    let id_col = variants.columns.iter().position(|c| c == "VariantID");
-    let Some(row) = variants
-        .rows
-        .iter()
-        .find(|r| id_col.and_then(|i| r.get(i)).and_then(Value::as_int) == wanted)
-        .or(variants.rows.first())
-    else {
-        return kept;
-    };
-    let row = Row { values: variants.columns.iter().map(String::as_str).zip(row.iter()).collect() };
+/// The settings columns naming materials.
+const LISTS: [&str; 4] = ["BrushPatternImageArray", "DualPatternImageArray", "TextureImage", "DualTextureImage"];
+
+/// What `original` has for a sub tool of `kind` whose settings are `s` now.
+fn kept_materials(original: Original, kind: ToolKind, s: &BrushSettings) -> KeptMaterials {
+    let mut kept = KeptMaterials::default();
+    let Ok(file) = Opened::of(original.bytes) else { return kept };
+    let Some(node) = file.node(original.item) else { return kept };
+    let Some(row) = file.settings(&node) else { return kept };
+    let mats = Materials::of(&file.db);
+    let Ok(again) = file.sub_tool(original.item, &mats) else { return kept };
+    if again.kind == kind && again.op.is_none() {
+        for c in ["NodeShortCutKey", "NodeInputOp", "NodeOutputOp", "NodeRangeOp", "NodeIcon"] {
+            if let Some(v) = node.get(c) {
+                kept.node.insert(c, v.clone());
+            }
+        }
+    }
+    for (c, _) in VARIANT_COLUMNS {
+        if !LISTS.contains(c)
+            && *c != "VariantID"
+            && let Some(v) = row.get(c)
+        {
+            kept.others.insert(*c, v.clone());
+        }
+    }
+    let (was, tips, dual) = (&again.settings, &s.tip.pictures, &s.dual.tip.pictures);
     let same = [
-        ("BrushPatternImageArray", !s.tip.pictures.is_empty() && s.tip.pictures == again.settings.tip.pictures),
-        (
-            "DualPatternImageArray",
-            !s.dual.tip.pictures.is_empty() && s.dual.tip.pictures == again.settings.dual.tip.pictures,
-        ),
-        ("TextureImage", s.texture.paper.is_some() && s.texture.paper == again.settings.texture.paper),
-        (
-            "DualTextureImage",
-            s.dual.texture.paper.is_some() && s.dual.texture.paper == again.settings.dual.texture.paper,
-        ),
+        (LISTS[0], !tips.is_empty() && *tips == was.tip.pictures),
+        (LISTS[1], !dual.is_empty() && *dual == was.dual.tip.pictures),
+        (LISTS[2], s.texture.paper.is_some() && s.texture.paper == was.texture.paper),
+        (LISTS[3], s.dual.texture.paper.is_some() && s.dual.texture.paper == was.dual.texture.paper),
     ];
     let mut paths: Vec<String> = Vec::new();
     for (col, keep) in same {
         if keep && let Some(b) = row.bytes(col) {
-            kept.lists.insert(col, b.to_vec());
-            paths.extend(material_refs(b).into_iter().map(|r| r.path));
+            let refs = material_refs(b);
+            // (a file of ours keeps its pictures apart: no folder, nothing to write back)
+            if refs.iter().any(|r| mats.thumbs.contains_key(&r.path)) {
+                kept.lists.insert(col, b.to_vec());
+                paths.extend(refs.into_iter().map(|r| r.path));
+            }
         }
     }
-    if let Some(t) = db.table("MaterialFile") {
+    if let Some(t) = file.db.table("MaterialFile") {
         let p = t.columns.iter().position(|c| c == "OriginalPath");
+        let mut taken: Vec<&str> = Vec::new();
         for r in &t.rows {
-            if p.and_then(|i| r.get(i)).and_then(Value::as_text).is_some_and(|path| paths.iter().any(|q| q == path)) {
+            let Some(path) = p.and_then(|i| r.get(i)).and_then(Value::as_text) else { continue };
+            // (a group file's sub tools each have the folders they name: one is enough)
+            if paths.iter().any(|q| q == path) && !taken.contains(&path) {
+                taken.push(path);
                 // the folder's columns after the row's number, in the files' order
                 let mut out = vec![Value::Int(kept.rows.len() as i64 + 1)];
                 for (c, _) in MATERIAL_COLUMNS {
@@ -1219,14 +1459,14 @@ fn settings_values(s: &BrushSettings, kept: &KeptMaterials) -> HashMap<&'static 
     put("BrushVectorEraserType", int(e.vector_kind));
     put("BrushVectorEraserReferAllLayer", flag(e.refer_all_layers));
     put("BrushEraseAllLayer", flag(e.all_layers));
-    // the anti-overflow rows (not modelled): as the files keep them unchanged
-    put("BrushUseReferLayer", int(0));
-    put("FillReferVectorCenter", int(0));
-    put("FillUseExpand", int(0));
-    put("FillExpandLength", Value::Real(10.0));
-    put("FillExpandLengthUnit", int(0));
-    put("FillExpandType", int(2));
-    put("FillColorMargin", Value::Real(10.0));
+    let AntiOverflow { on, vector_path, tolerance, scaling_on, scaling, scale_mode } = &s.overflow;
+    put("BrushUseReferLayer", flag(*on));
+    put("FillReferVectorCenter", flag(*vector_path));
+    put("FillUseExpand", flag(*scaling_on));
+    put("FillExpandLength", real(scaling.value));
+    put("FillExpandLengthUnit", unit(*scaling));
+    put("FillExpandType", int(scale_mode.code()));
+    put("FillColorMargin", real(*tolerance));
     let d = &s.dual;
     put("UseDualBrush", flag(d.on));
     put("DualBrushCompositeMode", int(d.mode.code()));
@@ -1248,6 +1488,14 @@ fn settings_values(s: &BrushSettings, kept: &KeptMaterials) -> HashMap<&'static 
     texture_values(&mut v, "Texture", &s.texture, kept);
     texture_values(&mut v, "DualTexture", &d.texture, kept);
     v.insert("TextureScale2", real(s.texture.scale));
+    // what we don't know of it: as it came
+    for (c, x) in &kept.others {
+        if *c == "VariantShowSeparator" {
+            v.insert(*c, x.clone());
+        } else {
+            v.entry(*c).or_insert_with(|| x.clone());
+        }
+    }
     v
 }
 
@@ -1365,10 +1613,71 @@ fn fresh_id(seed: &str) -> Vec<u8> {
 }
 
 /// Sub tool `name`'s file: its kind, icon and settings; `original` is the file it was brought in
-/// from, if any (its materials go back in while its pictures are still the ones they gave).
+/// from, if any.
+#[cfg(test)]
 pub fn write(name: &str, kind: ToolKind, icon: i32, s: &BrushSettings, original: Option<&[u8]>) -> Vec<u8> {
-    let kept = original.map_or(KeptMaterials { lists: HashMap::new(), rows: Vec::new() }, |o| kept_materials(o, s));
-    let id = fresh_id(name);
+    let original = original.map(|bytes| Original { bytes, item: 0 });
+    let look = Look::default();
+    write_one(&GroupItem { name, kind, icon, settings: s, original, look })
+}
+
+/// How a sub tool's icon looks beside its number, and whether it is locked.
+#[derive(Clone, Default)]
+pub struct Look {
+    pub colour: Option<u32>,
+    pub picture: Option<Arc<Vec<u8>>>,
+    pub locked: bool,
+}
+
+/// A sub tool's node row: its place in the table, its id, the next one's and its settings' numbers.
+fn node_row(at: i64, id: Vec<u8>, item: &GroupItem, kept: &KeptMaterials, next: Value, ids: (i64, i64)) -> Vec<Value> {
+    let none = Value::Blob(vec![0]);
+    let was = |c: &str, v: i64| kept.node.get(c).cloned().unwrap_or(int(v));
+    let code = i64::from(item.kind.code());
+    let mut row = vec![int(at)];
+    row.extend(NODE_COLUMNS.iter().map(|(c, _)| match *c {
+        "NodeUuid" => Value::Blob(id.clone()),
+        "NodeName" => Value::Text(item.name.to_owned()),
+        "NodeLock" => flag(item.look.locked),
+        "NodeInputOp" | "NodeOutputOp" => was(c, code),
+        "NodeIcon" => was(c, i64::from(item.icon)),
+        "NodeIconColor" => int(item.look.colour.map_or(0, |c| 0x0100_0000 | i64::from(c))),
+        "NodeCustomIcon" => item.look.picture.as_ref().map_or(Value::Null, |p| Value::Blob(p.to_vec())),
+        "NodeNextUuid" => next.clone(),
+        "NodeVariantID" => int(ids.0),
+        "NodeInitVariantID" => int(ids.1),
+        // what the files say of a sub tool nothing hangs under
+        "NodeFirstChildUuid" | "NodeSelectedUuid" => none.clone(),
+        "NodeMaterialUuid" => Value::Text(String::new()),
+        c => was(c, 0),
+    }));
+    row
+}
+
+/// A sub tool's two settings rows, numbered `ids`: the current ones and the defaults' as the files keep
+/// it (measured: an import takes the current settings as the defaults).
+fn settings_rows(s: &BrushSettings, kept: &KeptMaterials, ids: (i64, i64)) -> [Vec<Value>; 2] {
+    let mut values = settings_values(s, kept);
+    let mut current = vec![int(ids.0)];
+    let mut initial = vec![int(ids.1)];
+    for (c, _) in VARIANT_COLUMNS {
+        current.push(if *c == "VariantID" { int(ids.0) } else { values.remove(c).unwrap_or(Value::Null) });
+        initial.push(match *c {
+            "VariantID" => int(ids.1),
+            "VariantShowSeparator" => int(0),
+            "VariantShowParam" => blob(shown_bytes(&[])),
+            "BrushPatternNameVersion" => int(1),
+            _ => Value::Null,
+        });
+    }
+    [current, initial]
+}
+
+/// A sub tool's file (its materials go back in while its pictures are still the ones they gave).
+pub fn write_one(item: &GroupItem) -> Vec<u8> {
+    let s = item.settings;
+    let mut kept = item.original.map_or_else(KeptMaterials::default, |o| kept_materials(o, item.kind, s));
+    let id = fresh_id(item.name);
     let none = Value::Blob(vec![0]);
     let manager = vec![
         int(1),
@@ -1384,58 +1693,17 @@ pub fn write(name: &str, kind: ToolKind, icon: i32, s: &BrushSettings, original:
         int(0),
         int(1),
     ];
-    let code = kind.code();
-    let node = vec![
-        int(1),
-        Value::Blob(id),
-        Value::Text(name.to_owned()),
-        int(0),
-        int(0),
-        int(code),
-        int(code),
-        int(0),
-        int(icon),
-        int(0),
-        int(0),
-        int(0),
-        int(0),
-        int(0),
-        int(0),
-        int(0),
-        int(0),
-        Value::Text(String::new()),
-        none.clone(),
-        none.clone(),
-        none,
-        int(1),
-        int(2),
-        Value::Null,
-    ];
-    let values = settings_values(s, &kept);
-    let mut current = vec![int(1)];
-    for (c, _) in VARIANT_COLUMNS {
-        current.push(if *c == "VariantID" { int(1) } else { values.get(c).cloned().unwrap_or(Value::Null) });
-    }
-    // the defaults' row as the files keep it (measured: an import takes the current settings as
-    // the defaults)
-    let mut initial = vec![int(2)];
-    for (c, _) in VARIANT_COLUMNS {
-        initial.push(match *c {
-            "VariantID" => int(2),
-            "VariantShowSeparator" => int(0),
-            "VariantShowParam" => blob(shown_bytes(&[])),
-            "BrushPatternNameVersion" => int(1),
-            _ => Value::Null,
-        });
-    }
+    let node = node_row(1, id, item, &kept, none, (1, 2));
+    let [current, initial] = settings_rows(s, &kept, (1, 2));
+    let kept_rows = std::mem::take(&mut kept.rows);
     let own = own_picture_rows(s, &kept);
     let mut seq = vec![
         vec![Value::Text("Manager".into()), int(1)],
         vec![Value::Text("Node".into()), int(1)],
         vec![Value::Text("Variant".into()), int(2)],
     ];
-    if !kept.rows.is_empty() {
-        seq.push(vec![Value::Text("MaterialFile".into()), int(kept.rows.len() as i64)]);
+    if !kept_rows.is_empty() {
+        seq.push(vec![Value::Text("MaterialFile".into()), int(kept_rows.len() as i64)]);
     }
     if !own.is_empty() {
         seq.push(vec![Value::Text(OWN_TABLE.into()), int(own.len() as i64)]);
@@ -1456,11 +1724,11 @@ pub fn write(name: &str, kind: ToolKind, icon: i32, s: &BrushSettings, original:
         NewTable { sql: Some(&sqls[3]), rowid: Some(0), ..NewTable::new("Variant", &[], &[], vec![current, initial]) },
     ];
     // the material folders' table only when there are folders (measured)
-    if !kept.rows.is_empty() {
+    if !kept_rows.is_empty() {
         tables.push(NewTable {
             sql: Some(&sqls[4]),
             rowid: Some(0),
-            ..NewTable::new("MaterialFile", &[], &[], kept.rows)
+            ..NewTable::new("MaterialFile", &[], &[], kept_rows)
         });
     }
     // our pictures, for our own import (passed over by the app we match: measured)
@@ -1478,28 +1746,32 @@ pub fn key_of(bytes: &[u8]) -> String {
 
 /// The sub tool a file gives, kept under `key`: its settings now are its defaults too (measured:
 /// an import takes the file's current settings as the defaults).
-pub fn sub_tool_of(file: SubToolFile, key: String) -> craftstudiopaint_engine::tools::SubTool {
-    craftstudiopaint_engine::tools::SubTool {
+pub fn sub_tool_of(file: SubToolFile, key: String) -> SubTool {
+    let mut sub = SubTool {
         name: file.name,
         origin: String::new(),
-        icon_colour: None,
+        icon_colour: file.icon_colour,
+        icon_picture: file.icon_picture,
         kept: Some(key),
         initial: file.settings.clone(),
         settings: file.settings,
-        op: None,
-        op_initial: None,
+        op_initial: file.op.clone(),
+        op: file.op,
         locked: None,
-    }
+    };
+    sub.set_locked(file.locked);
+    sub
 }
 
-/// A sub tool of a group brought in from a file (the group keeps the file).
-pub fn group_sub_tool(file: SubToolFile) -> craftstudiopaint_engine::tools::SubTool {
-    craftstudiopaint_engine::tools::SubTool { kept: None, ..sub_tool_of(file, String::new()) }
+/// A sub tool of a group brought in from the file kept under `key`.
+pub fn group_sub_tool(file: SubToolFile, key: &str) -> SubTool {
+    let kept = item_key(key, file.item);
+    sub_tool_of(file, kept)
 }
 
 /// Whether `bytes` look like a sub tool file (a database with the sub tool tables).
 pub fn is_sub_tool(bytes: &[u8]) -> bool {
-    sqlite::open(bytes).is_some_and(|db| db.table("Node").is_some() && db.table("Variant").is_some())
+    Opened::of(bytes).is_ok()
 }
 
 // ---------------------------------------------------------------- tool group files
@@ -1513,6 +1785,8 @@ pub const GROUP_EXTENSION: &str = "sutg";
 pub struct ToolGroupFile {
     pub name: String,
     pub sub_tools: Vec<SubToolFile>,
+    /// Those that couldn't be read: their names and why.
+    pub left: Vec<(String, String)>,
 }
 
 /// A file's name without its folders and its extension, made safe.
@@ -1525,80 +1799,76 @@ fn stem_of(name: &str) -> String {
     base.chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
-/// The sub tool nodes of a group file, in order: the node table and the root's first child, then
-/// each one's next, as rows of it (never round a loop).
-fn group_nodes(db: &sqlite::Database) -> Option<(sqlite::Table, Vec<usize>)> {
-    let nodes = db.table("Node")?;
-    let manager = db.table("Manager")?;
-    let root_id = manager
-        .rows
-        .first()
-        .and_then(|r| manager.columns.iter().position(|c| c == "RootUuid").and_then(|i| r.get(i)))
-        .and_then(Value::as_bytes)?
-        .to_vec();
-    let id_col = nodes.columns.iter().position(|c| c == "NodeUuid")?;
+/// The sub tools of a group file as rows of its node table, in order: the root's first child, then each
+/// one's next; one with sub tools under it (a group in a whole tool's file) stands for those. Never round
+/// a loop. None in a sub tool file.
+fn group_nodes(db: &sqlite::Database, nodes: &Table) -> Vec<usize> {
     let col = |n: &str| nodes.columns.iter().position(|c| c == n);
-    let (first_col, next_col) = (col("NodeFirstChildUuid")?, col("NodeNextUuid")?);
-    let find = |id: &[u8]| nodes.rows.iter().position(|r| r.get(id_col).and_then(Value::as_bytes) == Some(id));
-    let link = |row: usize, c: usize| {
-        nodes.rows.get(row)?.get(c).and_then(Value::as_bytes).filter(|b| b.len() > 1).and_then(find)
+    let (Some(id_col), Some(first_col), Some(next_col)) =
+        (col("NodeUuid"), col("NodeFirstChildUuid"), col("NodeNextUuid"))
+    else {
+        return Vec::new();
     };
-    let root = find(&root_id)?;
-    let mut next = link(root, first_col);
-    let mut order = Vec::new();
-    while let Some(i) = next {
-        if order.contains(&i) || order.len() >= 512 {
-            break;
+    let mut places: HashMap<&[u8], usize> = HashMap::new();
+    for (i, r) in nodes.rows.iter().enumerate() {
+        if let Some(id) = r.get(id_col).and_then(Value::as_bytes) {
+            places.entry(id).or_insert(i);
         }
-        order.push(i);
-        next = link(i, next_col);
     }
-    Some((nodes, order))
+    let link = |row: usize, c: usize| {
+        let id = nodes.rows.get(row)?.get(c).and_then(Value::as_bytes).filter(|b| b.len() > 1)?;
+        places.get(id).copied()
+    };
+    let root = db.table("Manager").and_then(|m| {
+        let c = m.columns.iter().position(|c| c == "RootUuid")?;
+        places.get(m.rows.first()?.get(c)?.as_bytes()?).copied()
+    });
+    let mut waiting: Vec<usize> = root.and_then(|r| link(r, first_col)).into_iter().collect();
+    let mut seen: std::collections::HashSet<usize> = root.into_iter().collect();
+    let mut order = Vec::new();
+    while let Some(i) = waiting.pop() {
+        if !seen.insert(i) || order.len() >= MOST_SUB_TOOLS {
+            continue;
+        }
+        waiting.extend(link(i, next_col));
+        match link(i, first_col) {
+            Some(child) => waiting.push(child),
+            None => order.push(i),
+        }
+    }
+    order
 }
+
+/// The most sub tools taken of one file.
+const MOST_SUB_TOOLS: usize = 512;
 
 /// Whether `bytes` are a tool group file (a sub tool database whose root holds sub tools).
 pub fn is_group(bytes: &[u8]) -> bool {
-    sqlite::open(bytes).is_some_and(|db| group_nodes(&db).is_some_and(|(_, n)| !n.is_empty()))
+    Opened::of(bytes).is_ok_and(|f| f.group)
 }
 
-/// Reads tool group file `name`: the group takes the file's name, each drawing sub tool its own
-/// (measured; a name the tool already has is numbered when it is added), with its settings.
+/// Reads tool group file `name`: the group takes the file's name, each sub tool its own
+/// (measured; a name the tool already has is numbered when it is added), with its settings. One that
+/// can't be read is named, the others are taken.
 pub fn read_group(name: &str, bytes: &[u8]) -> Result<ToolGroupFile, String> {
-    let db = sqlite::open(bytes).ok_or("This isn't a tool group file.")?;
-    let (table, order) = group_nodes(&db).ok_or("This isn't a tool group file.")?;
-    let variants = db.table("Variant").ok_or("The tool group file holds no settings.")?;
-    let id_col = variants.columns.iter().position(|c| c == "VariantID");
-    let mats = Materials::of(&db);
-    let mut subs = Vec::new();
-    let nodes: Vec<Row> = order
-        .iter()
-        .filter_map(|&i| table.rows.get(i))
-        .map(|r| Row { values: table.columns.iter().map(String::as_str).zip(r.iter()).collect() })
-        .collect();
-    for (k, node) in nodes.iter().enumerate() {
-        let Some(kind) = node.int("NodeOutputOp").and_then(kind_of) else { continue };
-        let wanted = node.int("NodeVariantID");
-        let Some(row) = variants.rows.iter().find(|r| id_col.and_then(|i| r.get(i)).and_then(Value::as_int) == wanted)
-        else {
-            continue;
-        };
-        let row = Row { values: variants.columns.iter().map(String::as_str).zip(row.iter()).collect() };
-        let mut settings = settings_of(&row, kind, &mats);
-        settings.kind = kind;
-        own_pictures_of(&db, &mut settings, Some(k));
-        let sub: String = node.get("NodeName").and_then(Value::as_text).unwrap_or("").chars().take(64).collect();
-        subs.push(SubToolFile {
-            name: if sub.trim().is_empty() { "Sub tool".to_owned() } else { sub },
-            kind,
-            icon: node.code("NodeIcon").unwrap_or(0),
-            settings,
-        });
+    let file = Opened::of(bytes)?;
+    if !file.group {
+        return Err("This isn't a tool group file.".to_owned());
     }
-    if subs.is_empty() {
-        return Err("Only drawing sub tools can be imported.".to_owned());
+    let mats = Materials::of(&file.db);
+    let (mut sub_tools, mut left) = (Vec::new(), Vec::new());
+    for k in 0..file.order.len() {
+        match file.sub_tool(k, &mats) {
+            Ok(s) => sub_tools.push(s),
+            Err(l) => left.push(l),
+        }
+    }
+    if sub_tools.is_empty() {
+        return Err(left.pop().map_or("The tool group file holds no sub tools.".to_owned(), |(_, why)| why));
     }
     let group = stem_of(name);
-    Ok(ToolGroupFile { name: if group.trim().is_empty() { "Tool group".to_owned() } else { group }, sub_tools: subs })
+    let name = if group.trim().is_empty() { "Tool group".to_owned() } else { group };
+    Ok(ToolGroupFile { name, sub_tools, left })
 }
 
 /// A Photoshop brush file `name`'s brushes as a group of sub tools of `kind` (measured: the group
@@ -1609,9 +1879,27 @@ pub fn read_brushes(name: &str, bytes: &[u8], kind: ToolKind) -> Result<ToolGrou
         return Err("The brush file holds no brushes.".to_owned());
     }
     let icon = icon_for(kind, "", "");
-    let sub_tools = subs.into_iter().map(|(name, settings)| SubToolFile { name, kind, icon, settings }).collect();
+    let sub_tools = subs
+        .into_iter()
+        .enumerate()
+        .map(|(item, (name, settings))| SubToolFile {
+            name,
+            kind,
+            icon,
+            settings,
+            op: None,
+            icon_colour: None,
+            icon_picture: None,
+            locked: false,
+            item,
+        })
+        .collect();
     let group = stem_of(name);
-    Ok(ToolGroupFile { name: if group.trim().is_empty() { "Brushes".to_owned() } else { group }, sub_tools })
+    Ok(ToolGroupFile {
+        name: if group.trim().is_empty() { "Brushes".to_owned() } else { group },
+        sub_tools,
+        left: Vec::new(),
+    })
 }
 
 /// Whether `bytes` look like a Photoshop brush file.
@@ -1626,7 +1914,28 @@ pub struct GroupItem<'a> {
     pub kind: ToolKind,
     pub icon: i32,
     pub settings: &'a BrushSettings,
-    pub original: Option<&'a [u8]>,
+    pub original: Option<Original<'a>>,
+    pub look: Look,
+}
+
+impl<'a> GroupItem<'a> {
+    /// Sub tool `sub` of group `group` of tool `tool`, called `name` in the file, what of the file it was
+    /// brought in from is written back found among `files`.
+    pub fn of(
+        sub: &'a SubTool,
+        name: &'a str,
+        (tool, group): (&str, &str),
+        files: &'a HashMap<String, Arc<Vec<u8>>>,
+    ) -> GroupItem<'a> {
+        GroupItem {
+            name,
+            kind: sub.settings.kind,
+            icon: icon_for(sub.settings.kind, tool, group),
+            settings: &sub.settings,
+            original: original(files, sub),
+            look: Look { colour: sub.icon_colour, picture: sub.icon_picture.clone(), locked: sub.is_locked() },
+        }
+    }
 }
 
 /// The group's tool group file (measured: the root node, then each sub tool linked to the next,
@@ -1679,59 +1988,15 @@ pub fn write_group(items: &[GroupItem]) -> Vec<u8> {
     ]];
     let (mut variants, mut materials, mut own) = (Vec::new(), Vec::new(), Vec::new());
     for (k, item) in items.iter().enumerate() {
-        let kept = item
-            .original
-            .map_or(KeptMaterials { lists: HashMap::new(), rows: Vec::new() }, |o| kept_materials(o, item.settings));
-        let code = item.kind.code();
+        let mut kept =
+            item.original.map_or_else(KeptMaterials::default, |o| kept_materials(o, item.kind, item.settings));
         let next = ids.get(k + 1).map_or(none.clone(), |i| Value::Blob(i.clone()));
-        let (current_id, initial_id) = (2 * k as i64 + 1, 2 * k as i64 + 2);
-        nodes.push(vec![
-            int(k as i64 + 2),
-            Value::Blob(ids.get(k).cloned().unwrap_or_default()),
-            Value::Text(item.name.to_owned()),
-            int(0),
-            int(0),
-            int(code),
-            int(code),
-            int(0),
-            int(item.icon),
-            int(0),
-            int(0),
-            int(0),
-            int(0),
-            int(0),
-            int(0),
-            int(0),
-            int(0),
-            Value::Text(String::new()),
-            next,
-            none.clone(),
-            none.clone(),
-            int(current_id),
-            int(initial_id),
-            Value::Null,
-        ]);
-        let values = settings_values(item.settings, &kept);
-        let mut current = vec![int(current_id)];
-        let mut initial = vec![int(initial_id)];
-        for (c, _) in VARIANT_COLUMNS {
-            current.push(if *c == "VariantID" {
-                int(current_id)
-            } else {
-                values.get(c).cloned().unwrap_or(Value::Null)
-            });
-            initial.push(match *c {
-                "VariantID" => int(initial_id),
-                "VariantShowSeparator" => int(0),
-                "VariantShowParam" => blob(shown_bytes(&[])),
-                "BrushPatternNameVersion" => int(1),
-                _ => Value::Null,
-            });
-        }
-        variants.push(current);
-        variants.push(initial);
+        let numbers = (2 * k as i64 + 1, 2 * k as i64 + 2);
+        nodes.push(node_row(k as i64 + 2, ids.get(k).cloned().unwrap_or_default(), item, &kept, next, numbers));
+        variants.extend(settings_rows(item.settings, &kept, numbers));
+        let kept_rows = std::mem::take(&mut kept.rows);
         let own_rows = own_picture_rows(item.settings, &kept);
-        for mut row in kept.rows {
+        for mut row in kept_rows {
             if let Some(id) = row.first_mut() {
                 *id = int(materials.len() as i64 + 1);
             }
@@ -1788,6 +2053,13 @@ pub fn write_group(items: &[GroupItem]) -> Vec<u8> {
     }
     sqlitewrite::write(&tables)
 }
+
+#[path = "sut_ops.rs"]
+mod ops;
+
+#[cfg(test)]
+#[path = "sut_tests.rs"]
+mod file_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2061,7 +2333,7 @@ mod tests {
                 ..NewTable::new("Variant", &[], &[], db.table("Variant").unwrap().rows)
             },
         ]);
-        assert_eq!(read("Lasso.sut", &lasso), Err("Only drawing sub tools can be imported.".to_owned()));
+        assert_eq!(read("Lasso.sut", &lasso), Err("The app has no such kind of sub tool yet.".to_owned()));
         // cut short: refused or read, never a crash
         let _ = read("Lasso.sut", &bytes[..bytes.len() / 2]);
         assert_eq!(kind_of(20), None);
@@ -2172,6 +2444,7 @@ mod tests {
                 icon: 102,
                 settings: &s.settings,
                 original: None,
+                look: Look::default(),
             })
             .collect();
         let bytes = write_group(&items);
@@ -2214,6 +2487,7 @@ mod tests {
                 icon: 102,
                 settings: &s.settings,
                 original: None,
+                look: Look::default(),
             })
             .collect();
         std::fs::write(std::path::Path::new(&dir).join("ours.sutg"), write_group(&items)).unwrap();

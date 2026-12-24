@@ -1050,6 +1050,34 @@ impl EraseSettings {
     }
 }
 
+/// The anti-overflow category: the paint kept inside the reference layer's lines, the area found as
+/// a fill finds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AntiOverflow {
+    /// Do not cross lines of reference layer.
+    pub on: bool,
+    pub vector_path: bool,
+    /// 0..100.
+    pub tolerance: f32,
+    pub scaling_on: bool,
+    pub scaling: Length,
+    pub scale_mode: crate::flood::ScaleMode,
+}
+
+impl AntiOverflow {
+    /// Off, the rest as the files keep it unchanged.
+    pub fn off() -> AntiOverflow {
+        AntiOverflow {
+            on: false,
+            vector_path: false,
+            tolerance: 10.0,
+            scaling_on: false,
+            scaling: Length::px(10.0),
+            scale_mode: crate::flood::ScaleMode::Darkest,
+        }
+    }
+}
+
 /// The second brush, whose stroke masks the main one's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DualBrush {
@@ -1107,6 +1135,7 @@ pub struct BrushSettings {
     pub start_end: StartEnd,
     pub correction: Correction,
     pub erase: EraseSettings,
+    pub overflow: AntiOverflow,
     pub dual: DualBrush,
     /// The settings shown in the tool settings palette, by item number, in order.
     pub shown: Vec<u32>,
@@ -1133,6 +1162,7 @@ impl BrushSettings {
             start_end: StartEnd::off(),
             correction: Correction { stabilization: 0, ..Correction::default_pen() },
             erase: EraseSettings::off(),
+            overflow: AntiOverflow::off(),
             dual: DualBrush::off(),
             shown: vec![item::SIZE, item::OPACITY, item::ANTI_ALIASING, item::STABILIZATION],
         }

@@ -972,10 +972,9 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
     s.correction.stabilization = 0;
     match &b.tip {
         Some(t) => {
-            // white paints on the file's tips; ours read dark and opaque as paint
-            let rgba: Vec<u8> = t.pixels.iter().flat_map(|&v| [0, 0, 0, v]).collect();
-            let picture = materials::tip_from_rgba(t.width as usize, t.height as usize, &rgba);
-            if let Some(id) = materials::add_tip(picture, &b.name) {
+            // (white paints on the file's tips)
+            let picture = materials::TipPicture::from_paint(t.width as usize, t.height as usize, &t.pixels);
+            if let Some(id) = materials::add_tip_picture(picture, &b.name) {
                 s.tip.pictures = vec![id];
             }
         }
@@ -1124,8 +1123,8 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
     // then on as the main's)
     if let Some(dual) = &b.dual {
         use crate::subtool::{DualBrush, Flip, Length};
-        let rgba: Vec<u8> = dual.tip.pixels.iter().flat_map(|&v| [0, 0, 0, v]).collect();
-        let picture = materials::tip_from_rgba(dual.tip.width as usize, dual.tip.height as usize, &rgba);
+        let (w, h) = (dual.tip.width as usize, dual.tip.height as usize);
+        let picture = materials::TipPicture::from_paint(w, h, &dual.tip.pixels);
         let own = dual.diameter.unwrap_or(dual.tip.width.max(dual.tip.height) as f32).max(1.0);
         let mut second = DualBrush::off();
         second.on = true;
@@ -1141,7 +1140,7 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
             second.spray.density = d.dual_count.round().clamp(1.0, 16.0);
             second.spray.bias = if d.dual_both_axes { 50.0 } else { 0.0 };
         }
-        if let Some(id) = materials::add_tip(picture, &format!("{} (2)", b.name)) {
+        if let Some(id) = materials::add_tip_picture(picture, &format!("{} (2)", b.name)) {
             second.tip.pictures = vec![id];
         }
         if let Some(sp) = dual.spacing {
@@ -1158,8 +1157,8 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
     let mut shown = vec![item::SIZE, item::OPACITY, item::THICKNESS, item::ANGLE, item::FLOW];
     if let Some(t) = &b.texture {
         let rgba: Vec<u8> = t.pixels.iter().flat_map(|&v| [v, v, v, 255]).collect();
-        let paper =
-            materials::add_paper(materials::paper_from_rgba(t.width as usize, t.height as usize, &rgba), &t.name);
+        let picture = materials::PaperPicture::from_pattern(t.width as usize, t.height as usize, &rgba);
+        let paper = materials::add_paper_picture(picture, &t.name);
         if paper.is_some() {
             s.texture = Texture {
                 paper,

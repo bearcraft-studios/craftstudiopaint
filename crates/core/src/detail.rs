@@ -535,6 +535,16 @@ const HOW_NAMES: [&str; 3] = ["Specify length", "By percentage", "Fade"];
 const STYLE_NAMES: [&str; 2] = ["Standard", "Vivid"];
 const SCALING_NAMES: [&str; 3] = ["Round", "Rectangle", "To darkest pixel"];
 
+/// Where `mode` stands among them.
+fn scaling_place(mode: craftstudiopaint_engine::flood::ScaleMode) -> usize {
+    use craftstudiopaint_engine::flood::ScaleMode;
+    match mode {
+        ScaleMode::Round => 0,
+        ScaleMode::Rectangle => 1,
+        ScaleMode::Darkest => 2,
+    }
+}
+
 /// The starting and ending targets in the measured order, with their names.
 pub const TARGETS_LIST: [(u32, &str); 20] = [
     (target::SIZE, "Brush Size"),
@@ -866,11 +876,21 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
         }
         BY_SPEED => new_row(id, "Starting and ending by speed", toggle(s.start_end.by_speed)),
         // anti-overflow: shown as measured, not something our brushes do yet
-        REFER_LAYER => grey(new_row(id, "Do not cross lines of reference layer", toggle(false)), false),
-        VECTOR_PATH => grey(new_row(id, "Fill up to vector path", toggle(false)), false),
-        TOLERANCE => grey(new_row(id, "Tolerance", slider(0.0, 100.0, 1.0, 0.0)), false),
-        AREA_SCALING => grey(with_check(new_row(id, "Area scaling", slider(0.0, 100.0, 0.1, 10.0)), false), false),
-        SCALING_MODE => grey(new_row(id, "Scaling mode", list(&SCALING_NAMES, 2)), false),
+        // (but a brush brought in with them set shows them as it has them)
+        REFER_LAYER => grey(new_row(id, "Do not cross lines of reference layer", toggle(s.overflow.on)), false),
+        VECTOR_PATH => grey(new_row(id, "Fill up to vector path", toggle(s.overflow.vector_path)), false),
+        TOLERANCE => {
+            let v = if s.overflow.on { s.overflow.tolerance } else { 0.0 };
+            grey(new_row(id, "Tolerance", slider(0.0, 100.0, 1.0, v)), false)
+        }
+        AREA_SCALING => {
+            let o = &s.overflow;
+            let row = new_row(id, "Area scaling", slider(0.0, 100.0, 0.1, o.scaling.pixels()));
+            grey(with_check(row, o.scaling_on), false)
+        }
+        SCALING_MODE => {
+            grey(new_row(id, "Scaling mode", list(&SCALING_NAMES, scaling_place(s.overflow.scale_mode))), false)
+        }
         _ => return None,
     };
     Some(r)

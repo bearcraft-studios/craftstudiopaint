@@ -22,6 +22,8 @@ pub struct SubTool {
     /// The sub tool file it was brought in from (the key the app keeps the file under), if any.
     pub kept: Option<String>,
     pub settings: BrushSettings,
+    /// An icon of its own (a PNG's bytes), as a file brought in may give it.
+    pub icon_picture: Option<std::sync::Arc<Vec<u8>>>,
     pub initial: BrushSettings,
     pub op: Option<OpSettings>,
     pub op_initial: Option<OpSettings>,
@@ -58,6 +60,7 @@ impl SubTool {
             name: name.to_owned(),
             origin: String::new(),
             icon_colour: None,
+            icon_picture: None,
             kept: None,
             initial: settings.clone(),
             settings,
@@ -140,6 +143,7 @@ impl ToolSet {
                             name: s.name.to_owned(),
                             origin: s.name.to_owned(),
                             icon_colour: None,
+                            icon_picture: None,
                             kept: None,
                             initial: carried.clone(),
                             settings: carried,
@@ -188,6 +192,7 @@ impl ToolSet {
                                     name: s.name.to_owned(),
                                     origin: s.name.to_owned(),
                                     icon_colour: None,
+                                    icon_picture: None,
                                     kept: None,
                                     initial: settings.clone(),
                                     settings,
@@ -210,6 +215,7 @@ impl ToolSet {
                 name: String::new(),
                 origin: String::new(),
                 icon_colour: None,
+                icon_picture: None,
                 kept: None,
                 initial: round.clone(),
                 settings: round,
@@ -390,21 +396,11 @@ impl ToolSet {
     }
 
     /// Sub tool `sub` (brought in from a file) at the end of the group in hand, chosen, its name
-    /// made free there (measured); when the tool in hand lays no strokes, at the end of the first
-    /// group of the first tool of its kind, that tool taken in hand.
+    /// made free there (measured); when the group in hand holds another sort of sub tool (it lays no
+    /// strokes, or `sub` lays none), at the end of the first one that holds its sort, taken in hand.
     pub fn add_sub_tool(&mut self, mut sub: SubTool) -> bool {
-        let draws = self.group().is_some_and(|g| g.sub_tools.iter().all(|s| s.op.is_none()));
-        if !draws {
-            let kind = sub.settings.kind;
-            let Some(t) = self.tools.iter().position(|t| {
-                t.groups
-                    .first()
-                    .and_then(|g| g.sub_tools.first())
-                    .is_some_and(|s| s.op.is_none() && s.settings.kind == kind)
-            }) else {
-                return false;
-            };
-            self.current = t;
+        if !self.take_place_for(&sub) {
+            return false;
         }
         sub.name = self.free_name(&sub.name);
         let Some(g) = self.group_mut() else { return false };
@@ -413,23 +409,72 @@ impl ToolSet {
         true
     }
 
+    /// Takes a group for `sub` in hand: the one in hand when its sub tools are of its sort, else the
+    /// first of the first tool whose sub tools are (a drawing tool's by its kind). False when none is.
+    fn take_place_for(&mut self, sub: &SubTool) -> bool {
+        let sorted = |s: &SubTool| match (&s.op, &sub.op) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_sort(b),
+            _ => false,
+        };
+        if self.group().is_some_and(|g| g.sub_tools.iter().all(sorted)) {
+            return true;
+        }
+        let (kind, draws) = (sub.settings.kind, sub.op.is_none());
+        let first =
+            |g: &ToolGroup| g.sub_tools.first().is_some_and(|s| sorted(s) && (!draws || s.settings.kind == kind));
+        let Some((t, g)) = self.tools.iter().enumerate().find_map(|(t, tool)| {
+            // (a drawing tool by its first group: the tool is of that kind)
+            let groups = if draws { tool.groups.get(..1).unwrap_or_default() } else { &tool.groups };
+            groups.iter().position(first).map(|g| (t, g))
+        }) else {
+            return false;
+        };
+        self.current = t;
+        if !draws && let Some(tool) = self.tools.get_mut(t) {
+            tool.selected = g;
+        }
+        true
+    }
+
+    /// Moves the group in hand's sub tool `from` to the end of the tool's group `group`, its name made
+    /// free there; it is chosen there. False when that group holds another sort of sub tool, or the
+    /// group in hand would be left without any.
+    pub fn move_sub_tool_to_group(&mut self, from: usize, group: usize) -> bool {
+        let Some(t) = self.tools.get_mut(self.current) else { return false };
+        let here = t.selected;
+        let Some(sub) = t.groups.get(here).filter(|g| g.sub_tools.len() > 1).and_then(|g| g.sub_tools.get(from)) else {
+            return false;
+        };
+        let alike = |s: &SubTool| match (&s.op, &sub.op) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_sort(b),
+            _ => false,
+        };
+        if group == here || !t.groups.get(group).is_some_and(|g| g.sub_tools.iter().all(alike)) {
+            return false;
+        }
+        let Some(g) = t.groups.get_mut(here) else { return false };
+        let mut sub = g.sub_tools.remove(from);
+        if g.selected >= from {
+            g.selected = g.selected.saturating_sub(1);
+        }
+        t.selected = group;
+        sub.name = self.free_name(&sub.name);
+        let Some(g) = self.group_mut() else { return false };
+        g.sub_tools.push(sub);
+        g.selected = g.sub_tools.len() - 1;
+        self.chosen();
+        true
+    }
+
     /// A group `name` holding `subs`, brought in from file `file`, at the end of the tool in
     /// hand's groups (the first tool whose sub tools are of the first one's kind when the tool in
     /// hand lays no strokes), chosen with its first sub tool; each sub tool's name made free in
     /// the tool (measured: a number after it, the first free from 2). False when no tool takes it.
     pub fn add_group(&mut self, name: &str, subs: Vec<SubTool>, file: Option<String>) -> bool {
-        let Some(kind) = subs.first().map(|s| s.settings.kind) else { return false };
-        let draws = self.group().is_some_and(|g| g.sub_tools.iter().all(|s| s.op.is_none()));
-        if !draws {
-            let Some(t) = self.tools.iter().position(|t| {
-                t.groups
-                    .first()
-                    .and_then(|g| g.sub_tools.first())
-                    .is_some_and(|s| s.op.is_none() && s.settings.kind == kind)
-            }) else {
-                return false;
-            };
-            self.current = t;
+        if !subs.first().is_some_and(|s| self.take_place_for(s)) {
+            return false;
         }
         let Some(tool) = self.tools.get_mut(self.current) else { return false };
         let mut subs = subs;

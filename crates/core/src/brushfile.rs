@@ -11,10 +11,11 @@ use std::collections::HashMap;
 
 use craftstudiopaint_engine::curve::Curve;
 use craftstudiopaint_engine::dynamics::Effector;
+use craftstudiopaint_engine::flood::ScaleMode;
 use craftstudiopaint_engine::materials;
 use craftstudiopaint_engine::subtool::{
-    AntiAliasing, BlendMode, BrushSettings, BrushTip, ColourJitter, ColourMixing, Correction, Direction, DualBrush,
-    DualMode, EraseSettings, Flip, Gap, InOutKind, Ink, JitterTarget, Length, Quality, Repeat, Spray,
+    AntiAliasing, AntiOverflow, BlendMode, BrushSettings, BrushTip, ColourJitter, ColourMixing, Correction, Direction,
+    DualBrush, DualMode, EraseSettings, Flip, Gap, InOutKind, Ink, JitterTarget, Length, Quality, Repeat, Spray,
     StabilizationMode, StartEnd, StrokeSettings, Texture, TextureMode, ToolKind, WaterEdge,
 };
 use serde_json::{Map, Value, json};
@@ -394,6 +395,7 @@ fn fields(s: &mut BrushSettings, io: &mut Io) {
         start_end: ends,
         correction: corrected,
         erase,
+        overflow,
         dual: second,
         shown,
     } = s;
@@ -430,6 +432,15 @@ fn fields(s: &mut BrushSettings, io: &mut Io) {
         io.whole("kind", vector_kind);
         io.flag("refer", refer_all_layers);
         io.flag("all", all_layers);
+    });
+    io.part("overflow", overflow, |o, io| {
+        let AntiOverflow { on, vector_path, tolerance, scaling_on, scaling, scale_mode } = o;
+        io.flag("on", on);
+        io.flag("vectorPath", vector_path);
+        io.num("tolerance", tolerance);
+        io.flag("scalingOn", scaling_on);
+        io.length("scaling", scaling);
+        io.choice("scaleMode", scale_mode, ScaleMode::code, ScaleMode::from_code);
     });
     io.part("dual", second, dual);
     io.put("shown", json!(shown));
@@ -493,7 +504,19 @@ impl Brushes {
     pub fn json(&self, first: usize) -> (Value, Value) {
         let pictures = self.pictures.iter().enumerate().map(|(k, (tip, id))| {
             let name = if *tip { materials::tip_name(*id) } else { materials::paper_name(*id) };
-            json!({ "tip": tip, "builtin": (*id < materials::ADDED).then_some(*id), "name": name, "blob": first + k })
+            let mut v =
+                json!({ "tip": tip, "builtin": (*id < materials::ADDED).then_some(*id), "name": name, "blob": first + k });
+            let shape = if *tip {
+                // (a tip of paint alone says nothing more, as before there were others)
+                materials::tip_image(*id).map(|t| t.all_planes().0).filter(|n| *n > 1).map(|n| json!({ "planes": n }))
+            } else {
+                materials::paper_image(*id)
+                    .map(|p| json!({ "width": p.size().0, "height": p.size().1, "across": p.across() }))
+            };
+            if let (Some(v), Some(Value::Object(more))) = (v.as_object_mut(), shape) {
+                v.extend(more);
+            }
+            v
         });
         (json!(self.brushes), pictures.collect())
     }
@@ -502,11 +525,11 @@ impl Brushes {
     pub fn blobs(&self) -> Vec<Vec<u8>> {
         crate::par::map(&self.pictures, |(tip, id)| {
             let pixels = if *tip {
-                materials::tip_image(*id).map(|t| t.pixels())
+                materials::tip_image(*id).map(|t| t.all_planes().1)
             } else {
-                materials::paper_image(*id).map(|p| p.pixels())
+                materials::paper_image(*id).map(|p| p.pixels().to_vec())
             };
-            miniz_oxide::deflate::compress_to_vec_zlib(pixels.unwrap_or_default(), 6)
+            miniz_oxide::deflate::compress_to_vec_zlib(&pixels.unwrap_or_default(), 6)
         })
     }
 }
@@ -555,7 +578,15 @@ fn picture(v: &Value, blobs: &[&[u8]]) -> Option<(bool, u16)> {
     let packed = blobs.get(usize::try_from(v.get("blob")?.as_u64()?).ok()?)?;
     let most = materials::MOST_PAPER_SIDE * materials::MOST_PAPER_SIDE;
     let pixels = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, most).ok()?;
-    let id = if tip { materials::add_tip(pixels, name) } else { materials::add_paper(pixels, name) };
+    let whole = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let id = if tip {
+        materials::add_tip_picture(materials::TipPicture::from_planes(whole("planes").unwrap_or(1), pixels)?, name)
+    } else if let (Some(width), Some(height)) = (whole("width"), whole("height")) {
+        let across = v.get("across").and_then(number).unwrap_or(width as f32);
+        materials::add_paper_picture(materials::PaperPicture { width, height, across, pixels }, name)
+    } else {
+        materials::add_paper(pixels, name)
+    };
     id.map(|i| (tip, i))
 }
 
@@ -644,6 +675,19 @@ mod tests {
         s.texture.paper = materials::add_paper(paper, "Linen");
         assert!(s.texture.paper.is_some());
         assert_eq!(again(&s), s);
+        // a tip of two tones, one of colours and a paper that is no square, less fine than it is drawn
+        let mut own = s.clone();
+        let two =
+            |c: u8| -> Vec<u8> { (0..150 * 150).flat_map(|i| [(i % 251) as u8, c, 40, (i % 256) as u8]).collect() };
+        let grey: Vec<u8> = (0..150 * 150).flat_map(|i| [(i % 251) as u8; 4]).collect();
+        own.tip.pictures = [grey, two(200)]
+            .iter()
+            .map(|px| materials::add_tip_picture(materials::TipPicture::from_rgba(150, 150, px), "Own").unwrap())
+            .collect();
+        let paper = materials::PaperPicture { width: 6, height: 4, across: 24.0, pixels: (0..24).collect() };
+        own.texture.paper = materials::add_paper_picture(paper, "Small");
+        assert!(own.texture.paper.is_some());
+        assert_eq!(again(&own), own);
         // one brush for lines that differ in size and opacity alone
         let mut kept = Brushes::default();
         let mut large = s.clone();

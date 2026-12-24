@@ -534,7 +534,11 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             (None, true) => th.icon,
             (None, false) => th.icon_disabled,
         };
-        out.icon(square, s.icon, ICON.min(square_s - 6.0), ink);
+        let side = square_s * 31.0 / 37.0;
+        let own = s.tool.and_then(|name| e.tools().tools.iter().position(|t| t.name == name));
+        if !own.is_some_and(|t| own_icon(out, ui, e, t, square.centred(side, side))) {
+            out.icon(square, s.icon, ICON.min(square_s - 6.0), ink);
+        }
         if available {
             out.hit(cell, hit);
         }
@@ -676,6 +680,23 @@ pub(crate) const TABLET_DOWNLOADS_DISC: u32 = 0xBFBFBF;
 fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
     let t = e.tools().tools.iter().find(|t| t.name == name)?;
     t.group()?.sub_tool()?.icon_colour
+}
+
+/// Draws the icon of its own tool `tool`'s sub tool in hand has (a file brought in may give it one) in `r`.
+/// False when it has none.
+fn own_icon(out: &mut Out, ui: &mut Ui, e: &Editor, tool: usize, r: R) -> bool {
+    let place = || {
+        let t = e.tools().tools.get(tool)?;
+        let g = t.group()?;
+        let picture = g.sub_tool()?.icon_picture.as_ref()?;
+        Some((images::sub_tool_picture(images::SUB_TOOL_ICON, tool, t.selected, g.selected)?, picture))
+    };
+    let Some((id, picture)) = place() else { return false };
+    // (another picture at the same place is another version)
+    let version = picture.iter().fold(7u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    let v = ui.images.want(id, r.w, r.h, ui.density, version, 0.0);
+    out.image(r, id, v);
+    true
 }
 
 fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
@@ -846,7 +867,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             y += pitch;
         }
         let b = R::new(x, y, w, button_h);
-        let hit = Hit::Group(i as u8);
+        let hit = Hit::Group(i as u16);
         let fill = match (i == chosen_group, ui.hover == Some(hit)) {
             (true, false) => th.chosen,
             (true, true) => chosen_hover,
@@ -874,7 +895,11 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         let group_icon = if comic { comic_group_icon(i as u8) } else { group_icon(name, icon) };
         // measured: the group's icon 22 px and its name 11 units at 150 %
-        out.icon(R::new(b.x + 3.0, b.y, 20.0, b.h), group_icon, 15.0, if tile.is_some() { 0x4D4D4D } else { th.icon });
+        let at = R::new(b.x + 3.0, b.y, 20.0, b.h);
+        let in_hand = i == chosen_group && mode == ToolMode::Draw;
+        if !(in_hand && own_icon(out, ui, e, e.tools().current(), at.centred(16.0, 16.0))) {
+            out.icon(at, group_icon, 15.0, if tile.is_some() { 0x4D4D4D } else { th.icon });
+        }
         let words = if tablet { TABLET_GROUP_WORDS } else { 26.0 };
         let text = R::new(b.x + words, b.y, b.w - words - 2.0, b.h);
         out.clip(text);
@@ -999,7 +1024,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if row.bottom() < view.y || row.y > view.bottom() {
             continue;
         }
-        let hit = Hit::SubTool(i as u8);
+        let hit = Hit::SubTool(i as u16);
         let tick = ticked.contains(&i);
         if i == chosen {
             out.rect(row, th.chosen_row);
@@ -1068,7 +1093,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if checks {
             sub_check(out, row, i == chosen, tick);
             let [inset, size] = SUB_CHECK;
-            out.hit(R::new(row.x + inset, row.y + inset, size, size), Hit::SubToolCheck(i as u8));
+            out.hit(R::new(row.x + inset, row.y + inset, size, size), Hit::SubToolCheck(i as u16));
         }
         if let Some((from, x, y)) = ui.reorder
             && from == i
@@ -1165,7 +1190,7 @@ pub(crate) fn stroke_picture_in(e: &Editor, g: usize, s: usize) -> Option<u64> {
     let t = set.current();
     let sub = set.tool()?.groups.get(g)?.sub_tools.get(s)?;
     let pen = matches!(&sub.op, Some(OpSettings::Select(st)) if st.shape == SelectShape::Pen);
-    (sub.op.is_none() || pen).then_some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64)
+    (sub.op.is_none() || pen).then(|| images::sub_tool_picture(images::PREVIEW, t, g, s)).flatten()
 }
 
 /// Whether `sub` is the plain lasso.

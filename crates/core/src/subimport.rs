@@ -33,6 +33,8 @@ struct Made {
     key: String,
     bytes: Vec<u8>,
     tools: Tools,
+    /// The sub tools in it that can't be read: a name and why each.
+    left: Vec<(String, String)>,
 }
 
 enum Tools {
@@ -54,15 +56,16 @@ fn read(name: &str, bytes: Vec<u8>, kind: ToolKind) -> Result<Made, String> {
     }
     let file = guarded(|| sut::read(name, &bytes))?;
     let key = sut::key_of(&bytes);
-    Ok(Made { tools: Tools::One(Box::new(sut::sub_tool_of(file, key.clone()))), key, bytes })
+    Ok(Made { tools: Tools::One(Box::new(sut::sub_tool_of(file, key.clone()))), key, bytes, left: Vec::new() })
 }
 
 fn read_group(name: &str, bytes: Vec<u8>, kind: ToolKind) -> Result<Made, String> {
     let group = guarded(|| {
         if sut::is_brush_file(&bytes) { sut::read_brushes(name, &bytes, kind) } else { sut::read_group(name, &bytes) }
     })?;
-    let subs = group.sub_tools.into_iter().map(sut::group_sub_tool).collect();
-    Ok(Made { key: sut::key_of(&bytes), bytes, tools: Tools::Group { name: group.name, subs } })
+    let key = sut::key_of(&bytes);
+    let subs = group.sub_tools.into_iter().map(|f| sut::group_sub_tool(f, &key)).collect();
+    Ok(Made { key, bytes, tools: Tools::Group { name: group.name, subs }, left: group.left })
 }
 
 /// Keeps the file with the settings in folder `dir`, so that its tools are there at the next start.
@@ -156,7 +159,8 @@ fn place_all(st: &mut State, then: &Hand, made: Vec<(String, Made)>, problems: &
         then.take_group(st.editor.tools_beside_a_stroke());
     }
     let mut placed = Vec::new();
-    for (name, made) in made {
+    for (name, mut made) in made {
+        problems.extend(made.left.drain(..).map(|(sub, why)| format!("{name} > {sub}: {why}")));
         match place(st, made) {
             Ok(p) => placed.push(p),
             Err(e) => problems.push(format!("{name}: {e}")),
@@ -171,15 +175,19 @@ fn place_all(st: &mut State, then: &Hand, made: Vec<(String, Made)>, problems: &
     placed
 }
 
-/// Whether a file is one a batch takes by its name out of an archive.
+/// Whether a file is one a batch takes by its name out of an archive: with the extension of one, or with
+/// what saving and sharing put after it (`Pen.sut.txt`, `Pen.sut (1)`, `Pen.sut.download`).
 pub(crate) fn is_tool_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [sut::EXTENSION, sut::GROUP_EXTENSION, "abr"].iter().any(|e| lower.ends_with(&format!(".{e}")))
+    [sut::GROUP_EXTENSION, sut::EXTENSION, "abr"].iter().any(|e| {
+        let after = lower.rsplit_once(&format!(".{e}")).map(|(_, after)| after);
+        after.is_some_and(|a| a.is_empty() || a.starts_with(['.', ' ', '(', '_', '-']))
+    })
 }
 
-/// Whether a file brought in is an archive of them.
+/// Whether a file brought in is an archive of them, whatever it is called.
 pub(crate) fn is_archive(name: &str, bytes: &[u8]) -> bool {
-    name.to_ascii_lowercase().ends_with(".zip") || (zipread::looks_like_zip(bytes) && !is_tool_name(name))
+    zipread::looks_like_zip(bytes) || (name.to_ascii_lowercase().ends_with(".zip") && !sut::is_sub_tool(bytes))
 }
 
 /// The one notice for a batch, a single line (the message box sets no more): how many came in and
@@ -207,6 +215,11 @@ pub(crate) fn report(placed: &[Placed], problems: &[String]) -> String {
     match (count, problems) {
         (_, []) => format!("{head}."),
         (0, [only]) => format!("{head}: {only}"),
+        // (one alone: why, too)
+        (_, [only]) => match only.rsplit_once(": ") {
+            Some((name, why)) => format!("{head}; 1 not taken: {name} ({}).", why.trim_end_matches('.')),
+            None => format!("{head}; 1 not taken: {only}"),
+        },
         _ => {
             let shown = named.iter().take(3).copied().collect::<Vec<_>>().join(", ");
             let more = if named.len() > 3 { format!(" and {} more", named.len() - 3) } else { String::new() };
@@ -215,41 +228,65 @@ pub(crate) fn report(placed: &[Placed], problems: &[String]) -> String {
     }
 }
 
-/// Several files at once, or a .zip of them: the files to bring in (an archive's taken out of it), and
-/// a line for each that can't be, after `unread`'s. Nothing of the session is needed for it.
-fn gathered(items: Vec<(String, Vec<u8>)>, unread: Vec<String>) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+/// What a batch brings: the files, a line for each that can't be, and how many were left because it
+/// holds more than is taken at once.
+#[derive(Default)]
+struct Gathered {
+    files: Vec<(String, Vec<u8>)>,
+    problems: Vec<String>,
+    over: usize,
+}
+
+/// Several files at once, or a .zip of them (an archive's files taken out of it), as far as `left` has
+/// room for all of them together; the lines of those that can't be after `unread`'s. Nothing of the
+/// session is needed for it.
+fn gathered(items: Vec<(String, Vec<u8>)>, unread: Vec<String>, mut left: zipread::Left) -> Gathered {
+    let mut over = 0;
     let mut problems: Vec<String> = unread.into_iter().take(zipread::MAX_TAKEN).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    for (name, bytes) in items {
-        if is_archive(&name, &bytes) {
-            match zipread::open(&bytes, is_tool_name) {
+    let is_zip = |name: &str| name.to_ascii_lowercase().ends_with(".zip");
+    // (an archive in an archive is opened too, no deeper)
+    let mut waiting: std::collections::VecDeque<(String, Vec<u8>, bool)> =
+        items.into_iter().map(|(n, b)| (n, b, false)).collect();
+    while let Some((name, bytes, inner)) = waiting.pop_front() {
+        if left.full {
+            over += 1;
+        } else if is_archive(&name, &bytes) {
+            match zipread::open(&bytes, |n| is_tool_name(n) || (!inner && is_zip(n)), &mut left) {
                 Ok(opened) => {
-                    if opened.files.is_empty() && opened.problems.is_empty() {
+                    over += opened.over;
+                    if opened.files.is_empty() && opened.problems.is_empty() && opened.over == 0 {
                         problems.push(format!("{name}: no .sut, .sutg or .abr file in it."));
                     }
                     problems.extend(opened.problems.into_iter().map(|p| format!("{name} > {p}")));
-                    files.extend(opened.files);
+                    let (zips, tools): (Vec<_>, Vec<_>) =
+                        opened.files.into_iter().partition(|(n, b)| !inner && is_archive(n, b));
+                    files.extend(tools);
+                    waiting.extend(zips.into_iter().map(|(n, b)| (n, b, true)));
                 }
                 Err(e) => problems.push(format!("{name}: {e}")),
             }
-        } else {
+        } else if left.take(bytes.len()) {
             files.push((name, bytes));
+        } else {
+            over += 1;
         }
     }
-    if files.len() > zipread::MAX_TAKEN {
-        problems.push(format!(
-            "{} files over the {} that are taken at once were left.",
-            files.len() - zipread::MAX_TAKEN,
-            zipread::MAX_TAKEN
-        ));
-        files.truncate(zipread::MAX_TAKEN);
-    }
-    (files, problems)
+    // the same file twice (a pack keeping it in two folders): once
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|(name, bytes)| {
+        let first = seen.insert((sut::key_of(bytes), bytes.len()));
+        if !first {
+            problems.push(format!("{name}: The same file is there twice."));
+        }
+        first
+    });
+    Gathered { files, problems, over }
 }
 
-/// A batch is in: the one notice of what came in (`placed`) and what did not (`problems`). Whether any
-/// came in.
-fn tell_batch(st: &mut State, placed: &[Placed], problems: &[String]) -> bool {
+/// A batch is in: the one notice of what came in (`placed`) and what did not (`problems`, and `over` more
+/// than are taken at once). Whether any came in.
+fn tell_batch(st: &mut State, placed: &[Placed], problems: &[String], over: usize) -> bool {
     if !placed.is_empty() {
         st.ui.bump_revision();
     }
@@ -258,7 +295,17 @@ fn tell_batch(st: &mut State, placed: &[Placed], problems: &[String]) -> bool {
         let why = p.rsplit_once(": ").map_or("a file was left", |(_, why)| why);
         crate::applog::tell("sub tool import", why);
     }
-    st.ui.tell(report(placed, problems));
+    let mut said = report(placed, problems);
+    if over > 0 {
+        let more = format!(
+            "{over} more left: at most {} files and {} MB come in at once.",
+            zipread::MAX_TAKEN,
+            zipread::MAX_TOTAL >> 20
+        );
+        crate::applog::tell("sub tool import", &more);
+        said = format!("{said} {more}");
+    }
+    st.ui.tell(said);
     !placed.is_empty()
 }
 
@@ -279,7 +326,7 @@ impl Session {
             let tools = st.editor.tools();
             (Hand::of(tools), kind_in_hand(tools), st.settings_dir.clone())
         });
-        let (files, mut problems) = gathered(items, unread);
+        let Gathered { files, mut problems, over } = gathered(items, unread, zipread::Left::default());
         let mut made = Vec::new();
         for (name, bytes) in files {
             match read(&name, bytes, kind) {
@@ -296,7 +343,7 @@ impl Session {
             if !placed.is_empty() {
                 st.keep_if_changed(true);
             }
-            tell_batch(st, &placed, &problems)
+            tell_batch(st, &placed, &problems, over)
         })
     }
 }
@@ -357,6 +404,131 @@ mod tests {
         // the three are kept with the settings, and nothing was written anywhere else
         assert_eq!(dir.join("sub tools").read_dir().unwrap().count(), 3);
         assert_eq!(parent.read_dir().unwrap().count(), 1, "nothing beside the settings folder");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// The names of tool `tool`'s groups, each with its sub tools'.
+    fn groups(s: &Session, tool: &str) -> Vec<(String, Vec<String>)> {
+        s.with_editor(|e| {
+            let t = e.tools().tools.iter().find(|t| t.name == tool).unwrap();
+            t.groups.iter().map(|g| (g.name.clone(), g.sub_tools.iter().map(|s| s.name.clone()).collect())).collect()
+        })
+    }
+
+    fn started_again(dir: &std::path::Path) -> std::sync::Arc<Session> {
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        s.with_ui(|_, e, _| e.select_tool_named("Pen"));
+        s
+    }
+
+    #[test]
+    fn a_group_brought_in_is_kept_as_it_was_changed_and_not_by_places() {
+        let (s, parent, dir) = pen_session("changed");
+        let sizes = [11.0f32, 22.0, 33.0, 44.0];
+        let pens: Vec<BrushSettings> = sizes.iter().map(|v| BrushSettings::round(*v)).collect();
+        let items: Vec<sut::GroupItem> = ["A", "B", "C", "D"]
+            .iter()
+            .zip(&pens)
+            .map(|(name, settings)| sut::GroupItem {
+                name,
+                kind: ToolKind::Pen,
+                icon: 101,
+                settings,
+                original: None,
+                look: sut::Look::default(),
+            })
+            .collect();
+        assert!(s.import_tool_group("Set.sutg".into(), sut::write_group(&items)));
+        assert!(s.import_sub_tool("Own.sut".into(), pen_file("Own", 55.0)));
+        // the first deleted, the last moved to the top, one copied, one moved to the tool's own group
+        s.with(|st| {
+            let t = st.editor.tools_mut();
+            assert!(t.delete_sub_tools(&[0]));
+            assert!(t.move_sub_tool(2, 0));
+            assert!(t.duplicate_sub_tool_at(1, "B copy", None));
+            assert!(t.move_sub_tool_to_group(2, 0));
+        });
+        let now = groups(&s, "Pen");
+        assert_eq!(now.last().unwrap().1, ["D", "B", "Own", "B copy"]);
+        assert_eq!(now[0].1.last().unwrap(), "C");
+        s.keep_settings();
+        let again = started_again(&dir);
+        assert_eq!(groups(&again, "Pen"), now);
+        let size = |s: &Session, g: usize, name: &str| {
+            s.with_editor(|e| {
+                let t = e.tools().tools.iter().find(|t| t.name == "Pen").unwrap();
+                t.groups[g].sub_tools.iter().find(|x| x.name == name).unwrap().settings.size_px()
+            })
+        };
+        let last = now.len() - 1;
+        let got = ["D", "B", "Own", "B copy"].map(|n| size(&again, last, n));
+        assert_eq!((got, size(&again, 0, "C")), ([44.0, 22.0, 55.0, 22.0], 33.0));
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn odd_names_archives_in_archives_and_the_same_file_twice() {
+        for name in ["Pen.sut.txt", "Pen.SUT", "Pen.sut (1)", "Set.sutg.download", "Leaf.abr"] {
+            assert!(is_tool_name(name), "{name}");
+        }
+        for name in ["notes.txt", "suture.txt", "Pen.sutures", "abr"] {
+            assert!(!is_tool_name(name), "{name}");
+        }
+        let (s, parent, _) = pen_session("odd");
+        let before = group_names(&s).len();
+        let inner = make(&[("deep/Inner.sut", &pen_file("Inner", 7.0), true)]);
+        let outer = make(&[
+            ("a/\u{7b46}.sut", &pen_file("Same", 9.0), true),
+            ("b/Again.sut", &pen_file("Same", 9.0), false),
+            ("more.zip", &inner, false),
+        ]);
+        // (the archive itself under another name)
+        assert!(!s.import_sub_tool_files(vec!["x.sut".into()], vec![b"nothing".to_vec()], vec![]));
+        let same = pen_file("One", 9.0);
+        let twice = vec!["One.sut".to_owned(), "Two.sut".to_owned(), "Pack.sut".to_owned()];
+        assert!(s.import_sub_tool_files(twice, vec![same.clone(), same, outer], vec![]));
+        let names = group_names(&s);
+        assert!(
+            names[before..].contains(&"One".to_owned()) && names[before..].contains(&"Inner".to_owned()),
+            "{names:?}"
+        );
+        assert!(names[before..].contains(&"\u{7b46}".to_owned()), "{names:?}");
+        assert!(!names.contains(&"Two".to_owned()));
+        let said = told(&s).unwrap();
+        assert!(said.contains("Two.sut"), "{said}");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_batch_has_one_room_for_its_files_and_every_archive_in_it() {
+        // three archives in one, two hundred files each, and one picked beside it: no more than one
+        // archive alone may hold (each used to have the whole room to itself)
+        let inner: Vec<Vec<u8>> = (0..3u8)
+            .map(|k| {
+                let files: Vec<(String, [u8; 2])> = (0..200u8).map(|i| (format!("{k}-{i}.sut"), [k, i])).collect();
+                let refs: Vec<(&str, &[u8], bool)> = files.iter().map(|(n, b)| (n.as_str(), &b[..], false)).collect();
+                make(&refs)
+            })
+            .collect();
+        let outer = make(&[("a.zip", &inner[0], true), ("b.zip", &inner[1], true), ("c.zip", &inner[2], true)]);
+        let items = || vec![("Pack.zip".to_owned(), outer.clone()), ("Beside.sut".to_owned(), b"x".to_vec())];
+        let got = gathered(items(), vec![], zipread::Left::default());
+        // (the three archives and the one beside count too)
+        assert_eq!((got.files.len(), got.over), (zipread::MAX_TAKEN - 3, 601 - (zipread::MAX_TAKEN - 3)));
+        assert!(got.problems.is_empty(), "{:?}", got.problems);
+        // the bytes the same way: what the archives hold is counted on from what they are
+        let whole: usize = inner.iter().map(Vec::len).sum();
+        let left = zipread::Left { bytes: whole + 1 + 300, ..zipread::Left::default() };
+        let got = gathered(items(), vec![], left);
+        assert_eq!(got.files.iter().map(|f| f.1.len()).sum::<usize>(), 301);
+        // (the other fifty of the first archive, and the two not opened)
+        assert_eq!(got.over, 52);
+        // and it is said
+        let (s, parent, _) = pen_session("room");
+        s.import_sub_tool_files(vec!["Pack.zip".into()], vec![outer.clone()], vec![]);
+        let said = told(&s).unwrap();
+        assert!(said.contains("103 more left: at most 500 files and 256 MB"), "{said}");
         let _ = std::fs::remove_dir_all(&parent);
     }
 

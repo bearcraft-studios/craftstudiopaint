@@ -17,3 +17,5 @@ rayon = "1.12"
 ab_glyph = "0.2"
 # Font files' names (the font list), read from their tables alone.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+# The pictures of brushes brought in, kept packed until they are drawn with.
+miniz_oxide = "0.8"

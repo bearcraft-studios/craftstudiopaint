@@ -739,7 +739,7 @@ fn dump_papers() {
     for id in 0..craftstudiopaint_engine::materials::paper::COUNT as u16 {
         if let Some(p) = craftstudiopaint_engine::materials::paper_image(id) {
             std::fs::write(dir.join(format!("paper_{id}.raw")), p.pixels()).expect("written");
-            println!("paper {id}: {} px", p.side());
+            println!("paper {id}: {} px", p.size().0);
         }
     }
 }

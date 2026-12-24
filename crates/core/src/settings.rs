@@ -149,10 +149,10 @@ pub(crate) fn load_sub_tool_files(dir: &Path) -> HashMap<String, Arc<Vec<u8>>> {
 /// some hundreds of files that takes seconds on a tablet.
 #[derive(Default)]
 pub(crate) struct Ahead {
-    /// By the name asked for and the file's key.
-    subs: HashMap<(String, String), Option<SubToolFile>>,
+    /// By the file's key.
+    subs: HashMap<String, Option<SubToolFile>>,
     /// The same, and what the brushes of a file that doesn't say are.
-    groups: HashMap<(String, String, i32), Option<ToolGroupFile>>,
+    groups: HashMap<(String, i32), Option<ToolGroupFile>>,
 }
 
 impl Ahead {
@@ -162,47 +162,52 @@ impl Ahead {
         fn list<'a>(v: Option<&'a Value>, k: &str) -> impl Iterator<Item = &'a Value> + use<'a> {
             v.and_then(|v| v.get(k)).and_then(Value::as_array).into_iter().flatten()
         }
-        let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
         let tools = v.get("tools");
         let mut out = Ahead::default();
-        for s in list(tools, "groups").flat_map(|g| list(Some(g), "subs")) {
-            let (name, key) = (text(s, "name"), text(s, "file"));
-            if let Some(bytes) = files.get(&key) {
-                let read = read_sub(&name, bytes);
-                out.subs.insert((name, key), read);
+        for entry in list(tools, "groups").chain(list(tools, "added")) {
+            let kind = tool_kind(entry);
+            if let Some(key) = entry.get("file").and_then(Value::as_str) {
+                out.group(key, kind, files);
             }
-        }
-        for a in list(tools, "added") {
-            let (tool, group, key) = (text(a, "tool"), text(a, "group"), text(a, "file"));
-            let t = default_set().tools.iter().find(|t| t.name == renamed(&tool));
-            let kind = t.map_or(ToolKind::Brush, kind_in);
-            if let Some(bytes) = files.get(&key) {
-                let read = read_group(renamed(&group), bytes, kind);
-                out.groups.insert((renamed(&group).to_owned(), key, kind.code()), read);
+            for s in list(Some(entry), "subs") {
+                if let Some(kept) = s.get("file").and_then(Value::as_str) {
+                    out.sub(kept, kind_of(s).unwrap_or(kind), files);
+                }
             }
         }
         out
     }
 
-    /// The sub tool of file `key` as `name`: the one read ahead, else read now.
-    fn sub(&mut self, name: &str, key: &str, files: &HashMap<String, Arc<Vec<u8>>>) -> Option<SubToolFile> {
-        self.subs
-            .remove(&(name.to_owned(), key.to_owned()))
-            .unwrap_or_else(|| files.get(key).and_then(|b| read_sub(name, b)))
+    /// The sub tool kept under `kept`: read once, whoever asks.
+    fn sub(&mut self, kept: &str, kind: ToolKind, files: &HashMap<String, Arc<Vec<u8>>>) -> Option<SubToolFile> {
+        let (key, item) = crate::sut::split_key(kept);
+        match item {
+            Some(item) => self.group(key, kind, files)?.sub_tools.iter().find(|s| s.item == item).cloned(),
+            None => {
+                self.subs.entry(key.to_owned()).or_insert_with(|| files.get(key).and_then(|b| read_sub("", b))).clone()
+            }
+        }
     }
 
-    /// The group of file `key` as `name`, the same way.
-    fn group(
-        &mut self,
-        name: &str,
-        key: &str,
-        kind: ToolKind,
-        files: &HashMap<String, Arc<Vec<u8>>>,
-    ) -> Option<ToolGroupFile> {
+    /// The group of file `key`, the same way.
+    fn group(&mut self, key: &str, kind: ToolKind, files: &HashMap<String, Arc<Vec<u8>>>) -> Option<&ToolGroupFile> {
         self.groups
-            .remove(&(name.to_owned(), key.to_owned(), kind.code()))
-            .unwrap_or_else(|| files.get(key).and_then(|b| read_group(name, b, kind)))
+            .entry((key.to_owned(), kind.code()))
+            .or_insert_with(|| files.get(key).and_then(|b| read_group("", b, kind)))
+            .as_ref()
     }
+}
+
+/// What the sub tools of the tool a kept group is in are.
+fn tool_kind(entry: &Value) -> ToolKind {
+    let tool = entry.get("tool").and_then(Value::as_str).map(renamed);
+    default_set().tools.iter().find(|t| Some(t.name.as_str()) == tool).map_or(ToolKind::Brush, kind_in)
+}
+
+/// The kind of drawing tool a kept sub tool says it is.
+fn kind_of(sub: &Value) -> Option<ToolKind> {
+    let code = ["kind", "custom"].iter().find_map(|k| sub.get(k).and_then(Value::as_i64))?;
+    [ToolKind::Pen, ToolKind::Brush, ToolKind::Eraser].into_iter().find(|k| i64::from(k.code()) == code)
 }
 
 /// What the first sub tool of tool `t` is: what brushes brought in to it are.
@@ -564,26 +569,27 @@ fn groups_json(e: &Editor) -> Value {
             if plain && first.as_deref() == Some(&now[..]) {
                 continue;
             }
-            let subs: Vec<Value> = g
-                .sub_tools
-                .iter()
-                .map(|s| {
-                    json!({
-                        "name": s.name,
-                        "from": s.origin,
-                        "icon": s.icon_colour.map(|c| format!("#{c:06X}")),
-                        // brought in from a sub tool file: the key it is kept under
-                        "file": s.kept,
-                        "locked": s.is_locked(),
-                        // one of one's own (Create custom tool): its kind
-                        "custom": s.is_custom().then(|| s.settings.kind.code()),
-                    })
-                })
-                .collect();
+            let subs: Vec<Value> = g.sub_tools.iter().map(sub_json).collect();
             out.push(json!({ "tool": t.name, "group": g.origin, "name": g.name, "subs": subs }));
         }
     }
     Value::Array(out)
+}
+
+/// A sub tool of a changed group, or of one brought in, as it is kept: where it comes from.
+fn sub_json(s: &SubTool) -> Value {
+    json!({
+        "name": s.name,
+        "from": s.origin,
+        "icon": s.icon_colour.map(|c| format!("#{c:06X}")),
+        // brought in from a sub tool file: the key it is kept under, and what it is (a brush file
+        // doesn't say)
+        "file": s.kept,
+        "kind": s.kept.as_ref().map(|_| s.settings.kind.code()),
+        "locked": s.is_locked(),
+        // one of one's own (Create custom tool): its kind
+        "custom": s.is_custom().then(|| s.settings.kind.code()),
+    })
 }
 
 /// The default groups deleted: their tools and names (as they started).
@@ -635,19 +641,13 @@ fn swap_locked(e: &mut Editor) {
 }
 
 /// The groups brought in from tool group or brush files: their tool, name, file and their sub
-/// tools' names (as renamed) and icon colours.
+/// tools, each by where it comes from (most of the group's file; copied, moved and added ones too).
 fn added_json(e: &Editor) -> Value {
     let mut out = Vec::new();
     for t in &e.tools().tools {
         for g in &t.groups {
             let Some(key) = &g.file else { continue };
-            let subs: Vec<Value> = g
-                .sub_tools
-                .iter()
-                .map(|s| {
-                    json!({ "name": s.name, "icon": s.icon_colour.map(|c| format!("#{c:06X}")), "locked": s.is_locked() })
-                })
-                .collect();
+            let subs: Vec<Value> = g.sub_tools.iter().map(sub_json).collect();
             out.push(json!({ "tool": t.name, "group": g.name, "file": key, "subs": subs }));
         }
     }
@@ -668,28 +668,24 @@ fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>,
         };
         let Some(ti) = e.tools().tools.iter().position(|t| t.name == tool) else { continue };
         let kind = e.tools().tools.get(ti).map_or(ToolKind::Brush, kind_in);
-        let Some(read) = ahead.group(group, key, kind, files) else { continue };
-        let names: Vec<&Value> =
-            entry.get("subs").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
-        let subs: Vec<SubTool> = read
-            .sub_tools
-            .into_iter()
-            .enumerate()
-            .map(|(k, f)| {
-                let mut sub = crate::sut::group_sub_tool(f);
-                if let Some(n) = names.get(k).and_then(|v| v.get("name")).and_then(Value::as_str) {
-                    sub.name = n.chars().filter(|c| !c.is_control()).take(64).collect();
+        let kept: &[Value] = entry.get("subs").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+        let mut subs: Vec<SubTool> = Vec::new();
+        if kept.iter().any(|s| s.get("from").is_some()) {
+            for sv in kept {
+                subs.extend(
+                    sub_back(sv, tool, None, kind, files, ahead).filter(|s| !subs.iter().any(|t| t.name == s.name)),
+                );
+            }
+        } else if let Some(read) = ahead.group(key, kind, files) {
+            // (kept before each sub tool said where it comes from: the file's, one after the other)
+            for (k, f) in read.sub_tools.iter().enumerate() {
+                let mut sub = crate::sut::group_sub_tool(f.clone(), key);
+                if let Some(sv) = kept.get(k) {
+                    look_back(sv, &mut sub);
                 }
-                sub.icon_colour = names
-                    .get(k)
-                    .and_then(|v| v.get("icon"))
-                    .and_then(Value::as_str)
-                    .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
-                    .map(|c| c & 0xFF_FFFF);
-                sub.set_locked(names.get(k).and_then(|v| v.get("locked")).and_then(Value::as_bool) == Some(true));
-                sub
-            })
-            .collect();
+                subs.push(sub);
+            }
+        }
         if subs.is_empty() {
             continue;
         }
@@ -705,6 +701,51 @@ fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>,
             }
         });
     }
+}
+
+/// Kept sub tool `sv` of tool `tool` as it was: from the file it was brought in from (gone: the sub tool
+/// goes too), from the default it was made from (of its group `group`, else of another of its tool's:
+/// Add from default, or moved), or one of one's own.
+fn sub_back(
+    sv: &Value,
+    tool: &str,
+    group: Option<&craftstudiopaint_engine::tools::ToolGroup>,
+    kind: ToolKind,
+    files: &HashMap<String, Arc<Vec<u8>>>,
+    ahead: &mut Ahead,
+) -> Option<SubTool> {
+    let (name, from) = (sv.get("name").and_then(Value::as_str)?, sv.get("from").and_then(Value::as_str)?);
+    if name.trim().is_empty() {
+        return None;
+    }
+    let mut sub = if let Some(kept) = sv.get("file").and_then(Value::as_str) {
+        crate::sut::sub_tool_of(ahead.sub(kept, kind_of(sv).unwrap_or(kind), files)?, kept.to_owned())
+    } else {
+        let others = || default_set().tools.iter().find(|d| d.name == tool).map(|d| d.groups.as_slice());
+        let base = group
+            .and_then(|g| g.sub_tools.iter().find(|s| s.name == from))
+            .or_else(|| others().unwrap_or_default().iter().flat_map(|g| g.sub_tools.iter()).find(|s| s.name == from));
+        match base {
+            Some(base) => base.clone(),
+            None => SubTool::custom(name, sv.get("custom").and_then(|_| kind_of(sv))?),
+        }
+    };
+    look_back(sv, &mut sub);
+    Some(sub)
+}
+
+/// A kept sub tool's name, icon colour and lock put on it (locked at its settings once they are all
+/// back: `apply_tools`).
+fn look_back(sv: &Value, sub: &mut SubTool) {
+    if let Some(n) = sv.get("name").and_then(Value::as_str) {
+        sub.name = n.chars().filter(|c| !c.is_control()).take(64).collect();
+    }
+    sub.icon_colour = sv
+        .get("icon")
+        .and_then(Value::as_str)
+        .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
+        .map(|c| c & 0xFF_FFFF);
+    sub.set_locked(sv.get("locked").and_then(Value::as_bool) == Some(true));
 }
 
 /// Puts the kept groups' sub tools back: each made from the default it came from (by name in its
@@ -726,49 +767,11 @@ fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>
         };
         let mut subs: Vec<SubTool> = Vec::new();
         for sv in entry.get("subs").and_then(Value::as_array).into_iter().flatten() {
-            let (Some(name), Some(from)) =
-                (sv.get("name").and_then(Value::as_str), sv.get("from").and_then(Value::as_str))
-            else {
-                continue;
-            };
-            if name.trim().is_empty() || subs.iter().any(|s| s.name == name) {
-                continue;
+            if let Some(sub) = sub_back(sv, tool, Some(origin_group), tool_kind(entry), files, ahead)
+                && !subs.iter().any(|s| s.name == sub.name)
+            {
+                subs.push(sub);
             }
-            let file = sv.get("file").and_then(Value::as_str);
-            let from_file = file.and_then(|key| {
-                let read = ahead.sub(name, key, files)?;
-                Some(crate::sut::sub_tool_of(read, key.to_owned()))
-            });
-            let custom = sv.get("custom").and_then(Value::as_i64).and_then(|c| {
-                [ToolKind::Pen, ToolKind::Brush, ToolKind::Eraser].into_iter().find(|k| i64::from(k.code()) == c)
-            });
-            // made from a default of its group, else of another of its tool's (Add from default)
-            let base = origin_group.sub_tools.iter().find(|s| s.name == from).or_else(|| {
-                defaults
-                    .tools
-                    .iter()
-                    .find(|d| d.name == tool)
-                    .and_then(|d| d.groups.iter().flat_map(|g| g.sub_tools.iter()).find(|s| s.name == from))
-            });
-            let mut sub = match (from_file, base) {
-                (Some(sub), _) => sub,
-                // a file that has gone: the sub tool goes too
-                (None, _) if file.is_some() => continue,
-                (None, Some(base)) => base.clone(),
-                (None, None) => match custom {
-                    Some(kind) => SubTool::custom(name, kind),
-                    None => continue,
-                },
-            };
-            sub.name = name.chars().filter(|c| !c.is_control()).take(64).collect();
-            sub.icon_colour = sv
-                .get("icon")
-                .and_then(Value::as_str)
-                .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
-                .map(|c| c & 0xFF_FFFF);
-            // locked at its settings once they are all back (`apply_tools`)
-            sub.set_locked(sv.get("locked").and_then(Value::as_bool) == Some(true));
-            subs.push(sub);
         }
         // its name now (a renamed group; none kept: as it started)
         let name: Option<String> = entry

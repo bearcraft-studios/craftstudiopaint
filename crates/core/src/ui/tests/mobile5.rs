@@ -53,9 +53,9 @@ fn in_hand(r: &Rig) -> u8 {
 }
 
 /// The sub tool in hand's row.
-fn sub_in_hand(r: &Rig) -> u8 {
+fn sub_in_hand(r: &Rig) -> u16 {
     let tool = r.e.tools().tool().expect("a drawing tool in hand");
-    tool.groups.get(tool.selected).map(|g| g.selected).expect("a group") as u8
+    tool.groups.get(tool.selected).map(|g| g.selected).expect("a group") as u16
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn a_pen_drags_a_sub_tool_to_any_place_among_the_cells() {
     tap(&mut r, Hit::Act(Action::EditTool(k)));
     let was = sub_names(&r);
     assert!(was.len() >= 4, "{was:?}");
-    let drag = |r: &mut Rig, from: u8, over: u8, part: f32| {
+    let drag = |r: &mut Rig, from: u16, over: u16, part: f32| {
         let [x, y, w, h] = place(r, Hit::SubTool(from), &|_| true);
         let [tx, ty, tw, th] = place(r, Hit::SubTool(over), &|_| true);
         let (a, b) = ((x + w / 2.0, y + h / 2.0), (tx + tw * part, ty + th / 2.0));

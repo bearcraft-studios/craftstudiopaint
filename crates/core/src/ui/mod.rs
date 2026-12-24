@@ -1938,12 +1938,12 @@ impl Ui {
 
     /// Takes the comic tool's group `i` (as a press on its button does; the snapshots).
     pub fn take_comic_group(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
-        self.activate(e, t, Hit::Group(i));
+        self.activate(e, t, Hit::Group(u16::from(i)));
     }
 
     /// Takes the slot's sub tool `i` (as a press on its row does; the snapshots).
     pub fn take_sub_tool(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
-        self.activate(e, t, Hit::SubTool(i));
+        self.activate(e, t, Hit::SubTool(u16::from(i)));
     }
 
     /// Shows layer `id`'s row dragged to `y` (as a drag along the list does; the snapshots).
@@ -2946,8 +2946,20 @@ impl Ui {
                             self.bar_tool_drop(e, &d, x, y);
                         }
                         None => {
+                            // on another group's button: into that group
+                            let group = self.hits.iter().rev().find_map(|(r, h)| match h {
+                                Hit::Group(i) if r.contains(x, y) => Some(usize::from(*i)),
+                                _ => None,
+                            });
                             let to = self.drop_slot(x, y);
-                            e.tools_mut().move_sub_tool(from, to);
+                            match group {
+                                Some(g) => {
+                                    e.tools_mut().move_sub_tool_to_group(from, g);
+                                }
+                                None => {
+                                    e.tools_mut().move_sub_tool(from, to);
+                                }
+                            }
                         }
                     }
                 } else if let Some((id, _)) = self.layer_drag.take() {
@@ -2969,7 +2981,9 @@ impl Ui {
                 } else if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut()
                     && d.drag.take().is_some()
                 {
-                    let to = slot_among(&self.hits, y, |h| if let Hit::ColourSetRow(i) = h { Some(*i) } else { None });
+                    let to = slot_among(&self.hits, y, |h| {
+                        if let Hit::ColourSetRow(i) = h { Some(u16::from(*i)) } else { None }
+                    });
                     d.colours.move_shown_to(to);
                 } else if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut()
                     && let Some(drag) = b.drag.take()
@@ -3543,7 +3557,7 @@ impl Ui {
                 } else if palettes::is_comic(palettes::slot_mode(self.slot)) {
                     // the comic tool's groups (measured): each its own sub tools
                     e.cancel_job();
-                    self.comic_group = i.min(crate::editor::comic::COMIC_GROUPS.len() as u8 - 1);
+                    self.comic_group = usize::from(i).min(crate::editor::comic::COMIC_GROUPS.len() - 1) as u8;
                     self.mode_sub = 0;
                     t.mode = self.sub_mode(0);
                 }
@@ -3564,8 +3578,8 @@ impl Ui {
                         }
                     }
                     e.cancel_job();
-                    self.mode_sub = i;
-                    t.mode = self.sub_mode(i);
+                    self.mode_sub = i.min(u16::from(u8::MAX)) as u8;
+                    t.mode = self.sub_mode(self.mode_sub);
                     e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
                 }
             }
@@ -7832,8 +7846,8 @@ pub(crate) fn grid_slot(hits: &[(R, Hit)], x: f32, y: f32, pick: impl Fn(&Hit) -
 
 /// Where a row dragged along a list to `y` lands, among the rows `pick` numbers: before the row
 /// whose upper half holds `y`, else after the last.
-fn slot_among(hits: &[(R, Hit)], y: f32, pick: impl Fn(&Hit) -> Option<u8>) -> usize {
-    let mut rows: Vec<(u8, R)> = hits.iter().filter_map(|(r, h)| pick(h).map(|i| (i, *r))).collect();
+fn slot_among(hits: &[(R, Hit)], y: f32, pick: impl Fn(&Hit) -> Option<u16>) -> usize {
+    let mut rows: Vec<(u16, R)> = hits.iter().filter_map(|(r, h)| pick(h).map(|i| (i, *r))).collect();
     rows.sort_by_key(|(i, _)| *i);
     for (i, r) in &rows {
         if y < r.y + r.h / 2.0 {

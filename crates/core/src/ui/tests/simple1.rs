@@ -313,7 +313,7 @@ fn simple_modes_brush_list_shows_each_sub_tools_stroke_and_scrolls() {
         let count = h.r.e.tools().group().expect("a group").sub_tools.len();
         for i in 0..3 {
             let id = palettes::stroke_picture(&h.r.e, i).expect("a stroke");
-            let b = h.r.rect(Hit::SubTool(i as u8));
+            let b = h.r.rect(Hit::SubTool(i as u16));
             let inside = f.shapes.iter().any(|s| {
                 matches!(s, Shape::Image { x, y, w, h, id: n, .. }
                     if *n == id && *x >= b.x && *y >= b.y && x + w <= b.right() && y + h <= b.bottom())
@@ -325,7 +325,7 @@ fn simple_modes_brush_list_shows_each_sub_tools_stroke_and_scrolls() {
             assert!(ink * 50 > img.rgba.len() / 4, "{i}: {ink} of {}", img.rgba.len() / 4);
         }
         // the last one, brought up by dragging the list, is taken by a tap
-        let last = Hit::SubTool(count as u8 - 1);
+        let last = Hit::SubTool(count as u16 - 1);
         let box_h = h.r.rect(Hit::SubTool(0)).h;
         let chosen = h.r.e.tools().sub_tool().name.clone();
         for _ in 0..4 {
@@ -626,13 +626,13 @@ fn every_group_of_a_tool_is_in_simple_modes_brush_list() {
                 simple::brush_card_rect(h.r.ui.area)
             };
             assert_eq!(h.r.ui.card, simple::Card::Brushes);
-            tap_in_list(&mut h, card, Hit::Act(Action::SimpleSub(last.0 as u8, last.1 as u8)));
+            tap_in_list(&mut h, card, Hit::Act(Action::SimpleSub(last.0 as u16, last.1 as u16)));
             assert_eq!(h.r.e.tools().tool().expect("a tool").selected, last.0);
             assert_eq!(h.r.e.tools().sub_tool().name, name);
             // opened again the list stands where the sub tool in hand shows
             h.r.ui.act(&mut h.r.e, &mut h.r.t, Action::SimpleCategory(s));
             h.r.frame();
-            assert!(h.r.find(Hit::SubTool(last.1 as u8)).is_some(), "{name} isn't shown");
+            assert!(h.r.find(Hit::SubTool(last.1 as u16)).is_some(), "{name} isn't shown");
             h.r.ui.act(&mut h.r.e, &mut h.r.t, Action::SimpleCloseCard);
         }
     }

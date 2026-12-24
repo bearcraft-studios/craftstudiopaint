@@ -1933,7 +1933,7 @@ fn sub_tools_are_copied_renamed_deleted_and_dragged_along_their_list() {
     assert_eq!((g.sub_tools.len(), g.selected), (n + 1, n));
     assert_eq!(r.e.tools().sub_tool().icon_colour, Some(0));
     // dragged by the mouse from the last row to the top
-    let last = r.rect(Hit::SubTool(n as u8));
+    let last = r.rect(Hit::SubTool(n as u16));
     let top = r.rect(Hit::SubTool(0));
     r.drag((last.x + 30.0, last.y + last.h / 2.0), (top.x + 30.0, top.y + 3.0));
     let g = r.e.tools().group().unwrap();
@@ -3425,7 +3425,7 @@ fn the_left_column_stands_as_measured() {
     assert!(track);
     // "Add from downloads": its disc's middle 44 px under the last row's top, centred across
     let n = r.e.tools().group().map_or(0, |g| g.sub_tools.len());
-    let last = r.rect(Hit::SubTool(n as u8 - 1));
+    let last = r.rect(Hit::SubTool(n as u16 - 1));
     let disc = f.shapes.iter().find_map(|s| match s {
         Shape::Disc { x, y, r, .. } if (*r - 6.0).abs() < 1e-3 && *y > last.bottom() => Some((*x, *y)),
         _ => None,
@@ -3497,7 +3497,7 @@ fn the_group_buttons_stand_and_light_under_the_pointer_as_measured() {
     };
     let (line, bar) = (theme::DARK.splitter, theme::DARK.bar);
     for lit in [None, Some(0usize), Some(1)] {
-        r.ui.hover = lit.map(|g| Hit::Group(g as u8));
+        r.ui.hover = lit.map(|g| Hit::Group(g as u16));
         let shapes = r.frame().shapes;
         let (f0, f1) = (fill(0, lit == Some(0)), fill(1, lit == Some(1)));
         let want = [
@@ -9753,7 +9753,7 @@ fn the_layer_rows_tick_box_and_the_chosen_sub_tools_name_box_are_rounded_as_meas
         let th = r.ui.theme().colours();
         assert_eq!(th.selected_row, fill);
         let at = |x: f32, y: f32| draw::colour_at(&shapes, (x + 0.5) / 1.5, (y + 0.5) / 1.5, 0xFFFFFF) & 0xFF_FFFF;
-        let row = (0..40u8)
+        let row = (0..40u16)
             .filter_map(|i| r.ui.hits.iter().find(|(_, h)| *h == Hit::SubTool(i)).map(|(b, _)| *b))
             .find(|b| at((b.right() * 1.5).round() - 3.0, (b.y * 1.5).round() + 2.0) == th.chosen_row)
             .expect("the chosen sub tool's row");
@@ -10655,7 +10655,7 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
     r.ui.show_palette(&mut r.e, Palette::ToolGroup);
     let (sel, name) = r.e.tools().group().map(|g| (g.selected, g.sub_tool().map(|s| s.name.clone()))).expect("a group");
     let name = name.expect("its sub tool");
-    let row = r.rect(Hit::SubTool(sel as u8));
+    let row = r.rect(Hit::SubTool(sel as u16));
     let shapes = r.frame().shapes;
     let chip = shapes
         .iter()
@@ -10688,7 +10688,7 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
     d.ui.show_palette(&mut d.e, Palette::ToolGroup);
     let b = d.rect(Hit::Group(0));
     assert!((b.h - 24.0).abs() < 1e-3, "{b:?}");
-    let row = d.rect(Hit::SubTool(sel as u8));
+    let row = d.rect(Hit::SubTool(sel as u16));
     let sizes: Vec<f32> = d
         .frame()
         .shapes
@@ -10975,12 +10975,12 @@ fn lock_locks_the_ticked_sub_tools_and_their_rows_show_a_padlock() {
     // changed, another sub tool chosen and this one again: back as it was locked
     r.e.set_brush_size(size * 2.0);
     let other = (hand + 1) % r.e.tools().group().unwrap().sub_tools.len();
-    r.click(Hit::SubTool(other as u8));
-    r.click(Hit::SubTool(hand as u8));
+    r.click(Hit::SubTool(other as u16));
+    r.click(Hit::SubTool(hand as u16));
     assert!((r.e.settings().size_px() / size - 1.0).abs() < 0.01);
     // with several rows ticked, all of them; again: all unlocked
     r.ui.act(&mut r.e, &mut r.t, Action::SubToolChecks);
-    r.click(Hit::SubToolCheck(other as u8));
+    r.click(Hit::SubToolCheck(other as u16));
     assert!(!lock(&r).checked, "not all the ticked ones are locked");
     r.ui.act(&mut r.e, &mut r.t, Action::LockSubTools);
     let g = r.e.tools().group().unwrap();
@@ -11153,7 +11153,7 @@ fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
     let middle = (g.x + (il + ir) / 2.0 * g.w / 24.0) * 2.5;
     assert!((middle - 137.5).abs() < 0.75, "{middle}");
     // the chosen sub tool pressed again is no choice
-    let chosen = r.e.tools().group().map(|g| g.selected).expect("a group") as u8;
+    let chosen = r.e.tools().group().map(|g| g.selected).expect("a group") as u16;
     r.click(Hit::SubTool(chosen));
     assert!(tablet_tool_foot(&r.frame().shapes).iter().all(|f| f.1 == off));
     // another tool chosen: all four lit, copy and delete taking presses; the first tool back: still
@@ -11213,7 +11213,7 @@ fn select_with_checkbox_boxes_the_rows_ticks_them_and_deletes_the_ticked_ones_as
         (line.label.as_str(), line.checked, line.action, line.enabled),
         ("Select with checkbox", false, Some(Action::SubToolChecks), true)
     );
-    let boxes = |r: &mut Rig| -> Vec<(u8, R)> {
+    let boxes = |r: &mut Rig| -> Vec<(u16, R)> {
         r.frame();
         r.ui.hits.iter().filter_map(|(b, h)| if let Hit::SubToolCheck(i) = h { Some((*i, *b)) } else { None }).collect()
     };
@@ -11381,7 +11381,7 @@ fn the_tablet_apps_add_from_downloads_row_is_lit_as_measured() {
     r.ui.show_palette(&mut r.e, Palette::ToolGroup);
     let n = r.e.tools().group().map_or(0, |g| g.sub_tools.len());
     assert_eq!(n, 6, "the Sketch group's six");
-    let last = r.rect(Hit::SubTool(n as u8 - 1));
+    let last = r.rect(Hit::SubTool(n as u16 - 1));
     let shapes = r.frame().shapes;
     let disc = shapes
         .iter()
@@ -13543,7 +13543,7 @@ fn the_group_buttons_light_under_the_pointer_in_the_light_theme_as_measured() {
     };
     let (rim, bar) = (0xB8B8B8, 0xF0F0F0);
     for lit in [None, Some(0usize), Some(1)] {
-        r.ui.hover = lit.map(|g| Hit::Group(g as u8));
+        r.ui.hover = lit.map(|g| Hit::Group(g as u16));
         let shapes = r.frame().shapes;
         let (f0, f1) = (fill(0, lit == Some(0)), fill(1, lit == Some(1)));
         let want = [
