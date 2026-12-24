@@ -35,7 +35,8 @@ jobs:
   ipa:
     name: Unsigned .ipa
     if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
-    runs-on: macos-15
+    # (an Intel Mac makes the same app, and is free when the Apple silicon ones are all taken)
+    runs-on: macos-15-intel
     timeout-minutes: 90
     env:
       DIST: ${{ github.workspace }}/dist
