@@ -234,6 +234,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         }
     } else if ui.mobile_shown() {
         super::mobile::draw(&mut out, ui, e, t, th);
+        super::pen_pressure::draw(&mut out, ui, th);
     } else {
         out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
         if f.title_bar.h > 0.0 {
@@ -2865,6 +2866,8 @@ const ADDABLE: &[CommandButton] = &[
     button("selectionIntersectLayer", Icon::SelectionIntersectLayer, Action::Layer(LayerAction::SelectionIntersect)),
     button("mergeSelected", Icon::MergeSelected, Action::Layer(LayerAction::MergeSelected)),
     button("modifierKeys", Icon::ModifierKeys, Action::ModifierKeys(false)),
+    button("shortcutKeys", Icon::ShortcutKeys, menus::SHORTCUTS),
+    button("penPressure", Icon::PenPressure, menus::PEN_PRESSURE),
     button("selectVectorsOverlapping", Icon::SelectVectorsOverlapping, Action::SelectVectors(false)),
     button("selectVectorsWithin", Icon::SelectVectorsWithin, Action::SelectVectors(true)),
     button("toSelectionLayer", Icon::ToSelectionLayer, Action::ToSelectionLayer),

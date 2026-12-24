@@ -120,6 +120,12 @@ impl PenPressure {
         }
     }
 
+    /// Moved up, if it must, so that the step just turned to (or the graph) is all on the screen.
+    fn whole(&mut self, area: R) {
+        let h = self.places(area).window.h;
+        self.at.1 = self.at.1.min((area.h - h).max(0.0));
+    }
+
     fn places(&self, area: R) -> Places {
         let narrow = area.w < SIZE.0;
         let w = if narrow { area.w } else { SIZE.0 };
@@ -311,6 +317,9 @@ impl Ui {
                     e.mark_settings_changed();
                 }
             }
+        }
+        if let Some(p) = self.pen_pressure.as_mut() {
+            p.whole(self.area);
         }
     }
 

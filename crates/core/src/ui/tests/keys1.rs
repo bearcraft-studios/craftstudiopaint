@@ -48,6 +48,10 @@ fn row(r: &Rig, label: &str) -> usize {
 /// Presses line `label`'s row, scrolled to.
 fn choose(r: &mut Rig, label: &str) {
     let i = row(r, label);
+    choose_row(r, i);
+}
+
+fn choose_row(r: &mut Rig, i: usize) {
     r.ui.scroll.insert(ScrollId::BarSettings, i as f32 * shortcut_settings::ROW);
     r.click(Hit::BarRow(i as u16));
 }
@@ -107,10 +111,15 @@ fn it_opens_from_every_layouts_menu_with_the_measured_places_and_lists() {
     assert_eq!(names, ["Menu commands", "Pop-up palettes", "Options", "Tools", "Auto actions"]);
     r.click(Hit::PopupItem(1));
     assert!(lines(&r.ui, &r.e, dialog(&r)).iter().any(|l| l.row.depth == 1 && l.id == Some("palette:Navigator")));
-    // the auto actions: none yet
+    // the auto actions, a line each with no key as the app comes
     r.click(Hit::Choice(ChoiceId::BarSource));
     r.click(Hit::PopupItem(4));
-    assert!(lines(&r.ui, &r.e, dialog(&r)).is_empty());
+    let shown = lines(&r.ui, &r.e, dialog(&r));
+    let actions = r.ui.auto.keys();
+    assert!(!actions.is_empty() && shown.len() == actions.len());
+    for (line, (key, name)) in shown.iter().zip(&actions) {
+        assert_eq!((line.row.label.as_str(), line.id, line.keys.as_str()), (name.as_str(), Some(key.as_str()), ""));
+    }
     r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none());
 }
@@ -283,14 +292,7 @@ fn keys_taken_away_do_nothing_and_a_greyed_command_neither() {
 #[test]
 fn tools_groups_and_sub_tools_take_keys_and_share_them() {
     let mut r = Rig::new(LayoutKind::Desktop);
-    let sub = "subTool:Pen\tMarker\tFelt-tip pen";
     let name = |r: &Rig| r.e.tools().sub_tool().name.clone();
-    let there = keys::tree(&r.ui, &r.e, bar_settings::TOOLS);
-    let pen = there.iter().find(|t| t.label == "Pen").expect("the pen");
-    // the second group's first sub tool, whatever it is called
-    let group = pen.sub.get(1).expect("a second group");
-    let first = group.sub.first().expect("its sub tool").clone();
-    let id = first.action.and_then(keys::id_of).unwrap_or(sub);
     // as the app comes: P goes from the pencil's tool round to the pen
     assert_eq!(slot(&r), "Sketch");
     assert!(press(&mut r, "P") && slot(&r) == "Pen");
@@ -298,7 +300,13 @@ fn tools_groups_and_sub_tools_take_keys_and_share_them() {
     assert!(!let_go(&mut r, "P", 0.1));
     assert!(press(&mut r, "P") && slot(&r) == "Sketch");
     assert!(!let_go(&mut r, "P", 0.1));
-    // the sub tool gets Q in the dialog, and the pen's X, which was the colours'
+    // another sub tool of the pen's than the one it has in hand, whatever it is called
+    let there = keys::tree(&r.ui, &r.e, bar_settings::TOOLS);
+    let pen = there.iter().find(|t| t.label == "Pen").expect("the pen");
+    let group = pen.sub.first().expect("its group");
+    let other = group.sub.iter().find(|s| s.label != own).expect("another sub tool").clone();
+    let id = other.action.and_then(keys::id_of).expect("its name");
+    // that one gets Q in the dialog, and the pen X, which was the colours'
     open(&mut r, bar_settings::TOOLS);
     choose(&mut r, "Pen");
     assert_eq!(keys_shown(&r, "Pen"), "P");
@@ -307,15 +315,17 @@ fn tools_groups_and_sub_tools_take_keys_and_share_them() {
     r.ui.key(&mut r.e, &mut r.t, "Enter", false, false, false);
     assert!(matches!(dialog(&r).ask, Some(Ask::Taken { .. })));
     r.click(Hit::Act(Action::DialogOk));
-    choose(&mut r, &group.label);
-    choose(&mut r, &first.label);
+    // (the group's row is under its tool's: they may have one name)
+    let tool = row(&r, "Pen");
+    choose_row(&mut r, tool + 1);
+    choose(&mut r, &other.label);
     click(&mut r, S::Edit);
     press(&mut r, "Q");
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().shortcuts.get(id), Some(&[k("Q")][..]));
     // held, it gives back the tool before and leaves the pen's own sub tool as it was
     assert!(press(&mut r, "Q"));
-    assert_eq!((slot(&r), name(&r)), ("Pen", first.label.clone()));
+    assert_eq!((slot(&r), name(&r)), ("Pen", other.label.clone()));
     assert!(press(&mut r, "Q"), "its repeats are taken");
     assert!(let_go(&mut r, "Q", 1.0));
     assert_eq!(slot(&r), "Sketch");
@@ -389,6 +399,20 @@ fn a_pop_up_palette_opens_by_its_key_where_the_pointer_is() {
     assert!(press(&mut r, "F8"));
     r.frame();
     assert_eq!(r.ui.work.pop, None);
+}
+
+#[test]
+fn an_auto_action_plays_by_the_key_it_was_given() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let (id, name) = r.ui.auto.keys().into_iter().next().expect("an auto action");
+    assert!(!press(&mut r, "F9"));
+    open(&mut r, bar_lists::AUTO_ACTIONS);
+    choose(&mut r, &name);
+    click(&mut r, S::Edit);
+    press(&mut r, "F9");
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().shortcuts.get(&id), Some(&[k("F9")][..]));
+    assert!(press(&mut r, "F9"));
 }
 
 #[test]

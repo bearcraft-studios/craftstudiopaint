@@ -21,6 +21,7 @@ use super::menus::{self, Item};
 use super::{Ui, bar_lists, bar_settings, palettes, workspaces};
 use crate::commands::{self, Command};
 use crate::editor::Editor;
+use crate::layers::LayerAction;
 use crate::shortcuts::{KeyMap, Keys, names};
 use crate::touch::{ToolMode, Touches};
 
@@ -39,7 +40,10 @@ const LETTERS: [(&str, char); 10] = [
     ("tool:Eyedropper", 'I'),
 ];
 /// The commands with a key that none of the lists have a line for: they follow the options.
-const MORE: [(&str, Action); 1] = [("Switch to transparent color", Action::ClearColour)];
+const MORE: [(&str, Action); 2] = [
+    ("Switch to transparent color", Action::ClearColour),
+    ("Change layer color", Action::Layer(LayerAction::LayerColour)),
+];
 /// The modifiers in the order a command's keys are listed (Ctrl, Shift, Alt).
 const HELD: [(bool, bool, bool); 8] = [
     (false, false, false),

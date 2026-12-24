@@ -12072,14 +12072,16 @@ fn command_bar_settings_tree_opens_menus_and_chooses_their_lines() {
     assert_eq!(items, bar_settings::SOURCES);
     r.click(Hit::PopupItem(3));
     assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.source == 3 && b.open.is_empty()));
-    // the Tools list: the tools, none opened (`docks1` puts them on the bar); a list not built yet
-    // shows none of the one before it
+    // the Tools list: the tools, none opened (`docks1` puts them on the bar); the auto actions' list
+    // its own lines, none of the one before it
     let tools = shown(&r);
     assert!(tools.len() == palettes::SLOTS.len() - 1 && tools.iter().all(|w| w.depth == 0 && !w.open));
     r.click(Hit::Choice(ChoiceId::BarSource));
     r.click(Hit::PopupItem(4));
     assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.source == 4));
-    assert!(shown(&r).is_empty());
+    let actions: Vec<String> = r.ui.auto.keys().into_iter().map(|a| a.1).collect();
+    assert!(!actions.is_empty());
+    assert_eq!(shown(&r).into_iter().map(|w| w.label).collect::<Vec<_>>(), actions);
 }
 
 #[test]

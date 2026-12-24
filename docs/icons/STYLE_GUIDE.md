@@ -94,7 +94,7 @@ was measured on that square, then scaled to the grid (`pic()` in the script). Wh
 | Select | a dashed frame | Reselect, Blur border, the selections from a layer, the vector selections |
 | View | rulers along a grid | Text launcher |
 | Filter | a wand and four stars | every filter but Mosaic |
-| Settings | a thin ring with twelve teeth and three spokes | Preferences, Modifier keys |
+| Settings | a thin ring with twelve teeth and three spokes | Preferences, Modifier keys, Shortcuts, Pen pressure |
 
 | Control | Idea |
 |---|---|

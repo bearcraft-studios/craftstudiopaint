@@ -906,7 +906,7 @@ mod tests {
         #[rustfmt::skip]
         let shared: &[&[Icon]] = &[
             &[Icon::New, Icon::NewFromClipboard],
-            &[Icon::Preferences, Icon::ModifierKeys],
+            &[Icon::Preferences, Icon::ModifierKeys, Icon::ShortcutKeys, Icon::PenPressure],
             &[Icon::Paste, Icon::PasteShown],
             &[Icon::FlipLayerHorizontal, Icon::FlipLayerVertical, Icon::ToDrawingColour, Icon::OutlineSelection, Icon::CanvasClockwise, Icon::CanvasHalf, Icon::CanvasAnticlockwise, Icon::CanvasFlipHorizontal, Icon::CanvasFlipVertical, Icon::CanvasProperties],
             &[Icon::ScaleRotate, Icon::Scale, Icon::Rotate],

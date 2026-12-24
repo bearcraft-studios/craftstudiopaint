@@ -539,8 +539,8 @@ pub fn logo_items() -> Vec<Item> {
     ]
 }
 
-const SHORTCUTS: Action = Action::Shortcuts(super::shortcut_settings::ShortcutAction::Open);
-const PEN_PRESSURE: Action = Action::PenPressure(super::pen_pressure::PressureAction::Open);
+pub(crate) const SHORTCUTS: Action = Action::Shortcuts(super::shortcut_settings::ShortcutAction::Open);
+pub(crate) const PEN_PRESSURE: Action = Action::PenPressure(super::pen_pressure::PressureAction::Open);
 
 /// The Help menu's place on the menu bar.
 const HELP: usize = 9;

@@ -3934,8 +3934,8 @@ ICONS = [
     ('PaletteOnCanvas', layer_menu),
     ('SelectionIntersectLayer', select_menu),
     ('MergeSelected', layer_menu),
-    # File > Modifier Key Settings
-    ('ModifierKeys', preferences),
+    # File > Modifier Key Settings, Shortcut Settings, Pen Pressure Settings
+    ('ModifierKeys', preferences), ('ShortcutKeys', preferences), ('PenPressure', preferences),
     # Edit > Transform > Puppet warp
     ('PuppetWarp', puppet_warp),
     # Select > Select Overlapping Vectors, Select Vectors Within Area, the selection layers

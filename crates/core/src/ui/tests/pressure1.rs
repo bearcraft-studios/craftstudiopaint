@@ -164,11 +164,13 @@ fn every_layout_opens_it_and_a_narrow_screen_shows_all_of_it() {
     };
     line(menus::logo_items());
     line(menus::phone_app_items());
-    for (w, h) in [(360.0, 780.0), (412.0, 915.0), (780.0, 360.0), (1280.0, 800.0)] {
+    let phones = [(360.0, 780.0), (412.0, 915.0), (780.0, 360.0)].map(|size| (size, true));
+    for ((w, h), phone) in phones.into_iter().chain([((780.0, 360.0), false), ((1280.0, 800.0), false)]) {
         let mut r = Rig::tablet(w, h);
-        if w < 700.0 {
+        if phone {
             r.ui.act(&mut r.e, &mut r.t, Action::Layout(LayoutKind::Mobile));
         }
+        assert_eq!(r.ui.mobile_shown(), phone);
         r.ui.act(&mut r.e, &mut r.t, Action::PenPressure(P::Open));
         press(&mut r, P::Graph);
         press(&mut r, P::Check);
@@ -178,7 +180,10 @@ fn every_layout_opens_it_and_a_narrow_screen_shows_all_of_it() {
             .chain([Hit::Slider(SliderId::PenPressure)])
         {
             let q = r.rect(hit);
-            assert!(q.x >= 0.0 && q.y >= 0.0 && q.right() <= w && q.bottom() <= h, "{w} x {h}: {hit:?} at {q:?}");
+            assert!(
+                q.x >= 0.0 && q.y >= 0.0 && q.right() <= w && q.bottom() <= h,
+                "{w} x {h}, phone {phone}: {hit:?} at {q:?}"
+            );
         }
         press(&mut r, P::Cancel);
         assert!(r.ui.pen_pressure.is_none());
