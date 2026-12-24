@@ -45,6 +45,8 @@ mod open_tests;
 mod page_tests;
 mod pagefile;
 pub mod panels;
+#[cfg(feature = "paint")]
+pub mod paint;
 pub mod pdf;
 pub mod penpressure;
 pub mod prefs;

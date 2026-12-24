@@ -15,7 +15,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-craftstudiopaint-core = { workspace = true }
+craftstudiopaint-core = { workspace = true, features = ["paint"] }
 log = { workspace = true }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 egui = { version = "0.37", features = ["default_fonts"] }

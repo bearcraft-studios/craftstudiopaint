@@ -627,6 +627,8 @@ dependencies = [
  "android_logger",
  "craftstudiopaint-engine",
  "craftstudiopaint-gpu",
+ "egui",
+ "egui-wgpu",
  "image-webp",
  "jni-sys 0.3.1",
  "jpeg-decoder",
