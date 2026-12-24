@@ -4328,6 +4328,7 @@ fn layer_list(
     let thumb = layer_thumb(rr.x + cols.body() + 4.0, rr, shape, cols);
     out.rect(thumb, thumb_rim(cols, th));
     out.rect(thumb.inset(cols.rim), doc.paper.colour.rgb_hex());
+    out.hit(thumb, Hit::PaperThumb);
     // chosen, framed as a chosen layer's (measured on the tablet)
     if p.paper {
         thumb_frame(out, thumb, cols, th);
@@ -4800,6 +4801,10 @@ fn tablet_layer_flags(
             let s = R::new(b.x + half(b.w), b.y + half(b.h), PAPER_SWATCH, PAPER_SWATCH);
             out.rect(s, if locked { PAPER_SWATCH_RIM_LOCKED } else { LAYER_SWATCH_RIM });
             out.rect(s.inset(rim), if locked { PAPER_SWATCH_LOCKED } else { e.document().paper.colour.rgb_hex() });
+            // (GUESS: a press on it changes the colour it shows, as the layer colour's swatch there)
+            if !locked {
+                out.hit(b, Hit::Act(Action::PaperColour));
+            }
         } else {
             layer_colour_swatches(out, e, b, on, enabled, th);
         }

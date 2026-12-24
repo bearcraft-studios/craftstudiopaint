@@ -1246,7 +1246,10 @@ pub fn draw_new(
     out.text(at(23.0, 1252.0, 300.0, 26.0), "Record timelapse:".to_owned(), TEXT, th.text, Align::Left);
     let lapse = at(338.0, 1249.0, 269.0, 30.0);
     out.round(lapse, th.field, 2.0);
-    out.text(lapse, "Off".to_owned(), TEXT, th.text, Align::Centre);
+    let shown = super::dialog::NEW_TIMELAPSE.get(n.timelapse).copied().unwrap_or("Off");
+    out.text(lapse, shown.to_owned(), TEXT, th.text, Align::Centre);
+    out.icon(R::new(lapse.right() - 20.0, lapse.y, 18.0, lapse.h), Icon::ChevronDown, 12.0, th.icon);
+    out.hit(lapse, Hit::Choice(ChoiceId::NewTimelapse));
 }
 
 /// New's form for an animation work in `r` (the dialog), under the project row and the file name

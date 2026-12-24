@@ -1340,6 +1340,8 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         always_tabs: ui.work.always_tabs,
         timeline: ui.palette_shows(layout::Palette::Timeline),
         animated: ui.animated,
+        recording: ui.lapse_state.0,
+        recorded: ui.lapse_state.1,
         selection_launcher: ui.selection_launcher,
         selection_border: ui.selection_border,
         text_launcher: ui.text_launcher,

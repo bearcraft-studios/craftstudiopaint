@@ -168,6 +168,8 @@ menu:Import(NewFromPhoto)
 menu:Import(Pattern)
 menu:Import(Photo)
 menu:InvertSelection
+menu:LapseExport
+menu:LapseRecord
 menu:LauncherSettings
 menu:Layer(ApplyMask)
 menu:Layer(ChooseAbove)
@@ -243,6 +245,7 @@ menu:OutlineSelection
 menu:PaletteDock(0)
 menu:PaletteDock(1)
 menu:PaletteDock(2)
+menu:PaperColour
 menu:Paste
 menu:PasteShown
 menu:PenPressure(Open)

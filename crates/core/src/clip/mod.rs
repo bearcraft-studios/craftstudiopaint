@@ -1356,6 +1356,9 @@ fn preview(doc: &Document) -> (u32, u32, Vec<u8>) {
     (w, h, out)
 }
 
+/// The table our own files keep the canvas's time-lapse in, a part of it a row.
+const LAPSE_TABLE: &str = "CraftTimeLapse";
+
 /// The CREATE statement of a table of ours: the row id, then each column.
 fn create(name: &str, columns: &[(&str, &str)]) -> String {
     let cols: Vec<String> = columns
@@ -1933,6 +1936,13 @@ fn database(
     if let Some(k) = &w.keep {
         keep::merge(k, &mut specs);
         ext = keep::naming_columns(k, &EXTERNAL_COLUMNS, &specs);
+    }
+    // the canvas's time-lapse, in a table of our own (the format's own tables of one go back as they
+    // were read: what they hold isn't known)
+    if let Some(parts) = crate::timelapse::file_parts(doc) {
+        let rows = (1..).zip(parts).map(|(k, p)| vec![int(k), Value::Blob(p)]).collect();
+        let cols = [("_PW_ID", "INTEGER"), ("Data", "BLOB")].map(|(n, t)| (n.to_owned(), t.to_owned()));
+        specs.push((LAPSE_TABLE.to_owned(), cols.to_vec(), rows));
     }
     // the row-id counters of the tables numbering their own rows
     let seq: Vec<Vec<Value>> = specs
@@ -2973,6 +2983,10 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
     anim::read(&db, &chunks, &uuids, &layers, &mut doc);
     anim::read_frame(&canvas, c, &mut doc);
     doc.show_frame();
+    // the canvas's time-lapse, what of it is sound
+    let lapse = Rows::of(&db, LAPSE_TABLE);
+    doc.lapse =
+        crate::timelapse::from_parts(lapse.rows.iter().map_while(|r| lapse.get(r, "Data").and_then(Value::as_bytes)));
     let chosen = if chosen == 0 { doc.layers.last().map_or(0, |l| l.id) } else { chosen };
     // the file kept with it: saved back, what this app doesn't read goes back as it was; what of it
     // a changed layer would lose is found now (see `losses`)

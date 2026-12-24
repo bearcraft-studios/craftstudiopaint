@@ -239,6 +239,7 @@ fn draw_until_lost(shared: &Shared, window: &Window, losses: &Losses) -> End {
             }
             let began = shared.now();
             st.editor.flush();
+            st.mind_lapse();
             st.drawn = crate::canvas_key(&st);
             shared.frame_gathered(&mut st, began);
             r.set_budget(losses.budget(crate::memory::canvas_on_gpu(st.ui.device_memory)));

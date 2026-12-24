@@ -126,8 +126,7 @@ fn the_tablet_apps_new_dialog_unit_and_timelapse_lists_open_as_its_others() {
     // the box's left rim, 2 px wider, rows 50 px apart from 2 px in, the chosen lit 3 px in and a
     // pixel in from its row, the box rimmed white while it shows. Read: Unit's five units (the box
     // 1438-1562 px, measured); Record timelapse's Off, Prioritize quality, Prioritize file size
-    // (its words and Off lit, measured in `75-new`); only Off is ours: the others say so over the
-    // dialog, which comes back
+    // (its words and Off lit, measured in `75-new`)
     let mut r = Rig::tablet(640.0, 984.8);
     r.ui.dialog = Some(Dialog::new_canvas("x", None));
     let text = r.ui.theme().colours().text & 0xFF_FFFF;
@@ -171,15 +170,16 @@ fn the_tablet_apps_new_dialog_unit_and_timelapse_lists_open_as_its_others() {
         |s| matches!(s, Shape::Text { text: t, colour, .. } if t == "Record timelapse:" && colour & 0xFF_FFFF == text),
     );
     assert!(lit, "Record timelapse: lit");
-    // its list's words; another than Off not built, said over the dialog
+    // its list's words; the one chosen shows
     r.click(Hit::Choice(ChoiceId::NewTimelapse));
     let listed = r.ui.popup.as_ref().map(|p| (p.items.clone(), p.selected));
     let want: Vec<String> = dialog::NEW_TIMELAPSE.iter().map(|s| (*s).to_owned()).collect();
     assert_eq!(listed, Some((want, Some(0))));
     assert_eq!(dialog::NEW_TIMELAPSE, ["Off", "Prioritize quality", "Prioritize file size"]);
     r.click(Hit::PopupItem(2));
-    assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == NOT_YET), "{:?}", r.ui.dialog);
-    r.click(Hit::Act(Action::DialogOk));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.timelapse == 2), "{:?}", r.ui.dialog);
+    let shapes = r.frame().shapes;
+    assert_eq!(words_in(&shapes, b, "Prioritize file size"), Some(text));
     assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(_))), "{:?}", r.ui.dialog);
 }
 

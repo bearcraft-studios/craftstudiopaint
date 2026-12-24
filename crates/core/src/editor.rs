@@ -20,6 +20,8 @@ use craftstudiopaint_engine::vector::{self, VectorErase, VectorStroke};
 use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
+use crate::timelapse::{Lapse, LapseMode};
+
 pub mod adjusting;
 pub mod aligning;
 pub mod animating;
@@ -426,10 +428,13 @@ pub struct Editor {
     /// Playback under way, and Animation › Playback settings.
     playback: Option<animating::Playback>,
     play: animating::PlaySettings,
+    /// The canvas's time-lapse (no part of the document: undo leaves it alone).
+    lapse: Lapse,
 }
 
 impl Editor {
-    pub fn new(document: Document) -> Editor {
+    pub fn new(mut document: Document) -> Editor {
+        let lapse = Lapse::taken(&mut document);
         let layer = document.layers.last().map_or(0, |l| l.id);
         let composite = Composite::new(document.width, document.height);
         let solid = solid_raster(document.width, document.height);
@@ -542,6 +547,7 @@ impl Editor {
             figure_settings: figures::FigureSettings::default(),
             playback: None,
             play: animating::PlaySettings::default(),
+            lapse,
         };
         e.document.show_frame();
         e.fit();
@@ -1092,8 +1098,9 @@ impl Editor {
 
     /// A new document in place of this one: its history gone, its top layer chosen, the view
     /// fitted again; the tools and colours stay.
-    pub fn replace_document(&mut self, document: Document) {
+    pub fn replace_document(&mut self, mut document: Document) {
         self.end_stroke();
+        self.lapse = Lapse::taken(&mut document);
         self.layer = document.layers.last().map_or(0, |l| l.id);
         self.on_mask = false;
         self.others.clear();
@@ -1488,6 +1495,22 @@ impl Editor {
         self.edits += 1;
         self.changed();
         true
+    }
+
+    /// The paper's colour, `rgb` (`0xRRGGBB`), as one undo step ("Change paper color": GUESS, the
+    /// step's name). False when nothing changes: there is no paper, it is locked (its swatch is
+    /// greyed then: measured), or it has that colour.
+    pub fn set_paper_colour(&mut self, rgb: u32) -> bool {
+        let p = self.document.paper;
+        if !p.present || p.locked || p.colour.rgb_hex() & 0xFF_FFFF == rgb & 0xFF_FFFF {
+            return false;
+        }
+        self.end_stroke();
+        self.name_step("Change paper color");
+        self.edit_document(None, |e| {
+            e.document.paper.colour = Rgba::from_rgb_hex(rgb & 0xFF_FFFF);
+            true
+        })
     }
 
     // ---- undo ----
@@ -2252,6 +2275,34 @@ impl Editor {
         }
         if let Some(by) = waiting.moved {
             self.lay_move(by);
+        }
+    }
+
+    /// The canvas's time-lapse.
+    pub fn lapse(&self) -> &Lapse {
+        &self.lapse
+    }
+
+    pub fn lapse_mut(&mut self) -> &mut Lapse {
+        &mut self.lapse
+    }
+
+    /// Records the canvas's time-lapse as `mode` from now on (Off lets it go): it is kept with the
+    /// file, so the document counts as changed.
+    pub fn record_lapse(&mut self, mode: LapseMode) {
+        if mode != self.lapse.mode() {
+            self.lapse.set_mode(mode);
+            self.edits += 1;
+        }
+    }
+
+    /// A frame of the time-lapse, when the canvas changed since the last one and nothing is under way
+    /// on it: the picture as just worked out (see [`Editor::flush`]) is handed to the thread making
+    /// frames, its tiles shared.
+    pub(crate) fn mind_lapse(&mut self) {
+        let under_way = self.stroke.is_some() || self.transform.is_some() || self.playback.is_some();
+        if !under_way && self.lapse.due(self.edits) {
+            self.lapse.take(self.edits, self.composite.plain());
         }
     }
 

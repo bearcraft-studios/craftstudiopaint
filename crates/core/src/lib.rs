@@ -65,6 +65,7 @@ pub mod story;
 mod subimport;
 pub mod subview;
 pub mod sut;
+pub mod timelapse;
 pub mod touch;
 pub mod ui;
 pub mod vp8;
@@ -399,6 +400,13 @@ impl State {
         self.ui.hold_undo_to(&mut self.editor, memory::undo_most(self.ui.device_memory, share, self.ui.desktop));
     }
 
+    /// The time-lapse's next frame, when one is due: never while something is pressed or drawn.
+    fn mind_lapse(&mut self) {
+        if !self.ui.pressing() {
+            self.editor.mind_lapse();
+        }
+    }
+
     /// The system is short of memory and may end the app: half of what the undo steps hold goes, and
     /// what isn't saved is kept for the next start now, not in some minutes. Each once a minute at most:
     /// the app asks every few seconds while the system says so.
@@ -626,6 +634,7 @@ impl Session {
             let shown = doc.is_none_or(|d| d == st.ui.shown_document());
             if shown {
                 st.editor.flush();
+                st.mind_lapse();
                 // an animation's export: its file, or the image sequence's next picture
                 if let Some(made) = st.ui.anim_file(&st.editor, kind) {
                     return Err(Ok(made));
@@ -933,6 +942,7 @@ impl Session {
         let mut st = self.shared.state.lock();
         let began = self.shared.now();
         st.editor.flush();
+        st.mind_lapse();
         self.shared.frame_gathered(&mut st, began);
         let surround = st.ui.theme().colours().surround;
         let commands = draw(&st.editor, surround, renderer, device, queue, target, size);
@@ -1579,6 +1589,23 @@ impl Session {
     /// wasn't picked: what it was for (a new canvas, opening, quitting) stays undone.
     pub fn save_cancelled(&self) {
         self.with(|st| st.ui.save_cancelled());
+    }
+
+    /// The timelapse asked for by `UiRequest::ExportTimelapse` is to be made now: its frames, one
+    /// after another, for the system's encoder; the interface shows how far it is. None when nothing was
+    /// recorded. To be called, and its frames asked for, off the interface's thread; then `timelapse_ends`,
+    /// however it went.
+    pub fn timelapse_begin(&self) -> Option<Arc<timelapse::TimelapseFilm>> {
+        let (reel, c) = self.look(|st| (st.editor.lapse().reel(), st.ui.lapse_choices));
+        let film = Arc::new(reel.film(c.secs(), c.side(), c.aspect())?);
+        self.with(|st| st.ui.lapse_begins(Arc::clone(&film)));
+        Some(film)
+    }
+
+    /// The timelapse was written as `name`; or wasn't (`error`: why, the user is told); one stopped
+    /// by the user ends without a word.
+    pub fn timelapse_ends(&self, name: String, error: Option<String>) {
+        self.with(|st| st.ui.lapse_ends(&name, error.as_deref()));
     }
 
     /// The app is asked to close (its window's close button): the prompt to save first when the

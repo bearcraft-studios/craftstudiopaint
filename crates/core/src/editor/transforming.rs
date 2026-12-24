@@ -979,6 +979,7 @@ impl Editor {
                 l.pixels = was.clone();
             }
         }
+        d.lapse = self.lapse().beside();
         d
     }
 

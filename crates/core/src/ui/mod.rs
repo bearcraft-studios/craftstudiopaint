@@ -34,6 +34,7 @@ pub mod icons;
 pub mod images;
 pub mod importing;
 pub(crate) mod keys;
+pub mod lapse;
 pub mod layout;
 pub(crate) mod layouts;
 mod licences_dialog;
@@ -96,6 +97,7 @@ use crate::commands::{self, Command};
 use crate::editor::{Editor, Viewport};
 use crate::layers::{self, LayerAction};
 use crate::panels::{self, Control};
+use crate::timelapse::LapseMode;
 use crate::touch::{Phase, PointerEvent, PointerKind, ToolMode, Touches};
 
 /// A file the interface writes or reads.
@@ -253,6 +255,13 @@ pub enum UiRequest {
     /// Write each of the group in hand's sub tools (`Session::group_sub_tool_count`, its names and
     /// files) into a folder the user picks.
     ExportSubTools,
+    /// Pick where the canvas's timelapse goes, an MP4 (named `name` to start with), then make it off the
+    /// interface's thread: `Session::timelapse_begin`'s frames through the system's encoder into a file
+    /// beside it, put in its place when whole; `Session::timelapse_ends` when it is, or isn't. None
+    /// picked: nothing.
+    ExportTimelapse {
+        name: String,
+    },
     /// Pick a folder (Batch export's, a work's) and hand it to `Session::folder_chosen`; none picked:
     /// `Session::save_cancelled`.
     ChooseFolder,
@@ -952,11 +961,16 @@ pub struct Ui {
     pub(crate) timeline: timeline::TimelineView,
     /// The document shown is an animation work (as last drawn: the File menu lights its export).
     pub(crate) animated: bool,
+    /// Whether the canvas shown records its timelapse, and has recorded something.
+    lapse_state: (bool, bool),
     /// File › Export animation's settings last OK'd, and the image sequence's frames still to write.
     /// The export preview's picture, written off the interface's thread.
     export_look: export_look::ExportLook,
     /// When what shows was last read again for something worked out meanwhile (`working`).
     looked: f64,
+    /// The timelapse video being made, and the export's choices as last made.
+    lapse_making: Option<lapse::Making>,
+    pub(crate) lapse_choices: lapse::Choices,
     /// The files being opened and saved off the interface's thread.
     filing: Vec<filing::Filing>,
     /// The app is to close once the files being written are.
@@ -1040,8 +1054,11 @@ impl Ui {
             dialog_k: 1.0,
             timeline: timeline::TimelineView::default(),
             animated: false,
+            lapse_state: (false, false),
             export_look: Default::default(),
             looked: 0.0,
+            lapse_making: None,
+            lapse_choices: Default::default(),
             filing: Vec::new(),
             quit_waits: false,
             anim_export: None,
@@ -1247,6 +1264,7 @@ impl Ui {
             self.popup_held(now);
             self.fade_clock(now);
             self.collect_export_look();
+            self.collect_lapse();
             self.refresh_tip();
             self.mind_log_offer();
         }
@@ -1432,10 +1450,21 @@ impl Ui {
         let fade = self.fade_wake();
         // a filter being worked out, the export preview's file being written
         let work_out = (e.adjust_working() || self.export_look.working()).then_some(working::EVERY);
-        [work_out, tip, held_menu, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
-            .into_iter()
-            .flatten()
-            .reduce(f64::min)
+        [
+            work_out,
+            self.lapse_wake(),
+            tip,
+            held_menu,
+            hold,
+            self.popup_wake(now),
+            work,
+            play,
+            fade,
+            self.log_offer_wake(now),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::min)
     }
 
     /// Whether the Information palette shows, with its work time.
@@ -1921,6 +1950,9 @@ impl Ui {
                 let mut d = self.new_dialog();
                 if let Dialog::NewCanvas(n) = &mut d {
                     n.name = self.fresh_name();
+                    if n.timelapse == LapseMode::Off.index() {
+                        n.timelapse = LapseMode::Size.index();
+                    }
                 }
                 self.dialog = Some(d);
             }
@@ -1930,6 +1962,8 @@ impl Ui {
                 let name = self.fresh_name();
                 self.last_new = Some(NewCanvas::sized(name.clone(), width, height, dpi));
                 self.add_doc(e, doc, &name, false, None, FileKind::Project);
+                // (Simple Mode records by itself: the official help; GUESS: as the smaller files)
+                e.lapse_mut().set_mode(LapseMode::Size);
             }
         }
     }
@@ -2442,6 +2476,7 @@ impl Ui {
         self.refresh_dialog_scale();
         self.auto_watch(e);
         self.animated = e.document().animated();
+        self.lapse_state = (e.lapse().recording(), e.lapse().frames() > 0);
         // (the tablet's grows evenly, ours)
         let large = self.desktop
             && self.work.kind != LayoutKind::Mobile
@@ -4019,6 +4054,16 @@ impl Ui {
             Hit::PaperRow => {
                 e.select_paper();
             }
+            Hit::PaperThumb => {
+                // a double press opens the colour settings dialog for the paper's colour
+                let again = self.last_thumb.is_some_and(|(h, at)| h == hit && self.now - at < DOUBLE_PRESS);
+                self.last_thumb = Some((hit, self.now));
+                e.select_paper();
+                if again {
+                    self.last_thumb = None;
+                    self.open_paper_colour(e);
+                }
+            }
             Hit::Field(id) => {
                 let text = self.field_text(e, id);
                 self.field = Some((id, text));
@@ -4483,11 +4528,24 @@ impl Ui {
                 self.dialog = Some(Dialog::Resolution(dialog::Resolution::new(w, h, e.document().dpi)));
             }
             Action::CanvasProperties => {
-                let (w, h) = e.canvas_size();
-                let d = e.document();
-                let paper = d.paper.visible && d.paper.present;
-                self.dialog = Some(Dialog::canvas_properties(w, h, d.dpi, paper, d.basic.index()));
+                self.dialog = Some(Dialog::canvas_properties(e.document(), e.lapse().mode().index()));
             }
+            Action::NewPaperColour => {
+                // the swatch opens the colour settings dialog, New (or Canvas Properties) shown again
+                // when it closes
+                if let Some(Dialog::NewCanvas(n)) = &self.dialog {
+                    let start = n.paper_colour;
+                    let back = self.dialog.take().map(Box::new);
+                    self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
+                        start,
+                        ColourTarget::NewPaper,
+                        back,
+                    ))));
+                }
+            }
+            Action::PaperColour => self.open_paper_colour(e),
+            Action::LapseRecord => self.toggle_lapse(e),
+            Action::LapseExport => self.ask_lapse_export(e),
             Action::TurnCanvas(i) => {
                 // measured: asked first when text layers would become raster layers
                 if e.turn_asks() {
@@ -5677,9 +5735,21 @@ impl Ui {
                     }
                     self.dialog = Some(back);
                 }
+                (ColourTarget::NewPaper, Some(back)) => {
+                    let mut back = *back;
+                    if let Dialog::NewCanvas(n) = &mut back {
+                        n.paper_colour = c.colour & 0xFF_FFFF;
+                        // (GUESS: a colour picked for the paper is a paper wanted)
+                        n.paper = true;
+                    }
+                    self.dialog = Some(back);
+                }
                 (_, back) => {
                     if c.target == ColourTarget::Palette {
                         e.set_palette_colour(Some(c.colour));
+                    }
+                    if c.target == ColourTarget::Paper {
+                        e.set_paper_colour(c.colour);
                     }
                     self.dialog = back.map(|b| *b);
                 }
@@ -5694,8 +5764,14 @@ impl Ui {
             }
             Dialog::NewCanvas(n) if n.properties => {
                 let basic = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
-                e.canvas_properties(n.width, n.height, n.dpi, basic, n.paper);
+                let paper = n.paper.then_some(n.paper_colour);
+                e.canvas_properties(n.width, n.height, n.dpi, basic, paper);
+                self.record_as(e, LapseMode::from_index(n.timelapse));
             }
+            Dialog::LapseExport(x) => self.lapse_export_ok(&x),
+            // (it goes on: Cancel alone ends it)
+            Dialog::LapseMaking(p) => self.dialog = Some(Dialog::LapseMaking(p)),
+            Dialog::LapseOff(_) => e.record_lapse(LapseMode::Off),
             Dialog::Anim(d) => self.anim_ok(e, *d),
             Dialog::NewCanvas(n) if n.animation.is_some() => {
                 // an animation work: its canvas, folder, first cel and timeline (measured)
@@ -5705,6 +5781,7 @@ impl Ui {
                 w.expression = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
                 let doc = w.document();
                 self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
+                e.lapse_mut().set_mode(LapseMode::from_index(n.timelapse));
                 // it starts with its cel 1 chosen (measured)
                 if let Some(cel) = crate::editor::animating::first_cel(e.document()) {
                     e.select_layer(cel);
@@ -5716,7 +5793,9 @@ impl Ui {
                 let basic = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
                 let mut doc = craftstudiopaint_engine::document::Document::expressed(n.width, n.height, n.dpi, basic);
                 doc.paper.visible = n.paper;
+                doc.paper.colour = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(n.paper_colour);
                 self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
+                e.lapse_mut().set_mode(LapseMode::from_index(n.timelapse));
             }
             Dialog::Preferences { theme, size, scaling, live, .. } => {
                 self.theme = theme;
@@ -6168,6 +6247,7 @@ impl Ui {
             // the save called off: what waited on it stays undone
             Some(Dialog::SaveElsewhere { .. } | Dialog::WorkAsk { .. }) => self.save_cancelled(),
             Some(Dialog::ChangedOutside { .. }) => self.leave_changed(),
+            Some(Dialog::LapseMaking(_)) => self.lapse_stop(),
             Some(Dialog::Adjust(a)) if a.tool.is_some() => {}
             Some(Dialog::Adjust(a)) => {
                 e.adjust_cancel();
@@ -6225,6 +6305,20 @@ impl Ui {
             let change = a.change();
             e.adjust_show(a.preview.then_some(&change));
         }
+    }
+
+    /// The colour settings dialog for the open canvas's paper (none, or locked: said so).
+    fn open_paper_colour(&mut self, e: &mut Editor) {
+        let paper = e.document().paper;
+        if !paper.present {
+            return;
+        }
+        if paper.locked {
+            self.tell("The paper layer is locked. Unlock it to change its color.".to_owned());
+            return;
+        }
+        let pick = dialog::ColourPick::new(paper.colour.rgb_hex(), ColourTarget::Paper, None);
+        self.dialog = Some(Dialog::ColourPick(Box::new(pick)));
     }
 
     /// Takes in the export preview's file once it is written, with its size; what no preview shows
@@ -7936,6 +8030,7 @@ impl Ui {
             | ChoiceId::BarSource
             | ChoiceId::NewExpression
             | ChoiceId::NewUnit
+            | ChoiceId::NewTimelapse
             | ChoiceId::NewPreset
             | ChoiceId::Interp => {
                 if let Some(d) = self.dialog.as_mut() {
@@ -7947,8 +8042,7 @@ impl Ui {
                 self.adjust_preview(e);
             }
             // ours sRGB only: another working profile isn't built (said over the dialog, which stays)
-            // ours records no timelapse: Off only, the others said not built
-            ChoiceId::WorkingProfile | ChoiceId::NewTimelapse => {
+            ChoiceId::WorkingProfile => {
                 if i != 0 {
                     self.tell_over(NOT_YET.to_owned());
                 }

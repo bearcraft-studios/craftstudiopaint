@@ -150,16 +150,16 @@ fn kinds_row(f: &mut Form<'_>, shown: u8) {
     f.mark(strip.right() - right, mid);
 }
 
-/// Record timelapse (Off is ours; `live`: its list opens).
-fn timelapse_row(f: &mut Form<'_>, live: bool) {
+/// Record timelapse, showing choice `at` (`live`: its list opens).
+fn timelapse_row(f: &mut Form<'_>, at: usize, live: bool) {
     let words = "Record timelapse:";
     let (w, h) = TIMELAPSE;
     let w = f.beside(words, w);
     let r = f.place(h);
     let b = R::new(r.right() - w, r.y, w, r.h);
     f.label(r.y + r.h / 2.0, b.x - TIGHT, words, true);
-    let off = dialog::NEW_TIMELAPSE.first().copied().unwrap_or("Off");
-    f.list_at(b, off, live.then_some(ChoiceId::NewTimelapse));
+    let shown = dialog::NEW_TIMELAPSE.get(at).copied().unwrap_or("Off");
+    f.list_at(b, shown, live.then_some(ChoiceId::NewTimelapse));
 }
 
 /// The file's name, all the row's width under its words.
@@ -296,7 +296,7 @@ pub(super) fn illustration(f: &mut Form<'_>, n: &NewCanvas) {
     if !props {
         kinds_row(f, 0);
     }
-    timelapse_row(f, true);
+    timelapse_row(f, n.timelapse, true);
     let unit = dialog::NEW_UNITS.get(n.unit).map_or("px", |u| u.0);
     f.list_row("Unit:", UNIT, unit, Some(ChoiceId::NewUnit), true);
     if props {
@@ -318,7 +318,7 @@ pub(super) fn illustration(f: &mut Form<'_>, n: &NewCanvas) {
     f.lead = APART;
     let r = f.place(ROW);
     f.list_at(r, dialog::SIZES.get(n.size).map_or("Custom", |s| s.0), Some(ChoiceId::DialogSize));
-    let fill = if n.paper { 0xFFFFFF } else { f.th.surround };
+    let fill = if n.paper { n.paper_colour } else { f.th.surround };
     picture(f, n.width as f32, n.height as f32, fill);
     number_listed(f, "Resolution:", &n.dpi.to_string(), FieldId::DialogDpi, ChoiceId::DialogDpi);
     expression_row(f, n.expression, ChoiceId::NewExpression);
@@ -327,7 +327,7 @@ pub(super) fn illustration(f: &mut Form<'_>, n: &NewCanvas) {
     let x = column(f);
     let tick = R::new(r.x, r.y + (r.h - TICK) / 2.0, TICK, TICK);
     f.check_at(tick, x - TIGHT, n.paper, "Paper color", Some(Hit::Toggle(ToggleId::DialogPaper)));
-    f.well_at(R::new(x, r.y, r.right() - x, r.h), px(11.0), 0xFFFFFF, None);
+    f.well_at(R::new(x, r.y, r.right() - x, r.h), px(11.0), n.paper_colour, Some(Hit::Act(Action::NewPaperColour)));
     let not_yet = Some(Hit::Act(Action::NotYet));
     f.y = tick.bottom();
     if !props {
@@ -408,7 +408,7 @@ pub(super) fn comic(f: &mut Form<'_>, n: &NewComic) {
     if !project {
         kinds_row(f, COMIC);
     }
-    timelapse_row(f, false);
+    timelapse_row(f, 0, false);
     f.value_row("Unit:", "mm");
     if !project {
         name_rows(f, &n.name);
@@ -529,7 +529,7 @@ pub(super) fn animation(f: &mut Form<'_>, n: &NewCanvas, w: &AnimationWork) {
     let shown = |k: u8| animation::work_field(w, k).unwrap_or_default();
     let field = |k: u8| Some(FieldId::Anim(k));
     kinds_row(f, ANIMATION);
-    timelapse_row(f, false);
+    timelapse_row(f, n.timelapse, true);
     f.value_row("Unit:", "px");
     name_rows(f, &n.name);
     let names = animation::preset_names();

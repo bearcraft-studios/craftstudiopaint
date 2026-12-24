@@ -685,6 +685,12 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         blobs.push(tiles_blob(&picture));
         json!({ "count": count, "blob": blobs.len() - 1 })
     });
+    // its time-lapse
+    let lapse = crate::timelapse::file_parts(doc).map(|parts| {
+        let from = blobs.len();
+        blobs.extend(parts);
+        (from..blobs.len()).collect::<Vec<_>>()
+    });
     // the basic expression colour new layers take
     let basic = match doc.basic {
         Expression::Colour => "colour",
@@ -709,6 +715,7 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         "brushPictures": kept_pictures,
         "heldTiles": held,
         "animation": doc.animation.as_ref().map(crate::animfile::to_json),
+        "timelapse": lapse,
     });
     let text = head.to_string();
     let mut out = Vec::with_capacity(text.len() + blobs.iter().map(Vec::len).sum::<usize>() + 64);
@@ -1511,6 +1518,11 @@ pub(crate) fn read_project_within(bytes: &[u8], room: &Room) -> Result<(Document
             locked: b(p, "locked", false),
         }
     });
+    // its time-lapse: what of it is there
+    let lapse = head.get("timelapse").and_then(Value::as_array).and_then(|parts| {
+        let at = |p: &Value| p.as_u64().and_then(|i| blobs.get(usize::try_from(i).ok()?).copied());
+        crate::timelapse::from_parts(parts.iter().map_while(at))
+    });
     let shell = Document::from_parts(clamp(width), clamp(height), clamp(dpi).min(100_000), paper, Vec::new());
     let set = ToolSet::defaults();
     let brushes = crate::brushfile::read(&head, &blobs);
@@ -1552,6 +1564,7 @@ pub(crate) fn read_project_within(bytes: &[u8], room: &Room) -> Result<(Document
     let saved = |id: u64| doc.layer(id).map_or(1.0, |l| l.opacity);
     let animation = crate::animfile::from_json(head.get("animation"), doc.first_centre(), &saved);
     doc.animation = animation;
+    doc.lapse = lapse;
     doc.show_frame();
     let chosen = head.get("chosen").and_then(Value::as_u64).filter(|id| doc.layer(*id).is_some_and(|l| !l.is_folder()));
     let chosen = chosen.or_else(|| doc.layers.last().map(|l| l.id)).unwrap_or(0);

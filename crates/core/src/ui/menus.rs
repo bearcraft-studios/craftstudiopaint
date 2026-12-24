@@ -283,6 +283,17 @@ fn export_animation(files: &FileInfo) -> Vec<Item> {
     ]
 }
 
+/// File › Timelapse: recording on or off, and the video of what was recorded.
+fn timelapse(files: &FileInfo) -> Item {
+    sub(
+        "Timelapse",
+        vec![
+            checked("Record timelapse", "", Action::LapseRecord, true, files.recording),
+            item("Export timelapse", "", Action::LapseExport, files.recorded),
+        ],
+    )
+}
+
 /// What the File menu shows of the open documents and the files used lately.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileInfo {
@@ -315,6 +326,9 @@ pub struct FileInfo {
     pub timeline: bool,
     /// The document shown is an animation work (File › Export animation lit).
     pub animated: bool,
+    /// The canvas shown records its timelapse, and has recorded something.
+    pub recording: bool,
+    pub recorded: bool,
     /// What the Story menu's lines need: a work shown, a page chosen or open.
     pub story: crate::ui::story::MenuState,
     /// Window › Palette dock's ticks: Fix the width of palette dock, Lock palette height, Lock palette
@@ -547,7 +561,7 @@ fn tablet_file(files: &FileInfo) -> Vec<Item> {
         sub("Export animation", export_animation(files)),
         off_sub("Special Export"),
         sep(),
-        off_sub("Timelapse"),
+        timelapse(files),
         item(EXPORT_WEBTOON, "", WEBTOON, files.story.webtoon),
         sep(),
         sub("Import", import_items(files, false)),
@@ -708,7 +722,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 sub("Export animation(Y)", export_animation(files)),
                 off_sub("Special Export(W)"),
                 sep(),
-                off_sub("Timelapse"),
+                timelapse(files),
                 item(EXPORT_WEBTOON, "", WEBTOON, files.story.webtoon),
                 sep(),
                 sub("Import", import_items(files, true)),
@@ -979,7 +993,12 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                         layer.is_some(),
                         flag(|l| l.visible),
                     ),
-                    item("Change Layer Name...", "", Action::LayerName, layer.is_some()),
+                    // (the paper has no name to change; GUESS: its line's words and place)
+                    if e.paper_chosen() {
+                        item("Change paper color...", "", Action::PaperColour, !e.document().paper.locked)
+                    } else {
+                        item("Change Layer Name...", "", Action::LayerName, layer.is_some())
+                    },
                     sep(),
                     // measured: greyed while the layer has no palette colour
                     checked(

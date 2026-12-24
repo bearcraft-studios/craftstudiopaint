@@ -48,7 +48,9 @@ pub const NEW_UNITS: [(&str, Option<f64>); 5] =
 pub const NEW_MAX_SIDE: u32 = 20_000;
 /// Pixels' place in [`NEW_UNITS`] (the unit the dialog opens with, measured).
 pub const NEW_UNIT_PX: usize = 3;
-/// The Record timelapse list (read from the same strings): only Off is ours (no recording yet).
+/// The paper's colour at first.
+pub const WHITE_PAPER: u32 = 0xFF_FFFF;
+/// The Record timelapse list (read from the same strings; `timelapse::LapseMode`, in order).
 pub const NEW_TIMELAPSE: [&str; 3] = ["Off", "Prioritize quality", "Prioritize file size"];
 /// Millimetres' place in [`NEW_UNITS`].
 pub const NEW_UNIT_MM: usize = 1;
@@ -108,6 +110,11 @@ pub struct NewCanvas {
     pub height: u32,
     pub dpi: u32,
     pub paper: bool,
+    /// The paper's colour, `0xRRGGBB` (its swatch: a press opens the colour settings dialog). Kept
+    /// while the paper is unticked, as the paper layer's is while it is hidden.
+    pub paper_colour: u32,
+    /// Record timelapse's choice (its place in [`NEW_TIMELAPSE`]).
+    pub timelapse: usize,
     /// The size list's choice (Custom when the numbers were typed).
     pub size: usize,
     /// The basic expression colour: 0 Color, 1 Gray, 2 Monochrome (`fills::Expression::NAMES`).
@@ -140,6 +147,14 @@ fn hundredths(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+/// The paper's colour as kept (`0xRRGGBB`); white when none is, or it isn't one.
+pub(crate) fn kept_colour(v: Option<&serde_json::Value>) -> u32 {
+    v.and_then(serde_json::Value::as_u64)
+        .and_then(|c| u32::try_from(c).ok())
+        .filter(|c| *c <= 0xFF_FFFF)
+        .unwrap_or(WHITE_PAPER)
+}
+
 impl NewCanvas {
     /// A new canvas `width` x `height` px at `dpi`, in px (the dialog's first values).
     pub fn sized(name: String, width: u32, height: u32, dpi: u32) -> NewCanvas {
@@ -149,6 +164,8 @@ impl NewCanvas {
             height,
             dpi,
             paper: true,
+            paper_colour: WHITE_PAPER,
+            timelapse: 0,
             size: SIZES.len() - 1,
             expression: 0,
             unit: NEW_UNIT_PX,
@@ -847,6 +864,12 @@ pub enum Dialog {
     AddDefault(super::tool_materials::AddDefault),
     /// An animation dialog (see `ui::animation`).
     Anim(Box<super::animation::AnimDialog>),
+    /// File › Timelapse › Export timelapse: the video's length, size and shape.
+    LapseExport(super::lapse::LapseExport),
+    /// The video being made, this many per cent of it done.
+    LapseMaking(u8),
+    /// Asked before the timelapse is turned off: this many frames go.
+    LapseOff(usize),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -868,6 +891,10 @@ pub enum ColourTarget {
     Onion(bool),
     /// A colour's button on the bar Command Bar Settings is about.
     BarButton,
+    /// The New dialog's (or Canvas Properties') paper colour.
+    NewPaper,
+    /// The open canvas's paper.
+    Paper,
 }
 
 /// The colour settings dialog's colour (measured: a square and a hue bar, the colour's numbers as
@@ -1648,12 +1675,16 @@ impl Dialog {
         Dialog::NewCanvas(n)
     }
 
-    /// Edit › Canvas Properties: the open canvas's size, resolution, paper and basic expression
-    /// colour (0 Color, 1 Gray, 2 Monochrome) in px, the size list on Custom.
-    pub fn canvas_properties(width: u32, height: u32, dpi: u32, paper: bool, expression: usize) -> Dialog {
+    /// Edit › Canvas Properties: the canvas of `doc` as it is (its size in px, its resolution, paper
+    /// and basic expression colour) and what its timelapse records (its place in [`NEW_TIMELAPSE`]),
+    /// the size list on Custom.
+    pub fn canvas_properties(doc: &craftstudiopaint_engine::document::Document, timelapse: usize) -> Dialog {
+        let (width, height, dpi) = (doc.width, doc.height, doc.dpi);
         Dialog::NewCanvas(NewCanvas {
-            paper,
-            expression: expression.min(2),
+            paper: doc.paper.visible && doc.paper.present,
+            paper_colour: doc.paper.colour.rgb_hex() & 0xFF_FFFF,
+            timelapse,
+            expression: doc.basic.index().min(2),
             properties: true,
             ..NewCanvas::sized(String::new(), width, height, dpi)
         })
@@ -2472,8 +2503,8 @@ impl Dialog {
             (Dialog::NewCanvas(n), ChoiceId::NewUnit) => {
                 (NEW_UNITS.iter().map(|(u, _)| (*u).to_owned()).collect(), Some(n.unit))
             }
-            (Dialog::NewCanvas(_), ChoiceId::NewTimelapse) => {
-                (NEW_TIMELAPSE.iter().map(|t| (*t).to_owned()).collect(), Some(0))
+            (Dialog::NewCanvas(n), ChoiceId::NewTimelapse) => {
+                (NEW_TIMELAPSE.iter().map(|t| (*t).to_owned()).collect(), Some(n.timelapse))
             }
             (Dialog::NewCanvas(n), ChoiceId::NewPreset) => (n.preset_names(), n.preset()),
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
@@ -2551,6 +2582,7 @@ impl Dialog {
             (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.types(),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::FREQUENCY_LIST)) => d.frequencies(),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::PRESET_LIST)) => d.preset_list(),
+            (Dialog::LapseExport(x), ChoiceId::AdjustList(k)) => x.list(k),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => (
                 GAMUT_REFER.iter().map(|n| (*n).to_owned()).collect(),
                 craftstudiopaint_engine::optools::Refer::ALL.iter().position(|r| *r == g.refer),
@@ -2670,6 +2702,7 @@ impl Dialog {
                 }
             }
             (Dialog::NewCanvas(n), ChoiceId::NewUnit) => n.set_unit(i),
+            (Dialog::NewCanvas(n), ChoiceId::NewTimelapse) => n.timelapse = i.min(NEW_TIMELAPSE.len() - 1),
             (Dialog::NewCanvas(n), ChoiceId::NewPreset) => n.set_preset(i),
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
@@ -2700,6 +2733,7 @@ impl Dialog {
             (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.choose_type(i),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::FREQUENCY_LIST)) => d.choose_frequency(i),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::PRESET_LIST)) => d.choose_preset(i),
+            (Dialog::LapseExport(x), ChoiceId::AdjustList(k)) => x.choose(k, i),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => {
                 if let Some(r) = craftstudiopaint_engine::optools::Refer::ALL.get(i) {
                     g.refer = *r;
@@ -2787,6 +2821,7 @@ impl Dialog {
             Dialog::ModifierKeys(_) => "Modifier Key Settings",
             Dialog::Shortcuts(_) => "Shortcut Settings",
             Dialog::AddDefault(_) => "Add from default",
+            Dialog::LapseExport(_) | Dialog::LapseMaking(_) => "Export timelapse",
             Dialog::DeleteGroupAsk(_)
             | Dialog::AutoDelete { .. }
             | Dialog::Message(_)
@@ -2800,6 +2835,7 @@ impl Dialog {
             | Dialog::ChangedOutside { .. }
             | Dialog::DeleteLayerAsk { .. }
             | Dialog::MergeMaskAsk
+            | Dialog::LapseOff(_)
             | Dialog::PrintSizeAsk => crate::APP_NAME,
         }
     }
@@ -2834,6 +2870,7 @@ impl Dialog {
                 (why.clone(), None, vec![over, cancel, elsewhere])
             }
             Dialog::PrintSizeAsk => (PRINT_SIZE_LINES.join(" "), None, vec![cancel, ok("OK")]),
+            Dialog::LapseOff(n) => (super::lapse::off_text(*n), None, super::lapse::OFF_BUTTONS.to_vec()),
             Dialog::MergeMaskAsk => {
                 let [apply, keep, cancel] = MERGE_MASK_BUTTONS;
                 (MERGE_MASK_TEXT.to_owned(), None, vec![keep, cancel, apply])
@@ -2973,6 +3010,9 @@ impl Dialog {
             Dialog::ModifierKeys(_) => super::modifier_keys::SIZE,
             Dialog::Shortcuts(_) => super::shortcut_settings::SIZE,
             Dialog::AddDefault(_) => super::tool_materials::DEFAULT_SIZE,
+            Dialog::LapseExport(_) => super::lapse::SIZE,
+            Dialog::LapseMaking(_) => super::lapse::MAKING_SIZE,
+            Dialog::LapseOff(n) => ask_size(&super::lapse::off_text(*n)),
         }
     }
 
@@ -3093,6 +3133,12 @@ impl Dialog {
         }
         if let Dialog::TurnAsk(_) = self {
             ask(out, r, th, TURN_TEXT, true, false);
+            return;
+        }
+        if let Dialog::LapseOff(n) = self {
+            // (the desktop's default first)
+            let [cancel, off] = super::lapse::OFF_BUTTONS;
+            prompt_buttons(out, r, &super::lapse::off_text(*n), &[off, cancel], th);
             return;
         }
         if let Dialog::DeleteGroupAsk(name) = self {
@@ -3313,6 +3359,8 @@ impl Dialog {
                 checkbox(out, form.x, form.y + 160.0, o.smooth, "Anti-aliasing", ToggleId::DialogSmooth);
                 checkbox(out, form.x, form.y + 184.0, o.at_edge, "Draw on canvas edge", ToggleId::DialogEdge);
             }
+            Dialog::LapseExport(x) => super::lapse::draw(out, body, x, th),
+            Dialog::LapseMaking(percent) => super::lapse::draw_making(out, body, *percent, th),
             Dialog::FrameFolder(f) => {
                 // measured: the name's box, Draw border, Line width with "px", Anti-aliasing; OK
                 // and Cancel at the right
@@ -3830,6 +3878,7 @@ impl Dialog {
             | Dialog::ChangedOutside { .. }
             | Dialog::DeleteLayerAsk { .. }
             | Dialog::MergeMaskAsk
+            | Dialog::LapseOff(_)
             | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)
             | Dialog::BatchExport(_)
@@ -4839,7 +4888,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.rect(p, th.list);
     let s = (p.w / n.width.max(1) as f32).min(p.h / n.height.max(1) as f32);
     let shape = p.centred(n.width as f32 * s, n.height as f32 * s);
-    out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
+    out.rect(shape, if n.paper { n.paper_colour } else { th.surround });
     out.outline(shape, th.button_rim, rim, 0.0);
     check(out, 46.0, 552.5, n.paper, "Paper color", Some(Hit::Toggle(ToggleId::DialogPaper)), TABLET_NEW_CHECKS[0]);
     let swatch = field_at(241.0, 532.0, 173.0, 38.0, 4);
@@ -4848,10 +4897,11 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         // measured: the white 11 px in, a one-pixel gap of the block's grey round it
         let [gap, white] = TABLET_SWATCH_IN;
         out.rect(swatch.inset(gap), th.list);
-        out.rect(swatch.inset(white), 0xFFFFFF);
+        out.rect(swatch.inset(white), n.paper_colour);
     } else {
-        out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
+        out.rect(swatch.inset(px(6.0)), n.paper_colour);
     }
+    out.hit(swatch, Hit::Act(Action::NewPaperColour));
     // the template, the colour profile and the animated illustration lit, as measured; what they do
     // isn't built (no templates, sRGB only, no animation): a press on one says so. Canvas Properties
     // hides the template's row (read: the canvas panel hides it when changing a project), its room
@@ -4921,7 +4971,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         dropdown(
             out,
             R::new(r.x + px(337.0), r.y + y, px(270.0), h),
-            NEW_TIMELAPSE[0],
+            NEW_TIMELAPSE.get(n.timelapse).copied().unwrap_or("Off"),
             timelapse,
             th.field,
             short_mark,
@@ -4930,7 +4980,14 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         // (its words from the block's left, as measured: their ink 24 px into the dialog)
         let words = at(22.5, 1021.0, 300.0, 24.0);
         out.text(words, "Record timelapse:", ts, th.text, Align::Left);
-        dropdown(out, at(337.0, 1015.0, 270.0, 36.0), NEW_TIMELAPSE[0], timelapse, th.field, mark);
+        dropdown(
+            out,
+            at(337.0, 1015.0, 270.0, 36.0),
+            NEW_TIMELAPSE.get(n.timelapse).copied().unwrap_or("Off"),
+            timelapse,
+            th.field,
+            mark,
+        );
     }
     out.unclip();
 }

@@ -466,6 +466,7 @@ fn names_today() -> std::collections::BTreeSet<&'static str> {
     let hidden = [
         Action::OpenRecent(0),
         Action::Story(crate::ui::story::StoryAction::ExportWebtoon),
+        Action::PaperColour,
         // (and those only on the iPad)
         Action::Import(ImportFrom::Photo),
         Action::Import(ImportFrom::NewFromPhoto),

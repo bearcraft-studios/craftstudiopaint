@@ -1098,3 +1098,37 @@ fn another_apps_3d_layer_shows_its_picture_and_goes_back_whole() {
     let turned = turned(&doc, Turn::Clockwise);
     assert!(losses(&turned).contains(&Loss::Unread(id, "its 3D objects")), "{:?}", losses(&turned));
 }
+
+#[test]
+fn the_canvass_timelapse_goes_in_a_table_of_ours_and_the_formats_own_stay_as_they_were() {
+    let (source, doc, chosen) = opened();
+    let of = |bytes: &[u8], name: &str| {
+        let (tables, chunks) = keep::tests_parse(bytes);
+        (tables.into_iter().filter(|(n, _)| n == name).map(|(_, t)| t.rows).collect::<Vec<_>>(), chunks)
+    };
+    let mut e = crate::editor::Editor::new(doc);
+    e.record_lapse(crate::timelapse::LapseMode::Quality);
+    for c in [0xF0E0D0, 0xE0F0D0, 0xD0E0F0] {
+        assert!(e.set_paper_colour(c));
+        e.flush();
+        e.mind_lapse();
+        e.lapse().settle();
+    }
+    let kept = e.document_to_keep();
+    let saved = write(&kept, chosen);
+    assert!(sound(&kept, &saved));
+    let (was, chunks) = of(&source, "TimeLapseBlob");
+    let (is, now) = of(&saved, "TimeLapseBlob");
+    assert_eq!((was.len(), &was), (1, &is), "the format's own table");
+    assert_eq!(chunks[&named(2)], now[&named(2)], "and what it names");
+    // read back, saved again: once in the file, as long as it is recorded
+    let mut again = crate::editor::Editor::new(read(&saved).unwrap().0);
+    assert_eq!(again.lapse().frames(), 3);
+    let twice = write(&again.document_to_keep(), chosen);
+    assert_eq!(crate::editor::Editor::new(read(&twice).unwrap().0).lapse().frames(), 3);
+    again.record_lapse(crate::timelapse::LapseMode::Off);
+    let without = write(&again.document_to_keep(), chosen);
+    let back = read(&without).unwrap().0;
+    assert!(back.lapse.is_none());
+    assert_eq!(of(&without, "TimeLapseBlob").0, was);
+}

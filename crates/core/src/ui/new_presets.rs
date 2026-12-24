@@ -90,6 +90,8 @@ pub struct CanvasPreset {
     pub size: usize,
     pub dpi: u32,
     pub paper: bool,
+    /// The paper's colour, `0xRRGGBB`, held with it.
+    pub paper_colour: u32,
     pub expression: usize,
 }
 
@@ -106,6 +108,7 @@ impl CanvasPreset {
             size: n.size,
             dpi: n.dpi,
             paper: n.paper,
+            paper_colour: n.paper_colour,
             expression: n.expression,
         }
     }
@@ -127,6 +130,7 @@ impl CanvasPreset {
         n.set_dpi(n.dpi);
         if self.held(PAPER) {
             n.paper = self.paper;
+            n.paper_colour = self.paper_colour;
         }
         if self.held(EXPRESSION) {
             n.expression = self.expression.min(2);
@@ -141,8 +145,8 @@ impl CanvasPreset {
             (Some(a), Some(b)) => a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.005),
             (a, b) => a.is_none() && b.is_none(),
         };
-        (m.width, m.height, m.dpi, m.unit, m.size, m.paper, m.expression)
-            == (n.width, n.height, n.dpi, n.unit, n.size, n.paper, n.expression)
+        (m.width, m.height, m.dpi, m.unit, m.size, m.paper, m.paper_colour, m.expression)
+            == (n.width, n.height, n.dpi, n.unit, n.size, n.paper, n.paper_colour, n.expression)
             && near(m.lengths, n.lengths)
     }
 }
@@ -473,7 +477,8 @@ fn preset_json(p: &CanvasPreset) -> Value {
     let unit = NEW_UNITS.get(p.unit).map_or("px", |u| u.0);
     let mut v = json!({
         "name": p.name, "items": p.items.to_vec(), "width": p.width, "height": p.height, "unit": unit,
-        "size": p.size, "dpi": p.dpi, "paper": p.paper, "expression": p.expression,
+        "size": p.size, "dpi": p.dpi, "paper": p.paper, "paperColour": p.paper_colour,
+        "expression": p.expression,
     });
     if let (Some(l), Some(o)) = (p.lengths, v.as_object_mut()) {
         o.insert("lengths".into(), json!(l));
@@ -511,6 +516,7 @@ fn preset_of(v: &Value) -> Option<CanvasPreset> {
         size: v.get("size").and_then(Value::as_u64).map_or(SIZES.len() - 1, |s| (s as usize).min(SIZES.len() - 1)),
         dpi: v.get("dpi").and_then(Value::as_u64).map_or(72, |d| d.clamp(1, 9_999) as u32),
         paper: v.get("paper").and_then(Value::as_bool).unwrap_or(true),
+        paper_colour: super::dialog::kept_colour(v.get("paperColour")),
         expression: v.get("expression").and_then(Value::as_u64).map_or(0, |x| x.min(2) as usize),
     })
 }

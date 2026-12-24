@@ -176,7 +176,8 @@ impl Ui {
 
     /// Whether `hit` has a menu of its own that a finger held on it, or the right button, opens.
     fn has_own_menu(&self, hit: Hit, at: (f32, f32)) -> bool {
-        let row = matches!(hit, Hit::LayerRow(_) | Hit::LayerThumb(..)) && !self.simple;
+        let paper = matches!(hit, Hit::PaperRow | Hit::PaperThumb);
+        let row = (paper || matches!(hit, Hit::LayerRow(_) | Hit::LayerThumb(..))) && !self.simple;
         let auto = matches!(hit, Hit::AutoRow(_)) && !self.auto.buttons;
         row || auto || self.icon_palette(hit, at).is_some() || self.on_command_bar(at)
     }
@@ -193,6 +194,10 @@ impl Ui {
                 if !e.is_selected(id) {
                     layers::select(e, id);
                 }
+                LAYER_MENU
+            }
+            Hit::PaperRow | Hit::PaperThumb => {
+                e.select_paper();
                 LAYER_MENU
             }
             Hit::AutoRow(i) => {

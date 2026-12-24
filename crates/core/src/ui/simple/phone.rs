@@ -118,7 +118,7 @@ pub(crate) fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
         ("Save", Some(Action::Save), false),
         ("Save Duplicate", Some(Action::SaveAs), false),
         ("Export image", Some(Action::ExportPng), true),
-        ("Export timelapse", None, false),
+        ("Export timelapse", Some(Action::LapseExport), false),
         ("Flip Horizontal View", Some(Action::Cmd(Command::FlipHorizontal)), true),
         ("See reference images", None, false),
         ("Create animation", None, true),

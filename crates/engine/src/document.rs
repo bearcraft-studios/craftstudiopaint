@@ -463,6 +463,26 @@ pub struct Document {
     /// What the file it was read from keeps for saving it back in its own format (what this app
     /// doesn't read carried through); the format's reader and writer alone know what it holds.
     pub kept: Option<Kept>,
+    /// What goes to its file and comes back from it with the document, but is no part of what is
+    /// drawn (the canvas's time-lapse); the app takes it out as it opens the document.
+    pub lapse: Option<Beside>,
+}
+
+/// Something kept beside a document (see [`Document::lapse`]), which only the one who put it there
+/// can read. Two documents are alike whatever lies beside them.
+#[derive(Clone)]
+pub struct Beside(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+impl std::fmt::Debug for Beside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Beside(..)")
+    }
+}
+
+impl PartialEq for Beside {
+    fn eq(&self, _: &Beside) -> bool {
+        true
+    }
 }
 
 /// A file's own data kept with a document read from it (see [`Document::kept`]): shared, never
@@ -565,6 +585,7 @@ impl Document {
             basic,
             animation: None,
             kept: None,
+            lapse: None,
         };
         d.add_layer();
         d
@@ -585,6 +606,7 @@ impl Document {
             basic: Expression::Colour,
             animation: None,
             kept: None,
+            lapse: None,
         }
     }
 

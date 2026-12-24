@@ -239,7 +239,7 @@ pub fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
         ("Open another canvas", Some(Action::SimpleStart), false),
         ("Save Duplicate", Some(Action::SaveAs), false),
         ("Export image", Some(Action::ExportPng), true),
-        ("Export timelapse", None, false),
+        ("Export timelapse", Some(Action::LapseExport), false),
         ("Flip Horizontal View", Some(Action::Cmd(Command::FlipHorizontal)), true),
         ("See reference images", None, false),
         ("Create animation", None, true),
@@ -693,7 +693,13 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let paper = R::new(x, view.bottom(), LAYER_BOX, PAPER_H);
     out.round(paper, PAPER_RIM, 6.0);
     out.round(paper.inset(2.0), 0x000000, 4.8);
-    out.round(paper.inset(2.8), 0xFFFFFF, 4.0);
+    // (hidden, or a canvas without one: the canvas shows through, as a layer's clear parts)
+    let sheet = e.document().paper;
+    if sheet.present && sheet.visible {
+        out.round(paper.inset(2.8), sheet.colour.rgb_hex(), 4.0);
+    } else {
+        out.checker(paper.inset(2.8), 4.0, 0xFFFFFF, 0xCCCCCC);
+    }
     let inner = paper.inset(2.0);
     let c = paper.x + paper.bottom() - 2.4;
     half_square(out, inner, c, true, PAPER_RIM);
@@ -701,6 +707,11 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.line(inner.x - 4.0, c - inner.x + 4.0, inner.right() + 4.0, c - inner.right() - 4.0, 0x000000, 0.8);
     out.unclip();
     out.icon(R::new(paper.x + 4.0, paper.y + 4.0, 7.2, 7.2), Icon::Paper, 7.0, 0xD6D6D6);
+    // (its colour can be changed there: the official help; GUESS: by one press, as nothing else can be
+    // done with it)
+    if sheet.present && !sheet.locked {
+        out.hit(paper, Hit::Act(Action::PaperColour));
+    }
     if ui.simple_phone() {
         // (measured: the phone's doesn't fold, the bar's button puts it away)
         return;

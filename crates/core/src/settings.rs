@@ -1161,7 +1161,8 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         // unit with the dialog's last values)
         let unit = crate::ui::dialog::NEW_UNITS.get(n.unit).map_or("px", |u| u.0);
         let mut new = json!({
-            "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper, "size": n.size,
+            "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper,
+            "paperColour": n.paper_colour, "timelapse": n.timelapse, "size": n.size,
             "expression": n.expression, "unit": unit
         });
         if let (Some(l), Some(o)) = (n.lengths, new.as_object_mut()) {
@@ -1480,6 +1481,11 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
             height: side("height", h),
             dpi: n.get("dpi").and_then(Value::as_u64).map_or(dpi, |d| d.clamp(1, 9_999) as u32),
             paper: n.get("paper").and_then(Value::as_bool).unwrap_or(true),
+            paper_colour: crate::ui::dialog::kept_colour(n.get("paperColour")),
+            timelapse: n
+                .get("timelapse")
+                .and_then(Value::as_u64)
+                .map_or(0, |t| (t as usize).min(crate::ui::dialog::NEW_TIMELAPSE.len() - 1)),
             size: n
                 .get("size")
                 .and_then(Value::as_u64)
@@ -1654,6 +1660,8 @@ mod tests {
                 height: 480,
                 dpi: 300,
                 paper: false,
+                paper_colour: 0xF4E8D0,
+                timelapse: 2,
                 size: 9,
                 expression: 1,
                 unit: 0,

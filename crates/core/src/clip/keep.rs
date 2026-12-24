@@ -287,7 +287,8 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Parsed> {
     }
     let db = sqlite::open(sqli?)?;
     let mut tables = Vec::new();
-    for (name, sql) in db.tables() {
+    // (the canvas's time-lapse isn't carried: it is written as it is now)
+    for (name, sql) in db.tables().into_iter().filter(|(n, _)| n != super::LAPSE_TABLE) {
         let schema = Schema::of(&sql);
         // (a table kept by its key isn't one this app writes)
         damaged |= schema.without_rowid;

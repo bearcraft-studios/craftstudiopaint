@@ -462,6 +462,13 @@ pub enum Action {
     ImageResolution,
     /// Edit › Canvas Properties... (the project settings dialog for the open canvas).
     CanvasProperties,
+    /// The New dialog's paper colour swatch: the colour settings dialog for it.
+    NewPaperColour,
+    /// The open canvas's paper: the colour settings dialog for its colour.
+    PaperColour,
+    /// File › Timelapse › Record timelapse (on or off) and Export timelapse.
+    LapseRecord,
+    LapseExport,
     /// Edit › Rotate/Flip canvas: the turn's place in its list (asked first with text layers).
     TurnCanvas(u8),
     /// The canvas size dialog's Reset.
@@ -1065,6 +1072,9 @@ pub enum Hit {
     PaperEye,
     /// The paper's row: the paper chosen (nothing paints on it).
     PaperRow,
+    /// The paper's thumbnail in a layer list: the paper chosen, a double press opens the colour
+    /// settings dialog for its colour.
+    PaperThumb,
     /// The navigator's preview: the view goes where it is pressed.
     NavPreview,
     /// The Sub View's picture: dragged it moves; with the eyedropper it gives its colour.

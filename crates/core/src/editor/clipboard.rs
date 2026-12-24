@@ -218,24 +218,36 @@ impl Editor {
 
     /// Edit › Canvas Properties: the canvas `width` × `height` from its middle (GUESS, as Change
     /// Canvas Size's first reference point), at `dpi` with its pixels kept (GUESS), its basic
-    /// expression colour and its paper shown or hidden. One "Canvas Properties" step (GUESS: the
-    /// command's name); nothing changed, no step.
-    pub fn canvas_properties(&mut self, width: u32, height: u32, dpi: u32, basic: Expression, paper: bool) -> bool {
+    /// expression colour and its paper shown in the colour `paper` (none: hidden). One "Canvas
+    /// Properties" step (GUESS: the command's name); nothing changed, no step.
+    pub fn canvas_properties(
+        &mut self,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        basic: Expression,
+        paper: Option<u32>,
+    ) -> bool {
         let (w, h) = clamp_size(width, height);
         let dpi = dpi.clamp(1, 9_999);
         let d = &self.document;
-        let paper = paper && d.paper.present;
+        // (the paper as it is to be: hidden, it keeps its colour; a canvas without one gets none)
+        let mut sheet = d.paper;
+        if sheet.present {
+            sheet.visible = paper.is_some();
+            if let Some(c) = paper.filter(|c| *c != sheet.colour.rgb_hex() & 0xFF_FFFF) {
+                sheet.colour = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(c);
+            }
+        }
         // (the same kind keeps its own settings: a monochrome's threshold)
         let basic = if basic.index() == d.basic.index() { d.basic } else { basic };
-        if (w, h) == d.size() && dpi == d.dpi && basic == d.basic && paper == (d.paper.visible && d.paper.present) {
+        if (w, h) == d.size() && dpi == d.dpi && basic == d.basic && sheet == d.paper {
             return false;
         }
         let mut doc = if (w, h) == d.size() { d.clone() } else { canvas::resized(d, w, h, (1, 1)) };
         doc.dpi = dpi;
         doc.basic = basic;
-        if doc.paper.present {
-            doc.paper.visible = paper;
-        }
+        doc.paper = sheet;
         self.replace_canvas(doc, "Canvas Properties")
     }
 
