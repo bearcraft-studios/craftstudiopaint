@@ -81,7 +81,14 @@ struct Held {
     /// Pixels to a point.
     scale: f64,
     waiting: Vec<Waiting>,
+    /// The tool the Pencil's double tap took the eraser in place of.
+    before_eraser: Option<String>,
 }
+
+/// The tool a Pencil's double tap takes in hand, and the one it goes back to when the eraser was
+/// chosen otherwise.
+const ERASER: &str = "Eraser";
+const PEN: &str = "Pen";
 
 impl Held {
     /// Takes `touches` in at `now`: those that go on to the session, in order.
@@ -197,7 +204,10 @@ impl SystemTouches {
 impl SystemTouches {
     #[uniffi::constructor]
     pub fn new(session: Arc<Session>) -> Arc<SystemTouches> {
-        Arc::new(SystemTouches { session, held: Mutex::new(Held { scale: 1.0, waiting: Vec::new() }) })
+        Arc::new(SystemTouches {
+            session,
+            held: Mutex::new(Held { scale: 1.0, waiting: Vec::new(), before_eraser: None }),
+        })
     }
 
     /// The screen's pixels to a point.
@@ -224,6 +234,21 @@ impl SystemTouches {
     pub fn waited(&self, now: f64) -> TouchesTold {
         let on = self.held.lock().overdue(now);
         self.hand(on, now)
+    }
+
+    /// The Pencil was tapped twice: the eraser is taken in hand, or given back for the tool before it.
+    pub fn tapped_twice(&self) {
+        let tool = self.session.tool_state().tool;
+        let next = {
+            let mut held = self.held.lock();
+            if tool == ERASER {
+                held.before_eraser.take().unwrap_or_else(|| PEN.to_owned())
+            } else {
+                held.before_eraser = Some(tool);
+                ERASER.to_owned()
+            }
+        };
+        self.session.with_editor(|e| e.select_tool_named(&next));
     }
 
     /// The canvas goes away: what waits is let go of.

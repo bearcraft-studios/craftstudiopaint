@@ -177,6 +177,22 @@ fn a_touch_the_system_takes_back_before_its_stroke_began_leaves_nothing() {
 }
 
 #[test]
+fn two_taps_on_the_pencil_take_the_eraser_and_give_it_back() {
+    let (s, t) = app();
+    let tool = || s.tool_state().tool;
+    let first = tool();
+    assert_ne!(first, "Eraser");
+    t.tapped_twice();
+    assert_eq!(tool(), "Eraser");
+    t.tapped_twice();
+    assert_eq!(tool(), first);
+    // the eraser chosen in the palette, never by the Pencil: back to the pen
+    assert!(s.with_editor(|e| e.select_tool_named("Eraser")));
+    t.tapped_twice();
+    assert_eq!(tool(), "Pen");
+}
+
+#[test]
 fn keys_go_by_what_the_layout_types_and_the_others_by_their_place() {
     let name = |usage: u32, typed: &str| key_name(usage, typed.to_owned());
     let is = |usage, typed, want: &str| assert_eq!(name(usage, typed).as_deref(), Some(want), "{usage:#x} {typed:?}");
