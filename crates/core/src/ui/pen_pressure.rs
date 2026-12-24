@@ -27,6 +27,8 @@ use craftstudiopaint_engine::curve::Curve;
 
 /// The window's size without and with the graph.
 pub const SIZE: (f32, f32) = (505.0, 158.0);
+/// How much more of the narrow window's row its second button takes than half (ours).
+const WIDER: f32 = 0.08;
 const GRAPH_H: f32 = 198.0;
 const TITLE: f32 = 24.0;
 const FRAME: f32 = 3.0;
@@ -150,7 +152,10 @@ impl PenPressure {
             // (Stronger at the left, as in the window measured)
             let [stronger, lighter] = row(y);
             let y = if self.checking { y + step } else { y };
-            let [second, third] = row(y + step);
+            // (the second button's words are longer than half the row on a small phone)
+            let [mut second, mut third] = row(y + step);
+            let more = (full * WIDER).round();
+            (second.w, third.x, third.w) = (second.w + more, third.x + more, third.w - more);
             let first = R::new(x, y, full, NARROW_BUTTON);
             ([first, second, third, stronger, lighter], R::new(13.0, y + 2.0 * step + 4.0, 16.0, 16.0))
         } else {

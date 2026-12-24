@@ -190,6 +190,9 @@ fn every_layout_opens_it_and_a_narrow_screen_shows_all_of_it() {
             let whole = q.x >= area.x && q.y >= area.y && q.right() <= area.right() && q.bottom() <= area.bottom();
             assert!(whole, "{w} x {h}, phone {phone}: {hit:?} at {q:?} in {area:?}");
         }
+        let back = r.rect(Hit::Act(Action::PenPressure(P::Back)));
+        let words = build::text_width("Back to previous screen", layout::TEXT);
+        assert!(w > h || words + 4.0 <= back.w, "{w} x {h}: {words} of words in {back:?}");
         // Stronger at the left on every one, as measured
         let [stronger, lighter] = [P::Stronger, P::Lighter].map(|a| r.rect(Hit::Act(Action::PenPressure(a))));
         assert!(stronger.right() < lighter.x && stronger.y == lighter.y, "{w} x {h}: {stronger:?}, {lighter:?}");
