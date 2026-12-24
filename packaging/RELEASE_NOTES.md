@@ -28,6 +28,7 @@
 - `craftstudiopaint-VERSION-linux-aarch64.deb`: ARM Debian, Raspberry Pi
 - `craftstudiopaint-VERSION-linux-aarch64.tar.gz`: ARM Linux, plain files
 - `craftstudiopaint-VERSION-macos-universal.dmg`: Macs, macOS 11 or newer
+- `craftstudiopaint-VERSION-ios-unsigned.ipa`: iPads and iPhones, version 17 or newer, to sideload
 - `SHA256SUMS.txt`: to check your download
 
 ## Known issues
@@ -35,3 +36,4 @@
 - 3D isn't there yet.
 - Phones are less finished than tablets and computers.
 - The Mac app isn't signed: allow it in System Settings › Privacy & Security.
+- The iPad and iPhone app isn't signed: it needs a sideloading app and your own Apple account.

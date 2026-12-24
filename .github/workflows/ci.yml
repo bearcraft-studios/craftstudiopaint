@@ -29,7 +29,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin, aarch64-apple-ios
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
@@ -37,6 +37,8 @@ jobs:
       # the code only a Mac builds, checked without linking: no Mac needed
       - name: Clippy for macOS
         run: cargo clippy --target aarch64-apple-darwin -p craftstudiopaint-desktop -- -D warnings
+      - name: Clippy for the iPad
+        run: cargo clippy --target aarch64-apple-ios -p craftstudiopaint-core --features paint --lib -- -D warnings
       # the GPU tests skip themselves on a runner without a GPU
       - run: cargo test --workspace
 

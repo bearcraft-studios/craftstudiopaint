@@ -5,8 +5,8 @@
 # publish it. <stem> is craftstudiopaint-test-release-<n>. Tags v* are kept for real versions:
 # v<version> drafts the same under the version's name with packaging/RELEASE_NOTES.md,
 # v<version>-nightly.<YYYYMMDD>.<n> a nightly with the run's own notes. packaging/build-name.sh checks the tag
-# (packaging/release-test.sh tests it). Windows on ARM, Linux on ARM and the Mac failing leaves
-# their files out rather than holding up the release.
+# (packaging/release-test.sh tests it). Windows on ARM, Linux on ARM, the Mac and the iPad failing
+# leaves their files out rather than holding up the release.
 #
 # A run by hand (Actions › Release › Run workflow, or `gh workflow run release.yml --ref main`) is
 # a test build: it keeps what it makes as the run's artifacts for a week and releases nothing.
@@ -38,6 +38,9 @@
 #                                                               a Developer ID and notarized when
 #                                                               the APPLE_* secrets exist, else
 #                                                               unsigned (ad hoc)
+#   iPad and iPhone    <stem>-ios-unsigned.ipa                  iPadOS and iOS 17 or newer (ios/): not
+#                                                               signed, so it is installed with a
+#                                                               sideloading app and one's own account
 #   SHA256SUMS.txt     each file's SHA-256 (a portable folder's files under the folder's name)
 #
 # A test build's files download as they are, with no zip around them, except the portable Windows
@@ -77,6 +80,10 @@ on:
         default: true
       macos:
         description: macOS (Apple silicon and Intel)
+        type: boolean
+        default: true
+      ios:
+        description: iPad and iPhone (unsigned .ipa)
         type: boolean
         default: true
 
@@ -710,10 +717,82 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # no account and no secrets: ios/build-ipa.sh says where signing would go
+  ios:
+    name: iPad and iPhone (unsigned)
+    continue-on-error: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' || inputs.ios }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    env:
+      DIST: ${{ github.workspace }}/dist
+    steps:
+      # the whole history: the app's build number counts its commits
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: name
+        name: Name
+        run: bash packaging/build-name.sh "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-ios
+          cache-on-failure: true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Package
+        env:
+          NAME: ${{ steps.name.outputs.stem }}
+          VERSION: ${{ steps.name.outputs.version }}
+          CRAFTSTUDIOPAINT_APP_VERSION: ${{ steps.name.outputs.app_version }}
+        run: bash ios/build-ipa.sh
+
+      - id: sums
+        name: Checksums
+        run: |
+          {
+            echo 'sums<<EOF'
+            (cd dist && shasum -a 256 -b -- *.ipa | sed 's/ \*/  /')
+            echo EOF
+          } >>"$GITHUB_OUTPUT"
+          {
+            (cd dist && for f in *.ipa; do echo "**$f** ($(du -h "$f" | cut -f1))"; echo; done)
+            echo "Unsigned: a sideloading app signs it with your own account and installs it."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # the .ipa itself, not zipped again
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ steps.name.outputs.stem }}-ios-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      # for the release job
+      - uses: actions/upload-artifact@v4
+        if: ${{ github.ref_type == 'tag' }}
+        with:
+          name: release-ios
+          path: |
+            dist/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
   # every file's SHA-256 in one list, from what each job built (a job left out or failed adds none)
   checksums:
     name: SHA256SUMS.txt
-    needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos]
+    needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos, ios]
     if: ${{ !cancelled() && github.ref_type != 'tag' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -726,12 +805,14 @@ jobs:
           LINUX_X86_64: ${{ needs.linux.outputs.sums }}
           LINUX_AARCH64: ${{ needs.linux-aarch64.outputs.sums }}
           MACOS: ${{ needs.macos.outputs.sums }}
+          IOS: ${{ needs.ios.outputs.sums }}
           RESULTS: >-
             Android ${{ needs.apk.result }}, Windows x64 ${{ needs.windows.result }},
             Windows ARM64 ${{ needs.windows-arm64.result }}, Linux x86_64 ${{ needs.linux.result }},
-            Linux aarch64 ${{ needs.linux-aarch64.result }}, macOS ${{ needs.macos.result }}
+            Linux aarch64 ${{ needs.linux-aarch64.result }}, macOS ${{ needs.macos.result }},
+            iPad ${{ needs.ios.result }}
         run: |
-          printf '%s\n' "$APK" "$WINDOWS_X64" "$WINDOWS_ARM64" "$LINUX_X86_64" "$LINUX_AARCH64" "$MACOS" | grep . >SHA256SUMS.txt || {
+          printf '%s\n' "$APK" "$WINDOWS_X64" "$WINDOWS_ARM64" "$LINUX_X86_64" "$LINUX_AARCH64" "$MACOS" "$IOS" | grep . >SHA256SUMS.txt || {
             echo "::error::no job built anything"
             exit 1
           }
@@ -752,8 +833,8 @@ jobs:
 
   release:
     name: GitHub Release (draft)
-    needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos]
-    # Windows on ARM, Linux on ARM and the Mac may have failed, their files left out
+    needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos, ios]
+    # Windows on ARM, Linux on ARM, the Mac and the iPad may have failed, their files left out
     if: >-
       ${{ github.ref_type == 'tag' && !cancelled() && needs.apk.result == 'success' &&
       needs.windows.result == 'success' && needs.linux.result == 'success' }}
@@ -801,9 +882,13 @@ jobs:
             *) mac= ;;
           esac
           if ! ls dist/*.dmg >/dev/null 2>&1; then mac=; fi
+          # and of the iPad's
+          ipad="The iPad and iPhone app isn't signed: it needs a sideloading app and your own Apple account."
+          if ! ls dist/*.ipa >/dev/null 2>&1; then ipad=; fi
           if [ "$NIGHTLY" = true ] || [ "${GITHUB_REF_NAME#test-release-}" != "$GITHUB_REF_NAME" ]; then
             bash packaging/nightly-notes.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" >"$notes"
             if [ -n "$mac" ]; then printf '\n%s\n' "$mac" >>"$notes"; fi
+            if [ -n "$ipad" ]; then printf '\n%s\n' "$ipad" >>"$notes"; fi
           else
             sed "s/VERSION/$VERSION/g" packaging/RELEASE_NOTES.md | while IFS= read -r line; do
               case "$line" in
@@ -814,6 +899,10 @@ jobs:
                   ;;
                 "- The Mac app "*)
                   [ -z "$mac" ] || printf -- '- %s\n' "$mac"
+                  continue
+                  ;;
+                "- The iPad and iPhone app "*)
+                  [ -z "$ipad" ] || printf -- '- %s\n' "$ipad"
                   continue
                   ;;
               esac
