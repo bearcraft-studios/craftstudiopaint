@@ -81,6 +81,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
+import io.github.artcraftandroid.craftstudiopaint.canvas.VideoWriter
 import io.github.artcraftandroid.craftstudiopaint.core.FileCheck
 import io.github.artcraftandroid.craftstudiopaint.core.FileKind
 import io.github.artcraftandroid.craftstudiopaint.core.Icon
@@ -187,6 +188,10 @@ fun EditorScreen(vm: CanvasViewModel) {
     val exportToolGroup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportToolGroup(context, vm, uri) }
     }
+    val exportTimelapse = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        // (not in turn with the files: they may be saved and opened while the video is made)
+        if (uri != null) vm.viewModelScope.launch { exportTimelapse(context.applicationContext, vm, uri) }
+    }
     var exportKind by remember { mutableStateOf(FileKind.PNG) }
     val chooseExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
@@ -276,6 +281,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
                 is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
                 is UiRequest.ExportSubTools -> exportSubTools.launch(null)
+                is UiRequest.ExportTimelapse -> exportTimelapse.launch(r.name)
                 is UiRequest.ChooseFolder -> chooseFolder.launch(null)
                 is UiRequest.SaveInFolder -> inTurn(vm) { saveInFolder(context, vm, r.folder.toUri(), r.name, r.kind) }
                 is UiRequest.WriteInFolder -> inTurn(vm) { writeInFolder(context, vm, r.folder.toUri(), r.name) }
@@ -1255,6 +1261,51 @@ private suspend fun exportToolGroup(context: Context, vm: CanvasViewModel, uri: 
         }
     }
     if (error != null) vm.session.tell("${displayName(context, uri)} couldn't be saved: $error")
+    vm.changed()
+}
+
+/**
+ * The canvas's timelapse made as a video in the app's own files, then copied to the one the user picked.
+ * One that failed or was stopped leaves no empty file there.
+ */
+private suspend fun exportTimelapse(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val name = withContext(Dispatchers.IO) { displayName(context, uri) }
+    val film = withContext(Dispatchers.IO) { vm.session.timelapseBegin() }
+    vm.changed()
+    val error = withContext(Dispatchers.IO) {
+        val made = java.io.File(context.cacheDir, "timelapse.mp4")
+        try {
+            // (the picker makes the file, empty; one that was there before stays when this fails)
+            val empty = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } ?: false
+            }.getOrDefault(false)
+            var done = false
+            try {
+                if (film != null) {
+                    VideoWriter.write(film, made)
+                    if (!film.stopped()) {
+                        val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("no file")
+                        out.use { to -> made.inputStream().use { it.copyTo(to, 1 shl 16) } }
+                        done = true
+                    }
+                }
+            } finally {
+                if (!done && empty) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+            }
+            null
+        } catch (e: java.io.IOException) {
+            e.message ?: "$e"
+        } catch (e: RuntimeException) {
+            e.message ?: "$e"
+        } finally {
+            made.delete()
+        }
+    }
+    if (error != null) logProblem("making a timelapse", error)
+    if (film != null) vm.session.timelapseEnds(name, error)
+    film?.destroy()
     vm.changed()
 }
 
