@@ -116,6 +116,8 @@ final class Files {
             pick([.folder], then: { files, all in
                 if let one = all.first { files.inTurn { $0.exportSubTools(into: one) } }
             })
+        case let .exportTimelapse(name):
+            place(name, then: { files, location in files.exportTimelapse(to: location) })
         case .chooseFolder:
             pick([.folder], none: { $0.nothingChosen() }, then: { files, all in
                 guard let one = all.first else { return }
@@ -187,6 +189,20 @@ final class Files {
         place(name, then: { files, location in
             files.inTurn { $0.export(location, make) }
         })
+    }
+
+    /// The canvas's timelapse as a video at `location`, on a queue of its own: files may be saved and
+    /// opened while it is made.
+    private func exportTimelapse(to location: String) {
+        let done = Background.begin("timelapse")
+        let (files, model) = (self.work, self.model)
+        DispatchQueue.global(qos: .userInitiated).async {
+            files.exportTimelapse(location) { DispatchQueue.main.async { model.changed() } }
+            DispatchQueue.main.async {
+                model.changed()
+                done()
+            }
+        }
     }
 
     private func nothingChosen() {

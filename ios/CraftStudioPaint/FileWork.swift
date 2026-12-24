@@ -297,6 +297,56 @@ final class FileWork: @unchecked Sendable {
         }
     }
 
+    /// The canvas's timelapse made as a video among the app's own files, then copied to the file at
+    /// `place`; `begun` once it is under way. One that failed or was stopped leaves no empty file there.
+    func exportTimelapse(_ place: String, begun: () -> Void) {
+        guard let film = session.timelapseBegin() else { return }
+        begun()
+        let name = places.name(place)
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("timelapse-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: made) }
+        do {
+            try places.reach(place) { url in
+                let empty = (Self.now(url.path)?.size ?? 0) == 0
+                do {
+                    try VideoWriter.write(film, to: made)
+                    if film.stopped() { throw CancellationError() }
+                    try writing(url) { now in try Self.copyOver(made, now) }
+                } catch {
+                    if empty { try? writing(url, options: .forDeleting) { try FileManager.default.removeItem(at: $0) } }
+                    throw error
+                }
+            }
+            session.timelapseEnds(name: name, error: nil)
+        } catch {
+            if !film.stopped() { logProblem(what: "making a timelapse", text: plainWords(error)) }
+            session.timelapseEnds(name: name, error: words(error))
+        }
+    }
+
+    /// The file at `from` copied over the one at `to`, in pieces.
+    private static func copyOver(_ from: URL, _ to: URL) throws {
+        if !FileManager.default.fileExists(atPath: to.path) {
+            guard FileManager.default.createFile(atPath: to.path, contents: nil) else { throw CocoaError(.fileWriteNoPermission) }
+        }
+        let source = try FileHandle(forReadingFrom: from)
+        defer { try? source.close() }
+        let target = try FileHandle(forWritingTo: to)
+        defer { try? target.close() }
+        try target.truncate(atOffset: 0)
+        var more = true
+        while more {
+            try autoreleasepool {
+                guard let piece = try source.read(upToCount: 1 << 20), !piece.isEmpty else {
+                    more = false
+                    return
+                }
+                try target.write(contentsOf: piece)
+            }
+        }
+        try target.synchronize()
+    }
+
     /// Each of the group in hand's sub tools written as a file of its own into the folder at `folder`.
     func exportSubTools(into folder: String) {
         do {
