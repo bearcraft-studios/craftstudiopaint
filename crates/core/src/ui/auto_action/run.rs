@@ -863,6 +863,13 @@ impl Ui {
         if want.is_some() && switched(e, &s.key) == want {
             return Did::Done;
         }
+        // GUESS: a layer already at the top (or the bottom) is where the command puts it, not a failure
+        if let Action::Layer(to @ (LayerAction::OrderTop | LayerAction::OrderBottom)) = a
+            && e.document().place(e.layer()).is_some()
+            && !e.can_order(to == LayerAction::OrderTop)
+        {
+            return Did::Done;
+        }
         if !can(self, e, a) {
             return Did::Cannot(false);
         }

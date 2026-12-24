@@ -196,6 +196,30 @@ fn a_command_that_cant_be_done_is_told_and_stops_it() {
 }
 
 #[test]
+fn a_layer_already_at_the_top_or_the_bottom_stops_nothing() {
+    for (key, told) in [("layerTop", false), ("layerBottom", false), ("layerUp", true)] {
+        let mut r = rig(&[("Ends", vec![plain(key), plain("selectAll")])]);
+        assert_eq!(r.e.document().layers.len(), 1);
+        auto(&mut r, AutoDo::Play);
+        assert_eq!((r.ui.dialog.is_some(), r.e.selection().is_some()), (told, !told), "{key}");
+    }
+}
+
+#[test]
+fn the_list_fills_the_palette_between_its_two_bars() {
+    for kind in [LayoutKind::Desktop, LayoutKind::Tablet] {
+        let mut r = Rig::new(kind);
+        act(&mut r, Action::TogglePalette(P::AutoAction));
+        let set = r.rect(Hit::MenuTitle(super::super::AUTO_SET_MENU));
+        let list = r.rect(Hit::Scroll(super::super::hits::ScrollId::AutoAction));
+        let foot = r.rect(Hit::Act(Action::Auto(AutoDo::Add)));
+        assert!(set.bottom() <= list.y && list.bottom() <= foot.y + 0.01, "{set:?} {list:?} {foot:?}");
+        assert!(foot.h < 30.0 && list.h > 5.0 * foot.h, "{list:?} {foot:?}");
+        assert!(r.find(Hit::AutoRow(4)).is_some(), "the shipped set's five rows");
+    }
+}
+
+#[test]
 fn every_command_recorded_has_its_button_and_a_name() {
     let r = rig(&[("x", vec![])]);
     for key in super::super::auto_action::recorded_keys() {

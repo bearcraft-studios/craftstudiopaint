@@ -382,8 +382,8 @@ impl Editor {
                 }
                 let inside =
                     path[0] >= 0.0 && path[1] >= 0.0 && path[2] <= d.width as f32 && path[3] <= d.height as f32;
-                let drawn =
-                    craftstudiopaint_engine::vector::render(&[line.clone()], d.width, d.height).painted_bounds();
+                let drawn = craftstudiopaint_engine::vector::render(std::slice::from_ref(line), d.width, d.height)
+                    .painted_bounds();
                 if inside && !drawn.is_empty() {
                     return Some([drawn.x0 as f32, drawn.y0 as f32, drawn.x1 as f32, drawn.y1 as f32]);
                 }
@@ -630,6 +630,7 @@ mod tests {
         let lefts = |e: &Editor, ids: &[LayerId]| boxes(e, ids).iter().map(|b| b.0).collect::<Vec<_>>();
         for (how, want) in [
             (Arrange::Distribute(Edge::Left), [10, 80, 150]),
+            // right sides 30, 45 and 190: the second's at 110
             (Arrange::Distribute(Edge::Right), [10, 90, 150]),
             // middles 15 and 170: the second's at 92.5
             (Arrange::Distribute(Edge::HorizontalCentre), [10, 83, 150]),

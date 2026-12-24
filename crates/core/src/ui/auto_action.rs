@@ -16,7 +16,7 @@ use super::icons::Icon;
 use super::layout::{Palette, TEXT};
 use super::menus::Item;
 use super::theme::Theme;
-use super::{Dialog, Ui, UiRequest, bar_tools, build, palettes, tips};
+use super::{Dialog, Ui, UiRequest, bar_tools, palettes, tips};
 use crate::editor::Editor;
 use crate::touch::Touches;
 
@@ -622,7 +622,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
     }
     if ui.auto.command_bar {
-        let (rest, foot) = list.split_bottom(FOOT);
+        let (foot, rest) = list.split_bottom(FOOT);
         list = rest;
         // greyed in button mode (read: nothing can be set then)
         let live = !ui.auto.buttons;
