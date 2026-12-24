@@ -1105,6 +1105,33 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_stroke_round_an_ellipse_ruler_keeps_to_it() {
+        let mut e = editor();
+        let (mid, radii) = (canvas(&e, 200.0, 150.0), Vec2::new(100.0, 100.0));
+        let ring = Ruler::Ellipse { centre: mid, radii, angle: 0.0 };
+        let id = e.layer();
+        e.document.layer_mut(id).expect("layer").rulers.push(ring);
+        // five samples over half the ring, 45 degrees apart
+        let m = e.to_screen();
+        let on: Vec<(f32, f32)> = (0..5)
+            .map(|k| {
+                let a = (k as f32 * 45.0).to_radians();
+                let p = m.apply(Vec2::new(mid.x + 100.0 * a.cos(), mid.y + 100.0 * a.sin()));
+                (p.x, p.y)
+            })
+            .collect();
+        stroke(&mut e, &on);
+        let px = e.document().layer(e.layer()).unwrap().pixels.clone();
+        // half way between two samples the ring runs 7.6 px outside the straight line
+        let painted = |r: f32| {
+            let a = 67.5f32.to_radians();
+            let (x, y) = (mid.x + r * a.cos(), mid.y + r * a.sin());
+            (-1i32..=1).any(|dy| (-1i32..=1).any(|dx| px.pixel((x as i32 + dx) as u32, (y as i32 + dy) as u32)[3] > 0))
+        };
+        assert!(painted(100.0));
+    }
+
+    #[test]
     fn a_symmetry_ruler_draws_each_stroke_mirrored() {
         let mut e = editor();
         e.ruler_begin(Vec2::new(200.0, 20.0), SYMMETRY);

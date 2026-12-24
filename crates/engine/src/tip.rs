@@ -155,7 +155,8 @@ pub fn soft_falloff(hardness: f32, x: f32) -> f32 {
 ///
 /// Hard: full to `edge` inside the rim, falling straight to nothing at the rim (the edge never
 /// wider than the radius). Soft: its [`soft_falloff`] out to its [`soft_reach`] (the
-/// anti-aliasing doesn't change it).
+/// anti-aliasing doesn't change it). A squashed tip's edge is held to its narrow half the same way,
+/// so that a thin one is still solid in the middle.
 fn circle(u: f32, v: f32, su: f32, sv: f32, r: f32, hardness: f32, edge: f32) -> f32 {
     let d = (u * u + v * v).sqrt();
     let reach = soft_reach(hardness) * r;
@@ -168,7 +169,7 @@ fn circle(u: f32, v: f32, su: f32, sv: f32, r: f32, hardness: f32, edge: f32) ->
     let grad = if d > 1e-6 { ((su * u).powi(2) + (sv * v).powi(2)).sqrt() / d } else { su.max(sv) };
     let to_rim = (d - r) / grad.max(1e-6);
     if edge > 0.0 {
-        (-to_rim / edge.min(r)).clamp(0.0, 1.0)
+        (-to_rim / edge.min(r / su.max(sv).max(1.0))).clamp(0.0, 1.0)
     } else if to_rim < 0.0 {
         1.0
     } else {
@@ -194,6 +195,14 @@ mod tests {
             flip_y: false,
             slice: None,
         }
+    }
+
+    #[test]
+    fn a_thin_tip_is_solid_in_its_middle_with_the_widest_edge() {
+        // 40 px long, 4 across: the strong edge would reach past its middle from both sides
+        let thin = Shape { thickness: 0.1, ..circle_shape(20.0, 1.0, 3.5) };
+        assert!(thin.coverage(0.0, 0.0) > 0.99, "{}", thin.coverage(0.0, 0.0));
+        assert!(thin.coverage(0.0, 1.0) > 0.0 && thin.coverage(0.0, 2.5) == 0.0);
     }
 
     #[test]

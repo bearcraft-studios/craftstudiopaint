@@ -39,8 +39,10 @@ pub fn speed_of_velocity(v: f32) -> f32 {
     if v.is_finite() && v > 0.0 { FULL_VELOCITY * v.min(1.0).powf(1.0 / VELOCITY_POWER) } else { 0.0 }
 }
 
-/// The highest tilt maximum: five times the set value.
+/// The highest tilt maximum the settings offer: five times the set value.
 pub const MAX_TILT_MAX: f32 = 5.0;
+/// The highest one kept: brush files hold up to ten times the set value.
+pub const MOST_TILT_MAX: f32 = 10.0;
 
 /// A setting's dynamics.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,7 +119,7 @@ impl Effector {
         self.tilt_min = unit(self.tilt_min);
         self.velocity_min = unit(self.velocity_min);
         self.random_min = if self.random_min.is_finite() { self.random_min.clamp(-1.0, 1.0) } else { 0.0 };
-        self.tilt_max = if self.tilt_max.is_finite() { self.tilt_max.clamp(1.0, MAX_TILT_MAX) } else { 1.0 };
+        self.tilt_max = if self.tilt_max.is_finite() { self.tilt_max.clamp(1.0, MOST_TILT_MAX) } else { 1.0 };
         self
     }
 
@@ -192,6 +194,13 @@ mod tests {
 
     fn at(pressure: f32, tilt: f32, velocity: f32, random: f32) -> Input {
         Input { pressure, tilt, velocity, random }
+    }
+
+    #[test]
+    fn a_files_tilt_maximum_is_kept_past_the_settings_own() {
+        let e = Effector { tilt_max: 8.0, ..Effector::default() }.clamped();
+        assert_eq!(e.tilt_max, 8.0);
+        assert_eq!(Effector { tilt_max: 80.0, ..Effector::default() }.clamped().tilt_max, MOST_TILT_MAX);
     }
 
     #[test]

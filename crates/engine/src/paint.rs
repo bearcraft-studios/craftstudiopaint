@@ -118,6 +118,14 @@ type Toned = (Shape<'static>, f32, f32, [f32; 3]);
 /// that, starting the threads costs about what they save).
 const DAB_SPREAD_PX: i64 = 256 * 256;
 
+/// The coverage `held` at a pixel after a dab laying `v` there at `opacity`: it builds up towards the
+/// dab's opacity and stays where it already is past it, so that a stronger dab's faint rim lifts a
+/// pixel only as far as it paints it (`darken`: the most of the dabs').
+#[inline]
+fn build_held(held: f32, v: f32, opacity: f32, darken: bool) -> f32 {
+    if darken { held.max(v * opacity) } else { held + (opacity - held).max(0.0) * v }
+}
+
 /// What a dab lays on each pixel of its reach.
 struct Coverage<'a> {
     shape: Shape<'static>,
@@ -161,7 +169,9 @@ impl<'a> Coverage<'a> {
         }
         // a texture on each dab works on the dab's own density, its coverage times its flow
         Some(match &self.per_dab {
-            Some(p) => blend::texture(self.tex.mode, v * self.flow, p.at(x, y), self.texture_density),
+            Some(p) => {
+                blend::texture_on(self.tex.mode, v * self.flow, p.at(x, y), self.texture_density, Some(self.flow))
+            }
             None => v * self.flow,
         })
     }
@@ -229,8 +239,8 @@ impl Stamp<'_> {
                         *p = if self.darken { if v > was { col * now } else { *p } } else { *p * (1.0 - v) + col * v };
                     }
                 }
-                if let Some(cap) = cap.as_deref_mut().and_then(|t| t.get_mut(i)) {
-                    *cap = cap.max(self.opacity);
+                if let Some(held) = cap.as_deref_mut().and_then(|t| t.get_mut(i)) {
+                    *held = build_held(*held, v, self.opacity, self.darken);
                 }
                 if let Some(td) = td.as_deref_mut().and_then(|t| t.get_mut(i)) {
                     *td = td.max(self.density);
@@ -250,7 +260,9 @@ pub struct StrokePaint {
     alpha: Plane,
     /// The dabs' colours, premultiplied by their coverage (when colours vary).
     colours: Option<Plane>,
-    /// The strongest dab opacity over each pixel (when opacity varies).
+    /// The coverage each dab built up only as far as its own opacity (when opacity varies: over the
+    /// plain coverage, the opacity that holds the pixel); for a brush that mixes colours, the
+    /// strongest dab's opacity over each pixel.
     cap: Option<Plane>,
     /// The strongest texture density over each pixel (a texture over the whole stroke).
     texture_density: Option<Plane>,
@@ -697,8 +709,8 @@ impl StrokePaint {
                     *p = if darken { if v > was { col * now } else { *p } } else { *p * (1.0 - v) + col * v };
                 }
             }
-            if let Some(cap) = self.cap.as_mut().and_then(|p| p.tile_mut(tx, ty, |_| {})).and_then(|t| t.get_mut(i)) {
-                *cap = cap.max(dab.opacity);
+            if let Some(held) = self.cap.as_mut().and_then(|p| p.tile_mut(tx, ty, |_| {})).and_then(|t| t.get_mut(i)) {
+                *held = build_held(*held, v, dab.opacity, darken);
             }
             if let Some(td) =
                 self.texture_density.as_mut().and_then(|p| p.tile_mut(tx, ty, |_| {})).and_then(|t| t.get_mut(i))
@@ -838,7 +850,10 @@ impl StrokePaint {
                 // opacity is low), after the others (fitted: the grain blender's row under its
                 // compare mode); then the second brush works on what shows (measured: its modes
                 // see the strengthened stroke; the bleeding ink's height mode on the held stroke)
-                let limit = cap.map(|c| value(Some(c), i)).filter(|v| *v > 0.0).unwrap_or(opacity);
+                let limit = match cap {
+                    Some(c) if total > 0.0 => (value(Some(c), i) / total).min(1.0),
+                    _ => opacity,
+                };
                 let mut a = total;
                 let paper = stroke_paper.as_ref().filter(|_| total > 0.0);
                 let first = paper.is_some() && matches!(tex.mode, TextureMode::ColorBurn | TextureMode::Height);
@@ -850,7 +865,7 @@ impl StrokePaint {
                         Some(d) => d,
                         None => tex.density / 100.0,
                     };
-                    a = blend::texture(tex.mode, a, p.at(x, y), density);
+                    a = blend::texture_on(tex.mode, a, p.at(x, y), density, None);
                 }
                 if !first {
                     a *= limit;
@@ -946,7 +961,10 @@ impl StrokePaint {
                     // opacity is low), after the others (fitted: the grain blender's row under its
                     // compare mode); then the second brush works on what shows (measured: its modes
                     // see the strengthened stroke; the bleeding ink's height mode on the held stroke)
-                    let limit = self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0).unwrap_or(opacity);
+                    let limit = match self.cap.as_ref().and_then(|c| c.tile(tx, ty).map(|_| c.value(x, y))) {
+                        Some(held) if total > 0.0 => (held / total).min(1.0),
+                        _ => opacity,
+                    };
                     let mut a = total;
                     let paper = stroke_paper.as_ref().filter(|_| total > 0.0);
                     let first = paper.is_some() && matches!(tex.mode, TextureMode::ColorBurn | TextureMode::Height);
@@ -958,7 +976,7 @@ impl StrokePaint {
                             Some(d) => d,
                             None => tex.density / 100.0,
                         };
-                        a = blend::texture(tex.mode, a, p.at(x, y), density);
+                        a = blend::texture_on(tex.mode, a, p.at(x, y), density, None);
                     }
                     if !first {
                         a *= limit;
@@ -1211,12 +1229,24 @@ impl StrokePaint {
                     out = [out[0] * down, out[1] * down, out[2] * down, limit];
                 }
             }
-            writes.push((x, y, out));
+            writes.push((x, y, out, k));
         }
         self.scratch = hits;
+        // a paper over the whole stroke works on what the stroke built up (see `write_work`)
+        if let Some(density) = self.texture_density.as_mut() {
+            for &(x, y, _, k) in &writes {
+                let (tx, ty, i) = slot(x, y);
+                if let Some(td) = density.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
+                    *td = td.max(dab.texture_density);
+                }
+                if !darken && let Some(a) = self.alpha.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
+                    *a += k * (1.0 - *a);
+                }
+            }
+        }
         let before = &self.before;
         if let Some(work) = self.work.as_mut() {
-            for (x, y, out) in writes {
+            for (x, y, out, _) in writes {
                 let (tx, ty, i) = slot(x, y);
                 let init = |t: &mut [f32]| fill_from(t, before, tx, ty);
                 if let Some(px) = work.tile_mut(tx, ty, init).and_then(|t| t.get_mut(i * 4..i * 4 + 4)) {
@@ -1309,6 +1339,9 @@ impl StrokePaint {
     /// Writes the working copy into the layer inside `rect`.
     fn write_work(&self, target: &mut Raster, rect: IRect) {
         let Some(work) = &self.work else { return };
+        let tex = &self.s.texture;
+        let paper = tex.paper.filter(|_| !tex.per_dab).and_then(paper_image).map(|p| PaperMap::new(tex, p));
+        let at = |t: Option<&[f32]>, i: usize| t.and_then(|t| t.get(i)).copied().unwrap_or(0.0);
         for (tx, ty) in self.before.tiles_in(rect) {
             let Some(src) = work.tile(tx, ty) else {
                 target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
@@ -1316,18 +1349,28 @@ impl StrokePaint {
             };
             let before = self.before.tile(tx, ty).cloned();
             let Some(tile) = target.tile_mut(tx, ty) else { continue };
+            let laid = self.alpha.tile(tx, ty);
+            let dense = self.texture_density.as_ref().and_then(|t| t.tile(tx, ty));
             for (i, (o, v)) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0).enumerate() {
                 let mut px = *v;
-                if self.lock_alpha || self.selection.is_some() {
+                if self.lock_alpha || self.selection.is_some() || paper.is_some() {
                     let was: Px = match before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4)) {
                         Some(&[r, g, b, a]) => [r, g, b, a].map(|c| f32::from(c) / 255.0),
                         _ => [0.0; 4],
                     };
+                    let (x, y) =
+                        ((tx * TILE) as i32 + (i as u32 % TILE) as i32, (ty * TILE) as i32 + (i as u32 / TILE) as i32);
+                    let total = at(laid, i);
+                    if let Some(p) = paper.as_ref().filter(|_| total > 0.0) {
+                        // as much of the mixed paint as the paper leaves of the stroke's coverage
+                        let shown = blend::texture_on(tex.mode, total, p.at(x, y), at(dense, i), None);
+                        let mixed = blend::lerp4(was, px, shown / total);
+                        let a = mixed[3].clamp(0.0, 1.0);
+                        px = [mixed[0].clamp(0.0, a), mixed[1].clamp(0.0, a), mixed[2].clamp(0.0, a), a];
+                    }
                     if self.lock_alpha {
                         px = keep_alpha(px, was);
                     }
-                    let (x, y) =
-                        ((tx * TILE) as i32 + (i as u32 % TILE) as i32, (ty * TILE) as i32 + (i as u32 / TILE) as i32);
                     px = self.keep_outside(x, y, px, was);
                 }
                 *o = px.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
@@ -1592,6 +1635,8 @@ fn fill_from(t: &mut [f32], before: &Raster, tx: u32, ty: u32) {
 struct PaperMap<'a> {
     paper: &'static crate::materials::PaperImage,
     tex: &'a Texture,
+    levels: blend::PaperLevels,
+    mean: f32,
     sin: f32,
     cos: f32,
     inv_scale: f32,
@@ -1601,16 +1646,24 @@ impl<'a> PaperMap<'a> {
     fn new(tex: &'a Texture, paper: &'static crate::materials::PaperImage) -> PaperMap<'a> {
         let scale = if tex.scale.is_finite() && tex.scale > 0.1 { tex.scale / 100.0 } else { 1.0 };
         let (sin, cos) = tex.rotation.to_radians().sin_cos();
-        PaperMap { paper, tex, sin, cos, inv_scale: 1.0 / scale }
+        let levels = blend::PaperLevels::new(tex.brightness, tex.contrast, tex.invert);
+        PaperMap { paper, tex, levels, mean: levels.mean(paper.mean()), sin, cos, inv_scale: 1.0 / scale }
     }
 
     /// The paper under canvas pixel (`x`, `y`).
-    fn at(&self, x: i32, y: i32) -> f32 {
+    fn at(&self, x: i32, y: i32) -> blend::PaperTone {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
         let (u, v) =
             ((px * self.cos + py * self.sin) * self.inv_scale, (-px * self.sin + py * self.cos) * self.inv_scale);
-        let t = self.tex;
-        blend::adjust_paper(self.paper.sample(u, v), t.brightness, t.contrast, t.invert, t.emphasize)
+        let t = self.levels.of(self.paper.sample(u, v));
+        let emphasized = self.tex.emphasize;
+        // (height isn't emphasised but over a whole stroke, as fitted)
+        let t = if emphasized && self.tex.mode == TextureMode::Height && !self.tex.per_dab {
+            blend::steepened(t)
+        } else {
+            t
+        };
+        blend::PaperTone { t, mean: self.mean, emphasized }
     }
 }
 
@@ -1777,6 +1830,40 @@ mod tests {
         );
         assert_eq!(layer.pixel(20, 20)[3], 64);
         assert_eq!(layer.pixel(70, 20)[3], 191);
+    }
+
+    #[test]
+    fn a_strong_dabs_faint_rim_lifts_the_opacity_only_as_far_as_it_paints() {
+        let mut s = pen(100.0, AntiAliasing::None);
+        s.ink.opacity_effector = Effector::pressure(0.0);
+        let mut layer = Raster::new(100, 40);
+        let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+        // a light dab laid whole, then a tenth of a strong one over it: a tenth of the way from the
+        // one's opacity to the other's, not the strong one's at once
+        p.paint(&[Dab { opacity: 0.25, ..dab(20.0, 20.0, 6.0) }], &mut layer);
+        p.paint(&[Dab { flow: 0.1, ..dab(20.0, 20.0, 6.0) }], &mut layer);
+        assert!((i32::from(layer.pixel(20, 20)[3]) - 83).abs() <= 1, "{:?}", layer.pixel(20, 20));
+        // and a light one over a strong one takes nothing away
+        p.paint(&[dab(70.0, 20.0, 6.0), Dab { opacity: 0.25, ..dab(70.0, 20.0, 6.0) }], &mut layer);
+        assert_eq!(layer.pixel(70, 20)[3], 255);
+    }
+
+    #[test]
+    fn a_paper_over_the_whole_stroke_shows_in_a_brush_that_mixes_colours() {
+        let drawn = |paper_on: bool| {
+            let mut s = pen(100.0, AntiAliasing::None);
+            s.ink.mixing = ColourMixing::Blend;
+            s.texture.paper = paper_on.then_some(paper::CANVAS);
+            s.texture.mode = TextureMode::Multiply;
+            let mut layer = Raster::new(80, 80);
+            let one = Dab { texture_density: 1.0, paint_amount: 1.0, paint_density: 1.0, ..dab(40.0, 40.0, 30.0) };
+            StrokePaint::new(&layer, &s, red(), 1).paint(&[one], &mut layer);
+            (20..60).map(|x| layer.pixel(x, 40)[3]).collect::<Vec<u8>>()
+        };
+        let spread = |v: &[u8]| v.iter().max().unwrap() - v.iter().min().unwrap();
+        let (plain, papered) = (drawn(false), drawn(true));
+        assert!(spread(&plain) <= 1, "{plain:?}");
+        assert!(spread(&papered) > 20, "{papered:?}");
     }
 
     #[test]

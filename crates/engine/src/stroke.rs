@@ -31,7 +31,9 @@
 
 use crate::colour::Rgba;
 use crate::dynamics::{Effector, FULL_VELOCITY, Input, velocity_input};
+use crate::geom::Vec2;
 use crate::random::Random;
+use crate::rulers::{Ruler, nearest_on};
 use crate::steady::Steady;
 use crate::subtool::{
     AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, InOutKind, JitterTarget, Repeat,
@@ -104,13 +106,16 @@ impl PathPoint {
     /// The point `t` (0..1) of the way to `o`.
     pub fn lerp(&self, o: &PathPoint, t: f32) -> PathPoint {
         let l = |a: f32, b: f32| a + (b - a) * t;
+        // an angle goes the short way round (the lean from 179 to -179 degrees by way of 180, not
+        // back through 0)
+        let round = |a: f32, b: f32| a + short_way(b - a) * t;
         PathPoint {
             x: l(self.x, o.x),
             y: l(self.y, o.y),
             pressure: l(self.pressure, o.pressure),
             tilt: l(self.tilt, o.tilt),
-            azimuth: l(self.azimuth, o.azimuth),
-            twist: l(self.twist, o.twist),
+            azimuth: round(self.azimuth, o.azimuth),
+            twist: round(self.twist, o.twist),
             time: self.time + (o.time - self.time) * f64::from(t),
             speed: l(self.speed, o.speed),
             scale: l(self.scale, o.scale),
@@ -121,6 +126,12 @@ impl PathPoint {
     pub fn distance(&self, o: &PathPoint) -> f32 {
         (o.x - self.x).hypot(o.y - self.y)
     }
+}
+
+/// The turn `by` (radians) as the shorter of the two ways round, within half a turn.
+fn short_way(by: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    if by.abs() <= PI { by } else { (by + PI).rem_euclid(TAU) - PI }
 }
 
 /// One dab, ready to paint.
@@ -173,6 +184,10 @@ pub struct SprayDisc {
     pub y: f32,
     pub radius: f32,
 }
+
+/// The least gap between a squashed tip's dabs with anti-aliasing, pixels: its narrow side's share
+/// of a pixel, but never under half of one (a round tip's, and any without, is a whole pixel).
+pub const SQUASHED_MIN_STEP: f32 = 0.5;
 
 /// The size's inputs a linked spray particle doesn't follow (measured: pressure and chance).
 const PARTICLE_SKIPS: u32 = crate::dynamics::PRESSURE | crate::dynamics::RANDOM;
@@ -258,6 +273,9 @@ pub fn lay_path(settings: &BrushSettings, path: &[PathPoint], main: Rgba, sub: R
         if let Some(w) = dual.as_mut() {
             out.extend(w.feed(settings, p, Some(total), main, sub, zoom));
         }
+    }
+    for w in [Some(&mut walker), dual.as_mut()].into_iter().flatten() {
+        out.extend(w.release(settings, Some(total), main, sub, zoom));
     }
     out
 }
@@ -400,6 +418,8 @@ pub struct StrokeEngine {
     dual_walker: Option<Walker>,
     /// The time continuous spraying last laid a dab.
     sprayed: f64,
+    /// The path of the curved or cornered ruler the stroke keeps to.
+    ruler: Option<Vec<Vec2>>,
     /// A mouse's stroke: not stabilized.
     mouse: bool,
     /// A stroke on a tablet, stabilized as there.
@@ -433,6 +453,7 @@ impl StrokeEngine {
             main_walker: Walker::new(false, seed),
             dual_walker: settings.dual.on.then(|| Walker::new(true, seed.wrapping_add(0xD0A1))),
             sprayed: 0.0,
+            ruler: None,
             mouse: false,
             steady: None,
         }
@@ -455,6 +476,22 @@ impl StrokeEngine {
     /// From now on the samples are joined straight, as they are: a stroke held to a ruler or the grid.
     pub fn straight(&mut self) {
         self.curve.straight = true;
+    }
+
+    /// From now on the stroke keeps to `ruler` (in canvas pixels): its samples, taken onto it by the
+    /// caller, are joined along its curve (straight along a ruler with corners or none), and what
+    /// the stabilization or the correction draws off it goes back on.
+    pub fn along(&mut self, ruler: &Ruler) {
+        self.curve.straight = !ruler.curves();
+        self.ruler = Some(ruler.path()).filter(|p| p.len() > 2);
+    }
+
+    /// `p` on the ruler the stroke keeps to, if any.
+    fn on_ruler(&self, p: PathPoint) -> PathPoint {
+        match self.ruler.as_ref().and_then(|path| nearest_on(path, Vec2::new(p.x, p.y))) {
+            Some((q, _)) => PathPoint { x: q.x, y: q.y, ..p },
+            None => p,
+        }
     }
 
     pub fn settings(&self) -> &BrushSettings {
@@ -518,11 +555,13 @@ impl StrokeEngine {
             Some(steady) => steady.trail(),
             None => (self.smoothed..self.raw.len()).filter_map(|i| self.smoothed_point(i, true)).collect(),
         };
-        if waiting.is_empty() && self.curve.held.is_none() {
+        let first = self.main_walker.first.is_some() || self.dual_walker.as_ref().is_some_and(|w| w.first.is_some());
+        if waiting.is_empty() && self.curve.held.is_none() && !first {
             return Vec::new();
         }
         let (mut curve, mut line) = (self.curve.clone(), Vec::new());
         for p in waiting {
+            let p = self.on_ruler(p);
             if moved(&curve, &p) {
                 curve.push(p, &mut line);
             }
@@ -535,6 +574,9 @@ impl StrokeEngine {
             if let Some(w) = dual.as_mut() {
                 out.extend(w.feed(&self.s, p, None, self.main, self.sub, self.zoom));
             }
+        }
+        for w in [Some(&mut main), dual.as_mut()].into_iter().flatten() {
+            out.extend(w.release(&self.s, None, self.main, self.sub, self.zoom));
         }
         out
     }
@@ -575,12 +617,18 @@ impl StrokeEngine {
             for p in tail {
                 more.extend(self.extend(p));
             }
+            for w in [Some(&mut self.main_walker), self.dual_walker.as_mut()].into_iter().flatten() {
+                more.extend(w.release(&self.s, None, self.main, self.sub, self.zoom));
+            }
             return Finished { more, redo: None, path: self.path.clone() };
         }
         let mut path = self.path.clone();
         path.extend(tail);
         if self.s.correction.post {
             path = post_correct(&path, &self.s.correction, self.zoom);
+            for p in &mut path {
+                *p = self.on_ruler(*p);
+            }
         }
         Finished { more: Vec::new(), redo: Some(self.lay_whole(&path)), path }
     }
@@ -702,6 +750,7 @@ impl StrokeEngine {
         let mut out = Vec::new();
         let mut line = Vec::new();
         for p in points {
+            let p = self.on_ruler(p);
             if !moved(&self.curve, &p) {
                 continue;
             }
@@ -798,11 +847,15 @@ struct Walker {
     order: Vec<usize>,
     rng: Random,
     previous: Option<(f32, f32)>,
+    /// The stroke's first dab, waiting for the line to run (see [`Walker::follows_line`]).
+    first: Option<PathPoint>,
+    /// The way the line sets out, while that first dab is laid.
+    way: Option<f32>,
     /// The next dab's chances, drawn early when its gap needs them before any dab is laid.
-    pending: Option<[f32; 12]>,
+    pending: Option<[f32; 13]>,
     /// The chances of the dab laid last: the gap after a dab follows its own size, chance included
     /// (measured: the stars' gaps 1.57 times the star before, not the star after).
-    laid: Option<[f32; 12]>,
+    laid: Option<[f32; 13]>,
 }
 
 impl Walker {
@@ -817,6 +870,8 @@ impl Walker {
             order: Vec::new(),
             rng: Random::new(seed),
             previous: None,
+            first: None,
+            way: None,
             pending: None,
             laid: None,
         }
@@ -891,12 +946,45 @@ impl Walker {
         if share.is_finite() { share.max(0.001) } else { 0.1 }
     }
 
+    /// The share of its gap a tip squashed to `thickness` (0..1) keeps: the automatic gaps go by its
+    /// narrow side (a flat pen's dabs lie as close as a round pen's as wide as its narrow side, so
+    /// that a stroke across it holds together), a fixed gap by its size as set.
+    fn squashed_gap(&self, s: &BrushSettings, thickness: f32) -> f32 {
+        if thickness < 1.0 && self.stroke(s).gap.automatic_share().is_some() { thickness.max(0.01) } else { 1.0 }
+    }
+
+    /// Whether a dab is turned with the line: a stroke's first dab then waits until the line runs
+    /// (at the pen's first point it has no way yet, and would lie across the stroke it starts).
+    fn follows_line(&self, s: &BrushSettings) -> bool {
+        let (tip, spray) = (self.tip(s), self.spray(s));
+        let whole = !spray.on || spray.direction.sources & direction::WHOLE_SPRAY != 0;
+        (whole && tip.direction.sources & direction::LINE != 0)
+            || (spray.on && spray.direction.sources & direction::LINE != 0)
+            || (self.stroke(s).ribbon && !tip.pictures.is_empty())
+    }
+
+    /// The first dab, if it still waits for the line to run: the pen lifted where it came down, so
+    /// it lies as it is set.
+    fn release(&mut self, s: &BrushSettings, total: Option<f32>, main: Rgba, sub: Rgba, zoom: f32) -> Vec<Dab> {
+        match self.first.take() {
+            Some(p) => self.dabs_at(s, &p, total, main, sub, zoom),
+            None => Vec::new(),
+        }
+    }
+
+    /// The tip's thickness as a dab `size` across lays it, a share: never thinner than two pixels
+    /// (a dab that small is round).
+    fn squash(thickness: f32, size: f32) -> f32 {
+        let r = size / 2.0;
+        if thickness < 1.0 && r * thickness < 1.0 { if r >= 1.0 { 1.0 / r } else { 1.0 } } else { thickness }
+    }
+
     /// The next dab's chances (drawn now if they aren't yet), the same number of draws each dab.
-    fn chances(&mut self) -> [f32; 12] {
+    fn chances(&mut self) -> [f32; 13] {
         if let Some(r) = self.pending {
             return r;
         }
-        let r: [f32; 12] = std::array::from_fn(|_| self.rng.unit());
+        let r: [f32; 13] = std::array::from_fn(|_| self.rng.unit());
         self.pending = Some(r);
         r
     }
@@ -926,6 +1014,10 @@ impl Walker {
             self.last = Some(*p);
             self.since = 0.0;
             self.started = Some(p.time);
+            if self.follows_line(s) {
+                self.first = Some(*p);
+                return Vec::new();
+            }
             return self.dabs_at(s, p, total, main, sub, zoom);
         };
         self.last = Some(*p);
@@ -934,6 +1026,13 @@ impl Walker {
             return Vec::new();
         }
         let mut out = Vec::new();
+        if let Some(first) = self.first.take() {
+            // the line runs now: from here, not from a dab before
+            let way = (p.y - first.y).atan2(p.x - first.x);
+            self.way = Some(way);
+            out = self.dabs_at(s, &first, total, main, sub, zoom);
+            self.way = None;
+        }
         let mut at = 0.0;
         let start = self.distance;
         // bounded: each step moves on at least a quarter pixel
@@ -957,6 +1056,9 @@ impl Walker {
             let spray = self.spray(s);
             // a squashed spray particle's share of its round size, taken after the gap's floor
             let mut narrow = 1.0f32;
+            // a pixel at least between dabs, at any gap (measured at the automatic gaps; fitted at the
+            // fixed ones: the bristle blender's, smudge's and dry-brush ink's rows)
+            let mut floor = AUTO_MIN_STEP;
             let base = if spray.on {
                 // a spray spaces its dabs by its particles' size (measured: the sand's 200 % of its
                 // 3 px particles, the airbrush spray's normal gap of its 5 px ones)
@@ -978,12 +1080,23 @@ impl Walker {
                 }
                 particle.max(0.0)
             } else {
-                self.base_size(s, zoom) * self.size_factor(s, &input(0)) * size_inout * here.scale
+                let size = self.base_size(s, zoom) * self.size_factor(s, &input(0)) * size_inout * here.scale;
+                let tip = self.tip(s);
+                let thickness = tip.thickness / 100.0
+                    * tip.thickness_effector.thickness_factor(&input(4))
+                    * inout_factor(s, self.target(target::THICKNESS), start + at, total, pace);
+                let thickness = Walker::squash(thickness, size);
+                if thickness < 1.0 {
+                    let soft_edged = if self.dual { s.dual.anti_aliasing } else { s.anti_aliasing };
+                    if soft_edged.edge_width() > 0.0 {
+                        floor = SQUASHED_MIN_STEP.max(thickness);
+                    }
+                    size * self.squashed_gap(s, thickness)
+                } else {
+                    size
+                }
             };
             let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, pace);
-            // a pixel at least between dabs, at any gap (measured at the automatic gaps; fitted at the
-            // fixed ones: the bristle blender's, smudge's and dry-brush ink's rows)
-            let floor = AUTO_MIN_STEP;
             let steady = Input { random: 1.0, ..input(1) };
             let step = (self.gap_share(s, &steady, interval_inout) * base).max(floor);
             let step = if narrow < 1.0 { (step * narrow).max(MIN_STEP) } else { step };
@@ -1015,19 +1128,22 @@ impl Walker {
         let tip = self.tip(s);
         let stroke = self.stroke(s);
         let spray = self.spray(s);
+        let set_sub = sub;
         let at = self.distance;
         let speed = p.speed;
         // the same number of draws each dab, whatever is on, so redoing a stroke draws the same
         let r = self.chances();
         self.pending = None;
         self.laid = Some(r);
-        let [_, _, _, _, _, r_angle, _, _, r_sat, r_val, _, _] = r;
+        let [_, _, _, _, _, r_angle, _, _, r_sat, r_val, _, _, r_sub] = r;
         let input = |k: usize| Input {
             pressure: p.pressure,
             tilt: p.tilt,
             velocity: velocity(speed),
             random: r.get(k).copied().unwrap_or(1.0),
         };
+        // a spray's particles each take their own chance of density, opacity and colour
+        let own = |k: usize| if spray.on { Input { random: 1.0, ..input(k) } } else { input(k) };
         let dual = self.dual;
         let pace = self.pace(at, p.time, speed);
         let io = |id: u32| inout_factor(s, if dual { id + target::DUAL } else { id }, at, total, pace);
@@ -1038,33 +1154,49 @@ impl Walker {
         let share = self.gap_share(s, &input(1), io(target::INTERVAL));
         // a vector line faded at a control point lays fainter dabs that build up (measured)
         let mut flow =
-            tip.flow / 100.0 * tip.flow_effector.factor(&input(2)) * io(target::FLOW) * p.opacity.clamp(0.0, 1.0);
+            tip.flow / 100.0 * tip.flow_effector.factor(&own(2)) * io(target::FLOW) * p.opacity.clamp(0.0, 1.0);
+        let thickness =
+            tip.thickness / 100.0 * tip.thickness_effector.thickness_factor(&input(4)) * io(target::THICKNESS);
+        let thickness = match thickness {
+            t if !t.is_finite() => 1.0,
+            // (a spray's particles have their own size: squashed there)
+            t if spray.on => t,
+            t => Walker::squash(t, size),
+        };
         if tip.adjust_flow_by_gap {
             // each dab's density follows the gap actually laid (measured), which the interval's own
             // chance stays out of (measured: the spatter's random interval; fitted: the clouds' lines
             // at 40 px laid 0.37-0.51 of the reference's ink with the chance in, 0.68-1.0 without)
-            let floor = AUTO_MIN_STEP;
+            // a squashed tip's density goes by the gap its dabs would have unsquashed, so that a thin
+            // one is as dark as a round one
+            let thin = if spray.on { 1.0 } else { thickness.clamp(0.01, 1.0) };
+            let edged = if self.dual { s.dual.anti_aliasing } else { s.anti_aliasing }.edge_width() > 0.0;
+            let floor = if thin < 1.0 && edged { SQUASHED_MIN_STEP.max(thin) } else { AUTO_MIN_STEP };
             let laid = self.gap_share(s, &Input { random: 1.0, ..input(1) }, io(target::INTERVAL));
-            let laid = laid.max(floor / size.max(1e-3));
+            let laid = (laid * self.squashed_gap(s, thin)).max(floor / size.max(1e-3));
             // a soft round tip's widened automatic gap counts a little less (measured)
             let soft = if stroke.gap.automatic_share().is_some() && tip.is_circle() {
                 soft_density_share(tip.hardness)
             } else {
                 1.0
             };
-            flow *= (DENSITY_PER_GAP * laid * soft).min(1.0);
+            flow *= (DENSITY_PER_GAP * laid * soft).min(1.0) / thin;
         }
-        let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) };
-        let thickness =
-            tip.thickness / 100.0 * tip.thickness_effector.thickness_factor(&input(4)) * io(target::THICKNESS);
+        let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&own(3)) };
         let line = self.previous.map_or(0.0, |(px, py)| (p.y - py).atan2(p.x - px));
         let (dx, dy) = self.previous.map_or((0.0, 0.0), |(px, py)| (p.x - px, p.y - py));
-        let line = if dx == 0.0 && dy == 0.0 { self.last_line(p) } else { line };
+        let line = match self.way {
+            Some(way) => way,
+            None if dx == 0.0 && dy == 0.0 => self.last_line(p),
+            None => line,
+        };
+        self.first = None;
         let angle = turn(&tip.direction, p, line, r_angle);
         let texture = if self.dual { &s.dual.texture } else { &s.texture };
         let texture_density =
             texture.density / 100.0 * texture.density_effector.factor(&input(6)) * io(target::TEXTURE_DENSITY);
-        let (colour, sub) = dab_colour(&s.jitter, main, sub, &input(7), r_sat, r_val, &io);
+        let chances = [input(7).random, r_sat, r_val, r_sub];
+        let (colour, sub) = dab_colour(&s.jitter, main, sub, &input(7), chances, &io);
         let ink = &s.ink;
         let paint_amount =
             ink.paint_amount / 100.0 * ink.paint_amount_effector.factor(&input(10)) * io(target::PAINT_AMOUNT);
@@ -1103,7 +1235,7 @@ impl Walker {
             let steady_size = at_set * self.size_effector(s).factor(&steady);
             let kept = self.size_effector(s).factor_without(&steady, PARTICLE_SKIPS);
             let particle = Walker::particle_size(spray, at_set * kept, set);
-            return self.spray_particles(spray, tip, stroke, base, p, line, &io, particle, steady_size / 2.0);
+            return self.spray_particles(s, base, p, line, &io, particle, steady_size / 2.0, (main, set_sub));
         }
         let Some((picture, reversed)) = self.pick(tip, stroke) else { return Vec::new() };
         let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
@@ -1174,27 +1306,31 @@ impl Walker {
     /// The spraying effect: particles scattered over the dab's size.
     fn spray_particles(
         &mut self,
-        spray: &Spray,
-        tip: &BrushTip,
-        stroke: &StrokeSettings,
+        s: &BrushSettings,
         base: Dab,
         p: &PathPoint,
         line: f32,
         io: &dyn Fn(u32) -> f32,
         particle: f32,
         steady_radius: f32,
+        (main, sub): (Rgba, Rgba),
     ) -> Vec<Dab> {
+        let (tip, stroke, spray) = (self.tip(s), self.stroke(s), self.spray(s));
         let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: velocity(p.speed), random: self.rng.unit() };
         let density = spray.density * spray.density_effector.factor(&input) * io(target::PARTICLE_DENSITY);
-        // a fraction of a particle comes or not by chance
-        let whole = density.max(0.0).floor();
-        let count = (whole as usize + usize::from(self.rng.unit() < density - whole)).min(64);
+        // whole particles, one at least
+        let count = if density.is_finite() { density.round().clamp(1.0, 64.0) as usize } else { 1 };
         // the fixed spray scatters the same way at every dab
         let mut scatter = if spray.fixed { Random::new(0xF1ED) } else { Random::new(self.rng.next_u64()) };
-        // measured: deviation 0 spreads them evenly over the disc (r = R u^0.5), +100 packs them in
-        // (mean 0.25 of the radius: u^3), -100 puts every one on the rim (u^0)
-        let bias = (spray.bias / 100.0).clamp(-1.0, 1.0);
-        let spread = if bias >= 0.0 { 0.5 + 2.5 * bias } else { 0.5 * (1.0 + bias) };
+        // the chances a particle draws of its own: each a factor from the setting's minimum up
+        let chance = |e: &Effector, u: f32| {
+            if e.uses(crate::dynamics::RANDOM) {
+                (e.random_min + (1.0 - e.random_min) * u).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        };
+        let own_colour = !self.dual && s.jitter.per_dab;
         // the paint is picked up over the spray's size without its chance (measured: the stipple's
         // marks as dark from sprays of every width)
         let disc = SprayDisc { x: base.x, y: base.y, radius: steady_radius };
@@ -1203,7 +1339,7 @@ impl Walker {
             let input = Input { random: scatter.unit(), ..input };
             let psize = particle * spray.size_effector.factor(&input) * io(target::PARTICLE_SIZE);
             let a = scatter.unit() * std::f32::consts::TAU;
-            let d = base.radius * scatter.unit().powf(spread);
+            let d = base.radius * scattered(spray.bias / 100.0, scatter.unit(), scatter.unit());
             let (ox, oy) = (a.cos() * d, a.sin() * d);
             let dir = &spray.direction;
             let mut angle = dir.angle.to_radians();
@@ -1211,7 +1347,14 @@ impl Walker {
                 angle += line;
             }
             if dir.sources & direction::RANDOM != 0 {
-                angle += scatter.signed() * dir.random / 100.0 * std::f32::consts::PI;
+                // one way only, up to the whole of its strength (a tip's own chance turns it either way)
+                angle += scatter.unit() * dir.random / 100.0 * std::f32::consts::TAU;
+            }
+            if dir.sources & direction::PEN_DIRECTION != 0 {
+                angle += p.azimuth;
+            }
+            if dir.sources & direction::PEN_ROTATION != 0 {
+                angle += p.twist;
             }
             if dir.sources & direction::WHOLE_SPRAY != 0 {
                 angle += base.angle;
@@ -1221,19 +1364,52 @@ impl Walker {
             }
             let Some((picture, reversed)) = self.pick(tip, stroke) else { break };
             let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
+            let (colour, sub) = if own_colour {
+                let chances = std::array::from_fn(|_| scatter.unit());
+                dab_colour(&s.jitter, main, sub, &input, chances, io)
+            } else {
+                (base.colour, base.sub)
+            };
+            let opacity =
+                if self.dual { base.opacity } else { base.opacity * chance(&s.ink.opacity_effector, scatter.unit()) };
             out.push(Dab {
                 x: base.x + ox,
                 y: base.y + oy,
                 radius: (psize / 2.0).max(0.0),
+                thickness: Walker::squash(base.thickness, psize),
                 angle,
                 picture,
                 flip_x,
                 flip_y,
+                flow: base.flow * chance(&tip.flow_effector, scatter.unit()),
+                opacity,
+                colour,
+                sub,
                 spray: Some(disc),
                 ..base
             });
         }
         out
+    }
+}
+
+/// How far from a spray's middle a particle lies, a share of its radius, for the deviation `bias`
+/// (-1..1) and two chances: evenly over the disc at 0; drawn out towards the rim below, none nearer
+/// than -`bias` of the way out, all on the rim at -1; drawn in towards the middle above, thinning
+/// evenly from the middle to the rim at 1 (measured at -1, 0 and, by a dozen particles, 1).
+fn scattered(bias: f32, u: f32, v: f32) -> f32 {
+    let b = if bias.is_finite() { bias.clamp(-1.0, 1.0) } else { 0.0 };
+    if b <= 0.0 {
+        return 1.0 - (1.0 + b) * (1.0 - u.max(v));
+    }
+    // two triangles side by side: one rising over the first 1 - b of the way, one falling over the rest
+    let near = 1.0 - b;
+    if u <= near {
+        if near * u > v { u } else { near * v }
+    } else if 1.0 - u > v * b {
+        u
+    } else {
+        1.0 - b * v
     }
 }
 
@@ -1313,58 +1489,101 @@ fn inout_factor(s: &BrushSettings, id: u32, at: f32, total: Option<f32>, speed: 
     }
 }
 
+/// A change of a colour's saturation or value by up to `amount` (0..1), `most` and `least` the
+/// changing colours' values: even over what stays within 0..1 (`u` the chance), so that changes of a
+/// colour near black, white or full strength don't pile up at that end.
+fn bounded_change(low: f32, high: f32, (least, most): (f32, f32), u: f32) -> f32 {
+    let (low, high) = (low.max(-most), high.min(1.0 - least));
+    if low <= high {
+        low + (high - low) * u
+    } else if low.abs() < high.abs() {
+        low
+    } else {
+        high
+    }
+}
+
+/// The colours a jitter changes, and the least and most of `of` (their saturation or value) there.
+fn changing(target: JitterTarget, main: f32, sub: f32) -> (f32, f32) {
+    match target {
+        JitterTarget::Both => (main.min(sub), main.max(sub)),
+        JitterTarget::Main => (main, main),
+        JitterTarget::Sub => (sub, sub),
+    }
+}
+
+/// `main` and `sub`, the ones `target` names turned by `hue` (degrees) and changed by `sat` and `val`
+/// (shares, each worked out from the colours' own values: [`bounded_change`]); a grey stays grey.
+fn changed_colours(
+    target: JitterTarget,
+    (main, sub): (Rgba, Rgba),
+    hue: f32,
+    sat: impl Fn((f32, f32)) -> f32,
+    val: impl Fn((f32, f32)) -> f32,
+) -> (Rgba, Rgba) {
+    let ((mh, ms, mv), (sh, ss, sv)) = (main.to_hsv(), sub.to_hsv());
+    let (d_sat, d_val) = (sat(changing(target, ms, ss)), val(changing(target, mv, sv)));
+    let change = |(h, s, v): (f32, f32, f32), a: f32| {
+        let s = if s > 1e-6 { s + d_sat } else { s };
+        Rgba::from_hsv(h + hue, s, v + d_val, a)
+    };
+    match target {
+        JitterTarget::Both => (change((mh, ms, mv), main.a), change((sh, ss, sv), sub.a)),
+        JitterTarget::Main => (change((mh, ms, mv), main.a), sub),
+        JitterTarget::Sub => (main, change((sh, ss, sv), sub.a)),
+    }
+}
+
 /// The stroke's own colour jitter: the colours changed once for the whole stroke.
 fn stroke_jitter(j: &ColourJitter, main: Rgba, sub: Rgba, rng: &mut Random) -> (Rgba, Rgba) {
-    let [d_hue, d_sat, d_val, d_sub]: [f32; 4] = std::array::from_fn(|_| rng.signed());
+    let [d_hue, d_sat, d_val, d_sub]: [f32; 4] = std::array::from_fn(|_| rng.unit());
     if !j.per_stroke {
         return (main, sub);
     }
-    let change = |c: Rgba| {
-        let (h, s, v) = c.to_hsv();
-        Rgba::from_hsv(
-            h + j.stroke_hue * d_hue,
-            s + j.stroke_saturation / 100.0 * d_sat,
-            v + j.stroke_luminosity / 100.0 * d_val,
-            c.a,
-        )
+    let within = |amount: f32, u: f32| {
+        let a = (amount / 100.0).abs();
+        move |ends: (f32, f32)| bounded_change(-a, a, ends, u)
     };
-    let (m, s) = match j.target {
-        JitterTarget::Both => (change(main), change(sub)),
-        JitterTarget::Main => (change(main), sub),
-        JitterTarget::Sub => (main, change(sub)),
-    };
-    let toward = (j.stroke_sub_colour / 100.0 * d_sub.abs()).clamp(0.0, 1.0);
+    let (m, s) = changed_colours(
+        j.target,
+        (main, sub),
+        j.stroke_hue * (d_hue * 2.0 - 1.0),
+        within(j.stroke_saturation, d_sat),
+        within(j.stroke_luminosity, d_val),
+    );
+    let toward = (j.stroke_sub_colour / 100.0 * d_sub).clamp(0.0, 1.0);
     (m.lerp(s, toward), s)
 }
 
 /// A dab's colour (the jitter's changes and the blend toward the sub colour) and its sub colour
-/// (the jitter's changes).
+/// (the jitter's changes); `chances`: the hue's, saturation's, luminosity's and sub colour's.
 fn dab_colour(
     j: &ColourJitter,
     main: Rgba,
     sub: Rgba,
     input: &Input,
-    r_sat: f32,
-    r_val: f32,
+    [r_hue, r_sat, r_val, r_sub]: [f32; 4],
     io: &dyn Fn(u32) -> f32,
 ) -> (Rgba, Rgba) {
     if !j.per_dab {
         return (main, sub);
     }
     let with = |r: f32| Input { random: r, ..*input };
-    let hue = j.hue * j.hue_effector.factor(input) * io(target::HUE);
-    let sat = j.saturation / 100.0 * j.saturation_effector.factor(&with(r_sat)) * io(target::SATURATION);
-    let val = j.luminosity / 100.0 * j.luminosity_effector.factor(&with(r_val)) * io(target::LUMINOSITY);
-    let change = |c: Rgba| {
-        let (h, s, v) = c.to_hsv();
-        Rgba::from_hsv(h + hue, s + sat, v + val, c.a)
+    let hue = j.hue * j.hue_effector.factor(&with(r_hue)) * io(target::HUE);
+    // by chance: anywhere between the change's minimum and the whole of it
+    let within = |amount: f32, e: &Effector, id: u32, u: f32| {
+        let a = amount / 100.0 * e.factor(&with(1.0)) * io(id);
+        let (m, u) = if e.uses(crate::dynamics::RANDOM) { (e.random_min * a, u) } else { (a, 1.0) };
+        move |ends: (f32, f32)| bounded_change(a.min(m), a.max(m), ends, u)
     };
-    let (m, s) = match j.target {
-        JitterTarget::Both => (change(main), change(sub)),
-        JitterTarget::Main => (change(main), sub),
-        JitterTarget::Sub => (main, change(sub)),
-    };
-    let toward = j.sub_colour / 100.0 * j.sub_colour_effector.factor(input) * io(target::SUB_COLOUR);
+    let (m, s) = changed_colours(
+        j.target,
+        (main, sub),
+        hue,
+        within(j.saturation, &j.saturation_effector, target::SATURATION, r_sat),
+        within(j.luminosity, &j.luminosity_effector, target::LUMINOSITY, r_val),
+    );
+    let toward = j.sub_colour / 100.0 * j.sub_colour_effector.factor(&with(r_sub)) * io(target::SUB_COLOUR);
     (m.lerp(s, toward), s)
 }
 
@@ -1608,7 +1827,7 @@ fn catmull_rom(points: &[PathPoint]) -> Vec<PathPoint> {
 mod tests {
     use super::*;
     use crate::dynamics::{Effector, RANDOM};
-    use crate::subtool::{BrushSettings, Direction, Gap, Length};
+    use crate::subtool::{AntiAliasing, BrushSettings, Direction, Gap, Length};
 
     #[test]
     fn a_fixed_gap_lays_its_dabs_a_pixel_apart_at_least() {
@@ -2197,6 +2416,150 @@ mod tests {
     }
 
     #[test]
+    fn a_tip_turned_with_the_line_lies_along_it_from_the_first_dab() {
+        let mut s = flat(10.0);
+        s.tip.direction = Direction { angle: 0.0, sources: direction::BASE | direction::LINE, random: 0.0 };
+        let mut e = engine(&s);
+        // nothing yet where the pen comes down: the line has no way there
+        assert!(e.add(Sample::new(0.0, 0.0, 1.0, 0.0)).is_empty());
+        let mut dabs = Vec::new();
+        for i in 1..10 {
+            dabs.extend(e.add(Sample::new(0.0, i as f32 * 5.0, 1.0, f64::from(i) * 0.01)));
+        }
+        let down = std::f32::consts::FRAC_PI_2;
+        assert!((dabs[0].x, dabs[0].y) == (0.0, 0.0) && dabs.iter().all(|d| (d.angle - down).abs() < 1e-3));
+        // a tap lays its one dab as the tip is set, shown while the pen is down
+        let mut e = engine(&s);
+        assert!(e.add(Sample::new(0.0, 0.0, 1.0, 0.0)).is_empty());
+        assert_eq!(e.tail().iter().map(|d| d.angle).collect::<Vec<_>>(), [0.0]);
+        let end = e.finish();
+        assert_eq!(end.redo.unwrap_or(end.more).iter().map(|d| d.angle).collect::<Vec<_>>(), [0.0]);
+    }
+
+    #[test]
+    fn the_pens_lean_goes_the_short_way_round() {
+        let mut s = flat(10.0);
+        s.tip.direction = Direction { angle: 0.0, sources: direction::BASE | direction::PEN_DIRECTION, random: 0.0 };
+        let mut e = engine(&s);
+        // leaning just past straight down, one sample either side of the half turn
+        let mut dabs = e.add(Sample { azimuth: 3.0, ..Sample::new(0.0, 0.0, 1.0, 0.0) });
+        dabs.extend(e.add(Sample { azimuth: -3.0, ..Sample::new(30.0, 0.0, 1.0, 0.01) }));
+        dabs.extend(e.tail());
+        assert!(dabs.len() > 10);
+        assert!(dabs.iter().all(|d| d.angle.cos() < -0.98), "{:?}", dabs.iter().map(|d| d.angle).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_squashed_tips_dabs_lie_as_close_as_its_narrow_side() {
+        let gap = |thickness: f32, gap: Gap, edge: AntiAliasing| {
+            let mut s = flat(50.0);
+            s.tip.thickness = thickness;
+            s.stroke.gap = gap;
+            s.stroke.interval = 10.0;
+            s.anti_aliasing = edge;
+            let dabs = whole_line(&mut engine(&s), 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
+            dabs[1].x - dabs[0].x
+        };
+        let close = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a}, not {b}");
+        // 8 % of a round one, 4 px: of one half as thick, 2; of thin ones never under a pixel, half
+        // of one with anti-aliasing
+        close(gap(100.0, Gap::Normal, AntiAliasing::Middle), 4.0);
+        close(gap(50.0, Gap::Normal, AntiAliasing::Middle), 2.0);
+        close(gap(20.0, Gap::Normal, AntiAliasing::Middle), 0.8);
+        close(gap(20.0, Gap::Normal, AntiAliasing::None), 1.0);
+        close(gap(5.0, Gap::Normal, AntiAliasing::Middle), 0.5);
+        // a fixed gap stays as set
+        close(gap(20.0, Gap::Fixed, AntiAliasing::Middle), 5.0);
+    }
+
+    #[test]
+    fn a_small_tip_is_never_squashed_under_two_pixels() {
+        let thickness = |size: f32, set: f32| {
+            let mut s = flat(size);
+            s.tip.thickness = set;
+            engine(&s).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0].thickness
+        };
+        assert!((thickness(10.0, 1.0) - 0.2).abs() < 1e-4);
+        assert!((thickness(200.0, 5.0) - 0.05).abs() < 1e-4);
+        assert!((thickness(1.0, 5.0) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_sprays_particles_each_take_their_own_chance_of_density_opacity_and_colour() {
+        let mut s = flat(200.0);
+        s.spray.on = true;
+        s.spray.size = Length::px(8.0);
+        s.spray.density = 16.0;
+        s.tip.flow_effector = Effector::random(0.0);
+        s.ink.opacity_effector = Effector::random(0.0);
+        s.jitter.per_dab = true;
+        s.jitter.hue = 180.0;
+        let mut e = StrokeEngine::new(&s, Rgba::from_rgb_hex(0xFF0000), Rgba::WHITE, 1.0, 3);
+        let dabs = e.add(Sample::new(500.0, 500.0, 1.0, 0.0));
+        assert_eq!(dabs.len(), 16);
+        let spread = |f: &dyn Fn(&Dab) -> f32| {
+            let v: Vec<f32> = dabs.iter().map(f).collect();
+            v.iter().copied().fold(0.0, f32::max) - v.iter().copied().fold(1.0, f32::min)
+        };
+        assert!(spread(&|d| d.flow) > 0.5 && spread(&|d| d.opacity) > 0.5);
+        assert!(spread(&|d| d.colour.to_hsv().0 / 360.0) > 0.3);
+    }
+
+    #[test]
+    fn colours_change_within_what_there_is_and_greys_stay_grey() {
+        let shades = |hex: u32| {
+            let mut s = flat(10.0);
+            s.jitter.per_dab = true;
+            s.jitter.luminosity = 60.0;
+            s.jitter.luminosity_effector = Effector::random(-1.0);
+            s.jitter.saturation = 60.0;
+            s.jitter.saturation_effector = Effector::random(-1.0);
+            let mut e = StrokeEngine::new(&s, Rgba::from_rgb_hex(hex), Rgba::WHITE, 1.0, 3);
+            let dabs = line(&mut e, 0.0, 400.0, 0.0, 5.0, 1000.0, 1.0);
+            dabs.iter().map(|d| d.colour.to_hsv()).collect::<Vec<_>>()
+        };
+        // near black: changes that would run under it aren't laid as black, they spread over what is
+        // left (a third of them or more would pile up there)
+        let dark = shades(0x1A0D0D);
+        assert!(dark.len() > 100);
+        let black = dark.iter().filter(|(_, _, v)| *v < 0.01).count();
+        assert!(black * 10 < dark.len(), "{black} of {}", dark.len());
+        assert!(dark.iter().any(|(_, _, v)| *v > 0.5));
+        assert!(shades(0x808080).iter().all(|(_, s, _)| *s < 0.01));
+    }
+
+    #[test]
+    fn a_stroke_along_a_curved_ruler_keeps_to_its_curve_between_samples() {
+        let centre = Vec2::new(300.0, 300.0);
+        let ring = Ruler::Ellipse { centre, radii: Vec2::new(200.0, 200.0), angle: 0.0 };
+        // a quick stroke: a sample every 20 degrees, 70 px apart
+        let mut e = engine(&flat(8.0));
+        e.along(&ring);
+        let mut dabs = Vec::new();
+        for k in 0..=9 {
+            let a = (k as f32 * 20.0).to_radians();
+            let (x, y) = (300.0 + 200.0 * a.cos(), 300.0 + 200.0 * a.sin());
+            dabs.extend(e.add(Sample::new(x, y, 1.0, f64::from(k) * 0.01)));
+        }
+        dabs.extend(e.tail());
+        let off = dabs.iter().map(|d| (Vec2::new(d.x, d.y).distance(centre) - 200.0).abs()).fold(0.0, f32::max);
+        // (joined straight it would cut 3 px inside)
+        assert!(dabs.len() > 300 && off < 0.5, "{off}");
+        // round a corner it turns sharply, on the ruler all the way
+        let square = Ruler::Polygon { centre, radii: Vec2::new(100.0, 100.0), angle: 0.0, corners: 4, rect: true };
+        let mut e = engine(&flat(8.0));
+        e.along(&square);
+        let mut dabs = Vec::new();
+        for (k, (x, y)) in
+            [(200.0, 260.0), (200.0, 230.0), (200.0, 200.0), (230.0, 200.0), (260.0, 200.0)].iter().enumerate()
+        {
+            dabs.extend(e.add(Sample::new(*x, *y, 1.0, k as f64 * 0.01)));
+        }
+        dabs.extend(e.tail());
+        assert!(dabs.iter().all(|d| (d.x - 200.0).abs().min((d.y - 200.0).abs()) < 0.01));
+    }
+
+    #[test]
     fn colour_jitter_changes_each_dab_and_the_stroke() {
         let mut s = flat(10.0);
         s.jitter.per_dab = true;
@@ -2453,9 +2816,10 @@ mod tests {
         // measured: -100 puts every particle on the rim
         let rim = spray_at(-100.0);
         assert!(!rim.is_empty() && rim.iter().all(|(r, _)| (r - 1.0).abs() < 0.01));
-        // measured: +100 packs them in (mean 0.25 of the radius), 0 spreads them over the disc (0.67)
+        // +100 packs them in, thinning evenly to the rim (a third of the way out on average; the dozen
+        // particles measured lay at 0.25), 0 spreads them over the disc (0.67, measured)
         let mean = |v: &[(f32, f32)]| v.iter().map(|(r, _)| r).sum::<f32>() / v.len() as f32;
-        assert!((mean(&spray_at(100.0)) - 0.25).abs() < 0.06, "{}", mean(&spray_at(100.0)));
+        assert!((mean(&spray_at(100.0)) - 0.333).abs() < 0.04, "{}", mean(&spray_at(100.0)));
         assert!((mean(&spray_at(0.0)) - 0.667).abs() < 0.06);
         // a linked particle size is its pixels at the brush's set size (measured: 5 px at 200)
         let mut s = flat(200.0);

@@ -2043,8 +2043,10 @@ impl Editor {
         let snap_grid = snap.is_none() && aim.is_none() && self.snap_grid && self.grid.shown;
         // snapped to the grid, laid as snapped: its staircase's corners sharp (measured)
         let mut engine = if snap_grid { engine.unstabilized() } else { engine };
-        if snap_grid || snap.is_some() {
-            engine.straight();
+        match snap.as_ref().and_then(|r| self.on_canvas(r)) {
+            Some(r) => engine.along(&r),
+            None if snap_grid || snap.is_some() => engine.straight(),
+            None => {}
         }
         self.stroke = Some(Stroke {
             engine,
@@ -2065,6 +2067,12 @@ impl Editor {
         self.watch_hold();
         self.stroke_to(at, pen);
         true
+    }
+
+    /// The ruler `r`, given on the screen, on the canvas.
+    fn on_canvas(&self, r: &craftstudiopaint_engine::rulers::Ruler) -> Option<craftstudiopaint_engine::rulers::Ruler> {
+        let m = self.to_screen().inverse()?;
+        Some(r.mapped(|p| m.apply(p)))
     }
 
     fn target_mut(&mut self, id: LayerId, on_mask: bool) -> Option<&mut Raster> {

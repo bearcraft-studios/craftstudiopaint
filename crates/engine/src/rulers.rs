@@ -313,6 +313,9 @@ const ONE_POINT_UPRIGHT: f32 = 100.0;
 
 /// How many pieces a curve ruler's span between two points is drawn and followed in, and an
 /// ellipse all round.
+/// The cosine of the sharpest turn between two pieces of a path that still draws a smooth curve (20
+/// degrees).
+const SMOOTH_TURN: f32 = 0.94;
 const SPAN_STEPS: usize = 24;
 const ELLIPSE_STEPS: usize = 180;
 
@@ -1039,6 +1042,20 @@ impl Ruler {
         }
     }
 
+    /// Whether it draws a smooth curve, no corner in it (a curve, an ellipse, a polyline as fine as
+    /// one): a stroke along it runs smoothly from sample to sample; along any other, straight.
+    pub fn curves(&self) -> bool {
+        let mut path = self.path();
+        path.dedup_by(|a, b| a.distance(*b) < 1e-3);
+        path.len() > 2
+            && path.windows(3).all(|w| {
+                let [a, b, c] = w else { return false };
+                let (u, v) = (*b - *a, *c - *b);
+                let along = u.x * v.x + u.y * v.y;
+                along >= SMOOTH_TURN * u.x.hypot(u.y) * v.x.hypot(v.y)
+            })
+    }
+
     /// The point of what it draws nearest `p`, and how far that is.
     pub fn nearest(&self, p: Vec2) -> (Vec2, f32) {
         match self {
@@ -1205,6 +1222,18 @@ mod tests {
         // points that meet still make a line
         let flat = Ruler::Line { a: Vec2::new(5.0, 5.0), b: Vec2::new(5.0, 5.0) };
         assert!(flat.project(Vec2::new(9.0, 9.0)).distance(Vec2::new(9.0, 5.0)) < 1e-4);
+    }
+
+    #[test]
+    fn rulers_know_whether_they_curve() {
+        let at = |v: &[(f32, f32)]| v.iter().map(|&(x, y)| Vec2::new(x, y)).collect::<Vec<_>>();
+        let bend = at(&[(0.0, 0.0), (100.0, 80.0), (200.0, 0.0)]);
+        assert!(Ruler::Curve { points: bend.clone() }.curves());
+        assert!(Ruler::Ellipse { centre: Vec2::ZERO, radii: Vec2::new(90.0, 40.0), angle: 0.3 }.curves());
+        assert!(!Ruler::Polyline { points: bend.clone() }.curves());
+        assert!(!Ruler::Line { a: Vec2::ZERO, b: Vec2::new(9.0, 0.0) }.curves());
+        let radii = Vec2::new(50.0, 50.0);
+        assert!(!Ruler::Polygon { centre: Vec2::ZERO, radii, angle: 0.0, corners: 6, rect: false }.curves());
     }
 
     #[test]
