@@ -220,6 +220,8 @@ fn the_tool_settings_fold_the_categories_and_a_drag_of_a_slider_is_one_step() {
             assert_eq!(head.plus, Some(false), "{name}: {c} folded at first");
         }
         r.e.scene_tools_mut().open = 1 << 2;
+        // (behind its neighbour's tab at first)
+        r.ui.show_palette(&mut r.e, Palette::ToolSettings);
         let slider = Hit::Slider(SliderId::Prop(PLACE_X));
         let mut seen = r.find(slider).is_some();
         for _ in 0..12 {
