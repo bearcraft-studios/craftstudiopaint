@@ -147,7 +147,9 @@ fn foreign(bytes: &[u8]) -> Vec<u8> {
     let layers = tab(&mut tables, "Layer");
     put(layers, "LayerSelect", "INTEGER", |t, r| {
         let was = r[at(t, "LayerSelect")].as_int().unwrap_or(0);
-        Some(int(was | i64::from(r[at(t, "MainId")] == chosen)))
+        // (a second layer chosen beside it, which this app doesn't do)
+        let marked = r[at(t, "MainId")] == chosen || r[at(t, "LayerName")] == words("Folder");
+        Some(int(was | i64::from(marked)))
     });
     // rulers on the first layer: their own table, and a list of lines beside the layer's own lists
     let painted = layers.rows.iter().find(|r| r[at(layers, "LayerName")] == words("Painted")).map(|r| {

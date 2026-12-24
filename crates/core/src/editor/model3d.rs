@@ -828,8 +828,11 @@ fn turn_picked(s: &mut Scene, axis: V3, degrees: f32, pivot: Pivot, mid: V3) -> 
     })
 }
 
+/// A box in the space: its lowest corner and its highest.
+type Box3 = (V3, V3);
+
 /// The box round the picked objects, and each other shown object's.
-fn boxes(s: &Scene) -> Option<((V3, V3), Vec<(V3, V3)>)> {
+fn boxes(s: &Scene) -> Option<(Box3, Vec<Box3>)> {
     let low = |a: V3, b: V3| V3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z));
     let high = |a: V3, b: V3| V3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z));
     let ours = s.picked_objects().map(|o| o.extent()).reduce(|p, q| (low(p.0, q.0), high(p.1, q.1)))?;

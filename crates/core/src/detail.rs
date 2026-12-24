@@ -1454,7 +1454,8 @@ mod tests {
         use crate::panels::{set_check, set_property};
         assert!(!set_property(&mut e, TOLERANCE, 30.0));
         assert!(set_property(&mut e, REFER_LAYER, 1.0));
-        assert_eq!(on(&e), [true, true, true, true, false]);
+        // (a row with a tick of its own is greyed until it is ticked)
+        assert_eq!(on(&e), [true, true, true, false, false]);
         assert!(set_check(&mut e, AREA_SCALING, true));
         assert_eq!(on(&e), [true; 5]);
         assert!(set_property(&mut e, VECTOR_PATH, 1.0) && set_property(&mut e, TOLERANCE, 30.0));

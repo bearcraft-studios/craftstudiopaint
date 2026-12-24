@@ -1448,8 +1448,12 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
         w.layers.iter().skip(before).filter_map(|r| r.get(col("MainId")).and_then(Value::as_int)).collect();
     let current =
         order.iter().position(|&id| id == chosen).and_then(|i| written.get(i).copied()).unwrap_or(first_layer);
-    let current = w.keep.as_ref().and_then(|k| k.still_chosen(chosen)).unwrap_or(current);
-    w.choose(current);
+    // (still the one the file was opened with: its own marks stay, whichever rows carry them)
+    let still = w.keep.as_ref().and_then(|k| k.still_chosen(chosen));
+    let current = still.unwrap_or(current);
+    if still.is_none() {
+        w.choose(current);
+    }
 
     // an animation work's timelines and tracks, their keys in chunks of their own
     // (a file read whose timelines didn't change: its own go back)

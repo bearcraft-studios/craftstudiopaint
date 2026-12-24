@@ -2204,8 +2204,8 @@ def turn_plane_3d():
 
 
 def turn_space_3d():
-    belt = [(12.0 + 8.6 * math.cos(math.radians(a)), 16.6 + 3.4 * math.sin(math.radians(a))) for a in range(-20, 185, 12)]
-    return pic([small_cube((12.0, 9.2), 0.62), path(belt, 1.1), arrowhead((3.2, 13.2), (0.1, -1), 3.2)])
+    belt = [(12.6 + 7.8 * math.cos(math.radians(a)), 16.6 + 3.4 * math.sin(math.radians(a))) for a in range(-20, 185, 12)]
+    return pic([small_cube((12.6, 9.2), 0.62), path(belt, 1.1), arrowhead((4.6, 13.2), (0.1, -1), 3.2)])
 
 
 def snap_move_3d():

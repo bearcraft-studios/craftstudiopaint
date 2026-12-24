@@ -229,7 +229,9 @@ fn the_tool_settings_fold_the_categories_and_a_drag_of_a_slider_is_one_step() {
             r.ui.scroll_by(ScrollId::Settings, 40.0);
             seen = r.find(slider).is_some();
         }
-        assert!(seen, "{name}: Position X's slider");
+        let list = (r.ui.extents.get(&ScrollId::Settings).copied(), r.ui.scroll.get(&ScrollId::Settings).copied());
+        let rows = panels::operation_rows(&r.e, 0).iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert!(seen, "{name}: Position X's slider, the list {list:?}: {rows:?}");
         let was = scene(&r).objects[1].position;
         let q = r.rect(slider);
         let y = q.y + q.h / 2.0;

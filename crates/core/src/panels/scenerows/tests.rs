@@ -3,7 +3,7 @@ use craftstudiopaint_engine::scene3d::{
     CAMERA_PRESETS, Follow, PERSPECTIVE_RANGE, Part, Primitive, Projection, Scene, V3,
 };
 
-use super::super::{Control, find_row, operation_rows, press_button, set_property};
+use super::super::{Control, PropertyRow, find_row, operation_rows, press_button, set_property};
 use super::scene_item::*;
 use super::{SCENE_CATEGORIES, scene_rows, set_light_way};
 use crate::editor::Editor;
@@ -43,7 +43,8 @@ fn greyed(e: &Editor, id: u32) -> bool {
 fn a_3d_layer_has_the_categories_and_another_layer_none() {
     let mut e = editor(&[Primitive::Cube]);
     let labels = |e: &Editor| operation_rows(e, 0).iter().map(|r| r.label.clone()).collect::<Vec<_>>();
-    let heads = operation_rows(&e, 0).iter().filter(|r| r.plus.is_some()).count();
+    let is_head = |r: &PropertyRow| (HEAD..HEAD + SCENE_CATEGORIES.len() as u32).contains(&r.item);
+    let heads = operation_rows(&e, 0).iter().filter(|r| is_head(r) && r.plus.is_some()).count();
     assert_eq!(heads, SCENE_CATEGORIES.len());
     assert!(labels(&e).iter().any(|l| l == "Directional light 1"), "{:?}", labels(&e));
     // every row's own item, found again by it

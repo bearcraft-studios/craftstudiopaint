@@ -2293,7 +2293,9 @@ mod tests {
         let paper = got.settings.texture.paper.unwrap();
         assert_eq!(materials::paper_name(paper), "Paper one");
         let p = materials::paper_image(paper).unwrap();
-        assert!(p.sample(30.0, 100.0) > 0.95 && p.sample(220.0, 100.0) < 0.05);
+        // (a thumbnail that small is the picture itself, a pixel to a canvas pixel)
+        assert_eq!(p.across(), 16.0);
+        assert!(p.sample(4.0, 8.0) > 0.95 && p.sample(12.0, 8.0) < 0.05);
         // written again from where it came: its lists and folders go back as they were
         let again = write(&got.name, got.kind, got.icon, &got.settings, Some(&file));
         let db = sqlite::open(&again).unwrap();

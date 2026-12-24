@@ -312,7 +312,7 @@ fn snapping_holds_a_side_to_the_next_objects_and_lets_go() {
         held += u32::from((x - touch).abs() < 1e-2);
         last = x;
     }
-    assert!(held >= 8 && held <= 18, "held at the other's side for {held} of the pointer's pixels");
+    assert!((8..=18).contains(&held), "held at the other's side for {held} of the pointer's pixels");
     assert!(last > touch + 5.0, "and let go past it: {last}");
     e.object_release_3d();
     // turned off, nothing holds
