@@ -1,4 +1,4 @@
-//! The window handed over from Kotlin, and the wgpu surface on it: the crate's only unsafe code.
+//! The window handed over from Kotlin, and the wgpu surface on it (the iPad's: `apple.rs`).
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use craftstudiopaint_gpu::wgpu;
 use jni_sys::{JNIEnv, jclass, jlong, jobject};
 use ndk::native_window::NativeWindow;
+
+/// What the render thread draws into.
+pub(crate) use ndk::native_window::NativeWindow as Window;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 /// Windows acquired from Kotlin and not yet attached, by id.

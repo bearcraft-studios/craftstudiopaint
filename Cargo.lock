@@ -637,6 +637,7 @@ dependencies = [
  "log",
  "miniz_oxide 0.8.9",
  "ndk",
+ "objc2 0.6.5",
  "parking_lot",
  "png",
  "pollster",

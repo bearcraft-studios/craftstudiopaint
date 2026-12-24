@@ -5,14 +5,16 @@
 //! and hand it input; only interface and OS services (windows, files, the pen's events) stay
 //! native.
 //!
-//! On Android the session draws the canvas itself, on a render thread of its own, into the window
-//! Kotlin hands over (`attach_window`); the desktop app draws it with its own device through
-//! [`Session::render`].
+//! On Android and on the iPad the session draws the canvas itself, on a render thread of its own,
+//! into the window the app hands over (`attach_window`), on the iPad with the interface over it
+//! ([`paint`]); the desktop app draws it with its own device through [`Session::render`].
 
 uniffi::setup_scaffolding!();
 
 pub mod animexport;
 pub mod animfile;
+#[cfg(target_os = "ios")]
+mod apple;
 pub mod applog;
 mod brushfile;
 #[cfg(test)]
@@ -30,6 +32,8 @@ pub mod gpu_start;
 mod heldfile;
 pub mod icc;
 pub mod imports;
+#[cfg(any(target_os = "ios", test))]
+pub mod ios;
 #[cfg(test)]
 mod kept_tests;
 pub mod layers;
@@ -44,9 +48,9 @@ mod open_tests;
 #[cfg(test)]
 mod page_tests;
 mod pagefile;
-pub mod panels;
 #[cfg(feature = "paint")]
 pub mod paint;
+pub mod panels;
 pub mod pdf;
 pub mod penpressure;
 pub mod prefs;
@@ -77,10 +81,14 @@ pub const WORKSPACE_FILE_LIMIT: u64 = ui::workspaces::MAX_FILE as u64;
 pub const AUTO_ACTION_FILE_LIMIT: u64 = ui::auto_action::files::MAX_FILE as u64;
 
 pub(crate) use craftstudiopaint_engine::par;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod render;
 #[cfg(target_os = "android")]
 mod window;
+
+// the iPad's app has no interface but the one the core paints
+#[cfg(all(target_os = "ios", not(feature = "paint")))]
+compile_error!("the iPad's app is built with the feature `paint` (see ios/build-rust.sh)");
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -158,14 +166,17 @@ pub(crate) struct State {
     pub(crate) editor: Editor,
     pub(crate) ui: Ui,
     touches: touch::Touches,
-    /// The window drawn into (Android), in pixels.
+    /// The window drawn into (Android, the iPad), in pixels.
     pub(crate) window_size: (u32, u32),
     pub(crate) reconfigure: bool,
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub(crate) stop: bool,
     /// The revision last drawn into the window.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub(crate) drawn: u64,
+    /// The interface's frame painted over the canvas (the iPad).
+    #[cfg(feature = "paint")]
+    pub(crate) shown: paint::over::Shown,
     /// Where the settings are kept (none: not kept), what was last kept, and the state they
     /// were last looked at in.
     settings_dir: Option<std::path::PathBuf>,
@@ -542,7 +553,7 @@ impl Shared {
 #[derive(uniffi::Object)]
 pub struct Session {
     shared: Arc<Shared>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -848,6 +859,16 @@ impl Session {
         out
     }
 
+    /// See [`Session::pointer_report`], the samples as events made at `now` at the latest.
+    pub(crate) fn report(&self, events: impl Iterator<Item = PointerEvent>, now: f64) -> PointerReport {
+        self.with_canvas_state(|st| {
+            for ev in events {
+                self.take_pointer(st, ev, now);
+            }
+            st.reported(now)
+        })
+    }
+
     /// One pointer event taken in: the interface's, or the canvas's (see [`Session::pointer`]).
     fn take_pointer(&self, st: &mut State, event: PointerEvent, arrived: f64) -> Option<TouchOutcome> {
         if event.kind != PointerKind::Touch {
@@ -958,7 +979,7 @@ fn tool_in_hand(e: &Editor) -> (usize, Option<usize>) {
 }
 
 /// What the canvas's picture depends on: the document and view, and the surround's colour.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 pub(crate) fn canvas_key(st: &State) -> u64 {
     st.editor.revision() ^ (u64::from(st.ui.theme() == ThemeKind::Light) << 63)
 }
@@ -1009,8 +1030,8 @@ impl Session {
     /// A session on a new document of `width` × `height` pixels at `dpi`.
     #[uniffi::constructor]
     pub fn with_canvas(width: u32, height: u32, dpi: u32) -> Arc<Self> {
-        #[cfg(target_os = "android")]
-        applog::init_android_log();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        applog::init_system_log();
         let document = Document::new(width, height, dpi);
         log::info!("session on a {}×{} canvas at {} dpi", document.width, document.height, document.dpi);
         let editor = Editor::new(document);
@@ -1023,6 +1044,8 @@ impl Session {
             reconfigure: true,
             stop: false,
             drawn: 0,
+            #[cfg(feature = "paint")]
+            shown: paint::over::Shown::default(),
             settings_dir: None,
             kept: None,
             kept_key: 0,
@@ -1051,7 +1074,7 @@ impl Session {
                 slow_ui: Mutex::default(),
                 memory_told: Mutex::default(),
             }),
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             thread: std::sync::Mutex::new(None),
         })
     }
@@ -1134,12 +1157,7 @@ impl Session {
     /// app has to read again.
     pub fn pointer_report(&self, samples: Vec<PointerSample>) -> PointerReport {
         let now = self.shared.now();
-        self.with_canvas_state(|st| {
-            for s in &samples {
-                self.take_pointer(st, s.event(now), now);
-            }
-            st.reported(now)
-        })
+        self.report(samples.iter().map(|s| s.event(now)), now)
     }
 
     /// The system called off all that is down without saying what that was (one finger at the screen's
@@ -1355,7 +1373,7 @@ impl Session {
         });
     }
 
-    /// Looks at the memory in use (Android, every few seconds and when the system says it runs short):
+    /// Looks at the memory in use (the tablet apps, every few seconds and when the system says it runs short):
     /// `low` when the system says so, and may then end the app.
     pub fn mind_memory(&self, low: bool) {
         if let Some(m) = memory::Memory::now() {
@@ -2326,14 +2344,16 @@ impl Session {
         self.edit(Editor::redo)
     }
 
-    // ---- the window (Android) ----
+    // ---- the window (Android, the iPad) ----
 
-    /// Starts drawing into the window `window` (an id from `NativeWindows.acquire`), `width` ×
-    /// `height` pixels. The session owns the window from here on.
+    /// Starts drawing into the window `window` (an id from `NativeWindows.acquire`, on the iPad from
+    /// `acquire_layer`), `width` × `height` pixels. The session owns the window from here on.
     pub fn attach_window(&self, window: u64, width: u32, height: u32) -> Result<(), SessionError> {
         self.detach_window();
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
+            #[cfg(target_os = "ios")]
+            use apple as window;
             let native =
                 window::take(window).ok_or_else(|| SessionError::Window { reason: format!("no window {window}") })?;
             self.with(|st| {
@@ -2350,10 +2370,10 @@ impl Session {
             *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
             Ok(())
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let _ = (width, height);
-            Err(SessionError::Window { reason: format!("windows are the Android app's only (asked for {window})") })
+            Err(SessionError::Window { reason: format!("only the tablet apps hand windows over (asked for {window})") })
         }
     }
 
@@ -2370,7 +2390,7 @@ impl Session {
     /// Stops drawing and lets go of the window (call before the platform destroys it). Returns
     /// once the render thread has finished.
     pub fn detach_window(&self) {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(handle) = handle {
@@ -2379,6 +2399,20 @@ impl Session {
                 self.with(|st| st.stop = false);
             }
         }
+    }
+}
+
+#[cfg(feature = "paint")]
+#[uniffi::export]
+impl Session {
+    /// Has the interface as it is now painted over the canvas in the window drawn into (the iPad's
+    /// app, which leaves its painting to the core), and says what of it is the app's own to show.
+    pub fn show_interface(&self) -> paint::over::ShownInterface {
+        let frame = self.ui_frame();
+        let shown = paint::over::ShownInterface { field: frame.field.clone(), navigation_bar: frame.navigation_bar };
+        self.look(|st| st.shown.show(Arc::new(frame)));
+        self.shared.wake.notify_all();
+        shown
     }
 }
 
@@ -2541,6 +2575,8 @@ pub fn system_font_folders() -> Vec<String> {
     } else if cfg!(target_os = "windows") {
         out.extend(var("WINDIR").or_else(|| var("SystemRoot")).map(|w| w.join("Fonts")));
         out.extend(var("LOCALAPPDATA").map(|l| l.join("Microsoft").join("Windows").join("Fonts")));
+    } else if cfg!(target_os = "ios") {
+        out.push(std::path::PathBuf::from("/System/Library/Fonts"));
     } else if cfg!(target_os = "macos") {
         out.extend(["/System/Library/Fonts", "/Library/Fonts"].map(std::path::PathBuf::from));
         out.extend(home.map(|h| h.join("Library").join("Fonts")));
@@ -3011,7 +3047,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_belong_to_the_android_app() {
+    fn windows_belong_to_the_tablet_apps() {
         let s = Session::new();
         if cfg!(not(target_os = "android")) {
             assert!(s.attach_window(1, 10, 10).is_err());

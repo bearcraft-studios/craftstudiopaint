@@ -11,6 +11,8 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOp
 use crate::ui::Align;
 use crate::{Icon, Shape, UiFrame, UiImage};
 
+pub mod over;
+
 /// An `0xAARRGGBB` colour from the core.
 pub fn argb(c: u32) -> Color32 {
     Color32::from_rgba_unmultiplied((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8)

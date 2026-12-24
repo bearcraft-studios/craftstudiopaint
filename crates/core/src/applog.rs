@@ -124,9 +124,32 @@ pub fn install(system: Option<Box<dyn log::Log>>) {
     });
 }
 
+/// The iPad's: the app's standard error, which a computer it is plugged into shows.
+#[cfg(target_os = "ios")]
+struct Console;
+
+#[cfg(target_os = "ios")]
+impl log::Log for Console {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+    }
+
+    fn flush(&self) {}
+}
+
+/// The iPad's console as the system's log, under the app's.
+#[cfg(target_os = "ios")]
+pub(crate) fn init_system_log() {
+    install(Some(Box::new(Console)));
+}
+
 /// Android's log as the system's (tagged with the app's name), under the app's.
 #[cfg(target_os = "android")]
-pub(crate) fn init_android_log() {
+pub(crate) fn init_system_log() {
     let system = android_logger::AndroidLogger::new(
         android_logger::Config::default().with_tag("craftstudiopaint").with_max_level(log::LevelFilter::Info),
     );
@@ -211,8 +234,8 @@ pub(crate) fn told() -> Vec<String> {
 #[uniffi::export]
 pub fn set_log_folder(dir: String) -> bool {
     // (the logger itself, if this comes before any session)
-    #[cfg(target_os = "android")]
-    init_android_log();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    init_system_log();
     let dir = PathBuf::from(dir);
     let mut file = FILE.lock();
     if file.as_ref().is_some_and(|(d, _)| *d == dir) {

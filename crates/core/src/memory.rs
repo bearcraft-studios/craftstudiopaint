@@ -29,7 +29,7 @@ pub(crate) fn undo_most(total: Option<u64>, share: u32, desktop: bool) -> u64 {
 }
 
 /// The bytes the canvas may take on a GPU that shares the device's memory.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 pub(crate) fn canvas_on_gpu(total: Option<u64>) -> u64 {
     total.map_or(u64::MAX, |t| t / 8)
 }
@@ -194,6 +194,7 @@ pub struct Memory {
 
 impl Memory {
     /// The memory now; none where the system has no such files.
+    #[cfg(not(target_os = "ios"))]
     pub fn now() -> Option<Memory> {
         if !cfg!(any(target_os = "android", target_os = "linux")) {
             return None;
@@ -202,6 +203,13 @@ impl Memory {
         Memory::read(&read("/proc/meminfo")?, &read("/proc/self/status")?)
     }
 
+    /// The memory now: what this app may still take is what the system will let it have.
+    #[cfg(target_os = "ios")]
+    pub fn now() -> Option<Memory> {
+        crate::apple::memory()
+    }
+
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     fn read(meminfo: &str, status: &str) -> Option<Memory> {
         let kb = |text: &str, name: &str| {
             let line = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))?;

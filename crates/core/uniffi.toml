@@ -3,3 +3,9 @@
 [bindings.kotlin]
 package_name = "io.github.artcraftandroid.craftstudiopaint.core"
 cdylib_name = "craftstudiopaint_core"
+
+# the iPad's app (ios/)
+[bindings.swift]
+module_name = "CraftStudioPaintCore"
+ffi_module_name = "CraftStudioPaintCoreFFI"
+ffi_module_filename = "CraftStudioPaintCoreFFI"

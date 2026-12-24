@@ -207,7 +207,7 @@ impl Start {
     /// The backend tried failed before it was kept (it panicked, lost its device or showed
     /// nothing): the next try, in this run or the next, is on the one after it. Whether one was
     /// being tried.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub(crate) fn failed(&self) -> bool {
         let mut tried = self.tried.lock();
         let Some(t) = tried.as_mut() else { return false };
@@ -231,7 +231,7 @@ impl Start {
 }
 
 /// A device's first frames in the window: whether it shows any, and when its backend is kept.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 #[derive(Default)]
 pub(crate) struct FirstFrames {
     /// When its first frame was first asked for.
@@ -241,7 +241,7 @@ pub(crate) struct FirstFrames {
     shown: bool,
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 impl FirstFrames {
     /// A frame is asked for at `now`.
     pub(crate) fn asked(&mut self, now: Instant) {
@@ -337,7 +337,7 @@ pub fn drew() {
 }
 
 /// The device failed: whether its backend was still being tried ([`Start::failed`]).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn failed() -> bool {
     START.failed()
 }

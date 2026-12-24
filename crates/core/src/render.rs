@@ -1,20 +1,53 @@
-//! The render thread (Android): owns the window's surface and draws a frame whenever what the
-//! canvas shows changes, the window's size changes, or it is told to stop.
+//! The render thread (Android, the iPad): owns the window's surface and draws a frame whenever what
+//! the canvas shows changes, the window's size changes, or it is told to stop. On the iPad the
+//! interface is drawn over the canvas in the same frame, and again when it changes.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use craftstudiopaint_gpu::{Gpu, Losses, Renderer, wgpu};
-use ndk::native_window::NativeWindow;
 
 use crate::Shared;
+#[cfg(target_os = "ios")]
+use crate::apple as window;
 use crate::gpu_start::{self, FirstFrames};
+#[cfg(target_os = "ios")]
+use crate::paint::over::Interface;
+#[cfg(target_os = "android")]
+use crate::window;
+use window::Window;
 
 /// The frames a surface refuses in a row (4 ms apart) before its device is taken as lost.
 const REFUSED_MOST: u32 = 250;
 
-pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
+/// Android's interface, which its app paints itself in a window over the canvas's.
+#[cfg(target_os = "android")]
+#[derive(Default)]
+struct Interface;
+
+#[cfg(target_os = "android")]
+impl Interface {
+    fn made_for(&mut self, _: &Gpu, _: wgpu::TextureFormat) {}
+
+    fn marches(&self) -> Option<f64> {
+        None
+    }
+
+    fn due(&self, _: &crate::State, _: f64) -> bool {
+        false
+    }
+
+    fn gather(&mut self, _: &mut crate::State, _: f64, _: (u32, u32)) {}
+
+    fn draw(&mut self, _: &Gpu, _: &wgpu::TextureView) -> Vec<wgpu::CommandBuffer> {
+        Vec::new()
+    }
+}
+
+pub(crate) fn run(shared: Arc<Shared>, window: Window) {
+    #[cfg(target_os = "ios")]
+    window::draws();
     let mut losses = Losses::default();
     // a device lost, or one that couldn't be made: another, after a while when it was soon
     loop {
@@ -51,6 +84,10 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
 }
 
 /// Told once when no backend shows the canvas.
+#[cfg(target_os = "ios")]
+const NO_CANVAS: &str = "This device's graphics couldn't be started, so the canvas can't be shown. The app keeps trying. \
+                         Closing other apps or restarting the device may help; if it doesn't, share the log from Help.";
+#[cfg(target_os = "android")]
 const NO_CANVAS: &str = "This device's graphics couldn't be started, with Vulkan or with OpenGL ES, so the canvas \
                          can't be shown. The app keeps trying. Closing other apps or restarting the device may help; \
                          if it doesn't, share the log from Help.";
@@ -67,18 +104,18 @@ enum End {
 }
 
 /// The window's surface and a device to draw on it, on one of `backends`.
-fn device_on(window: &NativeWindow, backends: wgpu::Backends) -> Result<(wgpu::Surface<'static>, Gpu), String> {
+fn device_on(window: &Window, backends: wgpu::Backends) -> Result<(wgpu::Surface<'static>, Gpu), String> {
     let mut about = wgpu::InstanceDescriptor::new_without_display_handle();
     about.backends = backends;
     let instance = wgpu::Instance::new(about);
-    let surface = crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
+    let surface = window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
     let gpu = Gpu::for_surface(instance, &surface)?;
     Ok((surface, gpu))
 }
 
 /// Draws into `window` until told to stop or until the GPU's device is lost, shows nothing or can't
 /// be made, on the backend [`gpu_start`] begins from.
-fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> End {
+fn draw_until_lost(shared: &Shared, window: &Window, losses: &Losses) -> End {
     let (surface, gpu) = match gpu_start::start(|backends| device_on(window, backends)) {
         Ok(made) => made,
         Err(e) => {
@@ -89,6 +126,7 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> E
     let on_gl = gpu.adapter.get_info().backend == wgpu::Backend::Gl;
     let mut first = FirstFrames::default();
     let mut renderer: Option<Renderer> = None;
+    let mut interface = Interface::default();
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let mut refused = 0;
     loop {
@@ -109,12 +147,17 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> E
         }
         let (size, reconfigure) = {
             let mut st = shared.state.lock();
-            while !st.stop && !st.reconfigure && st.drawn == crate::canvas_key(&st) {
+            while !st.stop && !st.reconfigure && st.drawn == crate::canvas_key(&st) && !interface.due(&st, shared.now())
+            {
                 if st.editor.wants_ticks() {
                     // a stroke spraying while the pen is held still: more dabs each frame
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     let now = shared.now();
                     st.editor.tick(now);
+                } else if let Some(at) = interface.marches() {
+                    // (it stands still meanwhile: the first frames are looked at when it moves on)
+                    let wait = (at - shared.now()).max(0.0);
+                    shared.wake.wait_for(&mut st, Duration::from_secs_f64(wait));
                 } else if let Some(at) = first.keeps() {
                     if shared.wake.wait_until(&mut st, at).timed_out() {
                         break;
@@ -126,7 +169,7 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> E
             if st.stop {
                 return End::Stopped;
             }
-            if !st.reconfigure && st.drawn == crate::canvas_key(&st) {
+            if !st.reconfigure && st.drawn == crate::canvas_key(&st) && !interface.due(&st, shared.now()) {
                 // nothing new to draw: the canvas has stood long enough
                 continue;
             }
@@ -151,6 +194,7 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> E
                     }
                     Err(e) => log::warn!("whether the canvas shows couldn't be checked: {e}"),
                 }
+                interface.made_for(&gpu, c.format);
                 renderer = Some(r);
             }
         }
@@ -201,9 +245,11 @@ fn draw_until_lost(shared: &Shared, window: &NativeWindow, losses: &Losses) -> E
             let surround = st.ui.theme().colours().surround;
             let commands = crate::draw(&st.editor, surround, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
             shared.frame_drawn(r.last_work());
+            interface.gather(&mut st, began, size);
             commands
         };
-        gpu.queue.submit([commands]);
+        let over = interface.draw(&gpu, &view);
+        gpu.queue.submit([commands].into_iter().chain(over));
         gpu.queue.present(frame);
         shared.frame_shown();
         first.shown(Instant::now());

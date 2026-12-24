@@ -88,7 +88,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     let mut output = ctx.run_ui(input(), |ui| ui::editor(ui, &session, &mut state));
     textures.append(std::mem::take(&mut output.textures_delta));
+    let pixels = picture(&gpu, &session, &ctx, textures, output, (pw, ph))?;
+    let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut png = png::Encoder::new(std::io::BufWriter::new(file), pw, ph);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    let mut writer = png.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    log::info!("snapshot {pw}×{ph} written to {path}");
+    Ok(())
+}
 
+/// The canvas with the interface of `output` over it, as the window shows them, RGBA.
+fn picture(
+    gpu: &Gpu,
+    session: &Session,
+    ctx: &egui::Context,
+    mut textures: egui::TexturesDelta,
+    output: egui::FullOutput,
+    (pw, ph): (u32, u32),
+) -> Result<Vec<u8>, String> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("snapshot"),
@@ -131,15 +150,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
     }
     gpu.queue.submit([canvas_cmds].into_iter().chain(uploads).chain([encoder.finish()]));
-    let pixels = read_texture(&gpu, &target, pw, ph)?;
-    let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut png = png::Encoder::new(std::io::BufWriter::new(file), pw, ph);
-    png.set_color(png::ColorType::Rgba);
-    png.set_depth(png::BitDepth::Eight);
-    let mut writer = png.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
-    log::info!("snapshot {pw}×{ph} written to {path}");
-    Ok(())
+    read_texture(gpu, &target, pw, ph)
 }
 
 /// Sets the document up for a scene: `drawn` draws a pen stroke pressed harder as it goes and
@@ -1910,4 +1921,94 @@ fn quarters_png(w: u32, h: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use craftstudiopaint_core::paint::over::Over;
+
+    /// A small tablet's screen held sideways: interface units, and pixels to one.
+    const TABLET: (f32, f32) = (1133.0, 744.0);
+    /// A phone's.
+    const PHONE: (f32, f32) = (402.0, 874.0);
+
+    /// The tablet app's interface in `kind`'s layout, in a window of `size` units, `scale` pixels each.
+    fn app(kind: LayoutKind, size: (f32, f32), scale: f32) -> Arc<Session> {
+        let s = Session::for_app(LayoutKind::Tablet, false);
+        s.set_viewport(size.0 * scale, size.1 * scale, scale, 0.0, 0.0, 0.0, 0.0);
+        s.with_ui(|ui, e, t| {
+            ui.act(e, t, Action::Layout(kind));
+            ui.frame(e, t);
+            ui.settle_fade();
+        });
+        s
+    }
+
+    /// The window as the desktop paints it.
+    fn by_the_window(gpu: &Gpu, s: &Arc<Session>, size: (f32, f32), scale: f32) -> Vec<u8> {
+        let ctx = egui::Context::default();
+        let mut state = UiState::default();
+        state.headless = true;
+        let mut textures = egui::TexturesDelta::default();
+        let mut last = None;
+        for _ in 0..2 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1))),
+                ..Default::default()
+            };
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+            let mut output = ctx.run_ui(raw, |ui| ui::editor(ui, s, &mut state));
+            textures.append(std::mem::take(&mut output.textures_delta));
+            if let Some(before) = last.replace(output) {
+                before.drop_without_applying_deltas();
+            }
+        }
+        let pixels = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+        picture(gpu, s, &ctx, textures, last.expect("a frame"), pixels).expect("a picture")
+    }
+
+    /// The window as the core paints it by itself (the iPad's app).
+    fn by_the_core(gpu: &Gpu, s: &Arc<Session>, size: (f32, f32), scale: f32) -> Vec<u8> {
+        let (w, h) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("the core's"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut canvas = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let under = s.render(&mut canvas, &gpu.device, &gpu.queue, &view, (w, h));
+        let mut over = Over::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let frame = s.ui_frame();
+        over.paint(&gpu.device, &gpu.queue, &frame, None, (w, h), scale, &mut |id| s.ui_image(id));
+        gpu.queue.submit([under].into_iter().chain(over.draw(&gpu.device, &gpu.queue, &view)));
+        read_texture(gpu, &target, w, h).expect("read back")
+    }
+
+    #[test]
+    fn the_core_paints_the_interface_as_the_window_does() {
+        let Ok(gpu) = Gpu::headless() else { return };
+        for (kind, size, scale) in
+            [(LayoutKind::Tablet, TABLET, 2.0), (LayoutKind::Desktop, TABLET, 2.0), (LayoutKind::Mobile, PHONE, 3.0)]
+        {
+            let s = app(kind, size, scale);
+            let window = by_the_window(&gpu, &s, size, scale);
+            let core = by_the_core(&gpu, &s, size, scale);
+            assert_eq!(window.len(), core.len());
+            let apart = |(a, b): (&u8, &u8)| a.abs_diff(*b) > 2;
+            let different = window.iter().zip(&core).filter(|p| apart(*p)).count();
+            assert_eq!(different, 0, "{kind:?} at {size:?}");
+            // and there is something to compare
+            assert!(window.chunks_exact(4).any(|p| Some(p) != window.get(..4)));
+        }
+    }
 }

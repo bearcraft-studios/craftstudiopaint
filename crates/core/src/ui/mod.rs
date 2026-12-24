@@ -1538,6 +1538,12 @@ impl Ui {
         }
     }
 
+    /// The window's pixels to a unit of the frames' shapes.
+    #[cfg(feature = "paint")]
+    pub(crate) fn app_density(&self) -> f32 {
+        self.app_density
+    }
+
     /// The system's keyboard covers `height` pixels of the window's foot (0: it is away).
     pub fn set_keyboard(&mut self, e: &Editor, height: f32) {
         let height = if height.is_finite() { height.max(0.0) } else { 0.0 };
