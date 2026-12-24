@@ -514,7 +514,8 @@ impl TipPicture {
             to_bytes(&v.iter().zip(&paint).map(|(v, a)| if *a > 0.0 { v / a } else { 0.0 }).collect::<Vec<_>>())
         };
         let colours: Option<Vec<u8>> = coloured.then(|| {
-            let planes = [0usize, 1, 2].map(|k| share(part(&|p| alpha(p) * f32::from(p[k]) / 255.0)));
+            let planes =
+                [0usize, 1, 2].map(|k| share(part(&|p| alpha(p) * f32::from(p.get(k).copied().unwrap_or(0)) / 255.0)));
             let [r, g, b] = &planes;
             r.iter().zip(g).zip(b).flat_map(|((r, g), b)| [*r, *g, *b]).collect()
         });

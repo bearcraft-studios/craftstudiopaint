@@ -1920,7 +1920,7 @@ mod tests {
         };
         let l = d.layer_mut(id).unwrap();
         square(&mut l.pixels, 8, 24);
-        let mut mask = Mask::new(64, 64);
+        let mut mask = Mask::clear(64, 64);
         // its right half hidden
         square(&mut mask.hidden, 16, 24);
         l.mask = Some(mask);
