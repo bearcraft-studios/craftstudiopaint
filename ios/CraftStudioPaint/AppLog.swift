@@ -1,4 +1,5 @@
 import MetricKit
+import os
 import UIKit
 
 /// What the app's log takes from the system: the device, a crash of the app's own Swift, how earlier
