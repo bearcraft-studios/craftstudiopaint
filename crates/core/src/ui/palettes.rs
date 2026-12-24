@@ -3592,15 +3592,15 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             };
             let h = (wedge.h - 2.0) * fill;
             let x = wedge.x + wedge.w * k as f32 / cols as f32;
-            out.rect(R::new(x, wedge.bottom() - 1.0 - h, wedge.w / cols as f32 + 0.05, h), NAV_SHAPE);
+            out.rect(R::new(x, wedge.bottom() - 1.0 - h, wedge.w / cols as f32 + 0.05, h), th.track);
         }
         out.outline(wedge, NAV_RIM, 1.0 / 1.5, 0.0);
         let size = super::layout::words_text(TEXT - 1.0);
         out.text(R::new(wedge.x + 3.0, wedge.y, wedge.w - 4.0, wedge.h), value, size, th.text, Align::Left);
         let kx = wedge.x + wedge.w * t.clamp(0.0, 1.0);
         let knob = R::new(kx - 2.0, wedge.y - 1.5, 4.0, wedge.h + 3.0);
-        out.rect(knob, NAV_KNOB);
-        out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
+        out.rect(knob, shade(th, NAV_KNOB, th.knob[1]));
+        out.outline(knob, shade(th, NAV_KNOB_RIM, th.knob[0]), 1.0 / 1.5, 0.0);
         out.hit(wedge, Hit::Slider(slider));
         // measured: the buttons' middles 194.5, 152.5, 110.5, 64.5 and 22.5 px from the palette's
         // right, their icons 24 px across, a line 87 px from the right between the third and fourth
@@ -3859,19 +3859,20 @@ fn nav_box(out: &mut Out, b: R, ramp: bool, t: Option<f32>, th: &Theme) {
         };
         let h = (b.h - 2.0) * fill;
         let x = b.x + b.w * k as f32 / cols as f32;
-        out.rect(R::new(x, b.bottom() - 1.0 - h, b.w / cols as f32 + 0.05, h), NAV_SHAPE);
+        out.rect(R::new(x, b.bottom() - 1.0 - h, b.w / cols as f32 + 0.05, h), th.track);
     }
     out.outline(b, NAV_RIM, 1.0 / 1.5, 0.0);
     if let Some(t) = t {
         let kx = b.x + b.w * t.clamp(0.0, 1.0);
         let knob = R::new(kx - 2.0, b.y - 1.5, 4.0, b.h + 3.0);
-        out.rect(knob, NAV_KNOB);
-        out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
+        out.rect(knob, shade(th, NAV_KNOB, th.knob[1]));
+        out.outline(knob, shade(th, NAV_KNOB_RIM, th.knob[0]), 1.0 / 1.5, 0.0);
     }
 }
 
-/// The navigator's sliders (measured): the dark shape, the box's rim, the handle and its rim.
-const NAV_SHAPE: u32 = 0x313131;
+/// The navigator's sliders (measured in the dark interface): the box's rim, the handle and its rim.
+/// The shape is the theme's track. GUESS: the light interface's shape, handle and rim are the ones
+/// measured on the zoom and angle boxes under the canvas.
 const NAV_RIM: u32 = 0x848484;
 const NAV_KNOB: u32 = 0x676767;
 const NAV_KNOB_RIM: u32 = 0x454545;
@@ -4476,8 +4477,8 @@ fn layer_props_row(out: &mut Out, p: &layers::LayerPanel, r: R, th: &Theme) {
     if !p.paper {
         let t = p.opacity / 100.0;
         let knob = R::new(slider.x + slider.w * t - 2.0, top.y + 1.0, 4.0, 19.0);
-        out.rect(knob, NAV_KNOB);
-        out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
+        out.rect(knob, shade(th, NAV_KNOB, th.knob[1]));
+        out.outline(knob, shade(th, NAV_KNOB_RIM, th.knob[0]), 1.0 / 1.5, 0.0);
         out.hit(R::new(slider.x, top.y, slider.w, top.h), Hit::Slider(SliderId::LayerOpacity));
         // measured at 150 %: the number's figures from 7 px under the row's top, 5 px higher and
         // further right than the row's middle and our old box put them

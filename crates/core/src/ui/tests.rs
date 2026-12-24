@@ -14415,3 +14415,29 @@ fn the_colour_sets_menu_imports_and_exports_colour_set_files() {
     r.ui.act(&mut r.e, &mut r.t, Action::ColourSetExport);
     assert!(r.ui.take_requests().contains(&UiRequest::ExportColourSet { name }));
 }
+
+#[test]
+fn the_navigators_sliders_keep_their_numbers_readable_in_the_light_interface() {
+    let shapes = |kind: ThemeKind| {
+        let mut r = Rig::new(LayoutKind::Desktop);
+        r.ui.theme = kind;
+        let shapes = r.frame().shapes;
+        // the palette's zoom box stands above the canvas window's own
+        let zooms = r.ui.hits.iter().filter(|(_, h)| *h == Hit::Slider(SliderId::Zoom));
+        let b = zooms.map(|(b, _)| *b).min_by(|a, b| a.y.total_cmp(&b.y)).expect("a zoom box");
+        // the shape's columns inside the zoom box, by colour
+        let columns = |c: u32| {
+            rects_of(&shapes, c)
+                .into_iter()
+                .filter(|q| {
+                    q.w < 2.0 && q.x >= b.x && q.right() <= b.right() + 0.1 && q.y >= b.y && q.bottom() <= b.bottom()
+                })
+                .count()
+        };
+        (columns(0x313131), columns(0xB8B8B8))
+    };
+    // measured in the dark interface; the light one's as on the boxes under the canvas
+    let (dark, light) = (shapes(ThemeKind::Dark), shapes(ThemeKind::Light));
+    assert!(dark.0 >= 60 && dark.1 == 0, "{dark:?}");
+    assert!(light.1 >= 60 && light.0 == 0, "{light:?}");
+}
