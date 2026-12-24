@@ -340,6 +340,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         super::advanced::draw(&mut out, ui, e, th);
         super::advanced::draw_dynamics(&mut out, ui, e, th);
         super::advanced::draw_targets(&mut out, ui, e, th);
+        super::pen_pressure::draw(&mut out, ui, th);
         // a palette dragged: its ghost and where it would land; a material dragged towards the canvas
         super::docking::draw_drag(&mut out, ui, e, t, th);
         super::materials::draw_drag(&mut out, ui);
@@ -530,6 +531,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 out.hit(ui.area, Hit::Block);
                 let r = d.rect_in(ui.area, ui.dialog_lift());
                 super::modifier_keys::draw(&mut out, r, m, th, Some(ui));
+            }
+            // Shortcut Settings' rows read the menus and the tools, and scroll
+            super::Dialog::Shortcuts(s) => {
+                out.hit(ui.area, Hit::Block);
+                let r = d.rect_in(ui.area, ui.dialog_lift());
+                super::shortcut_settings::draw(&mut out, ui, e, r, s, th);
             }
             super::Dialog::Story(s) => {
                 // New's comic page's body scrolled as the wheel or a drag left it
@@ -743,6 +750,12 @@ fn screen_pick_box(out: &mut Out, area: R, sp: super::ScreenPick) {
 
 /// The lines of menu `m` (a menu bar menu, the save button's list, the menu button's list).
 pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
+    let mut items = menu_lines(ui, e, m);
+    super::keys::show_keys(e, &mut items);
+    items
+}
+
+fn menu_lines(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
     match m {
         SAVE_MENU => vec![
             Item {

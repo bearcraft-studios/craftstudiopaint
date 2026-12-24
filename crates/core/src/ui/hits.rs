@@ -316,6 +316,10 @@ pub enum Action {
     /// The advanced tool settings window opened (or closed again), and closed.
     Advanced,
     AdvancedClose,
+    /// Shortcut Settings opened, and its buttons.
+    Shortcuts(super::shortcut_settings::ShortcutAction),
+    /// Pen Pressure Settings' window opened, and its buttons.
+    PenPressure(super::pen_pressure::PressureAction),
     /// The sub tool in hand: back to its defaults (asked first), its settings made its defaults,
     /// a copy made (its dialog first), deleted (asked first), its properties' dialog.
     AskReset,
@@ -578,6 +582,8 @@ pub enum SliderId {
     DisplayDpi,
     /// The freeform gradient's Output Settings graph (`ui::output_curve`).
     OutputCurve,
+    /// Pen Pressure Settings' graph (`ui::pen_pressure`).
+    PenPressure,
     /// Convert to lines and tones' numbers (`ui::linetone`).
     LineTone(u8),
     /// The layer properties' sliders: the border's thickness, the black and white expression's
@@ -1055,6 +1061,8 @@ pub enum Hit {
     /// The advanced tool settings' title bar (dragged, it moves the window), a category, a
     /// row's eye.
     AdvancedMove,
+    /// Pen Pressure Settings' title bar: dragged, it moves the window.
+    PenPressureMove,
     AdvancedCategory(u8),
     AdvancedEye(u32),
     /// A setting's dynamics button: its popup opened.
@@ -1102,6 +1110,7 @@ impl Hit {
                 | Hit::Scroll(_)
                 | Hit::DialogMove
                 | Hit::AdvancedMove
+                | Hit::PenPressureMove
                 | Hit::PickSquare
                 | Hit::PickHue
                 | Hit::PickRing

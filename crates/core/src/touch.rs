@@ -335,8 +335,8 @@ pub struct Touches {
     pub settings: GestureSettings,
     pub limits: TouchLimits,
     pub mode: ToolMode,
-    /// A tool's key held down (the temporary tool switch).
-    pub tool_hold: Option<crate::commands::ToolHold>,
+    /// The pressure curve tried while Pen Pressure Settings shows, in the preferences' place.
+    pub trial: Option<crate::penpressure::Trial>,
     /// The pointer's buttons held, as the shell tells them (the modifier key settings' bits).
     pub buttons: u32,
     /// The pointer drawing with a tool for the moment (the eraser, ...), and what to go back to.
@@ -526,6 +526,10 @@ impl Touches {
             p if p == 0.0 && ev.kind == PointerKind::Pen && self.pen_presses => 0.0,
             _ => 1.0,
         };
+        let (pressure, ev) = match self.pen_pressed(e, &ev, pressure) {
+            Some(pressure) => (pressure, PointerEvent { pressure, ..ev }),
+            None => (pressure, ev),
+        };
         match ev.kind {
             PointerKind::Pen | PointerKind::Mouse => {
                 self.pen_about(&ev);
@@ -542,6 +546,19 @@ impl Touches {
                 done
             }
         }
+    }
+
+    /// A pen's `pressure` through the app's curve (Pen Pressure Settings; the one tried while its window
+    /// shows); none with a straight one, and for a pointer with no pressure of its own: it stays as it is.
+    fn pen_pressed(&mut self, e: &Editor, ev: &PointerEvent, pressure: f32) -> Option<f32> {
+        if ev.kind != PointerKind::Pen || !self.pen_presses {
+            return None;
+        }
+        if let Some(t) = self.trial.as_mut() {
+            t.saw(pressure);
+        }
+        let curve = self.trial.as_ref().map_or(&e.prefs().pen_pressure, |t| &t.curve);
+        (!curve.is_linear()).then(|| curve.eval(pressure))
     }
 
     /// The keys held changed: Ctrl let go ends the object tool's moment (measured: what it

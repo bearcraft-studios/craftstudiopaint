@@ -829,6 +829,8 @@ pub enum Dialog {
     AddTool(super::tool_materials::AddTool),
     /// Modifier Key Settings: the settings as changed in it.
     ModifierKeys(Box<super::modifier_keys::ModifierKeysDialog>),
+    /// Shortcut Settings: the keys as changed in it.
+    Shortcuts(Box<super::shortcut_settings::ShortcutSettings>),
     /// Add from default: the tool in hand's default sub tools, one chosen.
     AddDefault(super::tool_materials::AddDefault),
     /// An animation dialog (see `ui::animation`).
@@ -2553,6 +2555,10 @@ impl Dialog {
             (Dialog::BarSettings(b), ChoiceId::BarSource) => {
                 (super::bar_settings::SOURCES.iter().map(|s| (*s).to_owned()).collect(), Some(b.source))
             }
+            (Dialog::Shortcuts(d), ChoiceId::BarSource) => {
+                let names = super::bar_settings::SOURCES.iter().take(super::shortcut_settings::CATEGORIES);
+                (names.map(|s| (*s).to_owned()).collect(), Some(d.source))
+            }
             (Dialog::ModifierKeys(m), ChoiceId::AdjustList(list)) => m.choices(list),
             (Dialog::AddDefault(a), ChoiceId::AdjustList(super::tool_materials::DEFAULT_GROUP_LIST)) => {
                 (a.groups.iter().map(|g| g.0.clone()).collect(), Some(a.group))
@@ -2693,6 +2699,7 @@ impl Dialog {
                 }
             }
             (Dialog::BarSettings(b), ChoiceId::BarSource) => b.choose_source(i),
+            (Dialog::Shortcuts(d), ChoiceId::BarSource) => d.choose_source(i),
             (Dialog::NewCanvas(n), ChoiceId::NewExpression) => n.expression = i.min(2),
             (Dialog::ModifierKeys(m), ChoiceId::AdjustList(list)) => m.choose(list, i),
             (Dialog::AddDefault(a), ChoiceId::AdjustList(super::tool_materials::DEFAULT_GROUP_LIST)) => {
@@ -2758,6 +2765,7 @@ impl Dialog {
             Dialog::RegisterMaterial(_) => "Material property",
             Dialog::AddTool(_) => "Add tool",
             Dialog::ModifierKeys(_) => "Modifier Key Settings",
+            Dialog::Shortcuts(_) => "Shortcut Settings",
             Dialog::AddDefault(_) => "Add from default",
             Dialog::DeleteGroupAsk(_)
             | Dialog::Message(_)
@@ -2942,6 +2950,7 @@ impl Dialog {
             Dialog::RegisterMaterial(_) => super::tool_materials::REGISTER_SIZE,
             Dialog::AddTool(_) => super::tool_materials::ADD_SIZE,
             Dialog::ModifierKeys(_) => super::modifier_keys::SIZE,
+            Dialog::Shortcuts(_) => super::shortcut_settings::SIZE,
             Dialog::AddDefault(_) => super::tool_materials::DEFAULT_SIZE,
         }
     }
@@ -3800,6 +3809,7 @@ impl Dialog {
             | Dialog::ColourGamut(_)
             | Dialog::LinesTones(_)
             | Dialog::ModifierKeys(_)
+            | Dialog::Shortcuts(_)
             | Dialog::Licences
             | Dialog::BarSettings(_)
             | Dialog::ColourSets(_)

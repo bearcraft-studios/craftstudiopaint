@@ -46,12 +46,14 @@ mod page_tests;
 mod pagefile;
 pub mod panels;
 pub mod pdf;
+pub mod penpressure;
 pub mod prefs;
 pub mod prefs_more;
 pub mod recovery;
 pub mod saving;
 pub mod scene_json;
 pub mod settings;
+pub mod shortcuts;
 pub mod spaces;
 pub mod story;
 mod subimport;
@@ -252,12 +254,14 @@ impl State {
         let p = self.editor.prefs();
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "{}; {} undo steps at most within {}% of the memory, drawing with fingers {}, recovery {}",
+            "{}; {} undo steps at most within {}% of the memory, drawing with fingers {}, recovery {}, \
+             pen pressure {}",
             self.ui.interface_said(),
             p.undo_levels,
             p.more.memory_share,
             on(self.touches.settings.finger_drawing),
             on(p.more.recovery),
+            penpressure::said(&p.pen_pressure),
         )
     }
 
@@ -1249,18 +1253,8 @@ impl Session {
             if st.ui.key(&mut st.editor, &mut st.touches, &key, ctrl, shift, alt) {
                 return true;
             }
-            let held = &mut st.touches.tool_hold;
-            if commands::tool_key_down(&mut st.editor, held, &key, (ctrl, shift, alt), now) {
-                st.ui.follow_tool(&st.editor, &mut st.touches);
-                return true;
-            }
-            match commands::shortcut(&key, ctrl, shift, alt) {
-                Some(c) => {
-                    st.ui.act(&mut st.editor, &mut st.touches, ui::Action::Cmd(c));
-                    true
-                }
-                None => false,
-            }
+            shortcuts::Keys::new(&key, ctrl, shift, alt)
+                .is_some_and(|keys| st.ui.later_key(&mut st.editor, &mut st.touches, &keys, now))
         })
     }
 
@@ -1268,13 +1262,7 @@ impl Session {
     /// tool held for a moment gives back the one before).
     pub fn key_up(&self, key: String) -> bool {
         let now = self.shared.now();
-        self.with(|st| {
-            if commands::tool_key_up(&mut st.editor, &mut st.touches.tool_hold, &key, now) {
-                st.ui.follow_tool(&st.editor, &mut st.touches);
-                return true;
-            }
-            false
-        })
+        self.with(|st| st.ui.tool_key_up(&mut st.editor, &mut st.touches, &key, now))
     }
 
     // ---- the interface ----

@@ -22,6 +22,7 @@ mod export7;
 mod export8;
 mod faces1;
 mod gestures1;
+mod keys1;
 mod layouts1;
 mod licences;
 mod menuplace1;
@@ -43,6 +44,7 @@ mod palettes2;
 mod pointers1;
 mod prefs1;
 mod presets1;
+mod pressure1;
 mod props1;
 mod save1;
 mod select2;
@@ -222,7 +224,7 @@ fn the_tool_palette_picks_tools_and_view_tools() {
     assert_eq!(r.e.colour().rgb_hex(), 0xFFFFFF);
     // a key picking a tool moves the palette's choice with it
     r.ui.select_slot(&mut r.e, &mut r.t, 2);
-    assert!(crate::commands::tool_key(&mut r.e, "E", false, false, false));
+    assert!(r.e.tools_mut().select_by_key('E'));
     r.ui.follow_tool(&r.e, &mut r.t);
     assert_eq!(palettes::SLOTS[r.ui.slot as usize].name, "Eraser");
 }

@@ -30,6 +30,7 @@ pub mod hits;
 mod icon_data;
 pub mod icons;
 pub mod images;
+pub(crate) mod keys;
 pub mod layout;
 pub(crate) mod layouts;
 mod licences_dialog;
@@ -43,11 +44,13 @@ pub mod new_presets;
 pub mod output_curve;
 mod outside;
 mod palettes;
+pub mod pen_pressure;
 mod popup_hold;
 mod prefs;
 pub mod quick_access;
 mod recovering;
 mod save_over;
+pub mod shortcut_settings;
 pub mod simple;
 pub mod size_dialogs;
 mod size_ring;
@@ -836,6 +839,8 @@ pub struct Ui {
     pub(crate) font_search: String,
     /// The advanced tool settings window, when open.
     pub(crate) advanced: Option<advanced::Advanced>,
+    /// Pen Pressure Settings' window, when open.
+    pub(crate) pen_pressure: Option<pen_pressure::PenPressure>,
     /// The tool settings palette heads its rows with their categories.
     pub(crate) show_category: bool,
     /// A sub tool being dragged along its list: which, and where the pointer is.
@@ -844,6 +849,10 @@ pub struct Ui {
     pub(crate) pop_at: Option<R>,
     /// It was opened from a bar's button, and stands beside that (`bar_lists`).
     pub(crate) pop_bar: bool,
+    /// Where the pointer was when a pop-up palette was opened by its shortcut.
+    pub(crate) pop_from: Option<(f32, f32)>,
+    /// A tool's key held down (the temporary tool switch).
+    pub(crate) tool_hold: Option<keys::ToolHold>,
     /// The palette whose icon's own menu is open.
     pub(crate) icon_menu: Option<Palette>,
     /// A tool or a tool group being dragged towards the command bar, or a bar's button on its way.
@@ -1091,12 +1100,15 @@ impl Ui {
             match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
+            pen_pressure: None,
             show_category: false,
             reorder: None,
             bar_tool: None,
             bar_menu_of: None,
             pop_at: None,
             pop_bar: false,
+            pop_from: None,
+            tool_hold: None,
             icon_menu: None,
             selection_launcher: true,
             selection_border: true,
@@ -2549,6 +2561,7 @@ impl Ui {
             self.mark_unread();
         }
         self.fingers_sync(t);
+        self.pen_pressure_sync(t);
         self.line_tone_sync(e);
         self.export_preset_sync();
         // (a dialog opened or closed: the phone's unit follows at once)
@@ -3203,6 +3216,10 @@ impl Ui {
             }
             return true;
         }
+        // Shortcut Settings waits for a key: any key is that one
+        if self.shortcut_key(e, &k, ctrl, shift, alt) {
+            return true;
+        }
         // a phone's tool page: Esc (the system's back) goes back a page (ours)
         if k == "ESCAPE" && self.dialog.is_none() && self.mobile.menu.is_none() && self.tool_page_back() {
             return true;
@@ -3268,6 +3285,19 @@ impl Ui {
             self.bump();
             return true;
         }
+        // Pen Pressure Settings: Esc calls it off, Enter presses its blue button (GUESS)
+        if self.field.is_none() && self.dialog.is_none() && self.menu.is_none() && self.popup.is_none() {
+            let press = self.pen_pressure.as_ref().and_then(|p| match k.as_str() {
+                "ESCAPE" => Some(pen_pressure::PressureAction::Cancel),
+                "ENTER" if p.checking => Some(pen_pressure::PressureAction::Done),
+                "ENTER" => Some(pen_pressure::PressureAction::Check),
+                _ => None,
+            });
+            if let Some(a) = press {
+                self.act(e, t, Action::PenPressure(a));
+                return true;
+            }
+        }
         if k == "ESCAPE" {
             let open = self.menu.is_some() || self.popup.is_some() || self.dialog.is_some() || self.field.is_some();
             self.menu = None;
@@ -3297,13 +3327,7 @@ impl Ui {
             }
             return true;
         }
-        match menus::shortcut(&k, ctrl, shift, alt) {
-            Some(a) => {
-                self.act(e, t, a);
-                true
-            }
-            None => false,
-        }
+        crate::shortcuts::Keys::new(&k, ctrl, shift, alt).is_some_and(|keys| self.command_key(e, t, &keys))
     }
 
     /// The text in the field being typed in changed (the app's field); a text typed on the
@@ -3827,6 +3851,7 @@ impl Ui {
                     b.button = Some((g, i));
                 }
             }
+            Hit::BarRow(i) if matches!(self.dialog, Some(Dialog::Shortcuts(_))) => self.shortcut_row(e, usize::from(i)),
             Hit::BarRow(i) => {
                 if let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() {
                     let rows = bar_settings::shown(self, e, b);
@@ -3989,6 +4014,7 @@ impl Ui {
     /// Runs an action.
     pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
         self.act_now(e, t, a);
+        self.pen_pressure_sync(t);
         self.refresh_dialog_scale();
         self.line_tone_sync(e);
         self.export_preset_sync();
@@ -4982,6 +5008,8 @@ impl Ui {
                 };
             }
             Action::AdvancedClose => self.advanced = None,
+            Action::PenPressure(a) => self.pen_pressure_act(e, t, a),
+            Action::Shortcuts(a) => self.shortcut_act(e, a),
             Action::SnapRulers => e.set_snap_rulers(!e.snap_rulers()),
             Action::SnapSpecial => e.set_snap_special(!e.snap_special()),
             Action::SnapGrid => e.set_snap_grid(!e.snap_grid()),
@@ -5451,6 +5479,11 @@ impl Ui {
         if self.canvas_too_large(e) {
             return;
         }
+        // Shortcut Settings: its question's Yes, or its keys kept
+        if matches!(self.dialog, Some(Dialog::Shortcuts(_))) {
+            self.shortcut_ok(e);
+            return;
+        }
         // a preset page open over the export settings: its OK; the watermark's: its OK
         if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
             && x.preset_page.is_some()
@@ -5801,7 +5834,7 @@ impl Ui {
                 e.adjust_keep(&change);
                 self.adjust_at.insert(a.kind, a.at);
             }
-            Dialog::About | Dialog::Licences | Dialog::Message(_) | Dialog::BarSettings(_) => {}
+            Dialog::About | Dialog::Licences | Dialog::Message(_) | Dialog::BarSettings(_) | Dialog::Shortcuts(_) => {}
             Dialog::ToolProps(t) if t.create => {
                 let kind = match tool_materials::CUSTOM_OUTPUTS.iter().position(|o| *o == t.output) {
                     Some(1) => craftstudiopaint_engine::subtool::ToolKind::Brush,
@@ -6034,6 +6067,10 @@ impl Ui {
             && x.watermark_before.is_some()
         {
             export_watermark::press(x, export_watermark::CANCEL);
+            return;
+        }
+        // Shortcut Settings' question's No: back to the dialog
+        if self.shortcut_no() {
             return;
         }
         // Restore default layout's No: back to the dialog, the bar as it is
@@ -7120,6 +7157,11 @@ impl Ui {
                     a.at = (a.at.0 + dx, a.at.1 + dy);
                 }
             }
+            Hit::PenPressureMove => {
+                if let Some(p) = self.pen_pressure.as_mut() {
+                    p.at = (p.at.0 + dx, p.at.1 + dy);
+                }
+            }
             _ => {}
         }
     }
@@ -7306,6 +7348,7 @@ impl Ui {
                 }
             }
             SliderId::PageSlider => self.slide_page_slider(ty),
+            SliderId::PenPressure => self.pen_pressure_slide(tx.clamp(0.0, 1.0), (1.0 - ty).clamp(0.0, 1.0)),
             // the sub tool in hand takes the curve as it changes (read: the popup has no buttons)
             SliderId::OutputCurve => {
                 if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
@@ -7403,6 +7446,9 @@ impl Ui {
 
     fn drag_done(&mut self) {
         self.bar_grab = None;
+        if let Some(p) = self.pen_pressure.as_mut() {
+            p.grab = None;
+        }
         // the quality's popup slider closes when let go, the file then sized again
         if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut()
             && p.quality_popup

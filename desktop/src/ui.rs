@@ -636,6 +636,21 @@ fn key_name(key: egui::Key) -> Option<&'static str> {
         Key::Delete => "Delete",
         Key::Backspace => "Backspace",
         Key::Tab => "Tab",
+        Key::Comma => "Comma",
+        Key::Period => "Period",
+        Key::Slash => "Slash",
+        Key::Backslash => "Backslash",
+        Key::Quote => "Quote",
+        Key::Backtick => "Backquote",
+        Key::Insert => "Insert",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::ArrowLeft => "ArrowLeft",
+        Key::ArrowRight => "ArrowRight",
+        Key::ArrowUp => "ArrowUp",
+        Key::ArrowDown => "ArrowDown",
         Key::Num0 => "0",
         Key::Num1 => "1",
         Key::Num2 => "2",
@@ -648,7 +663,8 @@ fn key_name(key: egui::Key) -> Option<&'static str> {
         Key::Num9 => "9",
         other => {
             let name = other.name();
-            if name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()) {
+            let function = name.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| n <= 24));
+            if function || (name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic())) {
                 name
             } else {
                 return None;
@@ -674,8 +690,9 @@ fn keys(ui: &mut Ui, session: &Session, state: &mut UiState) {
         session.set_held_keys(held);
     }
     for event in events {
-        if let egui::Event::Key { key, pressed, modifiers, .. } = event
-            && let Some(name) = key_name(key)
+        // (a key Shift makes a sign of with no name, "<" or "!", is the key it is on)
+        if let egui::Event::Key { key, physical_key, pressed, modifiers, .. } = event
+            && let Some(name) = key_name(key).or_else(|| physical_key.and_then(key_name))
         {
             if pressed {
                 session.key(name.to_owned(), modifiers.ctrl || modifiers.command, modifiers.shift, modifiers.alt);
@@ -947,6 +964,19 @@ mod tests {
 
     fn touch(id: u64, phase: egui::TouchPhase, pos: Pos2, force: Option<f32>) -> egui::Event {
         egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force }
+    }
+
+    #[test]
+    fn every_key_told_is_one_the_core_knows() {
+        let told: Vec<&str> = egui::Key::ALL.iter().filter_map(|k| key_name(*k)).collect();
+        for name in &told {
+            let known = craftstudiopaint_core::shortcuts::Keys::new(name, false, false, false).is_some();
+            assert!(known || matches!(*name, "Enter" | "Escape"), "{name}");
+        }
+        for name in ["A", "7", "F1", "F12", "Comma", "Backquote", "ArrowUp", "PageDown"] {
+            assert!(told.contains(&name), "{name}");
+        }
+        assert_eq!(key_name(egui::Key::Space), None);
     }
 
     #[test]

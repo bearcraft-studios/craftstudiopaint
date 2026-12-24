@@ -95,6 +95,23 @@ object Input {
         KeyEvent.KEYCODE_FORWARD_DEL -> "Delete"
         KeyEvent.KEYCODE_DEL -> "Backspace"
         KeyEvent.KEYCODE_TAB -> "Tab"
+        KeyEvent.KEYCODE_EQUALS -> "Plus"
+        KeyEvent.KEYCODE_GRAVE -> "Backquote"
+        KeyEvent.KEYCODE_COMMA -> "Comma"
+        KeyEvent.KEYCODE_PERIOD -> "Period"
+        KeyEvent.KEYCODE_SLASH -> "Slash"
+        KeyEvent.KEYCODE_BACKSLASH -> "Backslash"
+        KeyEvent.KEYCODE_APOSTROPHE -> "Quote"
+        KeyEvent.KEYCODE_INSERT -> "Insert"
+        KeyEvent.KEYCODE_MOVE_HOME -> "Home"
+        KeyEvent.KEYCODE_MOVE_END -> "End"
+        KeyEvent.KEYCODE_PAGE_UP -> "PageUp"
+        KeyEvent.KEYCODE_PAGE_DOWN -> "PageDown"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
+        KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
+        in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> "F${keyCode - KeyEvent.KEYCODE_F1 + 1}"
         else -> null
     }
 }

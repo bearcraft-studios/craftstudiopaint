@@ -525,7 +525,7 @@ pub fn logo_items() -> Vec<Item> {
         item("Preferences...", "", Action::Preferences, true),
         off("Privacy Settings...", ""),
         item("Command Bar Settings...", "", Action::BarSettings, true),
-        off("Shortcut Settings...", ""),
+        item("Shortcut Settings...", "", SHORTCUTS, true),
         off("Air Action Settings...", ""),
         item("Modifier Key Settings...", "", Action::ModifierKeys(false), true),
         sep(),
@@ -533,11 +533,14 @@ pub fn logo_items() -> Vec<Item> {
         sep(),
         off("Connect to smartphone...", ""),
         off_sub("Remote controller"),
-        off("Pen Pressure Settings...", ""),
+        item("Pen Pressure Settings...", "", PEN_PRESSURE, true),
         sep(),
         item("Switch to Simple Mode", "", Action::SimpleMode(true), true),
     ]
 }
+
+const SHORTCUTS: Action = Action::Shortcuts(super::shortcut_settings::ShortcutAction::Open);
+const PEN_PRESSURE: Action = Action::PenPressure(super::pen_pressure::PressureAction::Open);
 
 /// The Help menu's place on the menu bar.
 const HELP: usize = 9;
@@ -670,13 +673,13 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 item("Preferences...", "Ctrl+K", Action::Preferences, true),
                 off("Privacy Settings...", ""),
                 item("Command Bar Settings...", "", Action::BarSettings, true),
-                off("Shortcut Settings...", "Ctrl+Shift+Alt+K"),
+                item("Shortcut Settings...", "Ctrl+Shift+Alt+K", SHORTCUTS, true),
                 item("Modifier Key Settings...", "Ctrl+Shift+Alt+Y", Action::ModifierKeys(false), true),
                 sep(),
                 off("Manage fonts...", ""),
                 sep(),
                 off("Connect to smartphone...", ""),
-                off("Pen Pressure Settings(J)...", ""),
+                item("Pen Pressure Settings(J)...", "", PEN_PRESSURE, true),
             ];
             if desktop {
                 v.push(sep());
@@ -1323,6 +1326,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (false, true, true, "S") | (true, true, false, "S") | (true, false, true, "S") => Action::SaveAs,
         (true, false, false, "K") => Action::Preferences,
         (true, true, true, "Y") => Action::ModifierKeys(false),
+        (true, true, true, "K") => SHORTCUTS,
         (true, false, false, "Q") => Action::Quit,
         (true, true, false, "N") => Action::Layer(LayerAction::NewLayer),
         (true, false, true, "G") => Action::Layer(LayerAction::Clip),
@@ -1337,16 +1341,16 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (false, false, false, "DELETE" | "BACKSPACE") | (true, false, false, "DELETE" | "BACKSPACE") => Action::Clear,
         (false, false, true, "DELETE" | "BACKSPACE") => Action::Fill,
         (false, true, false, "DELETE" | "BACKSPACE") => Action::ClearOutside,
-        (true, false, false, "X") => Action::Cut,
-        (true, false, false, "C") => Action::Copy,
-        (true, false, false, "V") => Action::Paste,
+        (true, false, false, "X") | (false, false, false, "F2") => Action::Cut,
+        (true, false, false, "C") | (false, false, false, "F3") => Action::Copy,
+        (true, false, false, "V") | (false, false, false, "F4") => Action::Paste,
         (true, true, false, "V") => Action::PasteShown,
         (false, false, false, "X") => Action::SwapColours,
         (false, false, false, "C") => Action::ClearColour,
         (true, false, false, "A") => Action::SelectAll,
         (true, false, false, "D") => Action::Deselect,
         (true, true, false, "D") => Action::Reselect,
-        (true, true, false, "I") => Action::InvertSelection,
+        (true, true, false, "I") | (false, true, false, "F7") => Action::InvertSelection,
         (true, false, false, "U") => Action::Adjust(AdjustKind::HueSaturation),
         (true, false, false, "T") => Action::Transform(0),
         (true, false, false, "1") => Action::SnapRulers,

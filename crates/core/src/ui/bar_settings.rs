@@ -220,15 +220,15 @@ pub(crate) fn restore_rects(r: R) -> (R, [R; 2]) {
     (b, [button(0.0), button(1.0)])
 }
 
-/// Draws Restore default layout's question over the dialog `r`; nothing under it takes a press.
-fn draw_restore_ask(out: &mut Out, r: R, bar: Bar, th: &Theme) {
+/// Draws a question (`lines`, Yes and No) over the dialog `r`; nothing under it takes a press.
+pub(crate) fn draw_question(out: &mut Out, r: R, lines: &[String], th: &Theme) {
     out.hit(r, Hit::Block);
     let (b, buttons) = restore_rects(r);
     out.rect_a(R::new(b.x + 3.0, b.y + 3.0, b.w, b.h), 0x5000_0000, 2.0);
     out.rect(b, ASK_BODY);
     out.outline(b, ASK_RIM, 1.0, 0.0);
     out.hit(b, Hit::Block);
-    for (k, line) in restore_lines(bar).iter().enumerate() {
+    for (k, line) in lines.iter().enumerate() {
         out.text(R::new(b.x + 16.0, b.y + 14.0 + 22.0 * k as f32, b.w - 32.0, 20.0), line, TEXT, th.text, Align::Left);
     }
     for ((label, action, yes), at) in
@@ -280,17 +280,21 @@ pub(crate) fn line_key(ui: &Ui, e: &Editor, d: &BarSettings, path: &[u16]) -> Op
     if d.bar == Bar::QuickAccess && d.source != 0 {
         return None;
     }
-    let tree = tree(ui, e, d.source);
-    let mut items: &[Item] = &tree;
+    let key = super::build::button_key(item(&tree(ui, e, d.source), path)?.action?)?;
+    let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
+    (!groups.iter().flatten().any(|b| b.key == key)).then_some(key)
+}
+
+/// The line at `path` (its place at each level down) of a tree as [`rows`] shows it.
+pub(crate) fn item<'a>(tree: &'a [Item], path: &[u16]) -> Option<&'a Item> {
+    let mut items = tree;
     let mut found = None;
     for &k in path {
         let it = items.iter().filter(|it| kept(it)).nth(usize::from(k))?;
         items = &it.sub;
         found = Some(it);
     }
-    let key = super::build::button_key(found?.action?)?;
-    let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
-    (!groups.iter().flatten().any(|b| b.key == key)).then_some(key)
+    found
 }
 
 /// The bar's `layout` with `key` added after group `g`'s button `i` (`at`), else at the end of its
@@ -424,7 +428,7 @@ pub fn words(label: &str) -> String {
     label.strip_suffix("...").unwrap_or(label).to_owned()
 }
 
-fn branch(label: String, sub: Vec<Item>) -> Item {
+pub(crate) fn branch(label: String, sub: Vec<Item>) -> Item {
     Item { label, keys: "", action: None, enabled: true, checked: false, sub, separator: false }
 }
 
@@ -628,7 +632,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
         out.text(at(137.0, NOTE_TOP + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);
     }
     if d.restore_ask {
-        draw_restore_ask(out, r, d.bar, th);
+        draw_question(out, r, &restore_lines(d.bar), th);
     }
 }
 

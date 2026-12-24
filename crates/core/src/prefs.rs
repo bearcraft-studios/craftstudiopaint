@@ -285,6 +285,10 @@ pub struct Prefs {
     pub sub_tool_checks: bool,
     /// Modifier Key Settings: what keys held make of a press.
     pub modifier_keys: crate::modkeys::ModifierKeys,
+    /// Shortcut Settings: the commands whose keys were changed.
+    pub shortcuts: crate::shortcuts::KeyMap,
+    /// Pen Pressure Settings: the curve every pen's pressure goes through before the brushes' own.
+    pub pen_pressure: craftstudiopaint_engine::curve::Curve,
     /// Ruler/Unit › Length unit (read: px at first).
     pub length_unit: LengthUnit,
     /// Ruler/Unit › Text unit (read: pt at first).
@@ -327,6 +331,8 @@ impl Default for Prefs {
             selection_launcher: None,
             sub_tool_checks: false,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
+            shortcuts: crate::shortcuts::KeyMap::default(),
+            pen_pressure: craftstudiopaint_engine::curve::Curve::linear(),
             length_unit: LengthUnit::Px,
             text_unit: TextUnit::Pt,
             checker: CHECKER,
@@ -454,6 +460,12 @@ impl Prefs {
         if let (Some(m), Some(keys)) = (v.as_object_mut(), self.modifier_keys.to_json()) {
             m.insert("modifierKeys".into(), keys);
         }
+        if let (Some(m), Some(keys)) = (v.as_object_mut(), self.shortcuts.to_json()) {
+            m.insert("shortcuts".into(), keys);
+        }
+        if let (Some(m), Some(curve)) = (v.as_object_mut(), crate::penpressure::to_json(&self.pen_pressure)) {
+            m.insert("penPressure".into(), curve);
+        }
         v
     }
 
@@ -541,6 +553,12 @@ impl Prefs {
         }
         if let Some(keys) = m.get("modifierKeys") {
             p.modifier_keys = crate::modkeys::ModifierKeys::from_json(keys);
+        }
+        if let Some(keys) = m.get("shortcuts") {
+            p.shortcuts = crate::shortcuts::KeyMap::from_json(keys);
+        }
+        if let Some(curve) = m.get("penPressure") {
+            p.pen_pressure = crate::penpressure::from_json(curve);
         }
         if let Some(i) = m.get("lengthUnit").and_then(Value::as_u64).filter(|i| *i < LENGTH_UNITS.len() as u64) {
             p.length_unit = LengthUnit::from_index(i as usize);
@@ -697,6 +715,8 @@ mod tests {
             selection_launcher: Some(vec![vec!["crop".into()]]),
             sub_tool_checks: true,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
+            shortcuts: crate::shortcuts::KeyMap::from_json(&json!({ "menu:Undo": ["F5", "Ctrl+Z"], "tool:Pen": [] })),
+            pen_pressure: craftstudiopaint_engine::curve::Curve::new(&[(0.0, 0.0), (0.5, 0.75), (1.0, 1.0)]),
             length_unit: LengthUnit::Mm,
             text_unit: TextUnit::Q,
             checker: [0x102030, 0xA0B0C0],

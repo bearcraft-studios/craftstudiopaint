@@ -76,6 +76,11 @@ class InputTest {
         assertEquals("Delete", Input.keyName(KeyEvent.KEYCODE_FORWARD_DEL))
         assertEquals("Backspace", Input.keyName(KeyEvent.KEYCODE_DEL))
         assertEquals("Tab", Input.keyName(KeyEvent.KEYCODE_TAB))
+        assertEquals("Plus", Input.keyName(KeyEvent.KEYCODE_EQUALS))
+        assertEquals("F1", Input.keyName(KeyEvent.KEYCODE_F1))
+        assertEquals("F12", Input.keyName(KeyEvent.KEYCODE_F12))
+        assertEquals("Comma", Input.keyName(KeyEvent.KEYCODE_COMMA))
+        assertEquals("ArrowDown", Input.keyName(KeyEvent.KEYCODE_DPAD_DOWN))
         assertNull(Input.keyName(KeyEvent.KEYCODE_SPACE))
     }
 }

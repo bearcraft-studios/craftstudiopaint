@@ -25,8 +25,8 @@ const PALETTE: &str = "palette:";
 const OPTION: &str = "option:";
 const COLOUR: &str = "colour:";
 /// The lists' places among Command Bar Settings' sources.
-const PALETTES: usize = 1;
-const OPTIONS: usize = 2;
+pub(crate) const PALETTES: usize = 1;
+pub(crate) const OPTIONS: usize = 2;
 pub(crate) const COLOURS: usize = 5;
 /// How wide a palette with no dock of its own opens, units, and the Timeline (ours).
 const POP_W: f32 = 280.0;
@@ -115,7 +115,9 @@ pub(super) fn picture(out: &mut Out, r: R, icon: Icon, a: Action, size: f32, ink
 pub(super) fn place(out: &Out, ui: &Ui, p: Palette) -> Option<R> {
     let of = |hit: Hit| out.hits.iter().rev().find(|(_, h)| *h == hit).map(|h| h.0);
     // (a button among those that didn't fit: from their chevron)
-    let from = of(Hit::Act(Action::PopPalette(p))).or_else(|| of(Hit::MenuTitle(OVERFLOW_MENU)))?;
+    // (opened by its shortcut: from the pointer when it has none)
+    let button = of(Hit::Act(Action::PopPalette(p)));
+    let from = button.or_else(|| ui.popped_from()).or_else(|| of(Hit::MenuTitle(OVERFLOW_MENU)))?;
     let (width, height) =
         ui.work.home_size(p).unwrap_or((if p == Palette::Timeline { TIMELINE_W } else { POP_W }, None));
     let a = ui.area;
@@ -137,6 +139,7 @@ impl Ui {
         let open = self.work.pop == Some(p) && self.pop_bar;
         self.work.pop = (!open).then_some(p);
         self.pop_bar = !open;
+        self.pop_from = None;
         self.bump();
     }
 

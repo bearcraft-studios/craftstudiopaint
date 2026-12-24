@@ -8,7 +8,8 @@
 //! radial, line-width, border, mono, transform, gradient-map, points, editing-vector,
 //! curve-ruler, figure-ruler, mask-link, flatten, frames, frame-object, frame-dialog, perspective,
 //! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer, about,
-//! licences (licences-<units> scrolled down),
+//! licences (licences-<units> scrolled down), pressure, pressure-check, pressure-graph, shortcuts,
+//! shortcuts-palettes, shortcuts-tools, shortcuts-wait, shortcuts-ask,
 //! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme, and before
 //! those `app-` (or `app-desk-`, its desktop layout; `app-mobile-`, the phone layout, with the scenes
@@ -283,6 +284,57 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             if scene == "menu-file" {
                 act(Action::MainMenuRow(4));
+            }
+            return;
+        }
+        // Pen Pressure Settings: its first step, its second, the second with a curve in the graph
+        "pressure" | "pressure-check" | "pressure-graph" => {
+            use craftstudiopaint_core::ui::pen_pressure::PressureAction as P;
+            act(Action::PenPressure(P::Open));
+            if scene != "pressure" {
+                act(Action::PenPressure(P::Reset));
+            }
+            if scene == "pressure-graph" {
+                for a in [P::Graph, P::Lighter, P::Lighter] {
+                    act(Action::PenPressure(a));
+                }
+            }
+            return;
+        }
+        // Shortcut Settings: its first list open at File, the pop-up palettes, the tools, a key waited
+        // for, and one that is another command's asked about
+        "shortcuts" | "shortcuts-palettes" | "shortcuts-tools" | "shortcuts-wait" | "shortcuts-ask" => {
+            use craftstudiopaint_core::ui::shortcut_settings::ShortcutAction as S;
+            use craftstudiopaint_core::ui::{ChoiceId, Hit};
+            act(Action::Shortcuts(S::Open));
+            let click = |h: Hit| {
+                let at = session.with_ui(|ui, e, t| {
+                    ui.frame(e, t);
+                    ui.hit_centre(h)
+                });
+                if let Some((x, y)) = at {
+                    mouse(x, y, x, y);
+                }
+            };
+            let list = match scene {
+                "shortcuts-palettes" => 1,
+                "shortcuts-tools" => 3,
+                _ => 0,
+            };
+            if list > 0 {
+                session.with_ui(|ui, e, t| {
+                    ui.open_choice(e, t, ChoiceId::BarSource);
+                    ui.pick_popup(e, t, list);
+                });
+            }
+            click(Hit::BarRow(0));
+            click(Hit::BarRow(1));
+            if matches!(scene, "shortcuts-wait" | "shortcuts-ask") {
+                act(Action::Shortcuts(S::Edit));
+                session.key("O".to_owned(), true, false, false);
+            }
+            if scene == "shortcuts-ask" {
+                act(Action::Shortcuts(S::Take));
             }
             return;
         }

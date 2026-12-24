@@ -158,6 +158,31 @@ fn named(e: &Editor, key: &str) -> Option<Named> {
     Some(Named::Sub(t, g, s))
 }
 
+/// Whether `key` names a tool, a tool group or a sub tool.
+pub(crate) fn is_tool(key: &str) -> bool {
+    [TOOL, GROUP, SUB].iter().any(|k| key.starts_with(k))
+}
+
+/// The Tool palette button the tool of `key` stands under (none: it is gone).
+pub(crate) fn slot_of(e: &Editor, key: &str) -> Option<u8> {
+    match named(e, key)? {
+        Named::Slot(i) | Named::Other(i, ..) => Some(i),
+        Named::Group(t, _) | Named::Sub(t, ..) => e.tools().tools.get(t).map(|t| palettes::slot_of_tool(&t.name)),
+    }
+}
+
+/// The drawing tool `key` takes, by its place among them (none: one that doesn't draw).
+pub(crate) fn engine_tool(e: &Editor, key: &str) -> Option<usize> {
+    match named(e, key)? {
+        Named::Slot(i) => {
+            let name = SLOTS.get(usize::from(i))?.tool?;
+            e.tools().tools.iter().position(|t| t.name == name)
+        }
+        Named::Group(t, _) | Named::Sub(t, ..) => Some(t),
+        Named::Other(..) => None,
+    }
+}
+
 /// Whether the tool of `key` is still there.
 pub(crate) fn there(e: &Editor, key: &str) -> bool {
     named(e, key).is_some()
@@ -229,7 +254,7 @@ pub(crate) fn names_in_hand(e: &Editor) -> [String; 3] {
     [tool.unwrap_or_default(), group.unwrap_or_default(), plain(&set.sub_tool().name)]
 }
 
-/// The sub tool or the group in hand was renamed (its names were `before`): its buttons follow.
+/// The sub tool or the group in hand was renamed (its names were `before`): its buttons and its shortcuts follow.
 pub(crate) fn follow_names(e: &mut Editor, before: &[String; 3]) {
     let after = names_in_hand(e);
     if after == *before {
@@ -258,6 +283,7 @@ pub(crate) fn follow_names(e: &mut Editor, before: &[String; 3]) {
     let next = crate::prefs::Prefs {
         command_bar: bar(&p.command_bar),
         selection_launcher: bar(&p.selection_launcher),
+        shortcuts: p.shortcuts.renamed(now),
         ..p.clone()
     };
     if next != *p {
