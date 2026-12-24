@@ -483,6 +483,26 @@ fn gray_and_black_and_white_layers_keep_their_own_planes() {
     }
 }
 
+/// Grey paint of every level at every opacity is written and read back as it was, however often:
+/// half clear greys came out a level darker at each save.
+#[test]
+fn a_gray_layer_saved_over_and_over_keeps_every_level_at_every_opacity() {
+    let mut r = Raster::new(256, 256);
+    for a in 1..=255u8 {
+        for v in 0..=a {
+            r.set_pixel(u32::from(v), u32::from(a), [v, v, v, a]);
+        }
+    }
+    let mut now = r.clone();
+    for save in 1..=3 {
+        let blocks = super::planes::gray_blocks(&now, Expression::Grey);
+        now = Raster::new(256, 256);
+        super::planes::put_gray(&mut now, &blocks, 256u32.div_ceil(super::BLOCK), 0, 0);
+        let off = (0..256 * 256).map(|i| (i % 256, i / 256)).find(|&(x, y)| now.pixel(x, y) != r.pixel(x, y));
+        assert_eq!(off.map(|(x, y)| (r.pixel(x, y), now.pixel(x, y))), None, "after save {save}");
+    }
+}
+
 /// A file of ours with what this app doesn't write added to it: a table of its own naming a data
 /// chunk, a column of its own on every layer row.
 fn with_unknowns(bytes: &[u8]) -> Vec<u8> {

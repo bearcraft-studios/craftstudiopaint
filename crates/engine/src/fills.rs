@@ -898,8 +898,11 @@ impl Expression {
             return px;
         }
         let [r, g, b] = [px[0] / a, px[1] / a, px[2] / a].map(|v| v.clamp(0.0, 1.0));
-        // the luma in whole levels, rounded down (measured: (220, 30, 30) shows as 86)
-        let l = (luma(r, g, b) * 255.0 + 1e-3).floor() / 255.0;
+        // the luma in whole levels, rounded down (measured: (220, 30, 30) shows as 86); a grey is
+        // itself, to the nearest level: a half clear one, a hair under its level once its colour
+        // is held times its opacity, would show a level darker, and come out so at every save
+        let level = if r == g && g == b { (r * 255.0).round() } else { (luma(r, g, b) * 255.0 + 1e-3).floor() };
+        let l = level / 255.0;
         match self {
             Expression::Colour => px,
             Expression::Grey => [l * a, l * a, l * a, a],
@@ -1664,6 +1667,14 @@ mod tests {
         // grey: the luma, rounded down (red (220, 30, 30) → 86)
         let red = [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
         assert_eq!(bytes(Expression::Grey.apply(red)), [86, 86, 86, 255]);
+        // a grey stays as it is, whatever its opacity
+        for a in 1..=255u8 {
+            for v in 0..=a {
+                let px = [v, v, v, a].map(|c| f32::from(c) / 255.0);
+                let shown = bytes(Expression::Grey.apply(px));
+                assert!(shown[0].abs_diff(v) == 0 && shown[3] == a, "{v} at {a} shows as {shown:?}");
+            }
+        }
         let mono = Expression::from_index(2);
         assert_eq!(bytes(mono.apply(red)), [0, 0, 0, 255]);
         assert_eq!(bytes(mono.apply([0.9, 0.9, 0.9, 1.0])), [255; 4]);
