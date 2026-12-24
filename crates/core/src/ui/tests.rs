@@ -12277,8 +12277,9 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // Crop marks/Inner border; fourteen more: Window > Quick Access, Material's ten and Palette dock's three;
     // seven more: the 3D layer and its six primitives; six more: Story Information, the webtoon view's;
     // eight more: Window > Workspace's; one more: View > Object Launcher(3); twenty-three more: Window >
-    // Auto Action and Align/Distribute, and the 21 of Edit > Align/Distribute)
-    assert_eq!(addable.len(), 275);
+    // Auto Action and Align/Distribute, and the 21 of Edit > Align/Distribute; two more: File > Shortcut
+    // Settings and Pen Pressure Settings)
+    assert_eq!(addable.len(), 277);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

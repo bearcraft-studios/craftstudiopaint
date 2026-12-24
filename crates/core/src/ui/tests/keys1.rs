@@ -315,9 +315,9 @@ fn tools_groups_and_sub_tools_take_keys_and_share_them() {
     r.ui.key(&mut r.e, &mut r.t, "Enter", false, false, false);
     assert!(matches!(dialog(&r).ask, Some(Ask::Taken { .. })));
     r.click(Hit::Act(Action::DialogOk));
-    // (the group's row is under its tool's: they may have one name)
-    let tool = row(&r, "Pen");
-    choose_row(&mut r, tool + 1);
+    // (the group may have its tool's name)
+    let under = lines(&r.ui, &r.e, dialog(&r)).iter().position(|l| l.row.depth == 1).expect("the group's row");
+    choose_row(&mut r, under);
     choose(&mut r, &other.label);
     click(&mut r, S::Edit);
     press(&mut r, "Q");

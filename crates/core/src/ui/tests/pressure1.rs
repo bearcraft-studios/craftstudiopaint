@@ -172,20 +172,29 @@ fn every_layout_opens_it_and_a_narrow_screen_shows_all_of_it() {
         }
         assert_eq!(r.ui.mobile_shown(), phone);
         r.ui.act(&mut r.e, &mut r.t, Action::PenPressure(P::Open));
-        press(&mut r, P::Graph);
-        press(&mut r, P::Check);
+        // (a phone's hits are in units larger than the pixels it is pressed by)
+        let tap = |r: &mut Rig, a: P| {
+            r.frame();
+            let [x, y, w, h] = r.ui.hit_pixels(Hit::Act(Action::PenPressure(a))).expect("it shows");
+            assert!(r.click_at(x + w / 2.0, y + h / 2.0));
+        };
+        tap(&mut r, P::Graph);
+        tap(&mut r, P::Check);
+        let area = r.ui.area;
         for hit in [P::Done, P::Back, P::Cancel, P::Stronger, P::Lighter, P::Graph]
             .map(|a| Hit::Act(Action::PenPressure(a)))
             .into_iter()
             .chain([Hit::Slider(SliderId::PenPressure)])
         {
             let q = r.rect(hit);
-            assert!(
-                q.x >= 0.0 && q.y >= 0.0 && q.right() <= w && q.bottom() <= h,
-                "{w} x {h}, phone {phone}: {hit:?} at {q:?}"
-            );
+            let whole = q.x >= area.x && q.y >= area.y && q.right() <= area.right() && q.bottom() <= area.bottom();
+            assert!(whole, "{w} x {h}, phone {phone}: {hit:?} at {q:?} in {area:?}");
         }
-        press(&mut r, P::Cancel);
+        // the graph takes a press on every one
+        let [x, y, w, h] = r.ui.hit_pixels(Hit::Slider(SliderId::PenPressure)).expect("the graph");
+        assert!(r.click_at(x + w * 0.5, y + h * 0.1));
+        assert_eq!(r.ui.pen_pressure.as_ref().map(|p| p.points.len()), Some(3));
+        tap(&mut r, P::Cancel);
         assert!(r.ui.pen_pressure.is_none());
     }
     assert_eq!(penpressure::said(&Curve::linear()), "straight");
