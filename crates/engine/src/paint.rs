@@ -23,7 +23,7 @@ use crate::random::pixel_hash;
 use crate::raster::{Raster, TILE, TILE_BYTES};
 use crate::selection::Selection;
 use crate::stroke::{Dab, SprayDisc};
-use crate::subtool::{BrushSettings, ColourMixing, Texture, TextureMode};
+use crate::subtool::{BrushSettings, ColourMixing, DualMode, Texture, TextureMode};
 
 /// The time spent stamping strokes' dabs and working their layers out, in all (nanoseconds; the
 /// whole process's: a stroke's log line takes the difference across it).
@@ -227,7 +227,7 @@ impl Stamp<'_> {
                 let Some(v) = at(x, y) else { continue };
                 let i = (row + x as u32 % TILE) as usize;
                 let Some(a) = alpha.get_mut(i) else { continue };
-                if self.dual {
+                if self.dual && colours.is_none() {
                     *a = if self.darken { a.max(v) } else { *a + v * (1.0 - *a) };
                     continue;
                 }
@@ -281,6 +281,10 @@ pub struct StrokePaint {
     texture_density: Option<Plane>,
     /// The second brush's mask.
     dual: Option<Plane>,
+    /// The second brush's colours are laid too, not its mask alone ("Apply RGB value").
+    dual_rgb: bool,
+    /// Those colours, premultiplied by its mask (when its tip has tones of its own; else the stroke's).
+    dual_colours: Option<Plane>,
     /// The colour-mixing brushes' working copy of the layer (premultiplied).
     work: Option<Plane>,
     /// The colour-mixing brushes' carried colour (premultiplied) and where it was last picked up.
@@ -317,6 +321,13 @@ impl StrokePaint {
         let toned = s.tip.pictures.iter().any(|&id| tip_image(id).is_some_and(|p| p.has_tone()));
         let varied = s.jitter.per_dab || s.ink.mixing == ColourMixing::Smear || toned;
         let direct = s.ink.mixing.paints_directly();
+        // (GUESS: the height mode works on how strong the two brushes are, and an eraser has no colours, so
+        // for both the second brush is a mask as with the setting off)
+        let dual_rgb = s.dual.on
+            && s.dual.apply_rgb
+            && s.dual.mode != DualMode::LinearHeight
+            && s.ink.blend != crate::subtool::BlendMode::Erase;
+        let dual_toned = s.dual.tip.pictures.iter().any(|&id| tip_image(id).is_some_and(|p| p.has_tone()));
         StrokePaint {
             before: before.clone(),
             alpha: Plane::new(1, cols, rows),
@@ -324,6 +335,8 @@ impl StrokePaint {
             cap: s.ink.opacity_effector.is_on().then(|| Plane::new(1, cols, rows)),
             texture_density: (s.texture.paper.is_some() && !s.texture.per_dab).then(|| Plane::new(1, cols, rows)),
             dual: s.dual.on.then(|| Plane::new(1, cols, rows)),
+            dual_rgb,
+            dual_colours: (dual_rgb && dual_toned).then(|| Plane::new(3, cols, rows)),
             work: direct.then(|| Plane::new(4, cols, rows)),
             carried: None,
             shared: None,
@@ -533,10 +546,8 @@ impl StrokePaint {
     /// pixels that may have changed.
     pub fn redo(&mut self, dabs: &[Dab], target: &mut Raster) -> IRect {
         let old = self.touched.union(std::mem::replace(&mut self.pending, IRect::EMPTY));
-        for p in [&mut self.colours, &mut self.cap, &mut self.texture_density, &mut self.dual, &mut self.work]
-            .into_iter()
-            .flatten()
-        {
+        let kept = [&mut self.colours, &mut self.cap, &mut self.texture_density, &mut self.dual, &mut self.work];
+        for p in kept.into_iter().chain([&mut self.dual_colours]).flatten() {
             p.clear();
         }
         self.alpha.clear();
@@ -624,7 +635,7 @@ impl StrokePaint {
         let darken =
             if dab.dual { self.s.dual.stroke.darken_tips } else { self.s.stroke.darken_tips || dab.ribbon.is_some() };
         let mut planes: [Option<&mut Plane>; 4] = if dab.dual {
-            [self.dual.as_mut(), None, None, None]
+            [self.dual.as_mut(), self.dual_colours.as_mut(), None, None]
         } else {
             [Some(&mut self.alpha), self.colours.as_mut(), self.cap.as_mut(), self.texture_density.as_mut()]
         };
@@ -702,9 +713,11 @@ impl StrokePaint {
         brush
     }
 
-    /// A dab's picture of its own two tones, its angle's sine and cosine and the sub colour.
+    /// A dab's picture of its own two tones, its angle's sine and cosine and the sub colour (the second
+    /// brush's only where its colours are laid).
     fn toned(&self, dab: &Dab) -> Option<Toned> {
-        let toned = if dab.dual { None } else { dab.picture.and_then(tip_image).filter(|p| p.has_tone()) };
+        let colours = !dab.dual || self.dual_colours.is_some();
+        let toned = dab.picture.and_then(tip_image).filter(|p| colours && p.has_tone());
         toned.map(|_| {
             let shape = self.shape(dab);
             let (s, c) = shape.angle.sin_cos();
@@ -740,15 +753,7 @@ impl StrokePaint {
             (shape, s, c, sub)
         });
         if dab.dual {
-            let darken = self.s.dual.stroke.darken_tips;
-            if let Some(plane) = self.dual.as_mut() {
-                for &(x, y, v) in &hits {
-                    let (tx, ty, i) = slot(x, y);
-                    if let Some(m) = plane.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
-                        *m = if darken { m.max(v) } else { *m + v * (1.0 - *m) };
-                    }
-                }
-            }
+            self.mask_dab(dab, &hits, self.s.dual.stroke.darken_tips);
             self.scratch = hits;
             // the mask changes what the main dabs show
             return area;
@@ -788,6 +793,57 @@ impl StrokePaint {
         }
         self.scratch = hits;
         area
+    }
+
+    /// The second brush's dab `dab` into its mask pixel by pixel, and into its colours where they are kept.
+    fn mask_dab(&mut self, dab: &Dab, hits: &[(i32, i32, f32)], darken: bool) {
+        let toned = self.toned(dab);
+        let Some(plane) = self.dual.as_mut() else { return };
+        for &(x, y, v) in hits {
+            let (tx, ty, i) = slot(x, y);
+            let Some(m) = plane.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) else { continue };
+            let was = *m;
+            let now = if darken { was.max(v) } else { was + v * (1.0 - was) };
+            *m = now;
+            let Some(px) = self
+                .dual_colours
+                .as_mut()
+                .and_then(|p| p.tile_mut(tx, ty, |_| {}))
+                .and_then(|t| t.get_mut(i * 3..i * 3 + 3))
+            else {
+                continue;
+            };
+            let t = toned.as_ref().map_or(0.0, |(shape, s, c, _)| {
+                shape.tone_turned(x as f32 + 0.5 - dab.x, y as f32 + 0.5 - dab.y, *s, *c).unwrap_or(0.0)
+            });
+            let ends = [(dab.colour.r, dab.sub.r), (dab.colour.g, dab.sub.g), (dab.colour.b, dab.sub.b)];
+            for (p, (main, sub)) in px.iter_mut().zip(ends) {
+                let col = main + (sub - main) * t;
+                *p = if darken { if v > was { col * now } else { *p } } else { *p * (1.0 - v) + col * v };
+            }
+        }
+    }
+
+    /// The main stroke's colour `rgb` where it covers `total`, with the second brush's laid on it at pixel
+    /// (`x`, `y`), where that covers `second`: its own colour over it in normal mode, else blended with it by
+    /// the mode, as far as the second brush covers (read: the two brushes' colours are blended where they
+    /// overlap; the tips that come with the setting are light under dark, or the other way round).
+    fn with_second(&self, rgb: [f32; 3], total: f32, x: i32, y: i32, second: f32) -> [f32; 3] {
+        if second <= 0.0 {
+            return rgb;
+        }
+        let own = match self.dual_colours.as_ref().and_then(|c| c.at(x, y)) {
+            Some(&[r, g, b]) => [r, g, b].map(|v| (v / second).clamp(0.0, 1.0)),
+            _ => [self.colour.r, self.colour.g, self.colour.b],
+        };
+        let mode = self.s.dual.mode;
+        let (to, k) = if mode == DualMode::Normal {
+            (own, second / (second + total * (1.0 - second)).max(1e-6))
+        } else {
+            (blend::dual_colour(mode, rgb, own), second)
+        };
+        let to_of = |a: f32, b: f32| a + (b - a) * k.clamp(0.0, 1.0);
+        [to_of(rgb[0], to[0]), to_of(rgb[1], to[1]), to_of(rgb[2], to[2])]
     }
 
     /// The average of `px` under the dab, weighted by its shape (premultiplied).
@@ -940,7 +996,10 @@ impl StrokePaint {
                 }
                 // the stroke as laid before its opacity, for the watercolour edge
                 let mut cover = if limit > 0.0 { (a / limit).min(1.0) } else { a };
-                if self.dual.is_some() {
+                // (with the second brush's colours laid, its mode works on those: only in normal mode is
+                // its shape beside the main stroke's; read: a second brush of solid colours subtracted
+                // shades the stroke, it doesn't take it away)
+                if self.dual.is_some() && (!self.dual_rgb || normal_second) {
                     match self.s.dual.mode {
                         // normal: the second brush's own shape beside the main stroke, at the
                         // stroke's opacity
@@ -965,6 +1024,9 @@ impl StrokePaint {
                     Some(&[r, g, b]) if total > 0.0 => [r, g, b].map(|v| (v / total).clamp(0.0, 1.0)),
                     _ => base,
                 };
+                if self.dual_rgb {
+                    rgb = self.with_second(rgb, total, x, y, second);
+                }
                 let mut alpha = a;
                 if let Some(rim) = rim {
                     let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
@@ -1051,7 +1113,7 @@ impl StrokePaint {
                     }
                     // the stroke as laid before its opacity, for the watercolour edge
                     let mut cover = if limit > 0.0 { (a / limit).min(1.0) } else { a };
-                    if self.dual.is_some() {
+                    if self.dual.is_some() && (!self.dual_rgb || self.s.dual.mode == crate::subtool::DualMode::Normal) {
                         match self.s.dual.mode {
                             // normal: the second brush's own shape beside the main stroke, at the
                             // stroke's opacity
@@ -1076,6 +1138,9 @@ impl StrokePaint {
                         Some(&[r, g, b]) if total > 0.0 => [r, g, b].map(|v| (v / total).clamp(0.0, 1.0)),
                         _ => base,
                     };
+                    if self.dual_rgb {
+                        rgb = self.with_second(rgb, total, x, y, second);
+                    }
                     let mut alpha = a;
                     if let Some(rim) = rim {
                         let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
@@ -1172,14 +1237,7 @@ impl StrokePaint {
         let (area, hits) = self.rasterise(dab);
         if dab.dual {
             // the second brush's mask, for the main dabs after it
-            if let Some(plane) = self.dual.as_mut() {
-                for &(x, y, v) in &hits {
-                    let (tx, ty, i) = slot(x, y);
-                    if let Some(m) = plane.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
-                        *m += v * (1.0 - *m);
-                    }
-                }
-            }
+            self.mask_dab(dab, &hits, false);
             self.scratch = hits;
             return IRect::EMPTY;
         }
@@ -1245,8 +1303,10 @@ impl StrokePaint {
         let carried_paint = if running { None } else { Some(carried) };
         let mut writes = Vec::with_capacity(hits.len());
         for &(x, y, v) in &hits {
+            let second = self.dual.as_ref().map_or(0.0, |d| d.value(x, y));
             let v = match &self.dual {
-                Some(d) => blend::dual(self.s.dual.mode, v, d.value(x, y)),
+                Some(_) if self.dual_rgb && self.s.dual.mode != DualMode::Normal => v,
+                Some(_) => blend::dual(self.s.dual.mode, v, second),
                 None => v,
             };
             if v <= 0.0 {
@@ -1261,6 +1321,14 @@ impl StrokePaint {
                 }
                 (None, Some(p)) => p,
                 (None, None) => paint_of(carried, 0.0),
+            };
+            // (the second brush's colours laid on the paint the brush carries)
+            let paint = if self.dual_rgb && second > 0.0 && paint[3] > 1e-6 {
+                let a = paint[3];
+                let [r, g, b] = self.with_second(blend::straight(paint), 1.0, x, y, second);
+                [r * a, g * a, b * a, a]
+            } else {
+                paint
             };
             let mut k = v.clamp(0.0, 1.0);
             if darken {
@@ -2058,9 +2126,10 @@ mod tests {
         p.map(|p| p.tiles.iter().map(|t| t.as_ref().map(|t| t.iter().map(|v| v.to_bits()).collect())).collect())
     }
 
-    fn buffers_bits(p: &StrokePaint) -> [Option<Vec<Option<Vec<u32>>>>; 5] {
-        [Some(&p.alpha), p.colours.as_ref(), p.cap.as_ref(), p.texture_density.as_ref(), p.dual.as_ref()]
-            .map(plane_bits)
+    fn buffers_bits(p: &StrokePaint) -> [Option<Vec<Option<Vec<u32>>>>; 6] {
+        let main = [Some(&p.alpha), p.colours.as_ref(), p.cap.as_ref(), p.texture_density.as_ref()].map(plane_bits);
+        let [a, b, c, d] = main;
+        [a, b, c, d, plane_bits(p.dual.as_ref()), plane_bits(p.dual_colours.as_ref())]
     }
 
     #[test]
@@ -2158,6 +2227,22 @@ mod tests {
                     s.dual.on = true;
                     s.dual.mode = DualMode::Multiply;
                     s.texture = paper(TextureMode::Normal);
+                })
+            }),
+            ("dual colours", {
+                with(&|s| {
+                    s.dual.on = true;
+                    s.dual.apply_rgb = true;
+                    s.dual.mode = DualMode::LinearBurn;
+                    s.dual.tip.pictures = vec![two_tones()];
+                })
+            }),
+            ("dual colours beside", {
+                with(&|s| {
+                    s.dual.on = true;
+                    s.dual.apply_rgb = true;
+                    s.dual.mode = DualMode::Normal;
+                    s.jitter.per_dab = true;
                 })
             }),
             ("colours", with(&|s| s.jitter.per_dab = true)),
@@ -2393,13 +2478,19 @@ mod tests {
         if let Some(id) = toned {
             smear.tip.pictures = vec![id];
         }
+        // the second brush's own tones laid too, its tips blended both ways
+        let mut second = every.clone();
+        second.dual.apply_rgb = true;
+        second.dual.tip.pictures = vec![two_tones()];
+        let mut darkest = second.clone();
+        darkest.dual.stroke.darken_tips = true;
         // (each free, and held by slanting lines)
         let mut lines = Raster::new(900, 700);
         for (k, y) in (0..6u32).flat_map(|k| (0..700u32).map(move |y| (k, y))) {
             lines.set_pixel(k * 130 + y / 3, y, [0, 0, 0, 255]);
             lines.set_pixel(k * 130 + y / 3 + 1, y, [0, 0, 0, 255]);
         }
-        let brushes = [plain, every, per_dab, smear];
+        let brushes = [plain, every, per_dab, smear, second, darkest];
         for ((n, s), held) in brushes.iter().enumerate().flat_map(|b| [(b, false), (b, true)]) {
             let mut tiles = StrokePaint::new(&layer, s, red(), 3);
             tiles.hold(held.then(|| fence(&lines)));
@@ -2590,6 +2681,100 @@ mod tests {
         assert_eq!(layer.pixel(20, 20)[3], 255);
         assert_eq!(layer.pixel(70, 20)[3], 255);
         assert_eq!(layer.pixel(45, 20)[3], 0);
+    }
+
+    /// A square tip picture of its own, dark on its left half and light on its right.
+    fn two_tones() -> u16 {
+        let px: Vec<u8> = (0..64 * 64).flat_map(|i| if i % 64 < 32 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+        crate::materials::add_tip_picture(crate::materials::TipPicture::from_rgba(64, 64, &px), "Two halves").unwrap()
+    }
+
+    /// A square tip picture of its own, light throughout.
+    fn light_tip() -> u16 {
+        crate::materials::add_tip_picture(crate::materials::TipPicture::from_rgba(64, 64, &[255; 64 * 64 * 4]), "Light")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_second_brush_that_applies_its_colours_lays_them_on_the_main_one() {
+        // a light square tip under a smaller dark round one: the line in the main colour inside an outline
+        // in the sub colour
+        let mut s = pen(100.0, AntiAliasing::None);
+        s.tip.pictures = vec![light_tip()];
+        s.dual.on = true;
+        s.dual.mode = DualMode::Normal;
+        s.dual.anti_aliasing = AntiAliasing::None;
+        let (main, sub) = (Rgba::from_rgb_hex(0x2040C0), Rgba::from_rgb_hex(0xF0E010));
+        let square = Dab { picture: s.tip.pictures.first().copied(), sub, colour: main, ..dab(50.0, 50.0, 20.0) };
+        let round = Dab { dual: true, picture: None, ..square };
+        let laid = |s: &BrushSettings, dabs: &[Dab]| {
+            let mut layer = Raster::new(100, 100);
+            StrokePaint::new(&layer, s, main, 1).paint(dabs, &mut layer);
+            layer
+        };
+        let small = Dab { radius: 10.0, ..round };
+        let masked = laid(&s, &[square, small]);
+        assert_eq!(masked.pixel(50, 50), [0xF0, 0xE0, 0x10, 255]);
+        s.dual.apply_rgb = true;
+        let lined = laid(&s, &[square, small]);
+        assert_eq!((lined.pixel(50, 50), lined.pixel(34, 50)), ([0x20, 0x40, 0xC0, 255], [0xF0, 0xE0, 0x10, 255]));
+        // the second brush's own two tones beside the main stroke
+        s.dual.tip.pictures = vec![two_tones()];
+        let halves = Dab { picture: s.dual.tip.pictures.first().copied(), x: 80.0, radius: 8.0, ..round };
+        let beside = laid(&s, &[square, halves]);
+        assert_eq!((beside.pixel(76, 50), beside.pixel(84, 50)), ([0x20, 0x40, 0xC0, 255], [0xF0, 0xE0, 0x10, 255]));
+    }
+
+    #[test]
+    fn a_second_brush_that_applies_its_colours_shades_the_stroke_where_the_two_overlap() {
+        let grey = Rgba::from_rgb_hex(0x808080);
+        // the second brush over the main one's left part and past it (first, as a brush that mixes colours
+        // takes it into its next dab)
+        let dabs = [Dab { dual: true, ..dab(35.0, 50.0, 18.0) }, dab(50.0, 50.0, 20.0)];
+        let dabs = dabs.map(|d| Dab { colour: grey, paint_amount: 1.0, paint_density: 1.0, ..d });
+        let laid = |f: &dyn Fn(&mut BrushSettings)| {
+            let mut s = pen(100.0, AntiAliasing::None);
+            s.dual.on = true;
+            s.dual.apply_rgb = true;
+            s.dual.anti_aliasing = AntiAliasing::None;
+            f(&mut s);
+            let mut layer = Raster::new(100, 100);
+            if s.ink.blend == BlendMode::Erase {
+                (0..100 * 100u32).for_each(|i| layer.set_pixel(i % 100, i / 100, [255; 4]));
+            }
+            StrokePaint::new(&layer, &s, grey, 1).paint(&dabs, &mut layer);
+            // where both are, the main alone, the second alone
+            [layer.pixel(40, 50), layer.pixel(60, 50), layer.pixel(22, 50)]
+        };
+        let shades = [
+            (DualMode::Multiply, 64),
+            (DualMode::AddGlow, 255),
+            (DualMode::Subtract, 0),
+            (DualMode::Darken, 128),
+            (DualMode::Screen, 192),
+            (DualMode::LinearBurn, 1),
+        ];
+        for mixing in [ColourMixing::None, ColourMixing::Blend] {
+            for (mode, both) in shades {
+                let [over, alone, past] = laid(&|s| {
+                    s.dual.mode = mode;
+                    s.ink.mixing = mixing;
+                });
+                assert!(over[0].abs_diff(both) <= 1 && over[3] == 255, "{mixing:?} {mode:?} {over:?}");
+                assert_eq!((alone, past), ([128, 128, 128, 255], [0; 4]), "{mixing:?} {mode:?}");
+            }
+        }
+        // the height mode, and an eraser, take it as a mask as they do with the setting off
+        for f in [
+            &(|s: &mut BrushSettings| s.dual.mode = DualMode::LinearHeight) as &dyn Fn(&mut BrushSettings),
+            &|s: &mut BrushSettings| s.ink.blend = BlendMode::Erase,
+        ] {
+            let off = laid(&|s| {
+                f(s);
+                s.dual.apply_rgb = false;
+            });
+            assert_eq!(laid(f), off);
+        }
     }
 
     #[test]

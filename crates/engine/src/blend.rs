@@ -589,6 +589,32 @@ pub fn dual(mode: DualMode, a: f32, d: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
+/// The second brush's colour `s` over the main stroke's `b` by `mode`, for a brush that applies the second's
+/// colours: each of red, green and blue by the mode as blending modes have it. GUESS: hard mix without a
+/// step, as it works on the two brushes' coverages.
+pub fn dual_colour(mode: DualMode, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
+    let by = |mode| blend_colour(mode, b, s);
+    match mode {
+        DualMode::Normal => s,
+        DualMode::Multiply => by(BlendMode::Multiply),
+        DualMode::AddGlow => by(BlendMode::Add),
+        DualMode::Subtract => by(BlendMode::Subtract),
+        DualMode::Darken => by(BlendMode::Darken),
+        DualMode::Lighten => by(BlendMode::Lighten),
+        DualMode::Screen => by(BlendMode::Screen),
+        DualMode::Overlay => by(BlendMode::Overlay),
+        DualMode::ColorDodge => by(BlendMode::ColorDodge),
+        DualMode::ColorBurn => by(BlendMode::ColorBurn),
+        DualMode::LinearBurn => by(BlendMode::LinearBurn),
+        DualMode::HardMix => {
+            let mix = |b: f32, s: f32| (2.0 * b + s - 1.0).clamp(0.0, 1.0);
+            [mix(b[0], s[0]), mix(b[1], s[1]), mix(b[2], s[2])]
+        }
+        // (it works on how strong the two are alone)
+        DualMode::LinearHeight => b,
+    }
+}
+
 // ---- colour mixing ----
 
 fn to_linear(v: f32) -> f32 {
