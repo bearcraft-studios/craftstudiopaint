@@ -6,7 +6,9 @@
 
 pub mod adjust;
 mod advanced;
+pub mod align;
 pub mod animation;
+pub mod auto_action;
 pub(crate) mod bar_lists;
 pub mod bar_settings;
 pub(crate) mod bar_tools;
@@ -208,6 +210,14 @@ pub enum UiRequest {
     /// Write `Session::workspace_file` (given the picked file's name) to a file the user picks, named
     /// `name` to start with.
     ExportWorkspace {
+        name: String,
+    },
+    /// Pick an auto action set's file (`.craftaction`, `.laf`) and hand its name and bytes to
+    /// `Session::import_auto_actions`.
+    ImportAutoActions,
+    /// Write `Session::auto_action_file` (given the picked file's name) to a file the user picks, named
+    /// `name` to start with.
+    ExportAutoActions {
         name: String,
     },
     /// Write `Session::sub_tool_file` to a file the user picks, named `name` to start with.
@@ -550,6 +560,11 @@ pub(crate) const ICON_MENU: u8 = 117;
 /// The command bar's own menu, and its buttons' (`bar_tools`).
 pub(crate) const BAR_MENU: u8 = 118;
 pub(crate) const MATERIAL_MENU: u8 = 120;
+/// The Align/Distribute palette's menu and its bases' list; the Auto Action palette's and its sets' list.
+pub(crate) const ALIGN_MENU: u8 = 160;
+pub(crate) const ALIGN_BASE_MENU: u8 = 161;
+pub(crate) const AUTO_MENU: u8 = 162;
+pub(crate) const AUTO_SET_MENU: u8 = 163;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -934,6 +949,8 @@ pub struct Ui {
     /// (`quick_access`).
     pub(crate) materials: materials::Materials,
     pub(crate) quick: quick_access::QuickAccess,
+    /// The Auto Action palette.
+    pub(crate) auto: auto_action::Autos,
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -1011,6 +1028,7 @@ impl Ui {
             dock_drag: None,
             materials: materials::Materials::default(),
             quick: quick_access::QuickAccess::default(),
+            auto: auto_action::Autos::default(),
             last_thumb: None,
             mode_sub: 0,
             start_tool: None,
@@ -2379,6 +2397,7 @@ impl Ui {
     /// The frame as it stands.
     pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
         self.refresh_dialog_scale();
+        self.auto_watch(e);
         self.animated = e.document().animated();
         // (the tablet's grows evenly, ours)
         let large = self.desktop
@@ -2557,6 +2576,7 @@ impl Ui {
     /// A pointer event (screen pixels); true when the interface took it.
     pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
         let taken = self.pointer_event(e, t, ev);
+        self.auto_resume(e, t);
         if taken {
             self.mark_unread();
         }
@@ -2865,12 +2885,15 @@ impl Ui {
                 } else if (ev.kind != PointerKind::Touch
                     || self.materials.drag.is_some()
                     || self.quick.drag.is_some()
+                    || self.auto.drag.is_some()
                     || (p.scrolling.is_none() && simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP)))
                     && (self.material_follow(p.hit, p.start, x, y)
-                        || self.quick_follow(p.hit, p.start, x, y, t.keys.ctrl))
+                        || self.quick_follow(p.hit, p.start, x, y, t.keys.ctrl)
+                        || self.auto_follow(p.hit, p.start, y))
                 {
                     // (a finger holds it first: moved at once it scrolls the list, ours)
-                    // a material dragged towards the canvas, a Quick Access item along its set
+                    // a material dragged towards the canvas, a Quick Access item along its set,
+                    // auto actions along their list
                 } else if let Hit::SubTool(i) = p.hit
                     && (mouse_or_pen || !(self.simple || self.mobile_shown()))
                     // (Simple Mode's list has no scroll bar: a pen scrolls it too, unless it held first)
@@ -2970,6 +2993,8 @@ impl Ui {
                     self.material_drop(e, t, id, x, y);
                 } else if let Some(d) = self.quick.drag.take() {
                     self.quick_drop(d, x, y);
+                } else if self.auto.drag.take().is_some() {
+                    self.auto_drop(e, y);
                 } else if let Some(d) = self.bar_tool.take()
                     && self.bar_tool_drop(e, &d, x, y)
                 {
@@ -3058,6 +3083,7 @@ impl Ui {
                     self.dock_drag = None;
                     self.materials.drag = None;
                     self.quick.drag = None;
+                    self.auto.drag = None;
                     self.layer_drag = None;
                     self.tile_drag = None;
                     self.story.page_drag = None;
@@ -3200,6 +3226,7 @@ impl Ui {
     /// A key pressed; true when the interface took it.
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let taken = self.key_event(e, t, key, ctrl, shift, alt);
+        self.auto_resume(e, t);
         self.refresh_dialog_scale();
         self.line_tone_sync(e);
         self.export_preset_sync();
@@ -3409,6 +3436,7 @@ impl Ui {
             FieldId::FontSearch => self.font_search = text,
             FieldId::MaterialSearch(k) => self.materials.set_search(k, &text),
             FieldId::QuickSearch => self.quick.search = text,
+            FieldId::AutoName => self.auto_name_done(e, &text),
             FieldId::DialogName
             | FieldId::DialogWidth
             | FieldId::DialogHeight
@@ -3498,6 +3526,7 @@ impl Ui {
                     | FieldId::FontSearch
                     | FieldId::MaterialSearch(_)
                     | FieldId::QuickSearch
+                    | FieldId::AutoName
             ) && !words,
             colour: theme::opaque(th.text),
             background: theme::opaque(page.unwrap_or(th.list)),
@@ -3655,6 +3684,8 @@ impl Ui {
                 self.material_press(e, t, h);
             }
             Hit::QuickItem(i) => self.quick_press(e, t, i),
+            Hit::AutoRow(i) => self.auto_press(e, t, i),
+            h @ (Hit::AutoTick(_) | Hit::AutoAsk(_) | Hit::AutoOpen(_)) => self.auto_box(e, h),
             Hit::FloatFold(i) => self.float_fold(i),
             Hit::FloatClose(i) => self.float_close(i),
             Hit::FloatTab(i, t) => self.float_tab(i, t),
@@ -4013,7 +4044,10 @@ impl Ui {
 
     /// Runs an action.
     pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
+        let recorded = self.auto_before(e, a);
         self.act_now(e, t, a);
+        self.auto_after(e, a, recorded);
+        self.auto_resume(e, t);
         self.pen_pressure_sync(t);
         self.refresh_dialog_scale();
         self.line_tone_sync(e);
@@ -4213,6 +4247,8 @@ impl Ui {
             }
             Action::Material(k, a) => self.material_action(e, t, k, a),
             Action::Quick(a) => self.quick_action(e, t, a),
+            Action::Align(a) => self.align_action(e, a),
+            Action::Auto(a) => self.auto_do(e, t, a),
             Action::PopUp(p, on) => self.set_pop_up(p, on),
             Action::PaletteDock(k) => {
                 let w = &mut self.work;
@@ -5465,7 +5501,8 @@ impl Ui {
         }
     }
 
-    fn dialog_ok(&mut self, e: &mut Editor) {
+    /// (called by `dialog_ok`, which a recording and an auto action played listen to)
+    fn dialog_ok_now(&mut self, e: &mut Editor) {
         if self.give_back_told_over() {
             return;
         }
@@ -5882,6 +5919,8 @@ impl Ui {
                 p.modifier_keys = m.keys;
                 e.set_prefs(p);
             }
+            Dialog::AutoSet { new, name } => self.auto_set_done(e, new, &name),
+            Dialog::AutoDelete { set, .. } => self.auto_delete_done(e, set),
             Dialog::DeleteGroupAsk(_) => {
                 e.tools_mut().delete_group();
                 self.sub_ticks.1.clear();
@@ -6039,7 +6078,8 @@ impl Ui {
         true
     }
 
-    fn close_dialog(&mut self, e: &mut Editor) {
+    /// (called by `close_dialog`)
+    fn close_dialog_now(&mut self, e: &mut Editor) {
         if self.give_back_told_over() {
             return;
         }

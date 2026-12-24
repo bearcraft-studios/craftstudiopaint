@@ -105,7 +105,7 @@ fn middle(b: &Balloon) -> Vec2 {
 }
 
 /// A text's middle (its box's), canvas pixels.
-fn text_middle(t: &TextBox, dpi: u32) -> Vec2 {
+pub(super) fn text_middle(t: &TextBox, dpi: u32) -> Vec2 {
     let [x0, y0, x1, y1] = t.bounds(dpi);
     Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0)
 }

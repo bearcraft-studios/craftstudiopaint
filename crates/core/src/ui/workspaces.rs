@@ -359,7 +359,7 @@ fn stock(i: u8, kind: LayoutKind, desktop: bool) -> Option<Saved> {
     let colours = [P::ColourWheel, P::ColourSet, P::ColourSlider];
     let mixed = [P::IntermediateColour, P::ApproximateColour, P::ColourHistory];
     let looks = [P::Navigator, P::SubView, P::Information];
-    let layers = [P::Layer, P::History];
+    let layers = [P::Layer, P::History, P::AutoAction];
     let (left, right, units) = match i {
         0 => (
             vec![
@@ -367,7 +367,7 @@ fn stock(i: u8, kind: LayoutKind, desktop: bool) -> Option<Saved> {
                     size(188.0, 388.0),
                     vec![
                         booth(&looks, &[], Some(size(189.0, 399.0))),
-                        booth(&[P::LayerProperty, P::QuickAccess], &[], Some(size(134.0, 364.0))),
+                        booth(&[P::LayerProperty, P::QuickAccess, P::AlignDistribute], &[], Some(size(134.0, 364.0))),
                         booth(&layers, &[], None),
                         booth(&[], &materials, None),
                     ],
@@ -406,7 +406,7 @@ fn stock(i: u8, kind: LayoutKind, desktop: bool) -> Option<Saved> {
                     vec![
                         booth(&[], &[&colours[..], &mixed[..]].concat(), Some(180.0)),
                         booth(&looks, &[], Some(176.0)),
-                        booth(&[P::LayerProperty], &[], Some(177.0)),
+                        booth(&[P::LayerProperty, P::AlignDistribute], &[], Some(177.0)),
                         booth(&layers, &[], None),
                         booth(&[], &materials, None),
                     ],

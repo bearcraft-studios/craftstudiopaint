@@ -205,6 +205,21 @@ pub(crate) fn in_hand(ui: &Ui, e: &Editor, key: &str) -> bool {
     }
 }
 
+/// The key of the tool in hand with its group and sub tool (its button's alone when they have none).
+pub(crate) fn hand_key(ui: &Ui, e: &Editor) -> Option<&'static str> {
+    if palettes::slot_mode(ui.slot) == ToolMode::Draw {
+        let [tool, group, sub] = names_in_hand(e);
+        return sub_key(&tool, &group, &sub);
+    }
+    let groups = palettes::slot_groups(ui.slot);
+    let g = if palettes::is_comic(palettes::slot_mode(ui.slot)) { usize::from(ui.comic_group) } else { 0 };
+    let sub = groups.get(g).and_then(|(group, subs)| {
+        let name = &subs.get(usize::from(ui.mode_sub))?.0;
+        sub_key(SLOTS.get(usize::from(ui.slot))?.name, group, name)
+    });
+    sub.or_else(|| slot_key(ui.slot))
+}
+
 /// The colour a sub tool's icon stands on, when it was given one (as on the Tool palette).
 pub(crate) fn tile(e: &Editor, key: &str) -> Option<u32> {
     match named(e, key)? {

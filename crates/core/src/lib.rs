@@ -71,6 +71,8 @@ pub const SUB_TOOL_FILE_LIMIT: u64 = zipread::MAX_ARCHIVE as u64;
 pub const COLOUR_FILE_LIMIT: u64 = cls::MAX_FILE as u64;
 /// The largest workspace file taken.
 pub const WORKSPACE_FILE_LIMIT: u64 = ui::workspaces::MAX_FILE as u64;
+/// The largest auto action set file taken.
+pub const AUTO_ACTION_FILE_LIMIT: u64 = ui::auto_action::files::MAX_FILE as u64;
 
 pub(crate) use craftstudiopaint_engine::par;
 #[cfg(target_os = "android")]
@@ -2025,6 +2027,17 @@ impl Session {
         self.with(|st| st.ui.workspace_file(&st.editor, &name))
     }
 
+    /// Auto action set file `name` brought in (`UiRequest::ImportAutoActions`): a set more in the Auto
+    /// Action palette, shown. False (the user told why) when it can't be read.
+    pub fn import_auto_actions(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.with(|st| st.ui.import_auto_actions(&mut st.editor, &name, &bytes))
+    }
+
+    /// The auto action set shown as the file `name` the user picked (`UiRequest::ExportAutoActions`).
+    pub fn auto_action_file(&self, name: String) -> Vec<u8> {
+        self.with(|st| st.ui.auto_action_file(&name))
+    }
+
     /// The sub tool in hand as a sub tool file (`UiRequest::ExportSubTool`).
     pub fn sub_tool_file(&self) -> Result<Vec<u8>, SessionError> {
         self.with(|st| {
@@ -2040,8 +2053,8 @@ impl Session {
     }
 
     /// A file dropped on the window, read from `location` (a path, or the system's address for
-    /// it; empty when unknown): a sub tool file, a colour set or a workspace is brought in, anything
-    /// else opens as File › Open would.
+    /// it; empty when unknown): a sub tool file, a colour set, a workspace or an auto action set is
+    /// brought in, anything else opens as File › Open would.
     pub fn drop_file(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
         // an archive of brush files (what testers and sites hand out): opened, its tools taken
         if name.to_ascii_lowercase().ends_with(".zip") && zipread::looks_like_zip(&bytes) {
@@ -2054,6 +2067,8 @@ impl Session {
             self.import_colour_set(name, bytes)
         } else if ui::workspaces::is_workspace_file(&name) {
             self.import_workspace(name, bytes)
+        } else if ui::auto_action::files::is_set_file(&name) {
+            self.import_auto_actions(name, bytes)
         } else {
             self.open_file_at(name, location, bytes)
         }

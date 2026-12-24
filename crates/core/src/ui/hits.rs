@@ -96,6 +96,10 @@ pub enum Action {
     Material(u8, super::materials::MatAction),
     /// The Quick Access palette's item, set tab, menu line or button (`super::quick_access`).
     Quick(super::quick_access::QuickAction),
+    /// The Align/Distribute palette's buttons, Edit › Align/Distribute's lines (`super::align`).
+    Align(super::align::AlignAction),
+    /// The Auto Action palette's rows, buttons and menu (`super::auto_action`).
+    Auto(super::auto_action::AutoDo),
     /// Window › Palette dock's ticks: Fix the width of palette dock (0), Lock palette height (1), Lock
     /// palette position (2).
     PaletteDock(u8),
@@ -660,6 +664,9 @@ pub enum ScrollId {
     MaterialTree(u8),
     MaterialList(u8),
     QuickAccess,
+    /// The Auto Action palette's list, the Align/Distribute palette on a short booth.
+    AutoAction,
+    Align,
     /// A full page's body in the phone layout (`mobile::page`'s: its own, the page over it, the colour
     /// settings'), and its open list.
     Page(u8),
@@ -887,6 +894,8 @@ pub enum FieldId {
     /// A material palette's search, and Quick Access's.
     MaterialSearch(u8),
     QuickSearch,
+    /// An auto action's name, typed on its row.
+    AutoName,
 }
 
 /// What a rectangle of the interface does when pressed.
@@ -967,6 +976,12 @@ pub enum Hit {
     /// A Quick Access item (by its place in the set shown): pressed, it does what it holds; dragged, it
     /// moves along the set.
     QuickItem(u16),
+    /// A row of the Auto Action palette, by its place in the list; the boxes before its name (whether it
+    /// runs, whether its settings box shows) and its chevron.
+    AutoRow(u16),
+    AutoTick(u16),
+    AutoAsk(u16),
+    AutoOpen(u16),
     /// A collapsed column's icon: opens it with that palette in front.
     StripIcon {
         side: Side,

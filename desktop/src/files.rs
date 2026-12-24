@@ -409,6 +409,27 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                 let bytes = session.workspace_file(file_name(&path));
                 state.files.write(session, path, Ok(bytes));
             }
+            UiRequest::ImportAutoActions => {
+                let picked =
+                    rfd::FileDialog::new().add_filter("Auto action set file", &["craftaction", "laf"]).pick_file();
+                let Some(path) = picked else { continue };
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() > craftstudiopaint_core::AUTO_ACTION_FILE_LIMIT) {
+                    session.tell(format!("{} is larger than an auto action set can be.", file_name(&path)));
+                    continue;
+                }
+                state.files.read(session, path, |s, name, bytes| {
+                    s.import_auto_actions(name, bytes);
+                });
+            }
+            UiRequest::ExportAutoActions { name } => {
+                let picked = rfd::FileDialog::new()
+                    .add_filter("Auto action set file", &["craftaction"])
+                    .set_file_name(&name)
+                    .save_file();
+                let Some(path) = picked else { continue };
+                let bytes = session.auto_action_file(file_name(&path));
+                state.files.write(session, path, Ok(bytes));
+            }
             UiRequest::ExportSubTool { name } => {
                 let picked = rfd::FileDialog::new().add_filter("Tool file", &["sut"]).set_file_name(&name).save_file();
                 let Some(path) = picked else { continue };

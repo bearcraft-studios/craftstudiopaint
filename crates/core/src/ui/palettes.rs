@@ -199,6 +199,8 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::Information => Icon::TabInformation,
         Palette::Material(k) => super::materials::icon(k),
         Palette::QuickAccess => Icon::QuickAccess,
+        Palette::AutoAction => Icon::TabAutoAction,
+        Palette::AlignDistribute => Icon::TabAlign,
         Palette::Timeline => Icon::Timeline,
     }
 }
@@ -247,6 +249,8 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::Information => information(out, ui, e, r, th),
         Palette::Material(k) => super::materials::draw(out, ui, e, k, r, th),
         Palette::QuickAccess => super::quick_access::draw(out, ui, e, r, th),
+        Palette::AutoAction => super::auto_action::draw(out, ui, e, r, th),
+        Palette::AlignDistribute => super::align::draw(out, ui, e, r, th),
         Palette::Timeline => super::timeline::draw_room(out, ui, e, r, th),
     }
     let _ = t;
@@ -3306,7 +3310,7 @@ fn swatches(
 }
 
 /// Where a dragged sub tool will land (measured), and a dragged row or tile (ours, the same red).
-const DROP_LINE: u32 = 0xDC5A5F;
+pub(super) const DROP_LINE: u32 = 0xDC5A5F;
 
 /// The lines between colour tiles (measured `#7F7F7F`).
 const SWATCH_LINE: u32 = 0x7F7F7F;

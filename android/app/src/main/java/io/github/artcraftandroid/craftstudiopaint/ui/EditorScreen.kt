@@ -175,6 +175,12 @@ fun EditorScreen(vm: CanvasViewModel) {
     val exportWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportWorkspace(context, vm, uri) }
     }
+    val importAutoActions = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.viewModelScope.launch { importAutoActions(context, vm, uri) }
+    }
+    val exportAutoActions = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { exportAutoActions(context, vm, uri) }
+    }
     val exportSubTool = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportSubTool(context, vm, uri) }
     }
@@ -265,6 +271,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.ExportColourSet -> exportColourSet.launch(r.name)
                 is UiRequest.ImportWorkspace -> importWorkspace.launch(arrayOf("*/*"))
                 is UiRequest.ExportWorkspace -> exportWorkspace.launch(r.name)
+                is UiRequest.ImportAutoActions -> importAutoActions.launch(arrayOf("*/*"))
+                is UiRequest.ExportAutoActions -> exportAutoActions.launch(r.name)
                 is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
                 is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
                 is UiRequest.ExportSubTools -> exportSubTools.launch(null)
@@ -970,6 +978,38 @@ private suspend fun exportWorkspace(context: Context, vm: CanvasViewModel, uri: 
         try {
             val name = displayName(context, uri)
             writeWhole(context, uri, name, false, vm.session.workspaceFile(name))
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: RuntimeException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("${displayName(context, uri)} couldn't be saved: $error")
+    vm.changed()
+}
+
+/** The most an auto action set may be: what the core takes (AUTO_ACTION_FILE_LIMIT). */
+private const val AUTO_ACTION_FILE_LIMIT = 4L * 1024 * 1024
+
+/** An auto action set's file the user picked (the Auto Action palette's Import set). */
+private suspend fun importAutoActions(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val name = displayName(context, uri)
+    val read = readLimited(context, uri, AUTO_ACTION_FILE_LIMIT)
+    val bytes = read.bytes
+    when {
+        bytes != null -> vm.session.importAutoActions(name, bytes)
+        read.tooLarge -> vm.session.tell("$name is larger than an auto action set can be.")
+        else -> vm.session.tell("$name couldn't be read.")
+    }
+    vm.changed()
+}
+
+/** The auto action set shown written to the file the user picked (Export set). */
+private suspend fun exportAutoActions(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val name = displayName(context, uri)
+            writeWhole(context, uri, name, false, vm.session.autoActionFile(name))
         } catch (e: java.io.IOException) {
             e.message
         } catch (e: RuntimeException) {

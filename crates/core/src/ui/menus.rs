@@ -759,7 +759,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                     item("Cancel...", "", Action::TransformCancel, e.transforming()),
                 ],
             ),
-            off_sub("Align/Distribute(Q)"),
+            sub("Align/Distribute(Q)", crate::ui::align::items(e)),
             off_sub("Smart Shape"),
             sep(),
             item("Change Image Resolution...", "", Action::ImageResolution, !e.transforming()),
@@ -1261,10 +1261,10 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 show("Sub View", Palette::SubView),
                 sep(),
                 show("History", Palette::History),
-                off("Auto Action", ""),
+                show("Auto Action", Palette::AutoAction),
                 show("Information(Y)", Palette::Information),
                 off("Item bank", ""),
-                off("Align/Distribute(1)", ""),
+                show("Align/Distribute(1)", Palette::AlignDistribute),
                 sep(),
                 // measured: one line a material palette
                 sub(

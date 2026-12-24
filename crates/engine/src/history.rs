@@ -22,12 +22,14 @@ pub struct History<T> {
     /// (none: the next is a step of its own).
     gap: Duration,
     last: Option<Instant>,
+    /// Steps recorded so far, those let go since among them (see [`History::join`]).
+    made: u64,
 }
 
 impl<T> History<T> {
     /// A history keeping at most `limit` steps (at least one).
     pub fn new(limit: usize) -> History<T> {
-        History { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), gap: Duration::ZERO, last: None }
+        History { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1), gap: Duration::ZERO, last: None, made: 0 }
     }
 
     /// Keeps at most `limit` steps (at least one) from now on: the oldest that are too many go.
@@ -109,11 +111,27 @@ impl<T> History<T> {
             self.redo.clear();
             return;
         }
+        self.made = self.made.wrapping_add(1);
         self.undo.push(Step { state: before, name: name.into(), bytes: None });
         if self.undo.len() > self.limit {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    /// How many steps were recorded so far: it only grows (undoing and dropping leave it).
+    pub fn made(&self) -> u64 {
+        self.made
+    }
+
+    /// The steps recorded since [`History::made`] was `since` become one called `name`, from `before`
+    /// (how things were then). Nothing may have been undone in between.
+    pub fn join(&mut self, before: T, since: u64, name: impl Into<String>) {
+        let n = usize::try_from(self.made.wrapping_sub(since)).unwrap_or(usize::MAX).min(self.undo.len());
+        self.undo.truncate(self.undo.len() - n);
+        self.last = None;
+        self.record(before, name);
+        self.last = None;
     }
 
     /// Puts `current` back as it was before the last step; false when there is nothing to undo.
@@ -193,6 +211,38 @@ mod tests {
         assert!(h.undo(&mut now) && now == 1);
         h.record_at(1, "f", at(281));
         assert_eq!(h.names(), (vec!["a", "f"], vec![]));
+    }
+
+    #[test]
+    fn steps_join_into_one() {
+        let mut h = History::new(9);
+        h.record(0, "a");
+        let since = h.made();
+        h.record(1, "b");
+        h.record(2, "c");
+        h.join(1, since, "both");
+        assert_eq!(h.names().0, ["a", "both"]);
+        let mut now = 3;
+        assert!(h.undo(&mut now) && now == 1, "one undo takes both back");
+        assert!(h.redo(&mut now) && now == 3);
+        // more steps than are kept: one step still, from how things were
+        let mut h = History::new(2);
+        h.record(0, "a");
+        let since = h.made();
+        for i in 1..6 {
+            h.record(i, "x");
+        }
+        h.join(1, since, "all");
+        assert_eq!(h.names().0, ["all"]);
+        let mut now = 6;
+        assert!(h.undo(&mut now) && now == 1);
+        // none taken: a step of its own, and the one before stays
+        let mut h = History::new(9);
+        h.set_gap(Duration::from_secs(60));
+        h.record(0, "a");
+        let since = h.made();
+        h.join(1, since, "b");
+        assert_eq!(h.names().0, ["a", "b"]);
     }
 
     #[test]

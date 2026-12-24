@@ -43,6 +43,11 @@ pub(super) fn read(bytes: &[u8]) -> Option<Spws> {
     })
 }
 
+/// The object `bytes` hold in the same packed form (an auto action set's file is one); none when they don't.
+pub(super) fn tree(bytes: &[u8]) -> Option<Value> {
+    Blob(bytes).container(true, 0)
+}
+
 /// The bytes not read yet, taken from the front.
 struct Blob<'a>(&'a [u8]);
 
@@ -141,6 +146,8 @@ fn palette(kind: &str) -> Option<Palette> {
         "memoryinformation" => Palette::Information,
         "history" => Palette::History,
         "quickaccess" => Palette::QuickAccess,
+        "action" => Palette::AutoAction,
+        "aligndistribute" => Palette::AlignDistribute,
         _ => return None,
     })
 }

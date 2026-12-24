@@ -11,7 +11,7 @@ use super::layout::{self, Booth, Palette, Side, Workspace};
 use super::menus::Item;
 use super::simple::{HOLD, held_to_drag};
 use super::theme::Theme;
-use super::{BAR_MENU, ICON_MENU, LAYER_MENU, SCROLL_SLOP, Ui, layers, palettes};
+use super::{AUTO_MENU, BAR_MENU, ICON_MENU, LAYER_MENU, SCROLL_SLOP, Ui, layers, palettes};
 use crate::editor::Editor;
 use crate::touch::Touches;
 
@@ -177,11 +177,12 @@ impl Ui {
     /// Whether `hit` has a menu of its own that a finger held on it, or the right button, opens.
     fn has_own_menu(&self, hit: Hit, at: (f32, f32)) -> bool {
         let row = matches!(hit, Hit::LayerRow(_) | Hit::LayerThumb(..)) && !self.simple;
-        row || self.icon_palette(hit, at).is_some() || self.on_command_bar(at)
+        let auto = matches!(hit, Hit::AutoRow(_)) && !self.auto.buttons;
+        row || auto || self.icon_palette(hit, at).is_some() || self.on_command_bar(at)
     }
 
     /// Opens what `hit` has for a menu of its own at `at`: a layer's row the layer palette's menu, the
-    /// layer chosen (read: a long press on a palette opens its menu), a folded dock's icon its two lines,
+    /// layer chosen (read: a long press on a palette opens its menu), an auto action's the same (read), a folded dock's icon its two lines,
     /// the command bar's button its Delete (read).
     pub(super) fn own_menu(&mut self, e: &mut Editor, hit: Hit, at: (f32, f32)) -> bool {
         if !self.has_own_menu(hit, at) {
@@ -193,6 +194,10 @@ impl Ui {
                     layers::select(e, id);
                 }
                 LAYER_MENU
+            }
+            Hit::AutoRow(i) => {
+                self.auto_own_menu(i);
+                AUTO_MENU
             }
             _ if self.on_command_bar(at) => {
                 let of = super::build::bar_button_at(self, e, super::bar_settings::Bar::Command, at.0, at.1);

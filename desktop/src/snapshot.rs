@@ -203,7 +203,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         // a palette pulled out to float, a drag's marks over the dock, the material palettes in their
         // three views, Quick Access as shipped and in large tiles
         "float" | "float-mark" | "dock-mark" | "tab-mark" | "materials" | "materials-small" | "materials-details"
-        | "quick-access" | "quick-tiles" => {
+        | "quick-access" | "quick-tiles" | "auto-action" | "auto-buttons" | "align" => {
             use craftstudiopaint_core::ui::materials::{MatAction, View};
             use craftstudiopaint_core::ui::{Action as A, Hit, Side};
             let (w, h) = screen;
@@ -250,6 +250,25 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                         _ => View::Large,
                     };
                     act(A::Material(0, MatAction::View(view)));
+                }
+                // the Auto Action palette with one unfolded and a command's settings under it, a command
+                // chosen; in button mode; the Align/Distribute palette with a layer drawn on
+                "auto-action" | "auto-buttons" | "align" => {
+                    use craftstudiopaint_core::ui::auto_action::AutoDo;
+                    show(if scene == "align" { Palette::AlignDistribute } else { Palette::AutoAction });
+                    let presses: &[Hit] = match scene {
+                        "auto-action" => &[Hit::AutoOpen(0), Hit::AutoOpen(2), Hit::AutoAsk(2), Hit::AutoRow(1)],
+                        _ => &[],
+                    };
+                    for hit in presses {
+                        if let Some((x, y)) = centre(*hit) {
+                            ev(Phase::Down, x, y);
+                            ev(Phase::Up, x, y);
+                        }
+                    }
+                    if scene == "auto-buttons" {
+                        act(A::Auto(AutoDo::Buttons));
+                    }
                 }
                 _ => {
                     show(Palette::QuickAccess);

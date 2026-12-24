@@ -6,6 +6,7 @@ use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::scene3d::Primitive;
 
 use super::adjust::AdjustKind;
+use super::align::AlignAction;
 use super::animation::AnimAction;
 use super::draw::{Align, Out, R, Shape};
 use super::hits::{Action, FieldId, Hit, ScrollId, SliderId};
@@ -20,6 +21,7 @@ use super::{
 };
 use crate::commands::Command;
 use crate::editor::Editor;
+use crate::editor::aligning::{AlignBase, Arrange, Edge};
 use crate::layers::LayerAction;
 use crate::touch::Touches;
 
@@ -799,6 +801,10 @@ fn menu_lines(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         APPROX_MENU => approx_menu(e),
         INFO_MENU => info_menu(ui),
         super::QUICK_MENU => super::quick_access::menu(ui),
+        super::ALIGN_MENU => super::align::menu(e),
+        super::ALIGN_BASE_MENU => super::align::base_menu(e),
+        super::AUTO_MENU => super::auto_action::menu(ui, e),
+        super::AUTO_SET_MENU => super::auto_action::set_menu(ui),
         super::ICON_MENU => super::strip_pop::icon_menu(ui),
         super::BAR_MENU => super::bar_tools::bar_menu(ui),
         m if (super::MATERIAL_MENU..super::MATERIAL_MENU + layout::MATERIAL_PALETTES.len() as u8).contains(&m) => {
@@ -1031,14 +1037,14 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     v.push(line("Hide Layer palette", Some(Action::HidePalette(Palette::Layer)), true, false));
     v.push(line("Show Layer Properties palette", Some(Action::ShowPalette(Palette::LayerProperty)), true, false));
     v.push(line("Show History palette", Some(Action::ShowPalette(Palette::History)), true, false));
-    for name in [
-        "Show Search Layer palette(F)",
-        "Show Animation cels palette",
-        "Show Align/Distribute palette(1)",
-        "Show Layer Comps palette(2)",
-        "Show Auto Action palette",
+    for (name, palette) in [
+        ("Show Search Layer palette(F)", None),
+        ("Show Animation cels palette", None),
+        ("Show Align/Distribute palette(1)", Some(Palette::AlignDistribute)),
+        ("Show Layer Comps palette(2)", None),
+        ("Show Auto Action palette", Some(Palette::AutoAction)),
     ] {
-        v.push(line(name, None, false, false));
+        v.push(line(name, palette.map(Action::ShowPalette), palette.is_some(), false));
     }
     v
 }
@@ -2553,6 +2559,10 @@ const fn button(key: &'static str, icon: Icon, action: Action) -> CommandButton 
     CommandButton { key, icon, action, list: None }
 }
 
+const fn arrange(how: Arrange) -> Action {
+    Action::Align(AlignAction::Do(how))
+}
+
 /// The command bar's groups, left to right (measured: the menu, touch gestures and the companion
 /// app, its button the maker's logo: ours the app's mark | new, open, save and its list | undo, redo
 /// | clear, fill, scale/rotate | flip | connect to a phone | support | the bar's settings, opening
@@ -2762,6 +2772,8 @@ const ADDABLE: &[CommandButton] = &[
     button("showNavigator", Icon::TabNavigator, Action::TogglePalette(Palette::Navigator)),
     button("showSubView", Icon::TabSubView, Action::TogglePalette(Palette::SubView)),
     button("showHistory", Icon::TabHistory, Action::TogglePalette(Palette::History)),
+    button("showAutoAction", Icon::TabAutoAction, Action::TogglePalette(Palette::AutoAction)),
+    button("showAlign", Icon::TabAlign, Action::TogglePalette(Palette::AlignDistribute)),
     button("showInformation", Icon::TabInformation, Action::TogglePalette(Palette::Information)),
     button("showBrushSize", Icon::ShowBrushSize, Action::TogglePalette(Palette::BrushSize)),
     button("showQuickAccess", Icon::QuickAccess, Action::TogglePalette(Palette::QuickAccess)),
@@ -2858,6 +2870,36 @@ const ADDABLE: &[CommandButton] = &[
     button("toSelectionLayer", Icon::ToSelectionLayer, Action::ToSelectionLayer),
     button("selectionLayerToSelection", Icon::SelectionLayerToSelection, Action::SelectionFromLayer),
     button("blurBorder", Icon::BlurBorder, Action::BlurBorder),
+    // Edit > Align/Distribute
+    button("alignTop", Icon::EdgesTop, arrange(Arrange::Align(Edge::Top))),
+    button("alignBottom", Icon::EdgesBottom, arrange(Arrange::Align(Edge::Bottom))),
+    button("alignLeft", Icon::EdgesLeft, arrange(Arrange::Align(Edge::Left))),
+    button("alignRight", Icon::EdgesRight, arrange(Arrange::Align(Edge::Right))),
+    button("alignVerticalCentres", Icon::EdgesVerticalCentres, arrange(Arrange::Align(Edge::VerticalCentre))),
+    button("alignHorizontalCentres", Icon::EdgesHorizontalCentres, arrange(Arrange::Align(Edge::HorizontalCentre))),
+    button("distributeTop", Icon::DistributeTop, arrange(Arrange::Distribute(Edge::Top))),
+    button("distributeBottom", Icon::DistributeBottom, arrange(Arrange::Distribute(Edge::Bottom))),
+    button("distributeLeft", Icon::DistributeLeft, arrange(Arrange::Distribute(Edge::Left))),
+    button("distributeRight", Icon::DistributeRight, arrange(Arrange::Distribute(Edge::Right))),
+    button(
+        "distributeVerticalCentres",
+        Icon::DistributeVerticalCentres,
+        arrange(Arrange::Distribute(Edge::VerticalCentre)),
+    ),
+    button(
+        "distributeHorizontalCentres",
+        Icon::DistributeHorizontalCentres,
+        arrange(Arrange::Distribute(Edge::HorizontalCentre)),
+    ),
+    button("spaceDown", Icon::SpaceDown, arrange(Arrange::Space(true))),
+    button("spaceAcross", Icon::SpaceAcross, arrange(Arrange::Space(false))),
+    button("alignToObjects", Icon::BaseObjects, Action::Align(AlignAction::Base(AlignBase::Objects))),
+    button("alignToCanvas", Icon::BaseCanvas, Action::Align(AlignAction::Base(AlignBase::Canvas))),
+    button("alignToSelection", Icon::BaseSelection, Action::Align(AlignAction::Base(AlignBase::Selection))),
+    button("alignToGuide", Icon::BaseGuide, Action::Align(AlignAction::Base(AlignBase::Guide))),
+    button("alignToAuto", Icon::BaseAuto, Action::Align(AlignAction::Base(AlignBase::Auto))),
+    button("alignTextPixels", Icon::TextPixels, Action::Align(AlignAction::TextPixels)),
+    button("alignVectorPaths", Icon::VectorPaths, Action::Align(AlignAction::Paths)),
 ];
 
 /// The selection launcher's buttons no menu line runs (the launcher's own pictures), and its
@@ -3173,6 +3215,7 @@ pub(super) fn button_lit(ui: &Ui, e: &Editor, t: &Touches, a: Action) -> bool {
         Action::SnapCanvas => e.snap_switches().canvas,
         Action::Layout(kind) => ui.work.kind == kind,
         Action::TakeTool(key) => super::bar_tools::in_hand(ui, e, key),
+        Action::Align(a) => super::align::on(e, a),
         // (ours)
         Action::PopPalette(p) => ui.pop_bar && ui.work.pop == Some(p),
         // Window's and View's switches lit while their menu lines are ticked (ours)
@@ -3257,6 +3300,8 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         | Action::ToolProperties => e.tools().op().is_none(),
         // (greyed once its tool was deleted)
         Action::TakeTool(key) => super::bar_tools::there(e, key),
+        // (greyed once its auto action was deleted or renamed elsewhere)
+        Action::Auto(a) => super::auto_action::enabled(ui, a),
         Action::Nothing => false,
         _ => true,
     }
@@ -5172,6 +5217,8 @@ pub(super) fn palette_menu(p: layout::Palette) -> Option<u8> {
         P::Information => Some(INFO_MENU),
         P::Material(k) => Some(super::MATERIAL_MENU + k),
         P::QuickAccess => Some(super::QUICK_MENU),
+        P::AutoAction => Some(super::AUTO_MENU),
+        P::AlignDistribute => Some(super::ALIGN_MENU),
         _ => None,
     }
 }

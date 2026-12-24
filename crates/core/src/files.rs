@@ -153,7 +153,7 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke, brushes: &mut Brushes) -> Value 
 }
 
 /// A correction layer's correction as kept.
-fn correction_json(c: &Correction) -> Value {
+pub(crate) fn correction_json(c: &Correction) -> Value {
     match c {
         Correction::BrightnessContrast { brightness, contrast } => {
             json!({ "kind": "brightness", "brightness": brightness, "contrast": contrast })
@@ -192,7 +192,7 @@ fn correction_json(c: &Correction) -> Value {
 }
 
 /// A kept correction read back (none when it can't be read).
-fn correction_from(v: &Value) -> Option<Correction> {
+pub(crate) fn correction_from(v: &Value) -> Option<Correction> {
     let n = |k: &str, lo: f32, hi: f32| v.get(k).and_then(Value::as_f64).map_or(0.0, |x| (x as f32).clamp(lo, hi));
     let nums = |x: &Value| -> Vec<f32> {
         x.as_array()

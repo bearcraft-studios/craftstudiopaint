@@ -75,8 +75,8 @@ impl Sheet {
 /// The menus that open as sheets in the phone layout: the palettes' and the canvas's.
 pub fn as_sheet(menu: u8) -> bool {
     use super::super::{
-        APPROX_MENU, BLEND_MENU, CANVAS_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, INFO_MENU,
-        LAYER_MENU, MATERIAL_MENU, QUICK_MENU, SETTINGS_MENU, SUB_MENU,
+        ALIGN_MENU, APPROX_MENU, AUTO_MENU, BLEND_MENU, CANVAS_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU,
+        HISTORY_MENU, INFO_MENU, LAYER_MENU, MATERIAL_MENU, QUICK_MENU, SETTINGS_MENU, SUB_MENU,
     };
     let materials = super::super::layout::MATERIAL_PALETTES.len() as u8;
     matches!(
@@ -93,6 +93,8 @@ pub fn as_sheet(menu: u8) -> bool {
             | CANVAS_MENU
             | DOC_MENU
             | QUICK_MENU
+            | ALIGN_MENU
+            | AUTO_MENU
     ) || (MATERIAL_MENU..MATERIAL_MENU + materials).contains(&menu)
 }
 

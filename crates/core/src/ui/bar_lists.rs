@@ -1,12 +1,13 @@
 //! What Command Bar Settings' other lists put on a bar: a palette that opens beside its button (Pop-up
-//! palettes), the palettes' own commands (Options) and a colour to draw with (Drawing color). The app has
-//! no auto actions: that list is empty.
+//! palettes), the palettes' own commands (Options), an auto action that plays (Auto actions) and a colour
+//! to draw with (Drawing color).
 //!
 //! Read: a pop-up palette's button shows the palette near the bar; a colour is chosen in the color
 //! settings dialog and named by its RGB values. GUESSES: which options there are, the main and the sub
 //! colour as lines of their own, how a colour's button looks, and the pop-up's exact place.
 
 use super::Ui;
+use super::auto_action::AutoDo;
 use super::bar_settings::BarSettings;
 use super::bar_tools::lasting;
 use super::docking::{FRAME, TITLE};
@@ -27,6 +28,7 @@ const COLOUR: &str = "colour:";
 /// The lists' places among Command Bar Settings' sources.
 pub(crate) const PALETTES: usize = 1;
 pub(crate) const OPTIONS: usize = 2;
+pub(crate) const AUTO_ACTIONS: usize = 4;
 pub(crate) const COLOURS: usize = 5;
 /// How wide a palette with no dock of its own opens, units, and the Timeline (ours).
 const POP_W: f32 = 280.0;
@@ -42,6 +44,9 @@ pub(crate) fn button(key: &str) -> Option<(&'static str, Icon, Action)> {
         let (_, _, icon, action) = quick_access::options().find(|o| o.0 == name)?;
         return Some((lasting(key)?, icon, action));
     }
+    if key.starts_with(super::auto_action::KEY) {
+        return super::auto_action::button(key);
+    }
     let hex = key.strip_prefix(COLOUR).filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
     let c = u32::from_str_radix(hex, 16).ok()?;
     Some((colour_key(c)?, Icon::ColourMain, Action::TakeColour(c)))
@@ -52,6 +57,7 @@ pub(crate) fn key(a: Action) -> Option<&'static str> {
     match a {
         Action::PopPalette(p) => lasting(&format!("{PALETTE}{}", p.name())),
         Action::TakeColour(c) => colour_key(c),
+        Action::Auto(AutoDo::Named(k)) => Some(k),
         _ => quick_access::options().find(|o| o.3 == a).and_then(|o| lasting(&format!("{OPTION}{}", o.0))),
     }
 }
@@ -65,13 +71,14 @@ pub(crate) fn colour_key(c: u32) -> Option<&'static str> {
 pub(crate) fn words(a: Action) -> Option<String> {
     match a {
         Action::PopPalette(p) => Some(p.name().to_owned()),
+        Action::Auto(AutoDo::Named(k)) => super::auto_action::key_name(k).map(str::to_owned),
         Action::TakeColour(c) => Some(format!("R{} G{} B{}", (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF)),
         _ => quick_access::options().find(|o| o.3 == a).map(|o| o.1.to_owned()),
     }
 }
 
 /// Command Bar Settings' list `source`: one line for each button.
-pub(crate) fn lines(e: &Editor, source: usize) -> Vec<Item> {
+pub(crate) fn lines(ui: &Ui, e: &Editor, source: usize) -> Vec<Item> {
     let line = |label: &str, action: Action| Item {
         label: label.to_owned(),
         keys: "",
@@ -89,6 +96,7 @@ pub(crate) fn lines(e: &Editor, source: usize) -> Vec<Item> {
             line("Sub color", Action::TakeColour(e.sub_colour().rgb_hex() & 0xFF_FFFF)),
             line("Choose a color...", Action::BarColour),
         ],
+        AUTO_ACTIONS => super::auto_action::lines(ui),
         _ => Vec::new(),
     }
 }

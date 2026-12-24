@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::colour::Rgba;
 use crate::fills::{Border, Expression, Gradient, LayerColour, TONE_DENSITY, Tone};
 use crate::geom::IRect;
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE};
 use crate::subtool::BlendMode;
 use crate::text::TextBox;
 use crate::vector::VectorStroke;
@@ -162,6 +162,38 @@ pub struct Mask {
     pub hidden: Raster,
     pub enabled: bool,
     pub linked: bool,
+}
+
+/// The box of the canvas a mask (`hidden`: how much of each pixel it hides) shows, of `pixels` only
+/// where they are drawn.
+pub fn shown_part(hidden: &Raster, pixels: Option<&Raster>) -> IRect {
+    let side = TILE as i32;
+    let mut out = IRect::EMPTY;
+    let canvas = hidden.bounds();
+    for (tx, ty) in hidden.tiles_in(canvas) {
+        let ink = pixels.map(|p| p.tile(tx, ty));
+        if matches!(ink, Some(None)) {
+            continue;
+        }
+        let ink = ink.flatten();
+        let over = hidden.tile(tx, ty);
+        let (left, top) = (tx as i32 * side, ty as i32 * side);
+        let tile = IRect::new(left, top, left + side, top + side).intersect(canvas);
+        if ink.is_none() && over.is_none() {
+            out = out.union(tile);
+            continue;
+        }
+        for y in tile.y0..tile.y1 {
+            for x in tile.x0..tile.x1 {
+                let a = (((y - top) * side + x - left) * 4 + 3) as usize;
+                let alpha = |t: &crate::raster::Tile| t.px.get(a).copied().unwrap_or(0);
+                if ink.is_none_or(|t| alpha(t) > 0) && over.is_none_or(|t| alpha(t) < 255) {
+                    out = out.union(IRect::new(x, y, x + 1, y + 1));
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Mask {
@@ -1623,6 +1655,78 @@ impl Document {
         true
     }
 
+    /// Layer `id` moved whole by whole pixels (`dx`, `dy`): its picture, the shapes it keeps (lines,
+    /// text, balloons, rulers, frames, a gradient's ends), its linked masks and tone, and all a folder
+    /// holds. What its shapes draw is drawn again. An unlinked mask stays.
+    pub fn shift_whole(&mut self, id: LayerId, dx: i32, dy: i32) -> bool {
+        fn pictures(l: &mut Layer, dx: i32, dy: i32) {
+            l.pixels = l.pixels.shifted(dx, dy);
+            if let Some(m) = l.mask.as_mut().filter(|m| m.linked) {
+                m.hidden = m.hidden.shifted(dx, dy);
+            }
+            if let Some(t) = l.tone.as_mut() {
+                t.origin = (t.origin.0.saturating_add(dx), t.origin.1.saturating_add(dy));
+            }
+            // (the focus moved off its reference's middle, which the canvas's changes leave)
+            if let Some(f) = l.streams.as_mut().and_then(|s| s.focus.as_mut()) {
+                *f = *f + crate::geom::Vec2::new(dx as f32, dy as f32);
+            }
+            for c in &mut l.children {
+                pictures(c, dx, dy);
+            }
+        }
+        let size = (self.width, self.height);
+        let Some(l) = self.layer_mut(id) else { return false };
+        pictures(l, dx, dy);
+        let shift = |p: crate::geom::Vec2| crate::geom::Vec2::new(p.x + dx as f32, p.y + dy as f32);
+        crate::canvas::map_shapes(std::slice::from_mut(l), &shift, 1.0);
+        crate::canvas::map_spaces(std::slice::from_mut(l), size, &shift, 1.0);
+        let (mut drawn, mut frames) = (Vec::new(), Vec::new());
+        visit(std::slice::from_ref(l), 0, &mut |_, l| {
+            if l.frame.is_some() {
+                frames.push(l.id);
+            } else if l.kind.drawn() {
+                drawn.push(l.id);
+            }
+        });
+        for id in drawn {
+            self.redraw(id);
+        }
+        for id in frames {
+            self.refresh_frame(id);
+        }
+        true
+    }
+
+    /// The box of what layer `id` shows of its picture on the canvas: what is drawn where its mask (when
+    /// on) shows it, what lies off the canvas too without one; a layer that covers everything (a fill, a
+    /// gradient, a correction) by its mask's shown part alone, none without one. A folder's is the box
+    /// round what its layers show, cut to its own mask's. None when nothing shows.
+    pub fn shown_box(&self, id: LayerId) -> Option<IRect> {
+        self.layer(id).and_then(|l| self.box_of(l))
+    }
+
+    fn box_of(&self, l: &Layer) -> Option<IRect> {
+        let mask = l.mask.as_ref().filter(|m| m.enabled);
+        let whole = l.covers_all() || l.kind == LayerKind::Correction;
+        let held = || {
+            let shown = l.children.iter().filter(|c| c.visible);
+            shown.filter_map(|c| self.box_of(c)).fold(l.pixels.whole_bounds(), IRect::union)
+        };
+        let b = match (l.kind, mask) {
+            // (a frame folder's: its border line and the inside its mask shows)
+            (LayerKind::Folder, Some(m)) if l.frame.is_some() => {
+                l.pixels.whole_bounds().union(shown_part(&m.hidden, None))
+            }
+            (LayerKind::Folder, Some(m)) => held().intersect(shown_part(&m.hidden, None)),
+            (LayerKind::Folder, None) => held(),
+            (_, Some(m)) => shown_part(&m.hidden, (!whole).then_some(&l.pixels)),
+            _ if whole => IRect::EMPTY,
+            _ => l.pixels.whole_bounds(),
+        };
+        (!b.is_empty()).then_some(b)
+    }
+
     /// The paper as a layer of its own: a fill of its colour (what merging takes in).
     fn paper_layer(&self) -> Layer {
         let mut under = Layer::new(0, String::new(), LayerKind::Fill, self.width, self.height);
@@ -1802,6 +1906,36 @@ mod tests {
             (plain.basic, plain.layers.first().map(|l| l.expression)),
             (Expression::Colour, Some(Expression::Colour))
         );
+    }
+
+    #[test]
+    fn a_layer_moves_whole_with_its_linked_mask_and_what_it_holds() {
+        let mut d = Document::new(64, 64, 72);
+        let folder = d.add_above(None, LayerKind::Folder);
+        let id = d.add_layer();
+        let square = |r: &mut Raster, x0: i32, x1: i32| {
+            for y in 8..16 {
+                (x0..x1).for_each(|x| r.set_pixel_at(x, y, [9, 9, 9, 255]));
+            }
+        };
+        let l = d.layer_mut(id).unwrap();
+        square(&mut l.pixels, 8, 24);
+        let mut mask = Mask::new(64, 64);
+        // its right half hidden
+        square(&mut mask.hidden, 16, 24);
+        l.mask = Some(mask);
+        assert_eq!(d.shown_box(id), Some(IRect::new(8, 8, 16, 16)), "what the mask hides doesn't count");
+        assert!(d.shift_whole(id, 10, 4));
+        assert_eq!(d.shown_box(id), Some(IRect::new(18, 12, 26, 20)));
+        // an unlinked mask stays
+        d.layer_mut(id).unwrap().mask.as_mut().unwrap().linked = false;
+        let hidden = d.layer(id).unwrap().mask.as_ref().unwrap().hidden.painted_bounds();
+        assert!(d.shift_whole(id, -10, 0));
+        let l = d.layer(id).unwrap();
+        assert_eq!(l.mask.as_ref().unwrap().hidden.painted_bounds(), hidden);
+        assert_eq!(l.pixels.painted_bounds(), IRect::new(8, 12, 24, 20));
+        assert_eq!(d.shown_box(folder), None, "nothing in it");
+        assert!(!d.shift_whole(9999, 1, 1));
     }
 
     #[test]

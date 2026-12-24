@@ -823,6 +823,16 @@ pub enum Dialog {
     GroupName(String),
     /// Asked before the group in hand (called so) and its sub tools are deleted.
     DeleteGroupAsk(String),
+    /// The Auto Action palette's Create new set (`new`) and Settings of set: the set's name.
+    AutoSet {
+        new: bool,
+        name: String,
+    },
+    /// The question before auto actions, their commands or the shown set (`set`) are deleted.
+    AutoDelete {
+        set: bool,
+        words: String,
+    },
     /// Register tool as material: the material's name and where it goes.
     RegisterMaterial(super::tool_materials::RegisterMaterial),
     /// Add tool: the tool materials' list.
@@ -1887,7 +1897,10 @@ impl Dialog {
                     .map_or(String::new(), |s| (*s).clone())
             }
             (Dialog::ConvertLayer(c), FieldId::DialogName) => c.name.clone(),
-            (Dialog::LayerName(n) | Dialog::ColourName(n) | Dialog::GroupName(n), FieldId::DialogName) => n.clone(),
+            (
+                Dialog::LayerName(n) | Dialog::ColourName(n) | Dialog::GroupName(n) | Dialog::AutoSet { name: n, .. },
+                FieldId::DialogName,
+            ) => n.clone(),
             (Dialog::Reading { text, .. }, FieldId::DialogName) => text.clone(),
             (Dialog::RegisterMaterial(m), FieldId::DialogName) => m.name.clone(),
             (Dialog::ConvertLayer(c), FieldId::Adjust(i)) => c.vector_open.map_or(String::new(), |v| {
@@ -2010,7 +2023,9 @@ impl Dialog {
             return;
         }
         if let (
-            Dialog::GroupName(n) | Dialog::RegisterMaterial(super::tool_materials::RegisterMaterial { name: n, .. }),
+            Dialog::GroupName(n)
+            | Dialog::AutoSet { name: n, .. }
+            | Dialog::RegisterMaterial(super::tool_materials::RegisterMaterial { name: n, .. }),
             FieldId::DialogName,
         ) = (&mut *self, id)
         {
@@ -2760,6 +2775,8 @@ impl Dialog {
             Dialog::LinesTones(_) => "Convert to lines and tones",
             Dialog::BarSettings(b) => b.bar.title(),
             Dialog::GroupName(_) => "Rename tool group",
+            Dialog::AutoSet { new: true, .. } => "Create new set",
+            Dialog::AutoSet { .. } => "Settings of set",
             // measured: Register Image as Material's is "Material properties"
             Dialog::RegisterMaterial(m) if m.picture.is_some() => "Material properties",
             Dialog::RegisterMaterial(_) => "Material property",
@@ -2768,6 +2785,7 @@ impl Dialog {
             Dialog::Shortcuts(_) => "Shortcut Settings",
             Dialog::AddDefault(_) => "Add from default",
             Dialog::DeleteGroupAsk(_)
+            | Dialog::AutoDelete { .. }
             | Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -2803,6 +2821,7 @@ impl Dialog {
             ),
             Dialog::TurnAsk(_) => (TURN_TEXT.to_owned(), Some(Never::Greyed), vec![cancel, ok("OK")]),
             Dialog::DeleteGroupAsk(name) => (delete_group_text(name), None, vec![cancel, ok("OK")]),
+            Dialog::AutoDelete { words, .. } => (words.clone(), None, vec![cancel, ok("OK")]),
             Dialog::RevertAsk => (REVERT_TEXT.to_owned(), None, vec![("No", Action::DialogCancel, false), ok("Yes")]),
             Dialog::SaveElsewhere { why, .. } | Dialog::WorkAsk { why, .. } => {
                 (why.clone(), None, vec![cancel, ok("OK")])
@@ -2941,12 +2960,10 @@ impl Dialog {
             Dialog::Reading { .. } => (564.0 / 1.5, 153.0 / 1.5 + 30.0),
             // GUESS (not measured): the layer name's box (the reference's renaming dialogs share one
             // layout, a name field with OK over Cancel)
-            Dialog::GroupName(_) => (564.0 / 1.5, 153.0 / 1.5),
+            Dialog::GroupName(_) | Dialog::AutoSet { .. } => (564.0 / 1.5, 153.0 / 1.5),
             // GUESS: the canvas turn's question box, as wide as its line needs
-            Dialog::DeleteGroupAsk(name) => {
-                let text = super::build::text_width(&delete_group_text(name), TEXT);
-                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(626.0 / 1.5), 164.0 / 1.5)
-            }
+            Dialog::DeleteGroupAsk(name) => ask_size(&delete_group_text(name)),
+            Dialog::AutoDelete { words, .. } => ask_size(words),
             Dialog::RegisterMaterial(_) => super::tool_materials::REGISTER_SIZE,
             Dialog::AddTool(_) => super::tool_materials::ADD_SIZE,
             Dialog::ModifierKeys(_) => super::modifier_keys::SIZE,
@@ -3076,6 +3093,10 @@ impl Dialog {
         }
         if let Dialog::DeleteGroupAsk(name) = self {
             ask(out, r, th, &delete_group_text(name), false, false);
+            return;
+        }
+        if let Dialog::AutoDelete { words, .. } = self {
+            ask(out, r, th, words, false, false);
             return;
         }
         if let Dialog::RevertAsk = self {
@@ -3357,7 +3378,7 @@ impl Dialog {
                 number(out, 5.0 + 4.0 / 30.0, "Density threshold:", 2, None, v.threshold);
             }
             // GUESS: laid out as Change Layer Name (measured)
-            Dialog::GroupName(name) => {
+            Dialog::GroupName(name) | Dialog::AutoSet { name, .. } => {
                 let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
                 out.text(at(12.0, 51.0, 80.0, 38.0), "Name:", TEXT, th.text, Align::Right);
                 value_box(out, at(101.0, 51.0, 300.0, 38.0), name.clone(), FieldId::DialogName);
@@ -3793,6 +3814,7 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::DeleteGroupAsk(_)
+            | Dialog::AutoDelete { .. }
             | Dialog::RevertAsk
             | Dialog::SaveElsewhere { .. }
             | Dialog::WorkAsk { .. }
@@ -3879,6 +3901,12 @@ const MERGE_MASK_BUTTONS: [(&str, Action, bool); 3] = [
 const TURN_TEXT: &str = "Text layers will be made raster layers first. Go on?";
 
 /// The question before tool group `name` is deleted (our own words).
+/// A question's box for `text`: as wide as its line needs, at least as the canvas turn's.
+fn ask_size(text: &str) -> (f32, f32) {
+    let text = super::build::text_width(text, TEXT);
+    ((PROMPT_TEXT_X + text + PROMPT_PAD).max(626.0 / 1.5), 164.0 / 1.5)
+}
+
 fn delete_group_text(name: &str) -> String {
     format!("Delete the tool group '{name}' with all its tools?")
 }

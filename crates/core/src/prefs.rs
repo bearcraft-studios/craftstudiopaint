@@ -299,6 +299,8 @@ pub struct Prefs {
     /// Ruler/Unit's colours (see [`RULER_COLOURS`]) and the opacity they are drawn at, percent.
     pub ruler_colours: [u32; 6],
     pub ruler_opacity: u32,
+    /// The Align/Distribute palette's settings.
+    pub align: crate::editor::aligning::AlignSettings,
     /// The others, worked by their rows' numbers.
     pub more: crate::prefs_more::More,
 }
@@ -338,6 +340,7 @@ impl Default for Prefs {
             checker: CHECKER,
             ruler_colours: RULER_COLOURS,
             ruler_opacity: RULER_OPACITY,
+            align: crate::editor::aligning::AlignSettings::default(),
             more: crate::prefs_more::More::default(),
         }
     }
@@ -452,6 +455,7 @@ impl Prefs {
             "checkerColours": self.checker,
             "rulerColours": self.ruler_colours,
             "rulerOpacity": self.ruler_opacity,
+            "align": self.align.to_json(),
         });
         if let Some(m) = v.as_object_mut() {
             self.more.keep(m);
@@ -550,6 +554,9 @@ impl Prefs {
         p.selection_launcher = bar("selectionLauncher");
         if let Some(on) = m.get("subToolChecks").and_then(Value::as_bool) {
             p.sub_tool_checks = on;
+        }
+        if let Some(a) = m.get("align") {
+            p.align = crate::editor::aligning::AlignSettings::from_json(a);
         }
         if let Some(keys) = m.get("modifierKeys") {
             p.modifier_keys = crate::modkeys::ModifierKeys::from_json(keys);

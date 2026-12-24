@@ -21,6 +21,7 @@ use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
+pub mod aligning;
 pub mod animating;
 pub(crate) mod clipboard;
 pub mod comic;
@@ -45,6 +46,7 @@ mod ops;
 mod perspective;
 mod placing;
 pub mod rulers;
+mod run;
 pub mod snapping;
 pub mod transforming;
 
@@ -256,6 +258,10 @@ pub struct Editor {
     object_drag: Option<object::ObjectDrag>,
     /// What a drag shows that isn't laid on the document yet (see [`Editor::lay_waiting`]).
     waiting: Waiting,
+    /// How many times the object tool moved a layer's pixels, and how far it last did.
+    moves: (u32, i32, i32),
+    /// Commands being played in a row: how things were before them (`editor/run.rs`).
+    run_before: Option<Box<run::Before>>,
     /// A keyed layer's box being dragged, how a new key moves on to the next, and Move within
     /// transformation frame by dragging › Enable on all layers.
     key_drag: Option<keying::KeyDrag>,
@@ -435,6 +441,8 @@ impl Editor {
             picked: None,
             object_drag: None,
             waiting: Waiting::default(),
+            moves: (0, 0, 0),
+            run_before: None,
             drag3d: None,
             scene_tools: model3d::SceneTools::default(),
             presses: 0,
@@ -650,6 +658,12 @@ impl Editor {
     pub fn mark_edited(&mut self) {
         self.edits = self.edits.wrapping_add(1);
         self.changed();
+    }
+
+    /// Selects `s` as it is.
+    #[cfg(test)]
+    pub(crate) fn set_selection_for_test(&mut self, s: craftstudiopaint_engine::selection::Selection) {
+        self.selection = Selected::new(s);
     }
 
     /// Changes whenever the document changes (not the view).

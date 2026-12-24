@@ -601,6 +601,7 @@ impl Editor {
         if let ObjDrag::Pixels { from, .. } = &d.kind {
             let (dx, dy) = ((p.x - from.x).round() as i32, (p.y - from.y).round() as i32);
             self.waiting.moved = Some((dx, dy));
+            (self.moves.1, self.moves.2) = (dx, dy);
             self.changed();
             return;
         }
@@ -694,6 +695,9 @@ impl Editor {
                 ObjDrag::Frame { .. } => "Edit frame border",
                 _ => "Edit vector",
             };
+            if matches!(d.kind, ObjDrag::Pixels { .. }) {
+                self.moves.0 = self.moves.0.wrapping_add(1);
+            }
             self.history.record(d.before, name.to_owned());
             self.edits += 1;
             self.changed();

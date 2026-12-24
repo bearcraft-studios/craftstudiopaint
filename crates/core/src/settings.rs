@@ -1099,6 +1099,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     crate::ui::workspaces::keep(ui, &mut m);
     crate::ui::materials::keep(ui, &mut m);
     crate::ui::quick_access::keep(ui, &mut m);
+    crate::ui::auto_action::keep(ui, &mut m);
     m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
     m.insert("scaling".into(), json!(ui.scaling.key()));
     m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
@@ -1325,6 +1326,7 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
     crate::ui::layouts::put_back(ui, v);
     crate::ui::workspaces::put_back(ui, v);
     crate::ui::quick_access::put_back(ui, v);
+    crate::ui::auto_action::put_back(ui, v);
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
         ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();
     }

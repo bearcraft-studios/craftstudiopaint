@@ -286,7 +286,7 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
 }
 
 /// A dialog's lists (beside the channel list): their label and items.
-fn options(kind: AdjustKind) -> &'static [(&'static str, &'static [&'static str])] {
+pub(super) fn options(kind: AdjustKind) -> &'static [(&'static str, &'static [&'static str])] {
     const BLUR: [(&str, &[&str]); 2] =
         [("Direction:", &["Both directions", "Forward", "Backward"]), ("Mode(H):", &["Box", "Smooth"])];
     const WIDTH: [(&str, &[&str]); 1] = [("Process:", &["Thicken", "Narrow"])];
@@ -309,7 +309,7 @@ fn options(kind: AdjustKind) -> &'static [(&'static str, &'static [&'static str]
 }
 
 /// The check box a dialog has besides Preview, and whether it starts ticked.
-fn check(kind: AdjustKind) -> Option<(&'static str, bool)> {
+pub(super) fn check(kind: AdjustKind) -> Option<(&'static str, bool)> {
     match kind {
         AdjustKind::ColourBalance => Some(("Keep brightness(V)", true)),
         AdjustKind::Binarize => Some(("Leave transparency(U)", false)),

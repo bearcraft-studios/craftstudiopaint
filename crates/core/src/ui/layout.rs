@@ -405,6 +405,10 @@ pub enum Palette {
     Material(u8),
     /// Commands, tools and colours gathered in sets (`super::quick_access`).
     QuickAccess,
+    /// The recorded runs of commands (`super::auto_action`).
+    AutoAction,
+    /// Lining up and sharing out the chosen layers (`super::align`).
+    AlignDistribute,
     /// The animation work's frames and tracks (`super::timeline`): at the canvas window's foot as shipped, a
     /// palette like the others wherever it is put.
     Timeline,
@@ -452,6 +456,8 @@ impl Palette {
             Palette::History => "History",
             Palette::Material(k) => MATERIAL_PALETTES.get(usize::from(k)).copied().unwrap_or("Material"),
             Palette::QuickAccess => "Quick Access",
+            Palette::AutoAction => "Auto Action",
+            Palette::AlignDistribute => "Align/Distribute",
             Palette::Timeline => "Timeline",
         }
     }
@@ -476,7 +482,9 @@ impl Palette {
             Palette::Navigator,
             Palette::SubView,
             Palette::History,
+            Palette::AutoAction,
             Palette::Information,
+            Palette::AlignDistribute,
             Palette::Timeline,
         ];
         v.extend((0..MATERIAL_PALETTES.len() as u8).map(Palette::Material));
@@ -691,6 +699,16 @@ fn paged_booth() -> Booth {
     Booth::holding(&[], &paged, None)
 }
 
+/// The layer palettes' booth: Auto Action and Align/Distribute hidden in it at first (read: the shipped
+/// workspaces have Auto Action in the history's booth; ours there for both).
+fn layer_booth() -> Booth {
+    Booth::holding(
+        &[Palette::Layer, Palette::LayerProperty, Palette::History],
+        &[Palette::AutoAction, Palette::AlignDistribute],
+        None,
+    )
+}
+
 /// The canvas window's foot booth as shipped: the Timeline palette in it, hidden.
 fn foot_booth() -> Booth {
     Booth::holding(&[], &[Palette::Timeline], None)
@@ -775,7 +793,7 @@ impl Workspace {
                                 &[Palette::Information],
                                 Some(228.0),
                             ),
-                            Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
+                            layer_booth(),
                             paged_booth(),
                         ],
                     ),
@@ -813,10 +831,7 @@ impl Workspace {
                         collapsed: true,
                         strip: true,
                         pinned_strip: true,
-                        booths: vec![
-                            Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
-                            paged_booth(),
-                        ],
+                        booths: vec![layer_booth(), paged_booth()],
                         page: None,
                     }],
                     large: false,

@@ -3626,6 +3626,129 @@ def export_movie():
     return pic([frame(3.5, 7.0, 15.5, 17.5, T), poly([(16.6, 10.6), (21.0, 7.6), (21.0, 16.9), (16.6, 13.9)])])
 
 
+# ---- Align/Distribute: its commands, what to go by, its two ticks, its tab ----
+
+def swapped(prims):
+    """Across and down changed over (a picture of things side by side made one of things on top of
+    one another)."""
+    out = []
+    for p in flat(prims):
+        v = p['p']
+        out.append(dict(p, p=[v[i ^ 1] for i in range(len(v))]))
+    return out
+
+
+def align_at(x, long_, short):
+    """Two bars, one longer, set against an upright line at `x`."""
+    return [cap((x, 3.6), (x, 20.4), 0.65), box(long_[0], 5.8, long_[1], 10.4, 0.6), box(short[0], 13.6, short[1], 18.2, 0.6)]
+
+
+def align_low():
+    return align_at(4.2, (6.6, 20.4), (6.6, 14.6))
+
+
+def align_middle():
+    return align_at(12.0, (4.0, 20.0), (7.2, 16.8))
+
+
+def align_high():
+    return mirrored(align_low())
+
+
+def distribute_at(where):
+    """Three bars side by side, each with its own line at its low side, middle or high side."""
+    out = []
+    for k, (x, half) in enumerate(((5.0, 5.4), (12.0, 3.4), (19.0, 5.4))):
+        lx = x + (0.0 if where == 0.5 else (where - 0.5) * 3.6)
+        out += [box(x - 1.8, 12 - half, x + 1.8, 12 + half, 0.4), cap((lx, 3.4), (lx, 20.6), 0.5)]
+    return out
+
+
+def space_evenly():
+    """Bars of two sizes, the gaps between them marked the same."""
+    gaps = [cap((8.0, 12.0), (9.4, 12.0), 0.55), cap((14.6, 12.0), (16.0, 12.0), 0.55)]
+    return [box(2.8, 5.0, 6.4, 19.0, 0.5), box(10.9, 8.0, 13.1, 16.0, 0.4), box(17.6, 5.0, 21.2, 19.0, 0.5)] + gaps
+
+
+def base_objects():
+    """Two boxes in a dashed frame."""
+    return dashes(3.6, 3.6, 20.4, 20.4, w=0.6) + [box(6.4, 6.4, 12.4, 12.0, 0.5), box(12.6, 13.4, 17.6, 17.6, 0.5)]
+
+
+def base_canvas():
+    """A sheet with its corner turned down, a box in its middle."""
+    return line([(5.0, 3.6), (14.6, 3.6), (19.0, 8.0), (19.0, 20.4), (5.0, 20.4)], 0.65, True) + \
+        line([(14.4, 3.8), (14.4, 8.2), (18.8, 8.2)], 0.55) + [box(8.8, 11.4, 15.2, 16.6, 0.5)]
+
+
+def base_selection():
+    return dashes(3.8, 5.0, 20.2, 19.0, w=0.85)
+
+
+def base_guide():
+    """A line across and one down, a box in the corner they make."""
+    return [cap((3.4, 7.0), (20.6, 7.0), 0.6), cap((7.0, 3.4), (7.0, 20.6), 0.6), box(9.6, 9.6, 17.6, 16.6, 0.6)]
+
+
+def base_auto():
+    """A box between a wand's sparks."""
+    def spark(x, y, r):
+        return poly([(x, y - r), (x + r * 0.28, y - r * 0.28), (x + r, y), (x + r * 0.28, y + r * 0.28),
+                     (x, y + r), (x - r * 0.28, y + r * 0.28), (x - r, y), (x - r * 0.28, y - r * 0.28)], 0.2)
+    return [spark(9.2, 13.4, 6.2), spark(17.6, 7.0, 3.8), spark(18.2, 17.8, 2.6)]
+
+
+def text_pixels():
+    """A letter in a tight dashed frame."""
+    return dashes(4.0, 4.0, 20.0, 20.0, w=0.55) + [cap((8.0, 8.0), (16.0, 8.0), 0.95), cap((12.0, 8.0), (12.0, 16.8), 0.95)]
+
+
+def vector_paths():
+    """A bent stroke, its middle line cut out of it, a point at each end."""
+    way = [(5.0, 17.6), (7.6, 11.4), (12.0, 9.8), (16.4, 11.2), (19.0, 6.6)]
+    return [line(way, 2.0), cut([line(way, 0.7)]), box(3.2, 16.0, 6.6, 19.4), box(17.4, 5.0, 20.8, 8.4)]
+
+
+def tab_align():
+    """Two boxes level on a line across them."""
+    return pic([rod((2.0, 12.0), (22.0, 12.0), 1.1), box(4.4, 4.4, 10.2, 19.6, 0.8), box(13.4, 7.4, 19.2, 16.6, 0.8)], 14, TAB_S)
+
+
+# ---- Auto Action: its tab, its buttons ----
+
+def tab_auto_action():
+    """A list, each line begun by a play arrow."""
+    rows = [[tri((3.4, y - 2.5), (7.4, y), (3.4, y + 2.5)), rod((10.6, y), (20.8, y), 1.5)] for y in (5.4, 12.0, 18.6)]
+    return pic(rows, 14, TAB_S)
+
+
+def record_dot():
+    return [dot((12, 12), 6.0)]
+
+
+def auto_action_new():
+    """A play arrow in a rounded box, a plus at its foot."""
+    return rounded_frame(3.6, 4.6, 18.4, 17.4, 1.6, F) + [poly([(8.6, 7.8), (14.2, 11.0), (8.6, 14.2)], 0.5)] + \
+        cut([dot((18.0, 17.6), 4.4)]) + plus_at((18.0, 17.6), 2.9, 0.7)
+
+
+def auto_set_new():
+    """Two cards, one behind the other, a plus at their foot."""
+    return [cap((7.0, 4.2), (20.0, 4.2), F), cap((20.0, 4.2), (20.0, 12.0), F)] + rounded_frame(3.8, 7.4, 16.8, 18.6, 1.4, F) + \
+        cut([dot((18.0, 17.6), 4.4)]) + plus_at((18.0, 17.6), 2.9, 0.7)
+
+
+def auto_set_get():
+    """A card with an arrow coming down into it."""
+    return rounded_frame(3.8, 10.0, 20.2, 20.0, 1.6, F, gap=(8.4, 15.6)) + \
+        [cap((12.0, 3.6), (12.0, 12.4), 0.75), poly([(8.6, 12.0), (15.4, 12.0), (12.0, 16.2)], 0.3)]
+
+
+def dialog_mark():
+    """A small window: its title bar and two buttons at its foot."""
+    return rounded_frame(3.0, 4.0, 21.0, 20.0, 1.4, 0.95) + [box(3.4, 4.4, 20.6, 8.6), box(6.6, 14.2, 11.2, 17.0, 0.4), box(12.8, 14.2, 17.4, 17.0, 0.4)]
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -3863,6 +3986,21 @@ ICONS = [
     ('Magnifier', magnifier), ('SearchOptions', search_options), ('FolderPane', folder_pane), ('SortList', sort_list),
     ('TagFilter', tag_filter), ('OpenOut', open_out), ('Heart', heart),
     ('FilterRings', filter_rings), ('PageClock', page_clock), ('MoreDots', more_dots), ('AddPlain', add_plain), ('MoveWays', move_ways), ('BrushKinds', brush_kinds),
+    # the Align/Distribute palette's tab, commands, bases and ticks
+    ('TabAlign', tab_align),
+    ('EdgesTop', lambda: swapped(align_low())), ('EdgesBottom', lambda: swapped(align_high())),
+    ('EdgesLeft', align_low), ('EdgesRight', align_high),
+    ('EdgesVerticalCentres', lambda: swapped(align_middle())), ('EdgesHorizontalCentres', align_middle),
+    ('DistributeTop', lambda: swapped(distribute_at(0))), ('DistributeBottom', lambda: swapped(distribute_at(1))),
+    ('DistributeLeft', lambda: distribute_at(0)), ('DistributeRight', lambda: distribute_at(1)),
+    ('DistributeVerticalCentres', lambda: swapped(distribute_at(0.5))),
+    ('DistributeHorizontalCentres', lambda: distribute_at(0.5)),
+    ('SpaceDown', lambda: swapped(space_evenly())), ('SpaceAcross', space_evenly),
+    ('BaseObjects', base_objects), ('BaseCanvas', base_canvas), ('BaseSelection', base_selection),
+    ('BaseGuide', base_guide), ('BaseAuto', base_auto), ('TextPixels', text_pixels), ('VectorPaths', vector_paths),
+    # the Auto Action palette's tab and buttons
+    ('TabAutoAction', tab_auto_action), ('Record', record_dot), ('AutoActionNew', auto_action_new),
+    ('AutoSetNew', auto_set_new), ('AutoSetGet', auto_set_get), ('DialogMark', dialog_mark),
 ]
 
 

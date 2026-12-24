@@ -190,7 +190,7 @@ pub(super) fn options() -> impl Iterator<Item = (&'static str, &'static str, Ico
 /// 4 Auto actions, 5 Drawing color): each item's key and its words. Auto actions: none (the app has no
 /// auto actions); Drawing color: the main and the sub colour as they are now (ours: the reference opens
 /// its colour dialog to choose one).
-pub(crate) fn source_lines(e: &Editor, source: usize) -> Vec<(String, String)> {
+pub(crate) fn source_lines(ui: &Ui, e: &Editor, source: usize) -> Vec<(String, String)> {
     match source {
         1 => super::layout::Palette::all()
             .into_iter()
@@ -198,6 +198,7 @@ pub(crate) fn source_lines(e: &Editor, source: usize) -> Vec<(String, String)> {
             .collect(),
         2 => OPTIONS.iter().map(|o| (format!("{OPTION}{}", o.0), o.1.to_owned())).collect(),
         3 => super::palettes::SLOTS.iter().map(|s| (format!("{TOOL}{}", s.name), s.name.to_owned())).collect(),
+        super::bar_lists::AUTO_ACTIONS => ui.auto.keys(),
         5 => vec![
             (format!("{COLOUR}{:06X}", e.colour().rgb_hex()), "Main color".to_owned()),
             (format!("{COLOUR}{:06X}", e.sub_colour().rgb_hex()), "Sub color".to_owned()),
@@ -274,6 +275,10 @@ fn item_of(ui: &Ui, e: &Editor, key: &str) -> Option<(Icon, Action, String)> {
     if let Some(k) = key.strip_prefix(OPTION) {
         let o = OPTIONS.iter().find(|o| o.0 == k)?;
         return Some((o.2, o.3, o.1.to_owned()));
+    }
+    if let Some(name) = super::auto_action::key_name(key) {
+        let (_, icon, action) = super::auto_action::button(key)?;
+        return Some((icon, action, name.to_owned()));
     }
     if let Some(hex) = key.strip_prefix(COLOUR) {
         let _ = u32::from_str_radix(hex, 16).ok()?;

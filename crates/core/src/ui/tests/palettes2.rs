@@ -159,12 +159,16 @@ fn quick_access_settings_adds_from_every_source_and_each_item_does_its_thing() {
     use super::super::bar_settings::SOURCES;
     use super::super::layout::Palette as P;
     let mut r = Rig::new(LayoutKind::Desktop);
-    // every source but the auto actions (the app has none) lists lines
-    for s in [1, 2, 3, 5] {
-        assert!(!super::super::quick_access::source_lines(&r.e, s).is_empty(), "{}", SOURCES[s]);
+    // every source lists lines (the auto actions: `auto1`)
+    for s in [1, 2, 3, 4, 5] {
+        assert!(!super::super::quick_access::source_lines(&r.ui, &r.e, s).is_empty(), "{}", SOURCES[s]);
     }
-    assert!(super::super::quick_access::source_lines(&r.e, 4).is_empty());
-    assert!(!add_from(&mut r, 4, 0), "nothing to add from the auto actions");
+    // an auto action: played when its item is pressed
+    let count = r.e.document().all().len();
+    assert!(add_from(&mut r, 4, 1));
+    assert!(press_last(&mut r).starts_with("autoAction:"));
+    assert_eq!(r.e.document().all().len(), count + 1);
+    r.e.undo();
     // a pop-up palette: the History palette, hidden, shows when its item is pressed
     let at = P::all().iter().position(|p| *p == P::History).expect("listed");
     r.ui.hide_palette(&mut r.e, P::History);
