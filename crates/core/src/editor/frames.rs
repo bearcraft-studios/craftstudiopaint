@@ -125,14 +125,17 @@ impl Editor {
     pub fn frame_begin(&mut self, at: Vec2, sub: u8) -> bool {
         let Some(p) = self.screen_to_canvas(at) else { return false };
         self.end_stroke();
-        let reach = CLOSE_REACH * self.viewport.density.max(0.1);
+        let (first_reach, last_reach) = (self.first_reach(CLOSE_REACH), self.last_reach(CLOSE_REACH));
         match (sub, self.frame_making.take()) {
             (POLYLINE, Some(FrameMaking::Corners(mut pts))) => {
                 let m = self.to_screen();
                 let first = pts.first().map(|q| m.apply(*q).distance(at));
                 let last = pts.last().map(|q| m.apply(*q).distance(at));
-                let on_last = last.is_some_and(|d| d <= reach);
-                if first.is_some_and(|d| d <= reach) || (on_last && self.prefs.double_press_shape) {
+                let on_last = last.is_some_and(|d| d <= last_reach);
+                if (pts.len() >= 3 && first.is_some_and(|d| d <= first_reach))
+                    || first.is_some_and(|d| d <= last_reach.min(CLOSE_REACH * self.viewport.density.max(0.1)))
+                    || (on_last && self.prefs.double_press_shape)
+                {
                     // closed on its first corner, or a double press on its last
                     self.frame_add(pts, POLYLINE);
                 } else if on_last {

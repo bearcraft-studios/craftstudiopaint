@@ -828,13 +828,13 @@ impl Editor {
             self.mark_changed();
             return true;
         }
-        let reach = CLOSE_REACH * self.viewport().density;
+        let (first_reach, last_reach) = (self.first_reach(CLOSE_REACH), self.last_reach(CLOSE_REACH));
         let m = self.to_screen();
         let close = match &self.job {
             Some(Job::Polyline { points, last, .. }) => {
-                let near_first = points.first().is_some_and(|f| m.apply(*f).distance(at) <= reach);
-                let double =
-                    time - *last <= DOUBLE_PRESS && points.last().is_some_and(|l| m.apply(*l).distance(at) <= reach);
+                let near_first = points.first().is_some_and(|f| m.apply(*f).distance(at) <= first_reach);
+                let double = time - *last <= DOUBLE_PRESS
+                    && points.last().is_some_and(|l| m.apply(*l).distance(at) <= last_reach);
                 points.len() >= 3 && (near_first || double)
             }
             _ => false,

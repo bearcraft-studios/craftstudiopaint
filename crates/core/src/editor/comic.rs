@@ -593,7 +593,7 @@ impl Editor {
     pub fn comic_begin(&mut self, at: Vec2, tool: ComicTool) -> bool {
         let Some(p) = self.screen_to_canvas(at) else { return false };
         self.end_stroke();
-        let reach = CLOSE_REACH * self.viewport.density.max(0.1);
+        let reach = self.last_reach(CLOSE_REACH);
         match self.comic_making.take() {
             Some(ComicMaking::Points { mode, mut points }) if mode == tool => {
                 let m = self.to_screen();

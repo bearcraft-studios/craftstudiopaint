@@ -45,6 +45,7 @@ pub mod object;
 mod ops;
 mod perspective;
 mod placing;
+mod pressing;
 pub mod rulers;
 mod run;
 pub mod snapping;
@@ -318,6 +319,8 @@ pub struct Editor {
     composite: Composite,
     /// The reference layers' lines the last stroke stopped at, for the next one while they stay the same.
     fence: Option<ops::Fenced>,
+    /// The press under way, and the one before it.
+    press: pressing::Press,
     /// A solid picture of the canvas's size (the palette colour's tint over it).
     solid: Raster,
     /// The last edit, when it may run on into the next (see [`Edit`]).
@@ -478,6 +481,7 @@ impl Editor {
             width_redraw_drag: None,
             composite,
             fence: None,
+            press: pressing::Press::default(),
             last_edit: None,
             history: History::new(UNDO_STEPS),
             prefs: crate::prefs::Prefs::default(),

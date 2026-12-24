@@ -247,7 +247,7 @@ impl Editor {
             self.ruler_drag = None;
         }
         self.figure = figure;
-        let reach = CURVE_END_REACH * self.viewport.density.max(0.1);
+        let reach = self.last_reach(CURVE_END_REACH);
         let m = self.to_screen();
         let bezier = self.shapes().curve == CURVE_BEZIER;
         match (kind, self.ruler_making.take()) {

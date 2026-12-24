@@ -658,6 +658,9 @@ impl Touches {
     /// A view tool's or the eyedropper's part of the pointer (or the tool the keys held give for
     /// the moment); true when it took the event.
     fn tool_job(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) -> bool {
+        if ev.phase == Phase::Down {
+            e.pressed(at, ev.time, ev.kind);
+        }
         // a press set to Show Menu: its menu opens where it was made when it lifts (GUESS: at the
         // lift)
         if let Some((id, from)) = self.menu
