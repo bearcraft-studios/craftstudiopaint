@@ -1,0 +1,140 @@
+# The iPad's and iPhone's app: its Xcode project, made by XcodeGen
+# (https://github.com/yonaskolb/XcodeGen):
+#
+#   ios/build-rust.sh && (cd ios && xcodegen generate) && open ios/CraftStudioPaint.xcodeproj
+#
+# The core (crates/core, which paints the interface here too) is linked as a static library and
+# called through its UniFFI Swift bindings, both made by build-rust.sh before each build into
+# Generated/ (not kept in git, nor is the project). To run it on a device, pick a team under
+# Signing & Capabilities; build-ipa.sh makes an unsigned .ipa instead.
+name: CraftStudioPaint
+options:
+  bundleIdPrefix: io.github.artcraftandroid
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    # build-ipa.sh sets these: the version from android/gradle.properties
+    MARKETING_VERSION: "0.0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  CraftStudioPaint:
+    type: application
+    platform: iOS
+    sources:
+      - path: CraftStudioPaint
+      - path: Generated/CraftStudioPaintCore.swift
+        optional: true
+      - path: Generated/Assets.xcassets
+        optional: true
+      # the interface's typeface, for the text field over it
+      - path: ../assets/fonts/Inter-Regular.ttf
+        buildPhase: resources
+      # the licences of what the core and the app are made with
+      - path: Generated/Licences
+        type: folder
+        buildPhase: resources
+        optional: true
+    preBuildScripts:
+      - name: The core and its bindings (Rust)
+        # (build-ipa.sh made them already)
+        script: |
+          [ "${CORE_BUILT:-}" = YES ] || bash "$PROJECT_DIR/build-rust.sh"
+        basedOnDependencyAnalysis: false
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Craft Studio Paint
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        LSApplicationCategoryType: public.app-category.graphics-design
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # a mouse's or trackpad's clicks come as a pointer's, not as fingers
+        UIApplicationSupportsIndirectInputEvents: true
+        # drawn at up to 120 frames a second on an iPhone that shows them
+        CADisableMinimumFrameDurationOnPhone: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIRequiresFullScreen: false
+        UIAppFonts: [Inter-Regular.ttf]
+        UIViewControllerBasedStatusBarAppearance: true
+        # files are opened, and saved back to, where they are; the app's own folder shows in Files
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Craft Studio Paint drawing
+            LSHandlerRank: Owner
+            LSItemContentTypes: [io.github.artcraftandroid.craftstudiopaint.project]
+          - CFBundleTypeName: Drawings and drawing tools
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - io.github.artcraftandroid.craftstudiopaint.page
+              - io.github.artcraftandroid.craftstudiopaint.tools
+              - public.zip-archive
+          - CFBundleTypeName: Pictures
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.image]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: io.github.artcraftandroid.craftstudiopaint.project
+            UTTypeDescription: Craft Studio Paint drawing
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [craft, craftpaint]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: io.github.artcraftandroid.craftstudiopaint.page
+            UTTypeDescription: Layered drawing
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [clip]
+          - UTTypeIdentifier: io.github.artcraftandroid.craftstudiopaint.tools
+            UTTypeDescription: Drawing tools
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [sut, sutg, abr]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.artcraftandroid.craftstudiopaint
+        PRODUCT_NAME: CraftStudioPaint
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        # the build script writes outside what Xcode's sandbox for scripts allows (cargo's folders)
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        # the core is built for Apple's own chips only, the simulator's too
+        EXCLUDED_ARCHS: x86_64
+        # the bindings' C half, and the core for the platform built for
+        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/Generated/include
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/Generated/lib/$(PLATFORM_NAME)
+        # the core, and what it links as `rustc --print native-static-libs` lists it (libSystem,
+        # libobjc, libc and libm come with any app)
+        OTHER_LDFLAGS:
+          - -lcraftstudiopaint_core
+          - -liconv
+          - -framework
+          - CoreFoundation
+          - -framework
+          - Foundation
+          - -framework
+          - CoreGraphics
+          - -framework
+          - QuartzCore
+          - -framework
+          - Metal

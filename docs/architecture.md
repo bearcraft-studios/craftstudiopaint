@@ -1,6 +1,6 @@
 # Architecture
 
-Craft Studio Paint is one Rust core with two thin native interfaces.
+Craft Studio Paint is one Rust core with thin native shells.
 
 ```
  android/  (Kotlin / Jetpack Compose)        desktop/  (egui)
@@ -9,12 +9,21 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
           +-------- crates/core --------------+    state, commands, pen and touch handling
                  |                 |
           crates/engine       crates/gpu           the model (no GPU)  /  the renderer (wgpu)
+
+ ios/  (Swift / UIKit): UniFFI Swift bindings to the same crates/core
 ```
 
 - **`crates/core`** is the app: everything that decides what happens. Both interfaces call the same
   functions, so the two apps behave alike by construction.
 - **`android/`** and **`desktop/`** draw the interface and pass on what the system gives them:
   windows and surfaces, touches and pen events, keys, files and pickers, sharing.
+- **The interface's shapes** come laid out from the core (`Session::ui_frame`). Android paints them
+  with Compose in a window over the canvas; the desktop with egui (`crates/core/src/paint.rs`, the
+  core's feature `paint`), over the canvas in its window. **`ios/`** has no painting of its own: the
+  core's render thread paints the shapes with that same painter into the canvas's Metal layer
+  (`paint/over.rs`, `Session::show_interface`), so the iPad shows what the desktop does, checked
+  without a Mac. What the iPad's touches, Pencil, keys and file names mean is in `ios.rs`, tested on
+  every platform; its layer, memory and model in `apple.rs`.
 - When an interface needs a number or a decision, it goes in `crates/core` first, with a test.
 
 ## Painting

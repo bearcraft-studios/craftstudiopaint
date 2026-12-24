@@ -14,6 +14,10 @@ captures/
 *.apk
 *.aab
 
+# the iPad's app: the core and its bindings (ios/build-rust.sh), the Xcode project
+/ios/Generated/
+/ios/CraftStudioPaint.xcodeproj/
+
 # JVM crash reports
 hs_err_pid*.log
 replay_pid*.log
