@@ -1532,12 +1532,14 @@ impl StrokePaint {
                     };
                     let mut total = at(laid, i);
                     if let Some(p) = paper.as_ref().filter(|_| total > 0.0) {
-                        // as much of the mixed paint as the paper leaves of the stroke's coverage
+                        // as much of the mixed paint as the paper leaves of the stroke's coverage, held
+                        // as an opacity holds it
                         let shown = blend::texture_on(tex.mode, total, p.at(x, y), at(dense, i), None);
-                        let mixed = blend::lerp4(was, px, shown / total);
+                        let share = (shown / total).max(0.0).powf(MIXING_OPACITY_POWER);
+                        let mixed = blend::lerp4(was, px, share);
                         let a = mixed[3].clamp(0.0, 1.0);
                         px = [mixed[0].clamp(0.0, a), mixed[1].clamp(0.0, a), mixed[2].clamp(0.0, a), a];
-                        total = shown;
+                        total = (total * share).min(1.0);
                     }
                     if let Some(rim) = rim.as_ref().filter(|_| total > 0.0) {
                         let k = ((y - rect.y0) as usize) * wide + (x - rect.x0) as usize;
@@ -1567,10 +1569,11 @@ fn edge_blur(we: &crate::subtool::WaterEdge) -> usize {
     we.blur.pixels().max(0.0).round() as usize
 }
 
-/// How a colour-mixing brush's opacity holds its paint: the paint builds no further than the pixel's
-/// strongest dab's opacity to this power (fitted on the wet-in-wet's lines: at a quarter pressure its
-/// opacity's 0.33 lays 0.45).
-const MIXING_OPACITY_POWER: f32 = 0.7;
+/// How a colour-mixing brush's opacity holds its paint, and its paper over the whole stroke: the paint
+/// builds no further than the pixel's strongest dab's opacity to this power, times what the paper leaves
+/// to it (fitted on the wet-in-wet's lines, whose paper leaves 0.89: its opacity's 0.33, 0.55, 0.78 and
+/// 1 lay 0.45, 0.73, 0.84 and 0.95, here 0.48, 0.65, 0.80 and 0.93).
+const MIXING_OPACITY_POWER: f32 = 0.6;
 
 /// The amount of paint a blending brush lays as it shows: the share of a perceptual mix (measured
 /// at amounts 20, 50 and 80 over white, straight between).
@@ -2891,7 +2894,7 @@ mod tests {
     #[test]
     fn a_brush_that_mixes_colours_has_the_watercolour_edge_too() {
         let grey = Rgba::from_rgb_hex(0x808080);
-        let whole = Dab { paint_amount: 1.0, paint_density: 1.0, ..dab(50.0, 50.0, 30.0) };
+        let whole = Dab { paint_amount: 1.0, paint_density: 1.0, colour: grey, ..dab(50.0, 50.0, 30.0) };
         let mut s = mixing_edged();
         let laid = |s: &BrushSettings, on: Option<[u8; 4]>, d: Dab| {
             let mut layer = Raster::new(100, 100);

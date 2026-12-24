@@ -828,21 +828,26 @@ mod tests {
             (true, -2.0, ScaleMode::Round),
             (true, -3.0, ScaleMode::Rectangle),
         ];
-        for (scaling_on, by, scale_mode) in scaling {
-            for tolerance in [0.0, 10.0, 60.0] {
+        // how many dabs a line held, by scaling and by tolerance (few reach a line of the opacity a high
+        // tolerance asks for, so not for each pair)
+        let (mut by_scaling, mut by_tolerance) = ([0; 6], [0; 3]);
+        for (i, (scaling_on, by, scale_mode)) in scaling.into_iter().enumerate() {
+            for (j, tolerance) in [0.0, 10.0, 60.0].into_iter().enumerate() {
                 let o = AntiOverflow { tolerance, scaling_on, scaling: Length::px(by), scale_mode, ..on() };
                 let f = fence(&r, &o);
-                let mut held = 0;
-                for _ in 0..6 {
+                for _ in 0..8 {
                     let at = (rng.unit() * 210.0 - 5.0, rng.unit() * 170.0 - 5.0);
                     let reach = 4.0 + rng.unit() * 28.0;
                     let (fast, slow) = (let_through(&f, at, reach), slowly(&r, &o, at, reach));
                     assert!(same_within(&fast, &slow, 200, at, reach), "{o:?} at {at:?} reaching {reach}");
-                    held += usize::from(!same_within(&slow, &vec![true; slow.len()], 200, at, reach));
+                    if !same_within(&slow, &vec![true; slow.len()], 200, at, reach) {
+                        by_scaling[i] += 1;
+                        by_tolerance[j] += 1;
+                    }
                 }
-                assert!(held > 0);
             }
         }
+        assert!(by_scaling.iter().chain(&by_tolerance).all(|n| *n > 0), "{by_scaling:?} {by_tolerance:?}");
     }
 
     #[test]

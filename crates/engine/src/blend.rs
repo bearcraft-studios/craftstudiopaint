@@ -364,12 +364,14 @@ pub struct PaperTone {
 /// [`texture`] for a paper that may be emphasised and, with a texture on each dab, for a dab laying
 /// `dab` (its flow, 0..1; none: the whole stroke at once).
 ///
-/// On a dab, the modes that take a fixed amount away (subtract, compare, outline) take the dab's
-/// share of it, so that faint dabs building up show the paper as one full dab does. Outline adds the
-/// stroke only as far as the texture is dense: at half density 1.5 d less half the paper. An
-/// emphasised texture has the paper's contrast raised ten times by its density about the paper's
-/// mean, so that a density of 10 shows the paper as it is and higher ones cut it out hard; height
-/// isn't emphasised.
+/// On a dab, subtract takes the whole paper away however faint the dab (measured: the pencil on its
+/// side, faint dabs over a paper of 20 %, shades with a grain a twentieth to a sixth clear; its line
+/// and the dry-brush ink's pressed lightly lay the measured ink so, where a share of the paper laid a
+/// quarter to twice as much), the others that cut the stroke off (compare, height, an emphasised
+/// outline) the dab's share of it. Outline adds the stroke only as far as the texture is dense: at half
+/// density 1.5 d less half the paper. An emphasised texture has the paper's contrast raised ten times
+/// by its density about the paper's mean, so that a density of 10 shows the paper as it is and higher
+/// ones cut it out hard; height isn't emphasised.
 #[inline]
 pub fn texture_on(mode: TextureMode, d: f32, paper: PaperTone, strength: f32, dab: Option<f32>) -> f32 {
     if !(d.is_finite() && d > 0.0) {
@@ -395,7 +397,7 @@ pub fn texture_on(mode: TextureMode, d: f32, paper: PaperTone, strength: f32, da
     let textured = match mode {
         TextureMode::Normal => d * (t + if emphasized { 1.0 - mean } else { 0.5 }),
         TextureMode::Multiply => d * t,
-        TextureMode::Subtract => d - share * (1.0 - t),
+        TextureMode::Subtract => d - (1.0 - t),
         TextureMode::Compare => d.min(share * t),
         // outline and hard mix measured alike at a full density: the paper's dark parts eat the
         // stroke's thin rim
@@ -456,10 +458,10 @@ const HEIGHT_WEAK_RISE: f32 = 0.7;
 const HEIGHT_WEAK_PAPER: f32 = 1.25;
 const HEIGHT_WEAK_SHIFT: f32 = 0.45;
 
-/// How far the texture's brightness moves the paper at its ends: half its range (measured on the
-/// bleeding ink's cloud paper, 0.74 on average, at brightness 69 and contrast -71, inverted: it holds
-/// its stroke to 0.847 at density 72, 0.839 with this).
-const BRIGHTNESS_SHIFT: f32 = 0.5;
+/// How far the texture's brightness moves the paper at its ends (fitted: the bleeding ink's cloud
+/// paper, 0.74 on average, at brightness 69 and contrast -71, inverted, holds its stroke to 0.847 at
+/// density 72, 0.849 with this; a plain half gives 0.839, and the soft airbrush's paper too much).
+const BRIGHTNESS_SHIFT: f32 = 0.52;
 
 /// The paper value with the texture's brightness and contrast (-100..100 each), inverted as asked.
 ///
@@ -492,10 +494,12 @@ impl PaperLevels {
             // (a picture's white, a level or two off after its scaling, still counts as white)
             return PaperLevels { slope: 0.0, base: 0.0, step: Some((0.5 + b).min(253.0 / 255.0)), invert };
         }
-        // more contrast steepens the line about the middle the brightness moved, less flattens it and
-        // the brightness moves what is left
+        // more contrast steepens the line about the middle the brightness moved (by 1 + 3 x the contrast
+        // up to two thirds, fitted: the dry-brush ink's light lines, its paper at 30; from there on ever
+        // faster, to a plain cut), less flattens it and the brightness moves what is left
         let (slope, base) = if c >= 0.0 {
-            (1.0 / (1.0 - c), 0.5 - (0.5 + b) / (1.0 - c))
+            let k = (1.0 + 3.0 * c).max(1.0 / (1.0 - c));
+            (k, 0.5 - (0.5 + b) * k)
         } else {
             (1.0 + c, 0.5 - 0.5 * (1.0 + c) - b)
         };
@@ -902,19 +906,19 @@ mod tests {
     }
 
     #[test]
-    fn a_texture_on_each_dab_takes_the_dabs_share_away() {
+    fn a_compare_texture_on_each_dab_takes_the_dabs_share_away_and_a_subtract_one_all_of_it() {
         let on = |mode, d: f32, t: f32, k: f32, f: f32| {
             texture_on(mode, d, PaperTone { t, mean: 0.5, emphasized: false }, k, Some(f))
         };
         // a faint dab (a tenth) keeps its shape: what is taken from a full one, a tenth of it here
-        for mode in [TextureMode::Subtract, TextureMode::Compare] {
-            for t in [0.0, 0.3, 0.8, 1.0] {
-                let (full, faint) = (on(mode, 0.9, t, 0.6, 1.0), on(mode, 0.09, t, 0.6, 0.1));
-                assert!((full - faint * 10.0).abs() < 1e-4, "{mode:?} at {t}: {full}, {faint}");
-            }
+        let compare = TextureMode::Compare;
+        for t in [0.0, 0.3, 0.8, 1.0] {
+            let (full, faint) = (on(compare, 0.9, t, 0.6, 1.0), on(compare, 0.09, t, 0.6, 0.1));
+            assert!((full - faint * 10.0).abs() < 1e-4, "at {t}: {full}, {faint}");
         }
-        // (the whole of it would leave nothing)
-        assert_eq!(texture(TextureMode::Subtract, 0.09, 0.8, 0.6), 0.0);
+        // subtract bites whole: nothing is left of it on a dark part, little on a light one
+        assert_eq!(on(TextureMode::Subtract, 0.09, 0.8, 0.6, 0.1), 0.0);
+        assert!((on(TextureMode::Subtract, 0.09, 0.95, 0.6, 0.1) - 0.06).abs() < 1e-5);
         assert!((on(TextureMode::Height, 0.05, 0.5, 1.0, 0.1) - 0.1).abs() < 1e-6);
     }
 
@@ -940,9 +944,10 @@ mod tests {
     #[test]
     fn a_papers_contrast_steepens_it_up_to_a_plain_cut() {
         let levels = |b: f32, c: f32| PaperLevels::new(b, c, false);
-        assert!((levels(0.0, 50.0).of(0.6) - 0.7).abs() < 1e-5 && (levels(0.0, -50.0).of(0.6) - 0.55).abs() < 1e-5);
+        assert!((levels(0.0, 50.0).of(0.6) - 0.75).abs() < 1e-5 && (levels(0.0, -50.0).of(0.6) - 0.55).abs() < 1e-5);
+        assert!((levels(0.0, 90.0).of(0.53) - 0.8).abs() < 1e-4);
         // the brightness moves where the steep part lies
-        assert!((levels(20.0, 50.0).of(0.6) - 0.5).abs() < 1e-5);
+        assert!((levels(20.0, 50.0).of(0.6) - 0.49).abs() < 1e-4);
         assert!(levels(0.0, 100.0).of(0.49) == 0.0 && levels(0.0, 100.0).of(0.5) == 1.0);
         // both at their most: only the paper's white holds paint
         let white = levels(100.0, 100.0);
@@ -988,11 +993,11 @@ mod tests {
             assert_eq!(texture(m, 0.0, 1.0, 1.0), 0.0, "{m:?}");
         }
         assert_eq!(adjust_paper(0.2, 0.0, 0.0, true), 0.8);
-        // the brightness moves the paper by half its value: a plain paper toward holding
+        // the brightness moves the paper by 0.52 of its value (fitted): a plain paper toward holding
         // no paint, a turned-over one toward holding all of it (measured)
-        assert!((adjust_paper(0.5, 50.0, 0.0, false) - 0.25).abs() < 1e-3);
-        assert!((adjust_paper(0.5, 50.0, 0.0, true) - 0.75).abs() < 1e-3);
-        assert!((adjust_paper(0.5, -50.0, 0.0, false) - 0.75).abs() < 1e-3);
+        assert!((adjust_paper(0.5, 50.0, 0.0, false) - 0.24).abs() < 1e-3);
+        assert!((adjust_paper(0.5, 50.0, 0.0, true) - 0.76).abs() < 1e-3);
+        assert!((adjust_paper(0.5, -50.0, 0.0, false) - 0.76).abs() < 1e-3);
         assert!(adjust_paper(0.6, 0.0, 100.0, false) > 0.9);
     }
 
@@ -1063,9 +1068,9 @@ mod tests {
     #[test]
     fn a_bright_paper_moves_by_part_of_its_brightness() {
         // fitted: the bleeding ink's cloud paper (0.738 on average, 0.262 inverted) at brightness 69
-        // and contrast -71 sits at 0.776, holding a multiplied stroke to 0.847 (measured) at density 72
+        // and contrast -71 sits at 0.7898, holding a multiplied stroke to 0.847 (measured) at density 72
         let t = adjust_paper(0.738, 69.0, -71.0, true);
-        assert!((t - 0.776).abs() < 0.002, "{t}");
+        assert!((t - 0.7898).abs() < 0.002, "{t}");
         assert!((texture(TextureMode::Multiply, 1.0, t, 0.72) - 0.847).abs() < 0.01);
         // no brightness or contrast: as it is
         assert!((adjust_paper(0.3, 0.0, 0.0, false) - 0.3).abs() < 1e-6);

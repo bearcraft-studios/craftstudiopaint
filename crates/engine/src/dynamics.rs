@@ -238,8 +238,9 @@ mod tests {
         assert!((e.factor(&at(1.0, 0.0, 0.0, 0.0)) - 1.5).abs() < 1e-4);
         // the inputs multiply
         assert!((e.factor(&at(0.5, 0.0, 0.0, 0.0)) - 0.75).abs() < 1e-3);
-        let wild = Effector { tilt_max: 9.0, tilt_min: -1.0, ..e }.clamped();
-        assert_eq!((wild.tilt_max, wild.tilt_min), (MAX_TILT_MAX, 0.0));
+        // a file's may be past what the settings offer (five real brushes' are), within a bound
+        let wild = Effector { tilt_max: 90.0, tilt_min: -1.0, ..e }.clamped();
+        assert_eq!((wild.tilt_max, wild.tilt_min), (MOST_TILT_MAX, 0.0));
     }
 
     #[test]

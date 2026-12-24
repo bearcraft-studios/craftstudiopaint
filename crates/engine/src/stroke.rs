@@ -185,10 +185,6 @@ pub struct SprayDisc {
     pub radius: f32,
 }
 
-/// The least gap between a squashed tip's dabs with anti-aliasing, pixels: its narrow side's share
-/// of a pixel, but never under half of one (a round tip's, and any without, is a whole pixel).
-pub const SQUASHED_MIN_STEP: f32 = 0.5;
-
 /// The size's inputs a linked spray particle doesn't follow (measured: pressure and chance).
 const PARTICLE_SKIPS: u32 = crate::dynamics::PRESSURE | crate::dynamics::RANDOM;
 
@@ -846,6 +842,9 @@ struct Walker {
     count: usize,
     order: Vec<usize>,
     rng: Random,
+    /// The chances of the way toward the sub colour, a row of their own, so that a brush without them
+    /// (and a line drawn before there were any) keeps every other chance it draws.
+    sub_rng: Random,
     previous: Option<(f32, f32)>,
     /// The stroke's first dab, waiting for the line to run (see [`Walker::follows_line`]).
     first: Option<PathPoint>,
@@ -869,6 +868,7 @@ impl Walker {
             count: 0,
             order: Vec::new(),
             rng: Random::new(seed),
+            sub_rng: Random::new(seed ^ 0x5B_C010_4B5E_ED00),
             previous: None,
             first: None,
             way: None,
@@ -946,11 +946,13 @@ impl Walker {
         if share.is_finite() { share.max(0.001) } else { 0.1 }
     }
 
-    /// The share of its gap a tip squashed to `thickness` (0..1) keeps: the automatic gaps go by its
-    /// narrow side (a flat pen's dabs lie as close as a round pen's as wide as its narrow side, so
-    /// that a stroke across it holds together), a fixed gap by its size as set.
-    fn squashed_gap(&self, s: &BrushSettings, thickness: f32) -> f32 {
-        if thickness < 1.0 && self.stroke(s).gap.automatic_share().is_some() { thickness.max(0.01) } else { 1.0 }
+    /// The gap `share` of its size a tip squashed to `thickness` (0..1) lays its dabs at: as a round
+    /// one (measured: the pencil 0.78 thick, its second brush 0.59 and the mechanical pencil lay a
+    /// round tip's gaps' ink), but at the automatic gaps no wider than half its narrow side, so that a
+    /// flat pen's stroke across it holds together (GUESS: how thin a tip closes its gaps isn't measured).
+    fn squashed_gap(&self, s: &BrushSettings, share: f32, thickness: f32) -> f32 {
+        let automatic = self.stroke(s).gap.automatic_share().is_some();
+        if automatic && thickness < 1.0 { share.min(thickness.max(0.01) / 2.0) } else { share }
     }
 
     /// Whether a dab is turned with the line: a stroke's first dab then waits until the line runs
@@ -984,7 +986,7 @@ impl Walker {
         if let Some(r) = self.pending {
             return r;
         }
-        let r: [f32; 13] = std::array::from_fn(|_| self.rng.unit());
+        let r: [f32; 13] = std::array::from_fn(|k| if k < 12 { self.rng.unit() } else { self.sub_rng.unit() });
         self.pending = Some(r);
         r
     }
@@ -1056,9 +1058,8 @@ impl Walker {
             let spray = self.spray(s);
             // a squashed spray particle's share of its round size, taken after the gap's floor
             let mut narrow = 1.0f32;
-            // a pixel at least between dabs, at any gap (measured at the automatic gaps; fitted at the
-            // fixed ones: the bristle blender's, smudge's and dry-brush ink's rows)
-            let mut floor = AUTO_MIN_STEP;
+            // a squashed tip's thickness, by which its gap may close
+            let mut thin = 1.0f32;
             let base = if spray.on {
                 // a spray spaces its dabs by its particles' size (measured: the sand's 200 % of its
                 // 3 px particles, the airbrush spray's normal gap of its 5 px ones)
@@ -1085,20 +1086,17 @@ impl Walker {
                 let thickness = tip.thickness / 100.0
                     * tip.thickness_effector.thickness_factor(&input(4))
                     * inout_factor(s, self.target(target::THICKNESS), start + at, total, pace);
-                let thickness = Walker::squash(thickness, size);
-                if thickness < 1.0 {
-                    let soft_edged = if self.dual { s.dual.anti_aliasing } else { s.anti_aliasing };
-                    if soft_edged.edge_width() > 0.0 {
-                        floor = SQUASHED_MIN_STEP.max(thickness);
-                    }
-                    size * self.squashed_gap(s, thickness)
-                } else {
-                    size
+                if thickness.is_finite() {
+                    thin = Walker::squash(thickness, size);
                 }
+                size
             };
             let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, pace);
             let steady = Input { random: 1.0, ..input(1) };
-            let step = (self.gap_share(s, &steady, interval_inout) * base).max(floor);
+            let share = self.squashed_gap(s, self.gap_share(s, &steady, interval_inout), thin);
+            // a pixel at least between dabs, at any gap (measured at the automatic gaps; fitted at the
+            // fixed ones: the bristle blender's, smudge's and dry-brush ink's rows)
+            let step = (share * base).max(AUTO_MIN_STEP);
             let step = if narrow < 1.0 { (step * narrow).max(MIN_STEP) } else { step };
             let next = at + (step - self.since);
             if next > length {
@@ -1167,20 +1165,16 @@ impl Walker {
             // each dab's density follows the gap actually laid (measured), which the interval's own
             // chance stays out of (measured: the spatter's random interval; fitted: the clouds' lines
             // at 40 px laid 0.37-0.51 of the reference's ink with the chance in, 0.68-1.0 without)
-            // a squashed tip's density goes by the gap its dabs would have unsquashed, so that a thin
-            // one is as dark as a round one
-            let thin = if spray.on { 1.0 } else { thickness.clamp(0.01, 1.0) };
-            let edged = if self.dual { s.dual.anti_aliasing } else { s.anti_aliasing }.edge_width() > 0.0;
-            let floor = if thin < 1.0 && edged { SQUASHED_MIN_STEP.max(thin) } else { AUTO_MIN_STEP };
             let laid = self.gap_share(s, &Input { random: 1.0, ..input(1) }, io(target::INTERVAL));
-            let laid = (laid * self.squashed_gap(s, thin)).max(floor / size.max(1e-3));
+            let laid = self.squashed_gap(s, laid, if spray.on { 1.0 } else { thickness });
+            let laid = laid.max(AUTO_MIN_STEP / size.max(1e-3));
             // a soft round tip's widened automatic gap counts a little less (measured)
             let soft = if stroke.gap.automatic_share().is_some() && tip.is_circle() {
                 soft_density_share(tip.hardness)
             } else {
                 1.0
             };
-            flow *= (DENSITY_PER_GAP * laid * soft).min(1.0) / thin;
+            flow *= (DENSITY_PER_GAP * laid * soft).min(1.0);
         }
         let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&own(3)) };
         let line = self.previous.map_or(0.0, |(px, py)| (p.y - py).atan2(p.x - px));
@@ -2309,6 +2303,18 @@ mod tests {
     }
 
     #[test]
+    fn a_dabs_first_twelve_chances_are_the_strokes_own_row() {
+        // a line kept in a vector layer is drawn again from its seed: a chance added later must not
+        // move the ones its dabs drew before
+        let (mut walker, mut row) = (Walker::new(false, 7), Random::new(7));
+        for _ in 0..4 {
+            let drawn = walker.chances();
+            walker.pending = None;
+            assert_eq!(drawn[..12], std::array::from_fn::<f32, 12, _>(|_| row.unit()));
+        }
+    }
+
+    #[test]
     fn the_gap_follows_each_dabs_own_size_chance_included() {
         // measured (the fixed gap follows each dab's own size): a size by chance from nothing lays
         // many more dabs than the same brush at its whole size
@@ -2450,7 +2456,7 @@ mod tests {
     }
 
     #[test]
-    fn a_squashed_tips_dabs_lie_as_close_as_its_narrow_side() {
+    fn a_thin_tips_dabs_lie_close_enough_to_hold_together_and_others_as_a_round_ones() {
         let gap = |thickness: f32, gap: Gap, edge: AntiAliasing| {
             let mut s = flat(50.0);
             s.tip.thickness = thickness;
@@ -2461,15 +2467,15 @@ mod tests {
             dabs[1].x - dabs[0].x
         };
         let close = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a}, not {b}");
-        // 8 % of a round one, 4 px: of one half as thick, 2; of thin ones never under a pixel, half
-        // of one with anti-aliasing
+        // 8 % of a round one, 4 px, and of one 0.59 thick (measured: the pencils' lines); half the
+        // narrow side of thinner ones, never under a pixel
         close(gap(100.0, Gap::Normal, AntiAliasing::Middle), 4.0);
-        close(gap(50.0, Gap::Normal, AntiAliasing::Middle), 2.0);
-        close(gap(20.0, Gap::Normal, AntiAliasing::Middle), 0.8);
-        close(gap(20.0, Gap::Normal, AntiAliasing::None), 1.0);
-        close(gap(5.0, Gap::Normal, AntiAliasing::Middle), 0.5);
+        close(gap(59.0, Gap::Normal, AntiAliasing::Middle), 4.0);
+        close(gap(10.0, Gap::Normal, AntiAliasing::Middle), 2.5);
+        close(gap(5.0, Gap::Normal, AntiAliasing::None), 1.25);
+        close(gap(1.0, Gap::Normal, AntiAliasing::Middle), 1.0);
         // a fixed gap stays as set
-        close(gap(20.0, Gap::Fixed, AntiAliasing::Middle), 5.0);
+        close(gap(5.0, Gap::Fixed, AntiAliasing::Middle), 5.0);
     }
 
     #[test]
