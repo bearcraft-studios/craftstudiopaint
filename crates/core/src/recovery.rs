@@ -387,6 +387,17 @@ impl Recovery {
         }
     }
 
+    /// Tells whether nothing is being written any more, to be asked without the session held.
+    pub fn written(&self) -> impl Fn() -> bool + use<> {
+        let state = Arc::clone(&self.state);
+        move || !state.lock().writing
+    }
+
+    /// Whether document `doc` is kept as it is after `edits` edits: written, not on its way.
+    pub fn has(&self, doc: u64, edits: u64) -> bool {
+        self.state.lock().kept.get(&doc) == Some(&edits)
+    }
+
     /// Waits for what is being written.
     pub fn wait(&mut self) {
         if let Some(t) = self.thread.take() {
@@ -402,6 +413,7 @@ fn running(folder: &Path, run: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::touch::{Phase, PointerEvent, PointerKind};
     use crate::ui::{Action, Dialog, FileKind};
     use crate::{FileCheck, Session, UiRequest, clip};
     use craftstudiopaint_engine::document::Document;
@@ -579,6 +591,62 @@ mod tests {
         s.keep_recovery();
         s.finish_recovery();
         assert!(written() > was);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The system ending the app: every open document not saved is kept with what a pen still down drew,
+    /// their own files as they were.
+    #[test]
+    fn what_isnt_saved_is_all_kept_as_the_system_ends_the_app() {
+        let dir = folder("ends");
+        let art = dir.join("Page.craft");
+        let file = Session::with_canvas(64, 48, 72).file_bytes(FileKind::Project).unwrap();
+        std::fs::write(&art, &file).unwrap();
+        let s = session(&dir);
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        assert!(s.keep_as_it_ends(), "nothing to lose");
+        assert!(kept(&dir).is_empty());
+        assert!(s.open_file_at("Page.craft".into(), art.to_string_lossy().into_owned(), file.clone()));
+        s.with_editor(|e| {
+            e.add_layer();
+            e.rename_layer("Ours");
+        });
+        s.with_ui(|ui, e, _| {
+            ui.add_doc(e, Document::new(900, 700, 72), "Sketch", false, None, FileKind::Project);
+        });
+        // straight into the canvas: a stroke under way, its pen still down
+        s.with(|st| {
+            for (phase, x) in [(Phase::Down, 600.0), (Phase::Move, 640.0), (Phase::Move, 700.0)] {
+                let ev = PointerEvent::new(1, phase, PointerKind::Pen, x, 400.0, 0.8, 0.0, 0.0);
+                st.touches.handle(&mut st.editor, ev);
+            }
+        });
+        assert!(s.with_editor(|e| e.stroking()));
+        // (left for another window meanwhile, nothing is kept: the stroke goes on)
+        s.keep_settings();
+        s.finish_recovery();
+        assert!(kept(&dir).is_empty());
+        assert!(s.keep_as_it_ends());
+        assert_eq!(kept(&dir).len(), 4, "written by then: {:?}", kept(&dir));
+        assert_eq!(std::fs::read(&art).unwrap(), file, "the person's own file");
+        drop(s);
+        let s = session(&dir);
+        assert_eq!(names(&s)[1..], ["Page".to_owned(), "Sketch".to_owned()]);
+        s.with_ui(|ui, e, _| {
+            assert!(ui.doc_unsaved(e, 1) && ui.doc_unsaved(e, 2));
+            assert!(e.document().layers.iter().any(|l| !l.pixels.is_clear()), "the stroke");
+            ui.dialog = None;
+            ui.switch_doc(e, 1);
+            assert!(e.document().all().iter().any(|l| l.name == "Ours"));
+        });
+        // told not to keep any, it says so
+        s.with_editor(|e| {
+            let mut p = e.prefs().clone();
+            p.more.recovery = false;
+            e.set_prefs(p);
+        });
+        assert!(!s.keep_as_it_ends() && kept(&dir).is_empty());
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

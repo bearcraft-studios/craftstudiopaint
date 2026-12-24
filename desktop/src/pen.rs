@@ -982,11 +982,7 @@ mod system {
         let Ok(handle) = window.window_handle() else { return };
         let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
         let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
-        let ours = pointer_messages as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
-        // SAFETY: the window is this thread's own and lives as long as the app; winit's procedure,
-        // kept, is called for every message after ours
-        let winit = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours as usize as isize) };
-        WINIT.store(winit, Ordering::Relaxed);
+        go_first(hwnd);
         quiet_pen_gestures(hwnd);
         // (told as a tablet is plugged in or out, too)
         // SAFETY: the window is this thread's own; the system lets the asking go with it
@@ -994,6 +990,15 @@ mod system {
             log::warn!("pen: Windows won't tell of tablets plugged in: {e}");
         }
         list_devices();
+    }
+
+    /// Our procedure called for each of `hwnd`'s messages, before the one it has.
+    fn go_first(hwnd: HWND) {
+        let ours = pointer_messages as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+        // SAFETY: the window is this thread's own and lives as long as the app; winit's procedure,
+        // kept, is called for every message after ours
+        let winit = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours as usize as isize) };
+        WINIT.store(winit, Ordering::Relaxed);
     }
 
     /// A tablet whose driver has Windows Ink off: its pen read through WinTab, on `window`.
@@ -1109,8 +1114,9 @@ mod system {
     }
 
     /// A pen's pointer message: its pressure and tilt kept by pointer, then the message on to
-    /// winit (a hovering pen's to the system, as the mouse's).
+    /// winit (a hovering pen's to the system, as the mouse's). And the session's end, seen to first.
     unsafe extern "system" fn pointer_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        crate::ending::message(msg, wparam.0);
         if msg == WM_POINTERDEVICECHANGE {
             list_devices();
         }
@@ -1197,6 +1203,53 @@ mod system {
         // SAFETY: the procedure winit set, as SetWindowLongPtrW gave it back, for its own window
         let winit: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(WINIT.load(Ordering::Relaxed)) };
         unsafe { CallWindowProcW(winit, hwnd, msg, wparam, lparam) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ENDSESSION,
+            WM_QUERYENDSESSION,
+        };
+
+        use super::*;
+
+        /// Windows ending its session, as it tells a window of it (one for messages only: none is seen).
+        #[test]
+        fn what_isnt_saved_is_kept_by_the_time_the_window_has_answered_that_windows_signs_out() {
+            let mut open = crate::ending::tests::Unsaved::new("signs-out");
+            // SAFETY: a window of the system's own plain class, this thread's
+            let hwnd = unsafe {
+                let (class, none) = (w!("STATIC"), WINDOW_STYLE::default());
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    class,
+                    None,
+                    none,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("a window for messages");
+            go_first(hwnd);
+            // SAFETY: that window, on its own thread
+            let send = |msg, ends: usize| unsafe { SendMessageW(hwnd, msg, Some(WPARAM(ends)), None) };
+            // called off after all: the app goes on, nothing waited for
+            send(WM_ENDSESSION, 0);
+            assert_eq!(open.kept(), 0);
+            assert_eq!(send(WM_QUERYENDSESSION, 0).0, 1, "it may end");
+            send(WM_ENDSESSION, 1);
+            assert_eq!(open.kept(), 2);
+            // SAFETY: as above
+            unsafe { DestroyWindow(hwnd) }.expect("gone");
+            assert!(open.comes_back());
+        }
     }
 }
 

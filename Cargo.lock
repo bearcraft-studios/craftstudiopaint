@@ -657,6 +657,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "env_logger",
+ "libc",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

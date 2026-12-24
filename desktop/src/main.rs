@@ -5,6 +5,7 @@
 // no console window behind the app on Windows (a debug build keeps it, for the log)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ending;
 mod files;
 mod memory;
 mod pen;
@@ -76,6 +77,8 @@ fn main() {
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("the window's event loop stopped: {e}");
+        // (the display it was on gone, as its session ended)
+        ending::keep(ending::MOST);
     }
 }
 
@@ -231,6 +234,9 @@ impl ApplicationHandler for App {
         for path in named_files(std::env::args().skip(1)) {
             self.ui.files.open(&session, path);
         }
+        ending::follow(&session);
+        #[cfg(unix)]
+        ending::watch();
         self.session = Some(session);
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
@@ -275,6 +281,14 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         // before winit closes the connection the pens are read on
         pen::stop();
+        // not by its window closing, which asks about what isn't saved: a Mac's Quit, no GPU to be had
+        if !self.ui.quit {
+            ending::keep(ending::MOST);
+            // (with no GPU it isn't as it should)
+            if self.screen.is_some() {
+                applog::log_app_closed();
+            }
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, mut event: WindowEvent) {

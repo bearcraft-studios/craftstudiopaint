@@ -53,6 +53,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The signals that ask the app to end
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # A tablet's pen under X11, which winit gives as the mouse: its pressure, lean and eraser end from
 # its own XInput 2 events
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

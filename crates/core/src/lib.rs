@@ -347,7 +347,14 @@ impl State {
     /// gone; one that isn't saved is kept once the minutes asked are over since it changed, after each
     /// step when asked, or `at_once`.
     fn mind_recovery(&mut self, now: f64, at_once: bool) {
-        if !self.recovery.on() || self.ui.pressing() || self.editor.stroking() {
+        if !self.ui.pressing() && !self.editor.stroking() {
+            self.see_to_recovery(now, at_once);
+        }
+    }
+
+    /// See [`State::mind_recovery`], whatever is under way.
+    fn see_to_recovery(&mut self, now: f64, at_once: bool) {
+        if !self.recovery.on() {
             return;
         }
         // (a dialog open is answered first)
@@ -1394,6 +1401,32 @@ impl Session {
     pub fn keep_recovery(&self) {
         let now = self.shared.now();
         self.with(|st| st.mind_recovery(now, true));
+    }
+
+    /// The system ends the app (its session's end, the PC shutting down): what the pointers do ends where
+    /// it got to, and the settings and what isn't saved are kept for the next start, written before this
+    /// returns. No file of the person's is touched. False: something not saved isn't kept (it can't be
+    /// written, or the preferences say not to).
+    pub fn keep_as_it_ends(&self) -> bool {
+        let now = self.shared.now();
+        let written = self.with(|st| {
+            let pressing = st.ui.pressed_by().into_iter();
+            for id in pressing.chain(std::mem::take(&mut st.pens)).collect::<Vec<_>>() {
+                st.pointer_lost(id);
+            }
+            st.touches.all_lost(&mut st.editor);
+            st.keep_if_changed(true);
+            st.see_to_recovery(now, true);
+            st.recovery.written()
+        });
+        settings::written();
+        while !written() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.look(|st| {
+            let unsaved = st.ui.unsaved_docs(&st.editor);
+            unsaved.into_iter().all(|(doc, edits)| st.recovery.has(doc, edits))
+        })
     }
 
     /// The Information palette's work time counts from this many seconds ago (the headless
