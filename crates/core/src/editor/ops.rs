@@ -1087,7 +1087,7 @@ impl Editor {
         };
         let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
         let reference = if self.refers_multiple(f.refer_multiple) {
-            self.reference_picture(f.refer, f.exclude, false)
+            self.reference_picture(f.refer, f.exclude, f.vector_path)
         } else {
             match self.document.layer(id) {
                 Some(l) => l.pixels.clone(),
@@ -1550,21 +1550,31 @@ impl Editor {
         (doc, named)
     }
 
-    /// The area `s` finds pressed at canvas point `p` on what `refer` names (none: on layer `own`).
+    /// The area `s` finds pressed at canvas point `p` on what `refer` names (none: on layer `own`), its
+    /// vector lines counting by their paths alone with `vector_path`.
     fn area_at(
         &self,
         p: Vec2,
         refer: Option<(Refer, ReferExclude)>,
         own: LayerId,
         s: &flood::FillSettings,
+        vector_path: bool,
     ) -> Option<Cover> {
         let (x, y) = (p.x as u32, p.y as u32);
         match refer {
             Some((refer, exclude)) => {
-                let (doc, named) = self.reference_document(refer, exclude, false);
+                let (doc, named) = self.reference_document(refer, exclude, vector_path);
                 flood::region(&ByTile::new(doc, named), x, y, s)
             }
-            None => flood::region(&self.document.layer(own)?.pixels, x, y, s),
+            None => {
+                let l = self.document.layer(own)?;
+                if vector_path && l.kind == LayerKind::Vector {
+                    let (w, h) = self.canvas_size();
+                    let paths = craftstudiopaint_engine::vector::centre_lines(&l.strokes, w, h);
+                    return flood::region(&paths, x, y, s);
+                }
+                flood::region(&l.pixels, x, y, s)
+            }
         }
     }
 
@@ -1576,7 +1586,7 @@ impl Editor {
         }
         let Some(id) = self.paintable_raster() else { return false };
         let refer = self.refers_multiple(f.refer_multiple).then_some((f.refer, f.exclude));
-        let Some(cover) = self.area_at(p, refer, id, &f.fill_settings()) else { return false };
+        let Some(cover) = self.area_at(p, refer, id, &f.fill_settings(), f.vector_path) else { return false };
         let before = self.snapshot();
         let (colour, white) = (self.colour, self.prefs.transparent_white);
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
@@ -1602,7 +1612,7 @@ impl Editor {
         }
         let Some(id) = self.paintable_raster() else { return false };
         let refer = self.refers_multiple(f.refer_multiple).then_some((f.refer, f.exclude));
-        let Some(cover) = self.area_at(p, refer, id, &f.fill_settings()) else { return false };
+        let Some(cover) = self.area_at(p, refer, id, &f.fill_settings(), f.vector_path) else { return false };
         let mut mask = cover.to_rows();
         // any covered pixel counts whole; a selection keeps the area within it (ours)
         if let Some(sel) = self.selection.as_ref() {
@@ -1642,7 +1652,7 @@ impl Editor {
             return false;
         }
         let refer = self.refers_multiple(f.refer_multiple).then_some((f.refer, f.exclude));
-        let Some(cover) = self.area_at(p, refer, self.layer, &f.fill_settings()) else { return false };
+        let Some(cover) = self.area_at(p, refer, self.layer, &f.fill_settings(), f.vector_path) else { return false };
         let Some(new) = Selection::from_cover(w, h, cover.to_rows()) else { return false };
         let mode = self.held_mode(f.mode);
         self.apply_shape(new, mode)
@@ -1667,7 +1677,7 @@ impl Editor {
             smooth: false,
         };
         let refer = refer.map(|r| (r, ReferExclude::STORED));
-        let Some(cover) = self.area_at(p, refer, self.layer, &s) else { return false };
+        let Some(cover) = self.area_at(p, refer, self.layer, &s, false) else { return false };
         let Some(new) = Selection::from_cover(w, h, cover.to_rows()) else { return false };
         self.apply_shape(new, mode)
     }

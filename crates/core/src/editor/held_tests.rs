@@ -7,6 +7,7 @@ use craftstudiopaint_engine::document::{Document, LayerId, LayerKind};
 use craftstudiopaint_engine::dynamics::Effector;
 use craftstudiopaint_engine::flood::ScaleMode;
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::optools::{OpSettings, Refer};
 use craftstudiopaint_engine::raster::Raster;
 use craftstudiopaint_engine::subtool::{AntiOverflow, Length};
 use craftstudiopaint_engine::vector;
@@ -273,4 +274,109 @@ fn up_to_the_vector_path_a_brush_stops_at_a_reference_lines_middle() {
     stroke(&mut e, (100.0, 60.0), (100.0, 140.0));
     assert_eq!(reach(&e), 119);
     assert_eq!(e.document().layer(v).unwrap().kind, LayerKind::Vector);
+}
+
+/// A canvas with four lines 20 px wide crossing on a vector layer, their paths at 60.5 and 140.5 across and
+/// 40.5 and 120.5 down, and a layer over it, chosen; the fill tool in hand, set to stop where its lines start,
+/// no gap closed.
+fn framed(tool: &str) -> (Editor, LayerId, LayerId) {
+    let mut e = Editor::new(Document::new(300, 200, 72));
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    e.actual_size();
+    let v = e.add_vector_layer();
+    e.select_tool_named("Pen");
+    let s = e.tools_mut().settings_mut();
+    s.size_effector = Effector::off();
+    s.correction.stabilization = 0;
+    s.correction.by_speed = false;
+    s.set_size_px(20.0);
+    for (a, b) in [
+        ((60.5, 20.0), (60.5, 140.0)),
+        ((140.5, 20.0), (140.5, 140.0)),
+        ((40.0, 40.5), (160.0, 40.5)),
+        ((40.0, 120.5), (160.0, 120.5)),
+    ] {
+        stroke(&mut e, a, b);
+    }
+    let top = e.add_layer();
+    e.select_tool_named(tool);
+    let Some(OpSettings::Fill(f)) = e.tools_mut().op_mut() else { panic!("a fill tool") };
+    (f.refer_multiple, f.refer, f.vector_path) = (true, Refer::All, false);
+    (f.scaling_on, f.close_gap_on, f.anti_aliasing) = (false, false, false);
+    (e, v, top)
+}
+
+fn press(e: &mut Editor, x: f32, y: f32) {
+    let at = e.to_screen().apply(Vec2::new(x, y));
+    e.stroke_begin(at, PenState::new(1.0, 0.0));
+    e.stroke_end();
+}
+
+/// The first and last pixel across at row `y` where `on` says so.
+fn across(y: u32, on: impl Fn(u32, u32) -> bool) -> (u32, u32) {
+    let at: Vec<u32> = (0..300).filter(|x| on(*x, y)).collect();
+    (at.first().copied().unwrap_or(0), at.last().copied().unwrap_or(0))
+}
+
+#[test]
+fn a_fill_goes_up_to_a_vector_lines_path_when_set_so() {
+    let row = craftstudiopaint_engine::optools::item::VECTOR_PATH;
+    let (mut e, _, top) = framed("Fill");
+    press(&mut e, 100.0, 80.0);
+    let (a, b) = across(80, |x, y| px(&e, top, x, y) > 0);
+    // the lines' own edges, 10 px from their paths
+    assert!((70..=72).contains(&a) && (129..=131).contains(&b), "{a} {b}");
+    assert!(e.undo());
+    // the row in the tool settings turns it on: the paths, a pixel wide, stay clear
+    let shown = crate::panels::property_rows(&e).into_iter().find(|r| r.item == row).expect("the row");
+    assert!(shown.enabled);
+    assert!(crate::panels::set_property(&mut e, row, 1.0));
+    press(&mut e, 100.0, 80.0);
+    assert_eq!(across(80, |x, y| px(&e, top, x, y) > 0), (61, 139));
+    assert!(e.undo());
+    // onto the path too with the area scaled to the darkest pixel, not past it
+    let Some(OpSettings::Fill(f)) = e.tools_mut().op_mut() else { panic!("a fill tool") };
+    (f.scaling_on, f.scaling, f.scale_mode) = (true, 10.0, ScaleMode::Darkest);
+    press(&mut e, 100.0, 80.0);
+    assert_eq!(across(80, |x, y| px(&e, top, x, y) > 0), (60, 140));
+    assert_eq!(px(&e, top, 100, 180), 0);
+}
+
+#[test]
+fn the_lasso_fill_and_the_auto_select_go_up_to_the_path_too() {
+    // the areas closed by the lines within a lasso
+    let (mut e, _, top) = framed("Fill");
+    let subs = e.tools().group().map(|g| g.sub_tools.iter().position(|s| s.name == "Enclose and fill"));
+    e.tools_mut().select_sub_tool(subs.flatten().expect("the sub tool"));
+    let Some(OpSettings::Fill(f)) = e.tools_mut().op_mut() else { panic!("a fill tool") };
+    (f.scaling_on, f.close_gap_on, f.vector_path) = (false, false, true);
+    let m = e.to_screen();
+    let round = [(20.0, 10.0), (180.0, 10.0), (180.0, 160.0), (20.0, 160.0), (20.0, 12.0)];
+    for (i, (x, y)) in round.into_iter().enumerate() {
+        let (at, pen) = (m.apply(Vec2::new(x, y)), PenState::new(1.0, i as f64 * 0.1));
+        if i == 0 {
+            e.stroke_begin(at, pen);
+        } else {
+            e.stroke_to(at, pen);
+        }
+    }
+    e.stroke_end();
+    assert_eq!(across(80, |x, y| px(&e, top, x, y) > 0), (61, 139));
+    // the auto select looking at every layer, and at the vector layer alone
+    let (mut e, v, _) = framed("Auto select");
+    let selected = |e: &Editor| {
+        let s = e.selection.as_ref().unwrap().selection.clone();
+        across(80, |x, y| s.amount(x as i32, y as i32) > 0.0)
+    };
+    press(&mut e, 100.0, 80.0);
+    assert!(selected(&e).0 >= 70);
+    for alone in [false, true] {
+        let Some(OpSettings::Fill(f)) = e.tools_mut().op_mut() else { panic!("the auto select") };
+        (f.vector_path, f.refer_multiple) = (true, !alone);
+        if alone {
+            e.select_layer(v);
+        }
+        press(&mut e, 100.0, 80.0);
+        assert_eq!(selected(&e), (61, 139), "{alone}");
+    }
 }

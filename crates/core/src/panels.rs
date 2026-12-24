@@ -662,7 +662,7 @@ pub(crate) fn op_rows_of(op: &OpSettings, e: &Editor, shown: Vec<u32>) -> Vec<Pr
                 )
                 .checked(f.refer_multiple),
                 (OpSettings::Fill(f), op::VECTOR_PATH) => {
-                    PropertyRow::new(id, "Fill up to vector path", Control::Toggle { on: f.vector_path }).greyed()
+                    PropertyRow::new(id, "Fill up to vector path", Control::Toggle { on: f.vector_path })
                 }
                 (OpSettings::Fill(f), item::OPACITY) => {
                     PropertyRow::new(id, "Opacity", slider(0.0, 100.0, 1.0, f.opacity, ""))
@@ -946,6 +946,7 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32, text_unit: TextUnit) -> bool
         (OpSettings::Fill(f), op::AREA_SCALING) => f.scaling = value.clamp(-MAX_SCALING, MAX_SCALING).round(),
         (OpSettings::Fill(f), op::SCALING_MODE) => f.scale_mode = ScaleMode::from_code(index as i32),
         (OpSettings::Fill(f), op::REFER_MULTIPLE) => f.refer = Refer::ALL.get(index).copied().unwrap_or(Refer::All),
+        (OpSettings::Fill(f), op::VECTOR_PATH) => f.vector_path = on,
         (OpSettings::Fill(f), item::OPACITY) => f.opacity = value.clamp(0.0, 100.0).round(),
         (OpSettings::Fill(f), op::FILL_ANTI_ALIASING) => f.anti_aliasing = on,
         (OpSettings::Fill(f), op::BLACK) => f.black = index.min(2) as u8,
