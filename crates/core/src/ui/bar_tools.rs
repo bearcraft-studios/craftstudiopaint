@@ -316,9 +316,9 @@ impl Ui {
             Some(Named::Sub(tool, group, sub)) => (tool, group, Some(sub)),
             Some(Named::Other(slot, group, sub)) => {
                 self.press_tool(e, t, slot);
-                self.activate(e, t, Hit::Group(group));
+                self.activate(e, t, Hit::Group(group.into()));
                 if let Some(sub) = sub {
-                    self.activate(e, t, Hit::SubTool(sub));
+                    self.activate(e, t, Hit::SubTool(sub.into()));
                 }
                 return;
             }

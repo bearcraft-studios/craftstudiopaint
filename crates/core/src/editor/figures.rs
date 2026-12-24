@@ -12,6 +12,7 @@
 //! ruler is laid as a stroke instead.
 
 use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::document::LayerKind;
 use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::paint::StrokePaint;
 use craftstudiopaint_engine::rulers::Ruler;

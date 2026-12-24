@@ -1350,7 +1350,7 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
     }
     if let Some(o) = v.get("scene3d") {
         use crate::editor::model3d::Pivot;
-        let t = st.editor.scene_tools_mut();
+        let t = e.scene_tools_mut();
         let set = |name: &str, to: &mut bool| {
             if let Some(b) = o.get(name).and_then(Value::as_bool) {
                 *to = b;
@@ -2245,8 +2245,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         // three hundred groups, each from a tool group file
         let pen = craftstudiopaint_engine::subtool::BrushSettings::round(9.0);
-        let one_pen =
-            crate::sut::GroupItem { name: "One", kind: ToolKind::Pen, icon: 101, settings: &pen, original: None };
+        let one_pen = crate::sut::GroupItem {
+            name: "One",
+            kind: ToolKind::Pen,
+            icon: 101,
+            settings: &pen,
+            original: None,
+            look: Default::default(),
+        };
         let files = HashMap::from([("k".to_owned(), Arc::new(crate::sut::write_group(&[one_pen])))]);
         let added: Vec<Value> = (0..300)
             .map(|i| json!({ "tool": "Pen", "group": format!("Brought in {i}"), "file": "k", "subs": [] }))

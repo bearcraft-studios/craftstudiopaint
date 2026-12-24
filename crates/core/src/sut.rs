@@ -1139,8 +1139,8 @@ fn kind_of(output: i64) -> Option<ToolKind> {
 }
 
 /// A sub tool or tool group file opened: its tables, and its sub tools' rows of the node table in order.
-struct Opened {
-    db: sqlite::Database,
+struct Opened<'a> {
+    db: sqlite::Database<'a>,
     nodes: Table,
     variants: Table,
     order: Vec<usize>,
@@ -1164,8 +1164,8 @@ fn unknown_file(bytes: &[u8]) -> String {
     }
 }
 
-impl Opened {
-    fn of(bytes: &[u8]) -> Result<Opened, String> {
+impl<'a> Opened<'a> {
+    fn of(bytes: &'a [u8]) -> Result<Opened<'a>, String> {
         let db = sqlite::open(bytes).ok_or_else(|| unknown_file(bytes))?;
         let (Some(nodes), Some(variants)) = (db.table("Node"), db.table("Variant")) else {
             let whole = bytes.len() >= usize::try_from(be32(bytes, 28).unwrap_or(0)).unwrap_or(0) * page_size(bytes);

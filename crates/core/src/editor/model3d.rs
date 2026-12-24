@@ -243,7 +243,7 @@ impl Editor {
     }
 
     /// The chosen layer's space changed as one step named `name`.
-    fn scene_step(&mut self, name: &'static str, f: impl FnOnce(&mut Scene, u32, u32) -> bool) -> bool {
+    pub(crate) fn scene_step(&mut self, name: &'static str, f: impl FnOnce(&mut Scene, u32, u32) -> bool) -> bool {
         if !self.scene_editable() {
             return false;
         }

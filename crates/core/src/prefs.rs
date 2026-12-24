@@ -729,6 +729,11 @@ mod tests {
             checker: [0x102030, 0xA0B0C0],
             ruler_colours: [1, 2, 3, 4, 5, 0xFF_FFFF],
             ruler_opacity: 0,
+            align: crate::editor::aligning::AlignSettings {
+                base: crate::editor::aligning::AlignBase::Canvas,
+                text_pixels: false,
+                paths: true,
+            },
             more: crate::prefs_more::More { size_ring: false, undo_gap_ms: 300, ..Default::default() },
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);

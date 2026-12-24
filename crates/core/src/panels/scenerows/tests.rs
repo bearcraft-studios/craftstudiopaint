@@ -178,7 +178,7 @@ fn the_lights_rows_change_the_picture() {
         let mut sum = 0.0f64;
         for y in (0..h).step_by(5) {
             for x in (0..w).step_by(5) {
-                sum += l.pixels.pixel(x as i32, y as i32).iter().take(3).map(|c| f64::from(*c)).sum::<f64>();
+                sum += l.pixels.pixel(x, y).iter().take(3).map(|c| f64::from(*c)).sum::<f64>();
             }
         }
         sum

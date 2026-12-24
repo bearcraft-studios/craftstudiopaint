@@ -41,7 +41,7 @@ fn a_sub_tool_of_a_tool_that_doesnt_draw_goes_on_the_command_bar_and_is_taken_fr
             assert!(!bar_tools::in_hand(&r.ui, &r.e, key));
             let button = Hit::Act(Action::TakeTool(bar_tools::button(key).expect("a button").0));
             r.click(button);
-            assert_eq!((r.ui.slot, r.ui.mode_sub, r.t.mode), (slot, sub, mode), "{key}");
+            assert_eq!((r.ui.slot, u16::from(r.ui.mode_sub), r.t.mode), (slot, sub, mode), "{key}");
             assert!(bar_tools::in_hand(&r.ui, &r.e, key));
             // the tool's first sub tool in hand: not lit
             r.click(Hit::SubTool(0));
