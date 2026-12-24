@@ -275,6 +275,7 @@ pub enum Action {
     /// View › Selection Launcher / Text launcher: their bars shown or hidden.
     SelectionLauncher,
     TextLauncher,
+    ObjectLauncher,
     /// The text typed on the canvas kept, or called off.
     TextDone,
     TextCancel,
@@ -525,6 +526,8 @@ pub enum SliderId {
     Prop(u32),
     /// The gradient tool's bar: its nodes added, moved and dragged off.
     GradientBar,
+    /// The ball a 3D light's direction is dragged on.
+    LightWay,
     LayerOpacity,
     /// The navigator's zoom and angle wedges, and the canvas window's.
     Zoom,
@@ -975,6 +978,9 @@ pub enum Hit {
         col: u8,
         booth: u8,
     },
+    /// The movement manipulator's button over a 3D layer: pressed, its mode is on or off; dragged, it
+    /// works at once.
+    Move3d(u8),
     Slider(SliderId),
     /// A setting's spin arrows.
     Spin(SliderId, bool),

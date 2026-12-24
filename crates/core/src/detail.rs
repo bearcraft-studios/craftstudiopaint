@@ -1193,7 +1193,12 @@ pub fn row_value(r: &PropertyRow) -> (Option<f32>, Option<bool>) {
         Control::Choice { selected, .. } | Control::Buttons { selected, .. } | Control::Swatches { selected, .. } => {
             Some(*selected as f32)
         }
-        Control::Flags { .. } | Control::Gradient { .. } | Control::Radio { .. } | Control::Label => None,
+        Control::Flags { .. }
+        | Control::Gradient { .. }
+        | Control::Radio { .. }
+        | Control::Label
+        | Control::Entry { .. }
+        | Control::Ball { .. } => None,
     };
     (v, r.check)
 }
@@ -1289,6 +1294,17 @@ pub fn set_target(e: &mut Editor, t: u32, on: Option<bool>, min: Option<f32>) ->
 /// Turns row `id`'s eye over: the tool settings palette shows it or stops showing it, in the
 /// advanced settings' order among the rows it shows.
 pub fn toggle_shown(e: &mut Editor, id: u32) -> bool {
+    // a 3D layer's rows have a list of their own
+    if crate::panels::is_scene_row(id) {
+        let hidden = &mut e.scene_tools_mut().hidden;
+        match hidden.iter().position(|x| *x == id) {
+            Some(i) => {
+                hidden.remove(i);
+            }
+            None => hidden.push(id),
+        }
+        return true;
+    }
     // a selection sub tool's eyes are its shape's own list (not changed here)
     if !drawing(e) || find(e, id).is_none() {
         return false;

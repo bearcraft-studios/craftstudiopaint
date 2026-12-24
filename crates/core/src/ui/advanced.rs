@@ -13,10 +13,11 @@ use super::icons::Icon;
 use super::images;
 use super::layout::TEXT;
 use super::mobile::{self, form};
-use super::palettes::{scroll_list, setting_row};
+use super::palettes::{BALL_ROW, scroll_list, setting_row};
 use super::theme::Theme;
 use crate::detail::{self, CATEGORIES};
 use crate::editor::Editor;
+use crate::panels::{self, Control};
 
 /// The window at first (measured 608 × 870 px at 150 %), units.
 pub const SIZE: (f32, f32) = (405.3, 580.0);
@@ -200,7 +201,9 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     out.rect(R::new(band.x, band.y, band.w / 2.0, band.h), 0xB4B4B4);
     let v = ui.images.want(images::ADVANCED_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, ui.density);
     out.image(band, images::ADVANCED_PREVIEW, v);
-    let name = e.tools().sub_tool().name.clone();
+    // the object tool on a 3D layer: its own categories
+    let on_3d = scene_shown(ui, e);
+    let name = if on_3d { "Object".to_owned() } else { e.tools().sub_tool().name.clone() };
     let chip = R::new(band.x, band.y, (text_width(&name, words) + 6.0).min(band.w), 15.0);
     out.rect(chip, 0x5A5A5A);
     out.text(chip, name, TEXT, th.text, Align::Centre);
@@ -210,7 +213,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     // the categories
     let list = R::new(inner.x + 1.0, body_top, if narrow { NARROW_LIST } else { LIST_W }, foot_top - body_top);
     out.rect(list, th.list);
-    let categories = detail::categories(e);
+    let categories = if on_3d { panels::SCENE_CATEGORIES.map(|n| (n, false)).to_vec() } else { detail::categories(e) };
     // (a list lower than they are scrolls: ours)
     let tall = categories.len() as f32 * CATEGORY_ROW + 1.0;
     let scrolls = tall > list.h + 1.0;
@@ -258,8 +261,9 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     }
     let rows_r = R::new(page.x, about.bottom(), page.w, (page.h - band_h - help_h).max(1.0));
     out.rect(rows_r, th.list);
-    let rows = detail::rows(e, c);
-    let content: f32 = rows.iter().map(|r| ROW + if r.separated { SEPARATOR } else { 0.0 }).sum::<f32>() + 4.0;
+    let rows = if on_3d { scene_details(e, c) } else { detail::rows(e, c) };
+    let row_h = |r: &detail::DetailRow| if matches!(r.row.control, Control::Ball { .. }) { BALL_ROW } else { ROW };
+    let content: f32 = rows.iter().map(|r| row_h(r) + if r.separated { SEPARATOR } else { 0.0 }).sum::<f32>() + 4.0;
     out.clip(rows_r);
     let offset = scroll_list(out, ui, ScrollId::Advanced, rows_r, content, th);
     let w = rows_r.w - 8.0;
@@ -272,13 +276,18 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
             y += SEPARATOR;
         }
         let top = y;
-        y += ROW;
+        y += row_h(row);
         let mid = top + ROW_BOX / 2.0;
-        if top + ROW < rows_r.y || top > rows_r.bottom() {
+        if y < rows_r.y || top > rows_r.bottom() {
             last_mid = Some(mid);
             continue;
         }
         let item = row.row.item;
+        // an object of the list: its own buttons alone
+        if matches!(row.row.control, Control::Entry { .. }) {
+            setting_row(out, ui, &row.row, rows_r.x - 8.0, top, w + 8.0, ROW, th);
+            continue;
+        }
         // the eye (shown in the tool settings palette) and the arrow (copying not built)
         let eye = R::new(rows_r.x + 2.7, top, 13.3, ROW_BOX);
         out.rect(eye, if row.shown { th.chosen } else { th.segment });
@@ -289,7 +298,9 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         let arrow = R::new(rows_r.x + 18.0, top, 8.7, ROW_BOX);
         out.rect(arrow, th.segment);
         out.icon(arrow, Icon::ChevronRight, 8.0, th.icon);
-        out.hit(arrow, Hit::Choice(ChoiceId::CopyValue(item)));
+        if !on_3d {
+            out.hit(arrow, Hit::Choice(ChoiceId::CopyValue(item)));
+        }
         // the tree line joining a row to the one above
         if row.branch
             && let Some(m) = last_mid
@@ -303,7 +314,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         let dynamic = e.tools().op().is_none() && detail::effector(e.settings(), item).is_some();
         let dyn_w = if dynamic { DYN_BUTTON + 2.0 } else { 0.0 };
         let cell = R::new(rows_r.x + 27.0, top - 3.0, w - 27.0 - dyn_w, ROW);
-        setting_row(out, ui, &row.row, cell.x, cell.y, cell.w, ROW, th);
+        setting_row(out, ui, &row.row, cell.x, cell.y, cell.w, row_h(row), th);
         if dyn_w > 0.0 {
             dynamics_button(out, e, item, R::new(cell.right(), top, DYN_BUTTON, ROW_BOX), row.row.enabled, th);
         }
@@ -333,6 +344,21 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     if phone {
         mobile::late_bars(out, ui);
     }
+}
+
+/// Whether the window shows a 3D layer's categories: the object tool in hand on one of ours.
+fn scene_shown(ui: &Ui, e: &Editor) -> bool {
+    super::palettes::slot_mode(ui.slot) == crate::touch::ToolMode::Operation(0)
+        && ui.mode_sub == 0
+        && e.scene().is_some_and(|s| !s.foreign)
+}
+
+/// Its category `c`'s rows, each eye lit while the tool settings show the row.
+fn scene_details(e: &Editor, c: usize) -> Vec<detail::DetailRow> {
+    let hidden = &e.scene_tools().hidden;
+    let rows = panels::scene_rows(e, c).into_iter();
+    rows.map(|row| detail::DetailRow { shown: !hidden.contains(&row.item), row, separated: false, branch: false })
+        .collect()
 }
 
 /// A dynamics button's width (measured 25 px).

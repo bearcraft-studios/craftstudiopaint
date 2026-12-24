@@ -571,6 +571,8 @@ const NO_WINDOW: (f32, f32) = (1.0, 1.0);
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
+/// The same for a mouse or a pen on the movement manipulator's buttons.
+const MOUSE_SLOP: f32 = 4.0;
 
 /// The tool palette's slot holding the operation tool.
 pub fn operation_slot() -> usize {
@@ -854,6 +856,8 @@ pub struct Ui {
     /// View › Selection Border: the selection's marching border shows (ticked at first, ours).
     pub(crate) selection_border: bool,
     pub(crate) text_launcher: bool,
+    /// View › Object Launcher(3).
+    pub(crate) object_launcher: bool,
     /// View › Ruler Bar: the bars along the canvas window's top and left show (off at first).
     pub(crate) ruler_bar: bool,
     /// The grid settings saved as the default, if any (kept until the app closes).
@@ -1097,6 +1101,7 @@ impl Ui {
             selection_launcher: true,
             selection_border: true,
             text_launcher: true,
+            object_launcher: true,
             ruler_bar: false,
             grid_default: None,
             layer_drag: None,
@@ -2424,6 +2429,19 @@ impl Ui {
     }
 
     /// The hits of the interface as it stands (laid out again, without keeping the shapes).
+    /// A press on the movement manipulator's button that went on to (`x`, `y`): from a tap's reach on
+    /// it does its work there, whichever mode is on.
+    fn move_3d_follow(&self, e: &mut Editor, p: Press, x: f32, y: f32) -> bool {
+        let Hit::Move3d(k) = p.hit else { return false };
+        let at = |x: f32, y: f32| Vec2::new(x * self.density, y * self.density);
+        let far = (x - p.start.0).hypot(y - p.start.1) > if p.finger { SCROLL_SLOP } else { MOUSE_SLOP };
+        let works = e.dragging_3d() || (far && e.move_mode_drag(usize::from(k), at(p.start.0, p.start.1)));
+        if works {
+            e.object_to_3d(at(x, y));
+        }
+        true
+    }
+
     fn relayout(&mut self, e: &Editor, t: &Touches) {
         self.hits = self.build(e, t).hits;
     }
@@ -2722,7 +2740,7 @@ impl Ui {
                     self.field_done(e, true);
                 }
                 let waits = ev.kind == PointerKind::Touch
-                    && matches!(hit, Hit::Slider(s) if !matches!(s, SliderId::List(_)))
+                    && matches!(hit, Hit::Slider(s) if !matches!(s, SliderId::List(_) | SliderId::LightWay))
                     && under.and_then(|s| self.extents.get(&s)).is_some_and(|(content, view)| content > view);
                 self.press = Some(Press {
                     id: ev.id,
@@ -2736,6 +2754,8 @@ impl Ui {
                     finger: ev.kind == PointerKind::Touch,
                     waits,
                 });
+                // (a slider dragged from here is one step)
+                e.pressed_anew();
                 if hit == Hit::TextTurn {
                     e.text_turn_begin();
                 }
@@ -2815,6 +2835,8 @@ impl Ui {
                 }
                 if p.hit.drags() && p.scrolling.is_none() {
                     self.drag(e, t, x, y);
+                } else if self.move_3d_follow(e, p, x, y) {
+                    // the movement manipulator dragged by a button works at once (read)
                 } else if self.dock_follow(p.hit, p.start, x, y, SCROLL_SLOP) {
                     // a palette, a booth or a floating window dragged (`docking`)
                 } else if self.bar_tool_follow(
@@ -2926,7 +2948,10 @@ impl Ui {
                 let stepped = self.popup_press_done();
                 let told = p.finger && self.finger_tip_up(Some(p.hit));
                 let held = self.spin_hold.take().is_some() || stepped || told;
-                if let Some(d) = self.dock_drag.take() {
+                if matches!(p.hit, Hit::Move3d(_)) && e.dragging_3d() {
+                    e.object_to_3d(Vec2::new(x * self.density, y * self.density));
+                    e.object_release_3d();
+                } else if let Some(d) = self.dock_drag.take() {
                     self.dock_drop(e, d);
                 } else if let Some((_, id, _)) = self.materials.drag.take() {
                     self.material_drop(e, t, id, x, y);
@@ -3008,6 +3033,9 @@ impl Ui {
             Phase::Cancel => {
                 let took = self.press.is_some_and(|p| p.id == ev.id);
                 if took {
+                    if self.press.is_some_and(|p| matches!(p.hit, Hit::Move3d(_))) {
+                        e.object_release_3d();
+                    }
                     self.popup_press_done();
                     self.finger_tip_up(None);
                     self.press = None;
@@ -3905,9 +3933,17 @@ impl Ui {
                 crate::detail::toggle_shown(e, item);
             }
             Hit::DynamicsButton(item) => self.dynamics = Some(item),
-            Hit::PropButton(item, i) => {
-                panels::press_button(e, item, i);
+            // the object launcher's Object list: the advanced settings at that category (read)
+            Hit::PropButton(panels::scene_item::SHOW_LIST, _) => {
+                self.advanced = Some(advanced::Advanced::new(self.area));
+                self.scroll.insert(ScrollId::Advanced, 0.0);
             }
+            Hit::PropButton(item, i) => {
+                // an object's name with Shift: chosen beside the others (read)
+                let too = panels::is_scene_row(item) && i == panels::scene_item::CHOOSE && t.keys.shift;
+                panels::press_button(e, item, if too { panels::scene_item::CHOOSE_TOO } else { i });
+            }
+            Hit::Move3d(k) => e.press_move_mode(usize::from(k)),
             Hit::MenuItem(i, sub) => self.menu_item(e, t, i, sub),
             Hit::MenuScroll(down) => {
                 if let Some(m) = self.menu {
@@ -4282,7 +4318,9 @@ impl Ui {
                 // the object tool with a perspective ruler's point or guide picked and nothing
                 // selected: Delete takes nothing
                 let ruler = self.sub_mode(self.mode_sub) == ToolMode::Operation(0) && e.perspective_has_picks();
-                if !ruler || e.selection().is_some() {
+                // (a 3D layer's picture stays, whichever tool: its picked objects go with the object tool)
+                let object = self.sub_mode(self.mode_sub) == ToolMode::Operation(0);
+                if (!ruler || e.selection().is_some()) && (object || e.scene().is_none()) {
                     e.clear_layer();
                 }
             }
@@ -4748,6 +4786,7 @@ impl Ui {
             Action::SelectionLauncher => self.selection_launcher = !self.selection_launcher,
             Action::SelectionBorder => self.selection_border = !self.selection_border,
             Action::TextLauncher => self.text_launcher = !self.text_launcher,
+            Action::ObjectLauncher => self.object_launcher = !self.object_launcher,
             Action::RulerBar => {
                 // the canvas window loses the bars' strip, the view keeping its middle (measured)
                 self.ruler_bar = !self.ruler_bar;
@@ -7119,6 +7158,12 @@ impl Ui {
                     *range = t;
                     (was - t).abs() > 1e-9
                 });
+            }
+            SliderId::LightWay => {
+                let row = panels::find_row(e, panels::scene_item::LIGHT_WAY).map(|r| r.control);
+                if let Some(Control::Ball { front, .. }) = row {
+                    panels::set_light_way(e, 2.0 * tx - 1.0, 1.0 - 2.0 * ty, !front);
+                }
             }
             SliderId::GradientBar => {
                 // the hit is the bar widened by its inset each side, the wedges and a margin under it

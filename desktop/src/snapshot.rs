@@ -1306,9 +1306,9 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     if scene == "frame-dialog" {
         act(Action::NewFrameFolder);
     }
-    if scene == "3d" || scene == "3d-camera" {
+    if matches!(scene, "3d" | "3d-camera" | "3d-list") {
         // a 3D layer of our primitives, the object tool in hand, the cube picked with its
-        // manipulator; or the same seen from the high-angle preset
+        // manipulator; or the same seen from the high-angle preset; or with the object list open
         use craftstudiopaint_core::engine::scene3d::{Primitive, V3};
         for (p, at) in [
             (Primitive::Prism, V3::new(-130.0, 0.0, -40.0)),
@@ -1325,6 +1325,10 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             let slot = craftstudiopaint_core::ui::operation_slot();
             ui.take_slot(e, t, slot as u8);
+            if scene == "3d-list" {
+                e.scene_tools_mut().open = 0b1_0110;
+                ui.act(e, t, Action::Advanced);
+            }
         });
     }
     if scene == "perspective" || scene == "perspective-dialog" {

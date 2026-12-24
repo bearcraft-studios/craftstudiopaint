@@ -303,6 +303,7 @@ pub struct FileInfo {
     /// The selection's border shows (the View menu ticks it while there is a selection).
     pub selection_border: bool,
     pub text_launcher: bool,
+    pub object_launcher: bool,
     /// View › Ruler Bar is shown.
     pub ruler_bar: bool,
     /// The document shown has a file of its own to go back to (File › Revert).
@@ -693,7 +694,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             item("Paste", "Ctrl+V", Action::Paste, e.can_paste()),
             item("Paste to shown position", "Ctrl+Shift+V", Action::PasteShown, e.can_paste()),
             sep(),
-            item("Delete", "Del", Action::Clear, paintable),
+            item("Delete", "Del", Action::Clear, paintable || e.deletes_3d()),
             item("Delete Outside Selection", "Shift+Del", Action::ClearOutside, selected && paintable && raster_kind),
             off("Smart Smoothing...", ""),
             off_sub("Remove tones (Technology preview)"),
@@ -1067,7 +1068,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             item("Selection Launcher Settings...", "", Action::LauncherSettings, true),
             off_on("Transform launcher", ""),
             checked("Text launcher(K)", "", Action::TextLauncher, true, files.text_launcher),
-            off_on("Object Launcher(3)", ""),
+            checked("Object Launcher(3)", "", Action::ObjectLauncher, true, files.object_launcher),
             sep(),
             checked("Grid", "", Action::Grid, true, e.grid().shown),
             checked("Ruler Bar", "Ctrl+R", Action::RulerBar, true, files.ruler_bar),

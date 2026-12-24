@@ -31,6 +31,12 @@ impl V3 {
         V3 { x, y, z }
     }
 
+    /// Turned about `axis` (one long) by `degrees`.
+    pub fn turned(self, axis: V3, degrees: f32) -> V3 {
+        let (s, c) = degrees.to_radians().sin_cos();
+        self * c + axis.cross(self) * s + axis * (axis.dot(self) * (1.0 - c))
+    }
+
     pub fn dot(self, o: V3) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
@@ -143,6 +149,36 @@ impl Primitive {
     }
 }
 
+/// Whether a plane or polygon turns to face the camera ("Follow camera").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Follow {
+    #[default]
+    Off,
+    /// Always facing the camera.
+    On,
+    /// Turned about the upright only.
+    Horizontal,
+}
+
+impl Follow {
+    pub const ALL: [Follow; 3] = [Follow::Off, Follow::On, Follow::Horizontal];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Follow::Off => "Off",
+            Follow::On => "On",
+            Follow::Horizontal => "Only horizontal",
+        }
+    }
+
+    pub fn from_index(i: usize) -> Follow {
+        Follow::ALL.get(i).copied().unwrap_or_default()
+    }
+}
+
+/// How large or small an object's scale may be.
+pub const SCALE_RANGE: (f32, f32) = (0.001, 1000.0);
+
 /// An object in the space: a primitive placed, turned and scaled.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Object3D {
@@ -157,6 +193,12 @@ pub struct Object3D {
     /// Its scale along its own X, Y and Z (1: 100 units).
     pub scale: V3,
     pub visible: bool,
+    /// Kept from being edited.
+    pub locked: bool,
+    /// Whether a press on the canvas picks it (the object list always can).
+    pub selectable: bool,
+    /// A plane's or polygon's "Follow camera".
+    pub follow: Follow,
 }
 
 impl Object3D {
@@ -171,7 +213,55 @@ impl Object3D {
             rotation: V3::default(),
             scale: V3::new(1.0, 1.0, 1.0),
             visible: true,
+            locked: false,
+            selectable: true,
+            follow: Follow::Off,
         }
+    }
+
+    /// Whether "Follow camera" is a setting of its shape's.
+    pub fn follows(&self) -> bool {
+        matches!(self.shape, Primitive::Plane | Primitive::Polygon)
+    }
+
+    /// The object as camera `c` sees it: turned to face it where it follows it.
+    pub fn facing(&self, c: &Camera) -> Object3D {
+        let mut o = self.clone();
+        if self.follows() && self.follow != Follow::Off {
+            let pitch = if self.follow == Follow::On { -c.pitch } else { 0.0 };
+            o.rotation = V3::new(pitch, c.yaw, 0.0);
+        }
+        o
+    }
+
+    /// Turned about the space's `axis` (one long) by `degrees`, on top of its own turn; its place
+    /// stays.
+    pub fn turn_about(&mut self, axis: V3, degrees: f32) {
+        let [ax, ay, az] = self.axes().map(|a| a.turned(axis, degrees));
+        let tilt = (-az.y).clamp(-1.0, 1.0).asin();
+        let (turn, roll) = if tilt.cos() > 1e-4 {
+            (az.x.atan2(az.z), ax.y.atan2(ay.y))
+        } else {
+            // looking straight up or down the turn and the roll are one
+            ((-ax.z).atan2(ax.x), 0.0)
+        };
+        self.rotation = V3::new(tilt.to_degrees(), turn.to_degrees(), roll.to_degrees());
+    }
+
+    /// Its box's lowest and highest corner in the space.
+    pub fn extent(&self) -> (V3, V3) {
+        self.box_corners().iter().fold(
+            (
+                V3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY),
+                -V3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY),
+            ),
+            |(lo, hi), c| {
+                (
+                    V3::new(lo.x.min(c.x), lo.y.min(c.y), lo.z.min(c.z)),
+                    V3::new(hi.x.max(c.x), hi.y.max(c.y), hi.z.max(c.z)),
+                )
+            },
+        )
     }
 
     /// Its turn as a matrix's three columns (where its own X, Y and Z axes point).
@@ -267,12 +357,15 @@ pub struct Camera {
     pub perspective: f32,
     /// Parallel: the view's height in units.
     pub projection_scale: f32,
+    /// Kept as it is: nothing moves it.
+    pub locked: bool,
 }
 
 /// The camera's limits (GUESS).
 pub const PITCH_LIMIT: f32 = 89.0;
 pub const PERSPECTIVE_RANGE: (f32, f32) = (10.0, 120.0);
 pub const DISTANCE_RANGE: (f32, f32) = (10.0, 100_000.0);
+pub const PROJECTION_SCALE_RANGE: (f32, f32) = (1.0, 10_000.0);
 
 impl Default for Camera {
     /// From the front, a little to the right and above, looking at a primitive's middle (GUESS).
@@ -286,6 +379,7 @@ impl Default for Camera {
             projection: Projection::Perspective,
             perspective: 45.0,
             projection_scale: 300.0,
+            locked: false,
         }
     }
 }
@@ -326,6 +420,30 @@ impl Camera {
         self.distance = dist.clamp(DISTANCE_RANGE.0, DISTANCE_RANGE.1);
         self.pitch = (d.y / dist).clamp(-1.0, 1.0).asin().to_degrees().clamp(-PITCH_LIMIT, PITCH_LIMIT);
         self.yaw = d.x.atan2(d.z).to_degrees();
+    }
+
+    /// Puts the focal point at `p`, the camera staying where it stands.
+    pub fn set_focus(&mut self, p: V3) {
+        let at = self.position();
+        self.focus = p;
+        self.set_position(at);
+    }
+
+    /// Sets how wide it sees (perspective, degrees); `linked`: the camera comes nearer or goes
+    /// further by as much, so what is at the focal point keeps its size.
+    pub fn set_perspective(&mut self, degrees: f32, linked: bool) {
+        let half = |d: f32| (d.clamp(PERSPECTIVE_RANGE.0, PERSPECTIVE_RANGE.1).to_radians() / 2.0).tan();
+        let was = half(self.perspective);
+        self.perspective = degrees.clamp(PERSPECTIVE_RANGE.0, PERSPECTIVE_RANGE.1);
+        if linked {
+            self.dolly(was / half(self.perspective));
+        }
+    }
+
+    /// The preset angle it stands at, if any.
+    pub fn preset(&self) -> Option<usize> {
+        let near = |a: f32, b: f32| ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.05;
+        CAMERA_PRESETS.iter().position(|p| near(p.yaw, self.yaw) && near(p.pitch, self.pitch) && near(self.roll, 0.0))
     }
 
     /// The way it looks, its right and its up (rolled).
@@ -385,7 +503,30 @@ impl Camera {
     }
 }
 
-/// The lights: one directional, one ambient.
+/// A second directional light.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Directional {
+    pub direction: V3,
+    pub colour: Rgba,
+    pub intensity: f32,
+    pub visible: bool,
+    pub locked: bool,
+}
+
+impl Default for Directional {
+    /// From the lower right, in front, off (GUESS).
+    fn default() -> Directional {
+        Directional {
+            direction: V3::new(0.6, -0.3, 0.74).unit(),
+            colour: Rgba::WHITE,
+            intensity: 0.4,
+            visible: false,
+            locked: false,
+        }
+    }
+}
+
+/// The lights: two directional, one ambient.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Light {
     /// Towards the light: in the camera's terms (right, up, towards the viewer) when it follows
@@ -398,6 +539,15 @@ pub struct Light {
     pub ambient_intensity: f32,
     /// On at first (read in Preferences › 3D).
     pub follows_camera: bool,
+    /// "Apply light source": off, every object shows in its plain colour (GUESS).
+    pub applied: bool,
+    /// Directional light 1 and the ambient light: shown, kept as they are.
+    pub visible: bool,
+    pub locked: bool,
+    pub ambient_visible: bool,
+    pub ambient_locked: bool,
+    /// Directional light 2.
+    pub second: Directional,
 }
 
 impl Default for Light {
@@ -410,8 +560,26 @@ impl Default for Light {
             ambient: Rgba::WHITE,
             ambient_intensity: 0.35,
             follows_camera: true,
+            applied: true,
+            visible: true,
+            locked: false,
+            ambient_visible: true,
+            ambient_locked: false,
+            second: Directional::default(),
         }
     }
+}
+
+/// What the object list has chosen, and so what the settings show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Part {
+    /// The objects picked (`Scene::picked`).
+    #[default]
+    Objects,
+    Camera,
+    Ambient,
+    /// Directional light 1 (0) or 2 (1).
+    Light(u8),
 }
 
 /// A 3D layer's space.
@@ -421,8 +589,10 @@ pub struct Scene {
     pub camera: Camera,
     pub light: Light,
     pub frame: Option<Frame>,
-    /// The object picked (with the object tool).
-    pub picked: Option<usize>,
+    /// The objects picked (with the object tool), the first picked first.
+    pub picked: Vec<usize>,
+    /// What the object list has chosen.
+    pub part: Part,
     /// Read from a file whose space this app doesn't know: the layer shows the file's own
     /// picture, and the space can't be edited.
     pub foreign: bool,
@@ -445,8 +615,63 @@ impl Scene {
         }
         self.objects.push(o);
         let i = self.objects.len() - 1;
-        self.picked = Some(i);
+        self.pick_only(i);
         i
+    }
+
+    /// Object `i` alone picked.
+    pub fn pick_only(&mut self, i: usize) {
+        self.picked = if i < self.objects.len() { vec![i] } else { Vec::new() };
+        self.part = Part::Objects;
+    }
+
+    /// Object `i` picked beside the others, or let go when it already was.
+    pub fn pick_too(&mut self, i: usize) {
+        self.part = Part::Objects;
+        if self.picked.contains(&i) {
+            self.picked.retain(|k| *k != i);
+        } else if i < self.objects.len() {
+            self.picked.push(i);
+        }
+    }
+
+    /// The object the settings show: the one picked last.
+    pub fn main(&self) -> Option<&Object3D> {
+        self.picked.last().and_then(|i| self.objects.get(*i))
+    }
+
+    /// The picked objects as the camera sees them.
+    pub fn picked_objects(&self) -> impl Iterator<Item = Object3D> + '_ {
+        self.picked.iter().filter_map(|i| self.objects.get(*i)).map(|o| o.facing(&self.camera))
+    }
+
+    /// Changes every picked object that isn't locked; false when there is none.
+    pub fn each_picked(&mut self, mut f: impl FnMut(&mut Object3D)) -> bool {
+        let mut any = false;
+        for i in &self.picked {
+            if let Some(o) = self.objects.get_mut(*i).filter(|o| !o.locked) {
+                f(o);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Takes the picked objects away (the locked ones stay); false when there was none to take.
+    pub fn delete_picked(&mut self) -> bool {
+        let before = self.objects.len();
+        let picked = std::mem::take(&mut self.picked);
+        for (i, o) in std::mem::take(&mut self.objects).into_iter().enumerate() {
+            let chosen = picked.contains(&i);
+            if chosen && !o.locked {
+                continue;
+            }
+            if chosen {
+                self.picked.push(self.objects.len());
+            }
+            self.objects.push(o);
+        }
+        self.objects.len() != before
     }
 
     /// Where the camera's view lies on a canvas of `width` x `height`.
@@ -470,8 +695,10 @@ impl Scene {
         self.camera.roll += roll;
         // (a light that follows the camera is turned back by as much: it lights the same sides)
         if self.light.follows_camera {
-            let (d, (s, c)) = (self.light.direction, roll.to_radians().sin_cos());
-            self.light.direction = V3::new(d.x * c + d.y * s, d.y * c - d.x * s, d.z);
+            let (s, c) = roll.to_radians().sin_cos();
+            for d in [&mut self.light.direction, &mut self.light.second.direction] {
+                *d = V3::new(d.x * c + d.y * s, d.y * c - d.x * s, d.z);
+            }
         }
         fr.mirror ^= mirrored;
         fr.centre = o;
@@ -479,9 +706,14 @@ impl Scene {
         self.frame = Some(fr);
     }
 
-    /// The direction towards the light in the space.
+    /// The direction towards directional light 1 in the space.
     pub fn light_way(&self) -> V3 {
-        let d = self.light.direction.unit();
+        self.way_of(self.light.direction)
+    }
+
+    /// The direction towards a light at `direction` (see [`Light::direction`]) in the space.
+    pub fn way_of(&self, direction: V3) -> V3 {
+        let d = direction.unit();
         if self.light.follows_camera {
             let (f, r, u) = self.camera.basis();
             (r * d.x + u * d.y - f * d.z).unit()

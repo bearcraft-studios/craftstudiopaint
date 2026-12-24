@@ -4,7 +4,8 @@
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::scene3d::{
-    Camera, DISTANCE_RANGE, Frame, Light, Object3D, PERSPECTIVE_RANGE, PITCH_LIMIT, Primitive, Projection, Scene, V3,
+    Camera, DISTANCE_RANGE, Follow, Frame, Light, Object3D, PERSPECTIVE_RANGE, PITCH_LIMIT, Part, Primitive,
+    Projection, SCALE_RANGE, Scene, V3,
 };
 use serde_json::{Value, json};
 
@@ -35,6 +36,10 @@ fn num(v: &Value, k: &str, default: f32) -> f32 {
     v.get(k).and_then(Value::as_f64).map(|x| x as f32).filter(|x| x.is_finite()).unwrap_or(default)
 }
 
+fn flag(v: &Value, k: &str, default: bool) -> bool {
+    v.get(k).and_then(Value::as_bool).unwrap_or(default)
+}
+
 pub fn scene_json(s: &Scene) -> Value {
     if s.foreign {
         return json!({ "foreign": true });
@@ -51,6 +56,9 @@ pub fn scene_json(s: &Scene) -> Value {
             "rotation": v3(o.rotation),
             "scale": v3(o.scale),
             "visible": o.visible,
+            "locked": o.locked,
+            "selectable": o.selectable,
+            "follow": o.follow as u8,
         })).collect::<Vec<_>>(),
         "camera": {
             "focus": v3(c.focus),
@@ -61,6 +69,7 @@ pub fn scene_json(s: &Scene) -> Value {
             "parallel": c.projection == Projection::Parallel,
             "perspective": c.perspective,
             "projectionScale": c.projection_scale,
+            "locked": c.locked,
         },
         "light": {
             "direction": v3(l.direction),
@@ -69,6 +78,18 @@ pub fn scene_json(s: &Scene) -> Value {
             "ambient": rgba(l.ambient),
             "ambientIntensity": l.ambient_intensity,
             "followsCamera": l.follows_camera,
+            "applied": l.applied,
+            "visible": l.visible,
+            "locked": l.locked,
+            "ambientVisible": l.ambient_visible,
+            "ambientLocked": l.ambient_locked,
+            "second": {
+                "direction": v3(l.second.direction),
+                "colour": rgba(l.second.colour),
+                "intensity": l.second.intensity,
+                "visible": l.second.visible,
+                "locked": l.second.locked,
+            },
         },
         "frame": s.frame.map(|f| json!({
             "centre": [f.centre.x, f.centre.y],
@@ -102,6 +123,7 @@ pub fn scene_from(v: &Value) -> Option<Scene> {
         }
         camera.perspective = num(c, "perspective", camera.perspective).clamp(PERSPECTIVE_RANGE.0, PERSPECTIVE_RANGE.1);
         camera.projection_scale = num(c, "projectionScale", camera.projection_scale).clamp(1.0, 1_000_000.0);
+        camera.locked = flag(c, "locked", false);
     }
     let mut light = Light::default();
     if let Some(l) = v.get("light") {
@@ -110,7 +132,20 @@ pub fn scene_from(v: &Value) -> Option<Scene> {
         light.intensity = num(l, "intensity", light.intensity).clamp(0.0, 1.0);
         light.ambient = rgba_from(l.get("ambient"), light.ambient);
         light.ambient_intensity = num(l, "ambientIntensity", light.ambient_intensity).clamp(0.0, 1.0);
-        light.follows_camera = l.get("followsCamera").and_then(Value::as_bool).unwrap_or(light.follows_camera);
+        light.follows_camera = flag(l, "followsCamera", light.follows_camera);
+        light.applied = flag(l, "applied", light.applied);
+        light.visible = flag(l, "visible", light.visible);
+        light.locked = flag(l, "locked", light.locked);
+        light.ambient_visible = flag(l, "ambientVisible", light.ambient_visible);
+        light.ambient_locked = flag(l, "ambientLocked", light.ambient_locked);
+        if let Some(d) = l.get("second") {
+            let two = &mut light.second;
+            two.direction = v3_from(d.get("direction"), two.direction);
+            two.colour = rgba_from(d.get("colour"), two.colour);
+            two.intensity = num(d, "intensity", two.intensity).clamp(0.0, 1.0);
+            two.visible = flag(d, "visible", two.visible);
+            two.locked = flag(d, "locked", two.locked);
+        }
     }
     let frame = v.get("frame").filter(|f| f.is_object()).and_then(|f| {
         let c = f.get("centre")?.as_array()?;
@@ -121,7 +156,7 @@ pub fn scene_from(v: &Value) -> Option<Scene> {
             mirror: f.get("mirror").and_then(Value::as_bool).unwrap_or(false),
         })
     });
-    Some(Scene { objects, camera, light, frame, picked: None, foreign: false })
+    Some(Scene { objects, camera, light, frame, picked: Vec::new(), part: Part::Objects, foreign: false })
 }
 
 fn object_from(v: &Value) -> Option<Object3D> {
@@ -137,9 +172,12 @@ fn object_from(v: &Value) -> Option<Object3D> {
     o.position = v3_from(v.get("position"), o.position);
     o.rotation = v3_from(v.get("rotation"), o.rotation);
     let s = v3_from(v.get("scale"), o.scale);
-    let keep = |x: f32| x.clamp(0.001, 1000.0);
+    let keep = |x: f32| x.clamp(SCALE_RANGE.0, SCALE_RANGE.1);
     o.scale = V3::new(keep(s.x), keep(s.y), keep(s.z));
-    o.visible = v.get("visible").and_then(Value::as_bool).unwrap_or(true);
+    o.visible = flag(v, "visible", true);
+    o.locked = flag(v, "locked", false);
+    o.selectable = flag(v, "selectable", true);
+    o.follow = Follow::from_index(v.get("follow").and_then(Value::as_u64).map_or(0, |k| k.min(9) as usize));
     Some(o)
 }
 
@@ -160,12 +198,56 @@ mod tests {
         s.camera.orbit(20.0, -10.0);
         s.camera.projection = Projection::Parallel;
         s.light.follows_camera = false;
+        s.light.applied = false;
+        s.light.locked = true;
+        s.light.ambient_visible = false;
+        s.light.second.visible = true;
+        s.light.second.intensity = 0.9;
+        s.light.second.colour = Rgba::new(1.0, 0.5, 0.0, 1.0);
+        s.camera.locked = true;
+        s.objects[i].locked = true;
+        s.objects[i].selectable = false;
+        s.add(Primitive::Plane);
+        s.objects[2].follow = Follow::Horizontal;
+        s.objects[2].visible = false;
         s.frame =
             Some(Frame { centre: craftstudiopaint_engine::geom::Vec2::new(12.5, 40.0), height: 480.0, mirror: true });
         let mut back = scene_from(&scene_json(&s)).unwrap();
-        assert_eq!(back.picked, None);
-        back.picked = s.picked;
+        assert!(back.picked.is_empty());
+        back.picked.clone_from(&s.picked);
         assert_eq!(back, s);
+        // a file of the build before these were kept: every object, the camera and the light as they
+        // were, what it didn't know as a new space has it
+        let older = json!({
+            "objects": [
+                {"name": "Cube", "shape": "Cube", "divisions": 1, "colour": [0.5, 0.25, 1.0, 1.0],
+                 "position": [10.0, 0.0, -20.0], "rotation": [0.0, 45.0, 0.0], "scale": [1.0, 2.0, 1.0],
+                 "visible": true},
+                {"name": "Plane", "shape": "Plane", "divisions": 1, "colour": [1.0, 1.0, 1.0, 1.0],
+                 "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0],
+                 "visible": false},
+            ],
+            "camera": {"focus": [1.0, 50.0, 2.0], "yaw": 33.0, "pitch": 12.0, "distance": 640.0, "roll": 5.0,
+                       "parallel": true, "perspective": 35.0, "projectionScale": 220.0},
+            "light": {"direction": [0.0, 1.0, 0.0], "colour": [1.0, 0.5, 0.0, 1.0], "intensity": 0.7,
+                      "ambient": [0.0, 0.5, 1.0, 1.0], "ambientIntensity": 0.3, "followsCamera": false},
+            "frame": null,
+        });
+        let o = scene_from(&older).unwrap();
+        let (cube, plane) = (&o.objects[0], &o.objects[1]);
+        assert_eq!((cube.position, cube.rotation.y, cube.scale.y), (V3::new(10.0, 0.0, -20.0), 45.0, 2.0));
+        assert!(cube.visible && !plane.visible);
+        for x in &o.objects {
+            assert!(!x.locked && x.selectable && x.follow == Follow::Off, "{x:?}");
+        }
+        let c = &o.camera;
+        assert_eq!((c.yaw, c.pitch, c.distance, c.roll), (33.0, 12.0, 640.0, 5.0));
+        assert_eq!((c.projection, c.perspective, c.projection_scale), (Projection::Parallel, 35.0, 220.0));
+        assert!(!c.locked);
+        let (l, new) = (&o.light, Scene::default().light);
+        assert_eq!((l.intensity, l.ambient_intensity, l.follows_camera), (0.7, 0.3, false));
+        assert!(l.applied && l.visible && l.ambient_visible && !l.locked && !l.ambient_locked);
+        assert_eq!(l.second, new.second);
         // read leniently: nonsense takes defaults and limits
         let odd = json!({"objects": [{"shape": "cube", "divisions": 999, "scale": [0, "x", 1e9]}, {"shape": "teapot"}],
                          "camera": {"pitch": 400.0, "distance": -5}});

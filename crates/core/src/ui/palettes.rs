@@ -19,7 +19,7 @@ use super::theme::{Theme, ThemeKind, with_alpha};
 use crate::commands::{Command, SIZE_STEPS};
 use crate::editor::Editor;
 use crate::layers::{self, LayerAction};
-use crate::panels::{self, Control};
+use crate::panels::{self, Control, scene_item};
 use crate::touch::{ToolMode, Touches};
 
 /// A slot of the tool palette: its icon, its name, the tool it holds (none: not built yet) and
@@ -1482,6 +1482,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         Control::Slider { .. } => m.settings_slider_row,
         Control::Gradient { .. } => GRADIENT_ROW + open,
         Control::Radio { options, .. } => options.len() as f32 * RADIO_PITCH + 8.0,
+        Control::Ball { .. } => BALL_ROW,
         _ => m.settings_row,
     };
     // "Show category": each run of rows of one category under its name (measured)
@@ -1508,7 +1509,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         .enumerate()
         .map(|(i, r)| {
             let above = i.checked_sub(1).and_then(|k| rows.get(k));
-            r.under.is_none() && above.is_none_or(|a| !r.label.starts_with(a.label.as_str()))
+            r.under.is_none() && above.is_none_or(|a| a.label.is_empty() || !r.label.starts_with(a.label.as_str()))
         })
         .collect();
     // and a slider row 8 px shorter with the next row joined to it (measured: the texture density
@@ -2038,9 +2039,91 @@ pub(super) fn setting_row(
             out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
             // a folded section's head opens or closes it (ours, not measured)
             if row.plus.is_some() {
-                out.hit(field, Hit::Toggle(ToggleId::Plus(row.item)));
+                out.hit(R::new(field.x, top, field.w, row_h), Hit::Toggle(ToggleId::Plus(row.item)));
             } else if row.enabled {
                 out.hit(field, Hit::Choice(ChoiceId::Prop(row.item)));
+            }
+        }
+        // a button that only does its work (ours): no arrow, none of them chosen
+        Control::Buttons { icons, selected: u32::MAX } if icons.len() == 1 => {
+            let b = R::new(x + w - 4.0 - PUSH.0, top + (row_h - PUSH.1) / 2.0, PUSH.0, PUSH.1);
+            out.text(R::new(label_x, top, label_w(b.x, label_x), row_h), row.label.clone(), TEXT, text_c, Align::Left);
+            out.rect(b, th.segment);
+            out.outline(b, th.segment_rim, 1.0, 0.0);
+            if let Some(icon) = icons.first() {
+                out.icon(b.inset(2.0), *icon, 15.0, if row.enabled { th.icon } else { th.icon_disabled });
+            }
+            if row.enabled {
+                out.hit(R::new(b.x, top, x + w - b.x, row_h), Hit::PropButton(row.item, 0));
+            }
+        }
+        // a 3D layer's object list: its eye, its lock, its picture and name, and at the right whether
+        // the canvas picks it (ours: the places)
+        Control::Entry { icon, picked, shown, locked, selectable } => {
+            let r = R::new(label_x - 6.0, top, x + w - 4.0 - (label_x - 6.0), row_h - 1.0);
+            if picked {
+                out.rect(r, th.chosen);
+            }
+            let ink = if row.enabled { th.icon } else { th.icon_disabled };
+            let cell = |k: f32| R::new(r.x + k * ENTRY_CELL, r.y, ENTRY_CELL, r.h);
+            let end = r.right() - if selectable.is_some() { ENTRY_CELL } else { 0.0 };
+            // (the name first: the buttons over it)
+            out.hit(r, Hit::PropButton(row.item, scene_item::CHOOSE));
+            if let Some(on) = shown {
+                let c = cell(0.0);
+                if on {
+                    out.icon(c, Icon::Eye, 13.0, ink);
+                }
+                out.hit(c, Hit::PropButton(row.item, scene_item::EYE));
+            }
+            let c = cell(1.0);
+            out.icon(
+                c,
+                if locked { Icon::Lock } else { Icon::Unlocked },
+                12.0,
+                if locked { ink } else { th.icon_disabled },
+            );
+            out.hit(c, Hit::PropButton(row.item, scene_item::LOCK));
+            out.icon(cell(2.0), icon, 14.0, ink);
+            let from = cell(3.0).x + 2.0;
+            let words = if shown == Some(false) { th.text_disabled } else { text_c };
+            out.text(R::new(from, r.y, (end - from).max(10.0), r.h), row.label.clone(), TEXT, words, Align::Left);
+            if let Some(on) = selectable {
+                let c = R::new(end, r.y, ENTRY_CELL, r.h);
+                out.icon(
+                    c,
+                    if on { Icon::Pickable3d } else { Icon::Unpickable3d },
+                    12.0,
+                    if on { th.icon_disabled } else { ink },
+                );
+                out.hit(c, Hit::PropButton(row.item, scene_item::SELECTABLE));
+            }
+        }
+        // a light's ball, lit where the light comes from, and the button moving it behind (ours)
+        Control::Ball { x: lx, y: ly, front } => {
+            let ball = R::new(x + w - 8.0 - BALL, top + (row_h - BALL) / 2.0, BALL, BALL);
+            out.text(
+                R::new(label_x, top, label_w(ball.x - ENTRY_CELL, label_x), row_h),
+                row.label.clone(),
+                TEXT,
+                text_c,
+                Align::Left,
+            );
+            let (cx, cy, r) = (ball.x + BALL / 2.0, ball.y + BALL / 2.0, BALL / 2.0);
+            out.disc(cx, cy, r, th.segment_rim);
+            out.disc(cx, cy, r - 1.0, if row.enabled { th.field } else { th.segment });
+            let (px, py) = (cx + lx * (r - 5.0), cy - ly * (r - 5.0));
+            let ink = if row.enabled { th.text } else { th.text_disabled };
+            if front {
+                out.disc(px, py, 5.0, ink);
+            } else {
+                out.ring(px, py, 4.0, ink, 1.5);
+            }
+            if row.enabled {
+                out.hit(ball, Hit::Slider(SliderId::LightWay));
+                let b = R::new(ball.x - ENTRY_CELL - 4.0, ball.bottom() - ENTRY_CELL, ENTRY_CELL, ENTRY_CELL);
+                out.icon(b, Icon::LightSide3d, 14.0, th.icon);
+                out.hit(b, Hit::PropButton(row.item, 0));
             }
         }
         Control::Buttons { icons, selected } => {
@@ -5068,6 +5151,11 @@ fn layer_row_lines(out: &mut Out, rr: R, cols: RowCols, th: &Theme) {
 
 /// A radio list's lines apart (measured 31 px at 150 %).
 const RADIO_PITCH: f32 = 31.0 / 1.5;
+/// A light's ball and its row, a button that does its work, an object list row's buttons (ours).
+const BALL: f32 = 64.0;
+pub(super) const BALL_ROW: f32 = 72.0;
+const PUSH: (f32, f32) = (40.0, 24.0);
+const ENTRY_CELL: f32 = 22.0;
 
 /// A layer row's thumbnail box from its left `x` at the thumbnails' size in `cols` (measured: Small's
 /// 34 × 26 px at 150 % with its rim, 12 px under the row's top, 3 px in; the others' in

@@ -1308,6 +1308,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         selection_launcher: ui.selection_launcher,
         selection_border: ui.selection_border,
         text_launcher: ui.text_launcher,
+        object_launcher: ui.object_launcher,
         ruler_bar: ui.ruler_bar,
         revert: ui.location.is_some(),
         story: ui.story_menu(),
@@ -2773,6 +2774,7 @@ const ADDABLE: &[CommandButton] = &[
     button("selectionBorder", Icon::SelectionBorder, Action::SelectionBorder),
     button("selectionLauncher", Icon::SelectionLauncher, Action::SelectionLauncher),
     button("textLauncher", Icon::TextLauncher, Action::TextLauncher),
+    button("objectLauncher", Icon::ObjectLauncher, Action::ObjectLauncher),
     button("gridSettings", Icon::GridSettings, Action::GridSettings),
     button("cropMarks", Icon::CropMarks, Action::Story(crate::ui::story::StoryAction::CropMarks)),
     // View's Story Information, Story's View and Webtoon reading direction, File's Export webtoon
@@ -3077,6 +3079,7 @@ fn ticked(files: &menus::FileInfo, e: &Editor, a: Action) -> bool {
         Action::SelectionBorder => e.selection().is_some() && files.selection_border,
         Action::SelectionLauncher => files.selection_launcher,
         Action::TextLauncher => files.text_launcher,
+        Action::ObjectLauncher => files.object_launcher,
         Action::Story(crate::ui::story::StoryAction::CropMarks) => files.story.page_open && files.story.marks,
         Action::Story(StoryAction::Information) => files.story.information == Some(true),
         Action::Story(StoryAction::View(webtoon)) => files.story.work && files.story.webtoon == webtoon,
@@ -3168,6 +3171,7 @@ pub(super) fn button_lit(ui: &Ui, e: &Editor, t: &Touches, a: Action) -> bool {
         | Action::SelectionBorder
         | Action::SelectionLauncher
         | Action::TextLauncher
+        | Action::ObjectLauncher
         | Action::Story(
             StoryAction::CropMarks | StoryAction::Information | StoryAction::View(_) | StoryAction::WebtoonWay(_),
         ) => ticked(&file_info(ui), e, a),
@@ -3198,7 +3202,8 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
     match a {
         Action::Cmd(Command::Undo) => e.can_undo(),
         Action::Cmd(Command::Redo) => e.can_redo(),
-        Action::Clear | Action::Fill | Action::Transform(0) | Action::ClearOutside | Action::CutPaste => paintable,
+        Action::Clear => paintable || e.deletes_3d(),
+        Action::Fill | Action::Transform(0) | Action::ClearOutside | Action::CutPaste => paintable,
         // the added ones as their menu lines
         Action::Transform(1..=9) => paintable && !e.transforming(),
         Action::TransformOk | Action::TransformCancel => e.transforming(),
@@ -4656,6 +4661,10 @@ fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             out.unclip();
         }
         return;
+    }
+    // the object tool's bars over a 3D layer
+    if matches!(super::palettes::slot_mode(ui.slot), crate::touch::ToolMode::Operation(0)) && job.is_none() {
+        super::draw3d::bars(out, ui, e, canvas, th);
     }
     // the launcher, centred under the selection, kept in the canvas window (over the dialog while
     // its settings show: `bar_picks`)

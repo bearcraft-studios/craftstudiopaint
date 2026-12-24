@@ -200,6 +200,8 @@ enum Edit {
     Opacity(LayerId),
     /// One number of a keyed layer's key (its layer, the channel, the frame).
     Key(LayerId, u8, u32),
+    /// One of a 3D layer's settings (its layer, the setting, which press began its change).
+    Scene(LayerId, u32, u32),
     /// The border's thickness, the black and white expression's thresholds.
     Border(LayerId),
     Threshold(LayerId),
@@ -260,6 +262,9 @@ pub struct Editor {
     /// The tool settings' Transform rows of a keyed layer shown.
     key_rows_open: bool,
     drag3d: Option<model3d::Drag3d>,
+    scene_tools: model3d::SceneTools,
+    /// Counts the interface's presses (a slider's drag is one step).
+    presses: u32,
     comic_pick: Option<comic_edit::ComicPick>,
     comic_drag: Option<comic_edit::ComicDrag>,
     /// The perspective ruler's vanishing points and guides the object tool picked.
@@ -427,6 +432,8 @@ impl Editor {
             object_drag: None,
             waiting: Waiting::default(),
             drag3d: None,
+            scene_tools: model3d::SceneTools::default(),
+            presses: 0,
             comic_pick: None,
             comic_drag: None,
             perspective_picks: None,
@@ -566,6 +573,7 @@ impl Editor {
         std::mem::swap(&mut self.key_interp, &mut other.key_interp);
         std::mem::swap(&mut self.object_move_all, &mut other.object_move_all);
         std::mem::swap(&mut self.key_rows_open, &mut other.key_rows_open);
+        std::mem::swap(&mut self.scene_tools, &mut other.scene_tools);
         std::mem::swap(&mut self.object_select, &mut other.object_select);
         std::mem::swap(&mut self.transparent_open, &mut other.transparent_open);
         std::mem::swap(&mut self.object_area, &mut other.object_area);
@@ -623,6 +631,7 @@ impl Editor {
         self.end_stroke();
         // (the name asked for is the change's to come)
         let name = self.step_name.take();
+        self.object_release_3d();
         if self.transforming() {
             self.transform_commit();
         }
@@ -923,6 +932,10 @@ impl Editor {
     /// inside the selection when there is one, else the object tool's picked lines when it has
     /// some, else the whole layer.
     pub fn clear_layer(&mut self) -> bool {
+        // a 3D layer's picked objects; without any its picture stays (it is drawn from its space)
+        if self.scene().is_some() && !self.on_mask {
+            return self.deletes_3d() && self.delete_picked_3d();
+        }
         if self.selection.is_some() {
             return self.clear_selected(false);
         }

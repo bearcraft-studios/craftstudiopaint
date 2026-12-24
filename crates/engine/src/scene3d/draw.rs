@@ -153,7 +153,7 @@ impl Scene {
         let shot = self.shot(width, height);
         let mut out = Vec::new();
         for (i, o) in self.objects.iter().enumerate().filter(|(_, o)| o.visible) {
-            let m = o.placed_mesh();
+            let m = o.facing(&self.camera).placed_mesh();
             let corner = |k: u32| {
                 let k = k as usize;
                 Some((shot.view(*m.points.get(k)?), *m.normals.get(k)?))
@@ -174,11 +174,13 @@ impl Scene {
         out
     }
 
-    /// The object drawn at canvas point `at` (the nearest), on a canvas of `width` x `height`.
+    /// The object drawn at canvas point `at` (the nearest that can be picked on the canvas), on a
+    /// canvas of `width` x `height`.
     pub fn pick(&self, width: u32, height: u32, at: Vec2) -> Option<usize> {
         let perspective = self.camera.projection == Projection::Perspective;
         self.screen_tris(width, height)
             .iter()
+            .filter(|t| self.objects.get(t.object).is_some_and(|o| o.selectable))
             .filter_map(|t| t.at(at, perspective).map(|(_, near)| (t.object, near)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
@@ -214,15 +216,33 @@ impl Scene {
             .filter(|(_, b)| !b.is_empty())
             .map(|(k, b)| (k as u32 % cols, k as u32 / cols, b))
             .collect();
-        let light = self.light_way();
+        let lights = self.lit();
         let perspective = self.camera.projection == Projection::Perspective;
         let tiles = crate::par::map(&work, |(tx, ty, bin)| {
-            (*tx, *ty, self.fill_tile(*tx, *ty, bin, &tris, light, perspective, width, height))
+            (*tx, *ty, self.fill_tile(*tx, *ty, bin, &tris, &lights, perspective, width, height))
         });
         for (tx, ty, t) in tiles {
             out.set_tile(tx, ty, t.map(Arc::new));
         }
         out
+    }
+
+    /// The light on every side alike, and each directional light's way and colour by its strength
+    /// (the light source not applied: the objects' plain colours).
+    fn lit(&self) -> ([f32; 3], [(V3, [f32; 3]); 2]) {
+        let l = &self.light;
+        let by = |c: crate::colour::Rgba, k: f32, on: bool| [c.r, c.g, c.b].map(|v| if on { v * k } else { 0.0 });
+        if !l.applied {
+            return ([1.0; 3], [(V3::default(), [0.0; 3]); 2]);
+        }
+        let two = &l.second;
+        (
+            by(l.ambient, l.ambient_intensity, l.ambient_visible),
+            [
+                (self.light_way(), by(l.colour, l.intensity, l.visible)),
+                (self.way_of(two.direction), by(two.colour, two.intensity, two.visible)),
+            ],
+        )
     }
 
     /// Tile `tx`, `ty` filled from triangles `bin` of `tris` (none: nothing drawn in it).
@@ -232,7 +252,7 @@ impl Scene {
         ty: u32,
         bin: &[u32],
         tris: &[ScreenTri],
-        light: V3,
+        (amb, lights): &([f32; 3], [(V3, [f32; 3]); 2]),
         perspective: bool,
         width: u32,
         height: u32,
@@ -242,9 +262,6 @@ impl Scene {
         let (tw, th) = (width.saturating_sub(tx * TILE).min(TILE), height.saturating_sub(ty * TILE).min(TILE));
         let mut near = vec![f32::NEG_INFINITY; n * n];
         let mut colour = vec![[0.0f32; 3]; n * n];
-        let l = &self.light;
-        let amb = [l.ambient.r, l.ambient.g, l.ambient.b].map(|c| c * l.ambient_intensity);
-        let dir = [l.colour.r, l.colour.g, l.colour.b].map(|c| c * l.intensity);
         let step = 1.0 / SS as f32;
         for t in bin.iter().filter_map(|&i| tris.get(i as usize)) {
             let Some(o) = self.objects.get(t.object) else { continue };
@@ -271,12 +288,12 @@ impl Scene {
                         nn = nn + t.n.get(i).copied().unwrap_or_default() * (wi / z);
                     }
                     let nn = if back { -nn.unit() } else { nn.unit() };
-                    let lit = nn.dot(light).max(0.0);
+                    let lit = lights.map(|(way, colour)| (nn.dot(way).max(0.0), colour));
                     let base = [o.colour.r, o.colour.g, o.colour.b];
                     let c = [0usize, 1, 2].map(|i| {
                         let b = base.get(i).copied().unwrap_or(0.0);
-                        (b * (amb.get(i).copied().unwrap_or(0.0) + dir.get(i).copied().unwrap_or(0.0) * lit))
-                            .clamp(0.0, 1.0)
+                        let from: f32 = lit.iter().map(|(k, c)| k * c.get(i).copied().unwrap_or(0.0)).sum();
+                        (b * (amb.get(i).copied().unwrap_or(0.0) + from)).clamp(0.0, 1.0)
                     });
                     if let (Some(dn), Some(cc)) = (near.get_mut(k), colour.get_mut(k)) {
                         *dn = d;

@@ -306,6 +306,8 @@ pub struct Touches {
     /// The pointer drawing.
     drawing: Option<u64>,
     gesture: Option<Gesture>,
+    /// The gesture moves a 3D layer's camera, not the canvas.
+    on_3d: bool,
     /// Fingers lifted after a gesture don't draw until all are up.
     held: bool,
     /// Other fingers landed beside one at work: they do nothing until all are up.
@@ -530,7 +532,15 @@ impl Touches {
                 self.pen(e, ev, at, pressure);
                 None
             }
-            PointerKind::Touch => self.touch(e, ev, at),
+            PointerKind::Touch => {
+                let done = self.touch(e, ev, at);
+                // two fingers that moved a 3D layer's camera are up: one step
+                // (while one stays down it may still be a two-finger tap)
+                if self.gesture.is_none() && (self.fingers.is_empty() || self.tap.is_none()) {
+                    e.fingers_lift_3d();
+                }
+                done
+            }
         }
     }
 
@@ -944,7 +954,8 @@ impl Touches {
         {
             match (sub, ev.phase) {
                 (0, Phase::Down) if self.operating.is_none() => {
-                    // a 3D layer's objects and camera first
+                    // a 3D layer's objects and camera first (Shift adds to the choice: read)
+                    e.set_held(self.keys.shift, self.keys.alt);
                     let took = e.object_press_3d(at, self.buttons) || e.object_press(at);
                     self.operating = took.then_some(ev.id);
                 }
@@ -1219,6 +1230,8 @@ impl Touches {
                     if let Some(t) = self.tap.take()
                         && t.tapped(slop)
                     {
+                        // (what the taps' few pixels moved the camera by goes back)
+                        e.fingers_tapped_3d();
                         if t.fingers == 2 && self.settings.two_finger_tap_undo {
                             e.undo();
                             outcome = Some(TouchOutcome::Undo);
@@ -1282,6 +1295,9 @@ impl Touches {
         if self.operating.take().is_some() {
             e.object_release();
         }
+        // the object tool on a 3D layer whose camera the fingers move (read: turned on first); the
+        // whole gesture is one or the other
+        self.on_3d = self.mode == ToolMode::Operation(0) && e.fingers_move_camera();
         self.start_gesture();
     }
 
@@ -1484,6 +1500,7 @@ impl Touches {
             return;
         };
         let slop = self.limits.slop(e.viewport().density);
+        let on_3d = self.on_3d && !self.boxed(e);
         let Some(g) = self.gesture.as_mut() else { return };
         g.turned += wrap(angle - g.angle);
         g.angle = angle;
@@ -1504,7 +1521,11 @@ impl Touches {
         // until the canvas moves, it scales and turns about the fingers' middle as it is
         let (pivot, way) = if g.moving { (g.centre, centre - g.centre) } else { (centre, Vec2::ZERO) };
         if way != Vec2::ZERO || scale != 1.0 || turn != 0.0 {
-            e.two_fingers(pivot, way, scale, turn);
+            if on_3d {
+                e.camera_fingers(pivot, way, scale, turn);
+            } else {
+                e.two_fingers(pivot, way, scale, turn);
+            }
         }
         if g.moving {
             g.centre = centre;

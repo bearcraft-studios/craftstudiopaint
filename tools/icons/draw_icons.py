@@ -2145,6 +2145,118 @@ def polygon_3d():
     return pic([path([(12.0 + 8.6 * math.sin(math.radians(a)), 12.0 - 8.6 * math.cos(math.radians(a))) for a in range(0, 360, 60)], 1.2, True)])
 
 
+def small_camera(c, s=1.0):
+    """A camera from its side: its body and the horn of its lens, `s` as large about c."""
+    body = box(4.2, 7.4, 14.0, 16.6, 1.4)
+    horn = poly([(14.8, 11.0), (20.2, 7.6), (20.2, 16.4), (14.8, 13.0)])
+    return moved(scaled(flat([body, horn]), s, (12.2, 12.0)), c[0] - 12.2, c[1] - 12.0)
+
+
+def small_cube(c, s=1.0):
+    """A block seen from above a corner, its top filled."""
+    top = poly([(12.0, 3.4), (20.0, 7.4), (12.0, 11.4), (4.0, 7.4)])
+    rim = path([(4.0, 7.4), (4.0, 16.4), (12.0, 20.5), (20.0, 16.4), (20.0, 7.4)], 1.1 / s)
+    return moved(scaled(flat([top, rim, rod((12.0, 11.4), (12.0, 20.4), 1.1 / s)]), s), c[0] - 12.0, c[1] - 12.0)
+
+
+def four_ways(reach=9.4, size=3.0):
+    """Arrowheads pointing out of the middle, up, down and to both sides."""
+    c = 12.0
+    return [arrowhead((c, c - reach), (0, -1), size), arrowhead((c, c + reach), (0, 1), size),
+            arrowhead((c - reach, c), (-1, 0), size), arrowhead((c + reach, c), (1, 0), size)]
+
+
+def camera_3d():
+    return pic([small_camera((12.0, 12.0))])
+
+
+def light_3d():
+    rays = [rod((12.0 + 5.6 * math.cos(a), 12.0 + 5.6 * math.sin(a)), (12.0 + 8.9 * math.cos(a), 12.0 + 8.9 * math.sin(a)), 1.2)
+            for a in (math.radians(k * 45) for k in range(8))]
+    return pic([dot((12.0, 12.0), 3.6), rays])
+
+
+def turn_camera_3d():
+    return pic([small_camera((12.0, 12.0), 0.55), arc_arrow((12.0, 12.0), 8.3, 200, 330, 1.1), arc_arrow((12.0, 12.0), 8.3, 20, 150, 1.1)])
+
+
+def move_camera_3d():
+    return pic([small_camera((12.0, 12.0), 0.55), four_ways()])
+
+
+def camera_near_3d():
+    return pic([small_camera((9.0, 12.0), 0.68), rod((18.8, 6.4), (18.8, 17.6), 1.2), arrowhead((18.8, 3.2), (0, -1), 3.4), arrowhead((18.8, 20.8), (0, 1), 3.4)])
+
+
+def move_plane_3d():
+    return pic([small_cube((12.0, 12.0), 0.48), four_ways()])
+
+
+def turn_view_3d():
+    def oval(a0, a1, upright):
+        pts = [(8.4 * math.cos(math.radians(a)), 3.4 * math.sin(math.radians(a))) for a in range(a0, a1 + 1, 12)]
+        return path([(12.0 + (y if upright else x), 12.0 + (x if upright else y)) for x, y in pts], 1.1)
+    return pic([oval(0, 180, False), oval(0, 180, True), arrowhead((20.6, 9.2), (0.1, -1), 3.2), arrowhead((9.4, 3.4), (-1, -0.1), 3.2), dot((12.0, 12.0), 1.8)])
+
+
+def turn_plane_3d():
+    return pic([edge(8.6, 8.6, 15.4, 15.4, 1.1), arc_arrow((12.0, 12.0), 8.4, -60, 235, 1.1)])
+
+
+def turn_space_3d():
+    belt = [(12.0 + 8.6 * math.cos(math.radians(a)), 16.6 + 3.4 * math.sin(math.radians(a))) for a in range(-20, 185, 12)]
+    return pic([small_cube((12.0, 9.2), 0.62), path(belt, 1.1), arrowhead((3.2, 13.2), (0.1, -1), 3.2)])
+
+
+def snap_move_3d():
+    return pic([small_cube((12.0, 9.4), 0.7), rod((3.2, 20.2), (20.8, 20.2), 1.3), arrowhead((5.2, 18.4), (0, 1), 3.0), arrowhead((18.8, 18.4), (0, 1), 3.0)])
+
+
+def snap_3d():
+    return pic([small_cube((8.6, 8.6), 0.62), magnet()])
+
+
+def object_list_3d():
+    return pic([[rod((9.0, y), (20.4, y), 1.3) for y in (5.6, 12.0, 18.4)], [box(3.6, y - 1.7, 7.0, y + 1.7) for y in (5.6, 12.0, 18.4)]])
+
+
+def focus_target():
+    return pic([ring((12.0, 12.0), 6.2, 1.2), dot((12.0, 12.0), 1.9), rod((12.0, 2.8), (12.0, 7.4), 1.2), rod((12.0, 16.6), (12.0, 21.2), 1.2), rod((2.8, 12.0), (7.4, 12.0), 1.2), rod((16.6, 12.0), (21.2, 12.0), 1.2)])
+
+
+def ground_3d():
+    return pic([small_cube((12.0, 7.6), 0.5), rod((12.0, 13.2), (12.0, 16.4), 1.2), arrowhead((12.0, 19.0), (0, 1), 3.2), rod((4.0, 20.4), (20.0, 20.4), 1.4)])
+
+
+def reset_scale_3d():
+    return pic([edge(3.6, 8.4, 15.6, 20.4, 1.1), box(3.6, 14.6, 9.4, 20.4), rod((20.2, 3.8), (13.4, 10.6), 1.2), arrowhead((11.6, 12.4), (-1, 1), 3.6)])
+
+
+def reset_rotation_3d():
+    return pic([small_cube((12.0, 12.6), 0.46), arc_arrow((12.0, 12.0), 8.4, 250, -40, 1.1)])
+
+
+def object_launcher():
+    return pic([small_cube((12.0, 8.2), 0.6), edge(3.4, 16.0, 20.6, 21.0, 1.0), [dot((x, 18.5), 0.8) for x in (7.2, 10.4, 13.6, 16.8)]])
+
+
+POINTER_3D = [(6.0, 3.6), (18.4, 13.0), (12.6, 13.8), (15.4, 19.4), (12.9, 20.6), (10.2, 15.0), (6.0, 18.8)]
+
+
+def pickable_3d():
+    return pic([poly(POINTER_3D)])
+
+
+def unpickable_3d():
+    return pic([path(POINTER_3D, 1.0, True), cut([rod((3.0, 6.2), (20.4, 20.0), 2.8)]), rod((3.0, 6.2), (20.4, 20.0), 1.2)])
+
+
+def light_side_3d():
+    """The light's ball half lit: from the front or from behind."""
+    half = [(12.0, 12.0)] + [(12.0 + 7.4 * math.cos(math.radians(a)), 12.0 + 7.4 * math.sin(math.radians(a))) for a in range(-90, 91, 10)]
+    return pic([ring((12.0, 12.0), 7.9, 1.1), poly(half)])
+
+
 def perspective_ruler():
     square = [poly(corners([(2.85, 2.85), (12.15, 2.85), (12.15, 3.8), (3.9, 12.15), (2.85, 12.15)], [1.2, 0, 0, 0, 0])), cut([tri((4.95, 5.1), (8.7, 4.7), (4.85, 8.45))])]
     web = [rod((15.05, 2.9), (5.85, 12.1), 1.1), tri((5.2, 12.7), (7.9, 10.0), (8.0, 13.1)), rod((6.9, 11.9), (13.3, 18.4), 1.1), rod((11.4, 6.3), (16.0, 11.0), 1.1), rod((16.3, 11.8), (6.9, 21.1), 1.1),
@@ -3661,6 +3773,14 @@ ICONS = [
     ('NewFrameFolder', new_frame_folder), ('PerspectiveRuler', perspective_ruler),
     ('New3dLayer', new_3d_layer), ('Cube3d', cube_3d), ('Sphere3d', sphere_3d), ('Prism3d', prism_3d),
     ('Pyramid3d', pyramid_3d), ('Plane3d', plane_3d), ('Polygon3d', polygon_3d),
+    # the object tool's bars over a 3D layer, its settings and its object list
+    ('Camera3d', camera_3d), ('Light3d', light_3d), ('TurnCamera3d', turn_camera_3d),
+    ('MoveCamera3d', move_camera_3d), ('CameraNear3d', camera_near_3d), ('MovePlane3d', move_plane_3d),
+    ('TurnView3d', turn_view_3d), ('TurnPlane3d', turn_plane_3d), ('TurnSpace3d', turn_space_3d),
+    ('SnapMove3d', snap_move_3d), ('Snap3d', snap_3d), ('ObjectList3d', object_list_3d),
+    ('FocusTarget', focus_target), ('Ground3d', ground_3d), ('ResetScale3d', reset_scale_3d),
+    ('ResetRotation3d', reset_rotation_3d), ('ObjectLauncher', object_launcher), ('Pickable3d', pickable_3d),
+    ('Unpickable3d', unpickable_3d), ('LightSide3d', light_side_3d),
     ('GroupLayer', group_layer), ('UngroupLayer', layer_menu), ('DeleteEmpty', delete_command),
     ('DeleteHidden', delete_command), ('HideDrafts', hide_drafts), ('MaskOutside', mask_command),
     ('MaskSelection', mask_command), ('EditMask', edit_mask), ('LayerName', layer_menu),

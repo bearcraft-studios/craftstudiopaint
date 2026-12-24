@@ -24,9 +24,12 @@ use crate::prefs::TextUnit;
 use crate::ui::icons::Icon;
 
 mod keyrows;
+mod scenerows;
 
 pub use keyrows::{is_key_row, key_colour};
 use keyrows::{key_row_of, key_rows, set_key_row};
+pub use scenerows::{SCENE_CATEGORIES, is_scene_row, scene_item, scene_rows, set_light_way};
+use scenerows::{folded_rows, press_scene_button, scene_row, set_scene_row};
 
 /// The panel's width, interface units (on the screen's right).
 pub const PANEL_WIDTH: f32 = 280.0;
@@ -189,6 +192,22 @@ pub enum Control {
     },
     /// The label alone (a heading over the rows after it).
     Label,
+    /// A 3D layer's object list row: its picture, whether it is chosen, shown (none: always), locked
+    /// and can be picked on the canvas (none: never could).
+    Entry {
+        icon: Icon,
+        picked: bool,
+        shown: Option<bool>,
+        locked: bool,
+        selectable: Option<bool>,
+    },
+    /// The ball a light's direction is dragged on: where the light comes from, right and up of the
+    /// ball's middle (-1..1), from the front or from behind.
+    Ball {
+        x: f32,
+        y: f32,
+        front: bool,
+    },
 }
 
 /// A keyed setting's key button (the official help): its key at the frame shown, whole or of only
@@ -1008,6 +1027,9 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
 /// Button `i` of row `id` pressed: a button chosen, a flag turned over, a level cell's value set.
 pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
     let Some(row) = find_row(e, id).filter(|r| r.enabled) else { return false };
+    if is_scene_row(id) {
+        return press_scene_button(e, id, i);
+    }
     // a key button (the official help): the key before, the key here set or taken away, the key after
     if row.key.is_some()
         && let Some(keys) = key_row_of(id)
@@ -1295,6 +1317,9 @@ fn fold_plus_rows(e: &Editor, rows: Vec<PropertyRow>) -> Vec<PropertyRow> {
 
 /// Row `id` as the tool settings show it, else as the advanced settings do (or the ruler tool's).
 pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
+    if is_scene_row(id) {
+        return scene_row(e, id);
+    }
     if (ruler_item::LINES..=ruler_item::LAST).contains(&id) {
         return (0..8).flat_map(|k| ruler_rows(e, k)).find(|r| r.item == id);
     }
@@ -2158,6 +2183,10 @@ pub fn toggle_plus(e: &mut Editor, id: u32) {
         e.toggle_key_rows_open();
         return;
     }
+    if is_scene_row(id) {
+        e.scene_tools_mut().open ^= 1 << (id - scene_item::HEAD).min(7);
+        return;
+    }
     if (comic_item::STREAM..comic_item::STREAM_END).contains(&id) {
         let r = (id - comic_item::STREAM) % 32;
         e.comic_settings_mut().open ^= plus_bit(r);
@@ -2677,6 +2706,11 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
         rows.extend(keys);
         return rows;
     }
+    // a 3D layer of ours: its categories
+    if let Some(scene) = folded_rows(e) {
+        rows.extend(scene);
+        return rows;
+    }
     // an image material layer chosen (measured): its placing
     if let Some(m) = e.image_material() {
         let keep = (m.scale_x - m.scale_y).abs() < 1e-3;
@@ -2978,6 +3012,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if (8000..8200).contains(&id) {
         return crate::detail::set(e, id, value);
+    }
+    if is_scene_row(id) {
+        return set_scene_row(e, id, value);
     }
     if (ruler_item::LINES..=ruler_item::LAST).contains(&id) {
         return set_ruler(e, id, value);

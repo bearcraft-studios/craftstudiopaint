@@ -35,6 +35,7 @@ mod mobile6;
 mod mobile7;
 mod mobile8;
 mod model3d1;
+mod model3d2;
 mod narrow1;
 mod new1;
 mod palettes1;
@@ -12269,8 +12270,8 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // (six more: File > Export animation's five lines and Window > Timeline; one more: View >
     // Crop marks/Inner border; fourteen more: Window > Quick Access, Material's ten and Palette dock's three;
     // seven more: the 3D layer and its six primitives; six more: Story Information, the webtoon view's;
-    // eight more: Window > Workspace's lines)
-    assert_eq!(addable.len(), 251);
+    // eight more: Window > Workspace's; one more: View > Object Launcher(3))
+    assert_eq!(addable.len(), 252);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
@@ -12641,6 +12642,7 @@ fn window_and_view_switches_on_the_bar_light_while_their_menu_lines_are_ticked()
         ("scrollBar", Action::ScrollBar),
         ("selectionLauncher", Action::SelectionLauncher),
         ("textLauncher", Action::TextLauncher),
+        ("objectLauncher", Action::ObjectLauncher),
         // the layer's switches, as the Layer menu's ticks
         ("showLayerSwitch", Action::Layer(LayerAction::ShowLayer)),
         ("maskOnOff", Action::Layer(LayerAction::MaskOnOff)),
@@ -12654,10 +12656,11 @@ fn window_and_view_switches_on_the_bar_light_while_their_menu_lines_are_ticked()
         .into_iter()
         .zip([0..4, 0..4])
         .chain(rigs().into_iter().zip([4..8, 4..8]))
-        .chain(rigs().into_iter().zip([8..11, 8..11]))
-        .chain(rigs().into_iter().zip([11..14, 11..14]));
+        .chain(rigs().into_iter().zip([8..9, 8..9]))
+        .chain(rigs().into_iter().zip([9..12, 9..12]))
+        .chain(rigs().into_iter().zip([12..15, 12..15]));
     for (mut r, set) in sets {
-        if set.start >= 8 {
+        if set.start >= 9 {
             // a mask and a palette colour on the layer for its switches to turn
             let _ = r.e.add_mask();
             let _ = r.e.set_palette_colour(Some(0xFF33_66CC));

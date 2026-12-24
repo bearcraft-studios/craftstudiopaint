@@ -3,7 +3,7 @@
 
 use super::Ui;
 use super::draw::{Align, Out, R};
-use super::hits::{Action, Hit};
+use super::hits::{Action, ChoiceId, Hit};
 use super::layout::Side;
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -126,6 +126,10 @@ pub fn text(ui: &Ui, e: &Editor, hit: Hit) -> Option<String> {
         ),
         Hit::Act(a) => {
             named(a).map(str::to_owned).or_else(|| from_menus(ui, e, a)).or_else(|| super::bar_lists::words(a))
+        }
+        Hit::Move3d(k) => super::draw3d::MOVE_BUTTONS.get(usize::from(k)).map(|b| b.1.to_owned()),
+        Hit::PropButton(item, _) | Hit::Choice(ChoiceId::Prop(item)) if crate::panels::is_scene_row(item) => {
+            super::draw3d::LAUNCHER_BUTTONS.iter().find(|b| b.0 == item).map(|b| b.2.to_owned())
         }
         // a colour set's tile its colour's name, when it has one (ours)
         Hit::Swatch(i) => e.colours().set()?.tile_name(usize::from(i)).map(str::to_owned),

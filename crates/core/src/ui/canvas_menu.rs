@@ -108,7 +108,7 @@ fn edit_lines(e: &Editor) -> Vec<Item> {
         line("Copy", 'c', false, Action::Copy, e.can_copy()),
         line("Paste", 'p', false, Action::Paste, e.can_paste()),
         line("Paste to shown position", 'w', false, Action::PasteShown, e.can_paste()),
-        line("Delete", 'e', false, Action::Clear, paintable),
+        line("Delete", 'e', false, Action::Clear, paintable || e.deletes_3d()),
     ]
 }
 

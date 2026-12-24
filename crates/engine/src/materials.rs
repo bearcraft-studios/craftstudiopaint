@@ -359,28 +359,23 @@ pub struct PaperImage {
 impl PaperImage {
     /// A square paper from its pixels, row by row: none unless they make a square.
     pub fn new(pixels: Vec<u8>) -> Option<PaperImage> {
-<<<<<<< 1aa5d6f37b034bb83ee82a61c2a3a51c64788035
-        let side = (pixels.len() as f64).sqrt().round() as usize;
-        (side > 0 && side <= MOST_PAPER_SIDE && side * side == pixels.len()).then(|| PaperImage::of(side, pixels))
+        let side = square_side(pixels.len()).filter(|n| *n <= MOST_PAPER_SIDE)?;
+        Some(PaperImage::made((side, side), side as f32, pixels))
     }
 
-    fn of(side: usize, pixels: Vec<u8>) -> PaperImage {
+    fn of(p: PaperPicture) -> PaperImage {
+        PaperImage::made((p.width, p.height), p.across, p.pixels)
+    }
+
+    fn made(size: (usize, usize), across: f32, pixels: Vec<u8>) -> PaperImage {
         let sum: u64 = pixels.iter().map(|&p| u64::from(p)).sum();
         let mean = sum as f64 / pixels.len().max(1) as f64 / 255.0;
-        PaperImage { side, pixels, mean: mean as f32 }
+        PaperImage { size, across, pixels, mean: mean as f32 }
     }
 
     /// The picture's mean value, 0..1: what an emphasised texture is drawn apart about.
     pub fn mean(&self) -> f32 {
         self.mean
-=======
-        let side = square_side(pixels.len()).filter(|n| *n <= MOST_PAPER_SIDE)?;
-        Some(PaperImage { size: (side, side), across: side as f32, pixels })
->>>>>>> 9bca2a5
-    }
-
-    fn of(p: PaperPicture) -> PaperImage {
-        PaperImage { size: (p.width, p.height), across: p.across, pixels: p.pixels }
     }
 
     /// The paper's width and height, pixels.
@@ -442,11 +437,7 @@ pub fn paper_image(id: u16) -> Option<&'static PaperImage> {
     let slot = PAPERS.get(usize::from(id))?;
     Some(slot.get_or_init(|| {
         let (side, pixels) = draw_paper(id);
-<<<<<<< 1aa5d6f37b034bb83ee82a61c2a3a51c64788035
-        PaperImage::of(side, pixels)
-=======
-        PaperImage { size: (side, side), across: side as f32, pixels }
->>>>>>> 9bca2a5
+        PaperImage::made((side, side), side as f32, pixels)
     }))
 }
 

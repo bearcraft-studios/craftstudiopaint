@@ -534,7 +534,12 @@ fn row_value(c: &Control) -> Option<f32> {
         Control::Choice { selected, .. } | Control::Buttons { selected, .. } | Control::Swatches { selected, .. } => {
             *selected as f32
         }
-        Control::Flags { .. } | Control::Gradient { .. } | Control::Radio { .. } | Control::Label => return None,
+        Control::Flags { .. }
+        | Control::Gradient { .. }
+        | Control::Radio { .. }
+        | Control::Label
+        | Control::Entry { .. }
+        | Control::Ball { .. } => return None,
     })
 }
 
@@ -1119,6 +1124,22 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("selectionLauncher".into(), json!(ui.selection_launcher));
     m.insert("selectionBorder".into(), json!(ui.selection_border));
     m.insert("textLauncher".into(), json!(ui.text_launcher));
+    m.insert("objectLauncher".into(), json!(ui.object_launcher));
+    // how the object tool works on 3D layers (its mode ends with the app)
+    let t = st.editor.scene_tools();
+    m.insert(
+        "scene3d".into(),
+        json!({
+            "snap": t.snap,
+            "open": t.open,
+            "hidden": t.hidden,
+            "fixedRatio": t.fixed_ratio,
+            "linkPerspective": t.link_perspective,
+            "adaptView": t.adapt_view,
+            "touchCamera": t.touch_camera,
+            "pivot": t.pivot.name(),
+        }),
+    );
     m.insert("rulerBar".into(), json!(ui.ruler_bar));
     m.insert("subColourActive".into(), json!(ui.sub_active));
     m.insert("colour".into(), json!(hex(st.editor.colour())));
@@ -1321,6 +1342,33 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
     }
     if let Some(b) = v.get("textLauncher").and_then(Value::as_bool) {
         ui.text_launcher = b;
+    }
+    if let Some(b) = v.get("objectLauncher").and_then(Value::as_bool) {
+        ui.object_launcher = b;
+    }
+    if let Some(o) = v.get("scene3d") {
+        use crate::editor::model3d::Pivot;
+        let t = st.editor.scene_tools_mut();
+        let set = |name: &str, to: &mut bool| {
+            if let Some(b) = o.get(name).and_then(Value::as_bool) {
+                *to = b;
+            }
+        };
+        set("snap", &mut t.snap);
+        set("fixedRatio", &mut t.fixed_ratio);
+        set("linkPerspective", &mut t.link_perspective);
+        set("adaptView", &mut t.adapt_view);
+        set("touchCamera", &mut t.touch_camera);
+        if let Some(n) = o.get("open").and_then(Value::as_u64) {
+            t.open = (n & 0xFF) as u8;
+        }
+        if let Some(list) = o.get("hidden").and_then(Value::as_array) {
+            let ids = list.iter().filter_map(Value::as_u64).filter_map(|n| u32::try_from(n).ok());
+            t.hidden = ids.filter(|id| crate::panels::is_scene_row(*id)).collect();
+        }
+        if let Some(n) = o.get("pivot").and_then(Value::as_str) {
+            t.pivot = Pivot::ALL.into_iter().find(|p| p.name() == n).unwrap_or_default();
+        }
     }
     if let Some(b) = v.get("rulerBar").and_then(Value::as_bool) {
         ui.ruler_bar = b;
@@ -1615,6 +1663,10 @@ mod tests {
             e.set_prefs(p);
             ui.selection_launcher = false;
             ui.selection_border = false;
+            ui.object_launcher = false;
+            let t = e.scene_tools_mut();
+            (t.touch_camera, t.open, t.hidden) = (true, 0b1001, vec![crate::panels::scene_item::ROLL]);
+            t.pivot = crate::editor::model3d::Pivot::Midpoint;
             // Simple Mode told not to ask before Studio Mode, its colour sliders red, green and blue
             ui.simple_switch_asks = false;
             ui.simple_rgb = true;
@@ -1632,6 +1684,11 @@ mod tests {
             assert_eq!(e.prefs().undo_levels, 12);
             // View › Selection Launcher's tick kept, Text launcher's untouched
             assert!(!ui.selection_launcher && ui.text_launcher);
+            // Object Launcher(3)'s, and how the object tool works on 3D layers
+            let t = e.scene_tools();
+            assert!(!ui.object_launcher && t.touch_camera && !t.snap && t.fixed_ratio);
+            assert_eq!((t.open, t.hidden.as_slice()), (0b1001, [crate::panels::scene_item::ROLL].as_slice()));
+            assert_eq!(t.pivot, crate::editor::model3d::Pivot::Midpoint);
             // View › Selection Border's tick kept
             assert!(!ui.selection_border);
             assert!(!ui.simple_switch_asks && ui.simple_rgb);
