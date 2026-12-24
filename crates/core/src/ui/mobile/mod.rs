@@ -16,6 +16,7 @@ pub mod menu;
 pub(super) mod new_page;
 pub mod page;
 mod prefs_page;
+pub(super) mod shortcut_page;
 pub(super) mod slider;
 pub(super) mod tool_page;
 

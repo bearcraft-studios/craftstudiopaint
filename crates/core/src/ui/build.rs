@@ -405,6 +405,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             ui.images.set_watermark(None);
         }
         match &d {
+            // Shortcut Settings' phone page reads the menus and the tools, as its window does
+            super::Dialog::Shortcuts(s) if page => super::mobile::shortcut_page::draw(&mut out, ui, e, &d, s, th),
             // the phone layout's full pages (the colour settings' with its pictures, under)
             _ if page && !matches!(d, super::Dialog::ColourPick(_)) => {
                 super::mobile::page::draw(&mut out, ui, &d, th);

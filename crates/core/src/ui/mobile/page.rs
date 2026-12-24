@@ -1,7 +1,7 @@
 //! The phone layout's full-page dialogs (measured on the phone): which dialogs have one, and which page
 //! each shows. New with its forms and Canvas Properties ([`super::new_page`]), Preferences
 //! ([`super::prefs_page`]), the export settings ([`super::export_page`]), the colour settings
-//! ([`super::colour_page`]), Blur border, Expand and Shrink selected area, and messages; every other
+//! ([`super::colour_page`]), Shortcut Settings ([`super::shortcut_page`]), Blur border, Expand and Shrink selected area, and messages; every other
 //! dialog is the tablet's, fitted to the screen.
 
 use super::super::Ui;
@@ -40,6 +40,7 @@ pub fn built(d: &Dialog) -> bool {
         | Dialog::Preferences { .. }
         | Dialog::ExportSettings(_)
         | Dialog::ColourPick(_)
+        | Dialog::Shortcuts(_)
         | Dialog::Message(_) => true,
         Dialog::Story(s) => matches!(&**s, StoryDialog::New(_)),
         _ => false,
@@ -63,6 +64,7 @@ fn key(d: &Dialog) -> Option<(u8, u8)> {
             (main, u8::from(n.user.add.is_some()))
         }
         Dialog::Story(_) => (7, 0),
+        Dialog::Shortcuts(_) => (10, 0),
         Dialog::ExportSettings(x) => {
             let over = [x.preset_page.is_some(), x.watermark_before.is_some(), x.colour_before.is_some()];
             (8, over.iter().position(|o| *o).map_or(0, |i| i as u8 + 1))
@@ -94,8 +96,8 @@ impl Ui {
     }
 }
 
-/// Draws dialog `d` as its phone page over the whole area (the colour settings' apart: their pictures are
-/// asked for where the frame is built).
+/// Draws dialog `d` as its phone page over the whole area (the colour settings' and Shortcut Settings'
+/// apart, drawn where the frame is built: their pictures are asked for there, its rows read the menus).
 pub(crate) fn draw(out: &mut Out, ui: &mut Ui, d: &Dialog, th: &Theme) {
     let id = ScrollId::Page(MAIN);
     match d {

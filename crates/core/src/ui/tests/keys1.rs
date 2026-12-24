@@ -492,3 +492,153 @@ fn a_name_keys_are_kept_by_never_goes_without_a_former_name() {
     );
     assert!(kept.is_sorted(), "ui/tests/kept_names.txt is out of order");
 }
+
+/// A phone `w` x `h` dp with the dialog open.
+fn on_phone(w: f32, h: f32) -> Rig {
+    let mut r = Rig::tablet(w, h);
+    r.ui.act(&mut r.e, &mut r.t, Action::Layout(LayoutKind::Mobile));
+    r.ui.act(&mut r.e, &mut r.t, Action::Shortcuts(S::Open));
+    r.frame();
+    assert!(r.ui.on_phone() && r.ui.dialog.is_some());
+    r
+}
+
+/// Where `hit` can be pressed, dp: none when it is covered or not there.
+fn at(r: &mut Rig, hit: Hit) -> Option<R> {
+    r.frame();
+    r.ui.hit_pixels(hit).map(|[x, y, w, h]| R::new(x, y, w, h))
+}
+
+/// A finger's tap on `hit`.
+fn tap(r: &mut Rig, hit: Hit) {
+    let q = at(r, hit).unwrap_or_else(|| panic!("{hit:?} can't be pressed"));
+    let (x, y) = (q.x + q.w / 2.0, q.y + q.h / 2.0);
+    finger(r, &[(x, y), (x, y)]);
+}
+
+/// ... and on line `label`'s row.
+fn tap_row(r: &mut Rig, label: &str) {
+    let i = row(r, label);
+    tap(r, Hit::BarRow(i as u16));
+}
+
+/// A finger put down, moved along `way` and lifted.
+fn finger(r: &mut Rig, way: &[(f32, f32)]) {
+    for (i, (x, y)) in way.iter().enumerate() {
+        let phase = match i {
+            0 => Phase::Down,
+            i if i + 1 == way.len() => Phase::Up,
+            _ => Phase::Move,
+        };
+        r.clock += 0.02;
+        let ev = PointerEvent::new(1, phase, PointerKind::Touch, *x, *y, 1.0, 0.0, r.clock);
+        let took = r.ui.pointer(&mut r.e, &mut r.t, &ev);
+        assert!(took || phase != Phase::Down, "nothing at {x}, {y}");
+        r.frame();
+    }
+}
+
+const PHONES: [(f32, f32); 4] = [(412.0, 915.0), (360.0, 640.0), (915.0, 412.0), (640.0, 360.0)];
+
+#[test]
+fn a_phones_page_shows_all_of_it_at_a_fingers_size() {
+    for (w, h) in PHONES {
+        let mut r = on_phone(w, h);
+        // a list line, then one of its commands: every button lives
+        tap_row(&mut r, "File");
+        tap_row(&mut r, "New");
+        let new = Hit::BarRow(row(&r, "New") as u16);
+        let acts = [S::Edit, S::Add, S::Delete, S::Reset].map(|a| Hit::Act(Action::Shortcuts(a)));
+        let foot = [Action::DialogOk, Action::DialogCancel].map(Hit::Act);
+        let category = Hit::Choice(ChoiceId::BarSource);
+        let mut placed: Vec<R> = Vec::new();
+        for hit in acts.into_iter().chain([foot[0], category, new]) {
+            let q = at(&mut r, hit).unwrap_or_else(|| panic!("{w} x {h}: {hit:?} can't be pressed"));
+            assert!(q.x >= 0.0 && q.y >= 0.0 && q.right() <= w && q.bottom() <= h, "{w} x {h}: {hit:?} {q:?}");
+            // (as tall as the phone's other pages have them: 72 px of the measured, 64 a list's box)
+            let least = if hit == category { 31.0 } else { 35.0 };
+            assert!(q.h >= least && q.w >= 100.0, "{w} x {h}: {hit:?} only {q:?}");
+            let apart =
+                |o: &R| q.right() <= o.x || o.right() <= q.x || q.bottom() <= o.y + 0.01 || o.bottom() <= q.y + 0.01;
+            assert!(placed.iter().all(apart), "{w} x {h}: {hit:?} at {q:?} lies over one of {placed:?}");
+            placed.push(q);
+        }
+        assert!(at(&mut r, foot[1]).is_some(), "Cancel");
+        // the list has room for some lines, and the words are the other pages' size
+        let list = r.rect(Hit::Scroll(ScrollId::BarSettings));
+        assert!(list.h >= 3.0 * mobile::menu::ROW, "{w} x {h}: {list:?}");
+        let k = r.ui.density;
+        let shapes = r.frame().shapes;
+        let title = |s: &Shape| matches!(s, Shape::Text { text, .. } if text == "Shortcut Settings");
+        let from = shapes.iter().position(title).expect("the page's title");
+        for s in &shapes[from..] {
+            if let Shape::Text { text, size, .. } = s {
+                assert!(size * k > 10.0, "{w} x {h}: {text:?} is {} dp", size * k);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_phones_page_sets_a_key_asks_and_keeps_it() {
+    for (w, h) in PHONES {
+        let mut r = on_phone(w, h);
+        let said = |r: &mut Rig, words: &str| {
+            let all: Vec<String> = r
+                .frame()
+                .shapes
+                .iter()
+                .filter_map(|s| if let Shape::Text { text, .. } = s { Some(text.clone()) } else { None })
+                .collect();
+            assert!(all.join(" ").contains(words), "{w} x {h}: {words:?} not in {all:?}");
+        };
+        // the category's list opens over the page
+        tap(&mut r, Hit::Choice(ChoiceId::BarSource));
+        tap(&mut r, Hit::PopupItem(3));
+        assert_eq!(dialog(&r).source, 3);
+        tap(&mut r, Hit::Choice(ChoiceId::BarSource));
+        tap(&mut r, Hit::PopupItem(0));
+        // File opened, its list scrolled by a finger
+        tap_row(&mut r, "File");
+        let file = dialog(&r).chosen.clone();
+        assert!(file.is_some());
+        let list = at(&mut r, Hit::BarRow(1)).expect("a row");
+        let (x, y) = (list.x + 40.0, list.bottom() + 40.0);
+        finger(&mut r, &[(x, y), (x, y - 20.0), (x, y - 60.0), (x, y - 60.0)]);
+        assert!(r.ui.scroll.get(&ScrollId::BarSettings).is_some_and(|s| *s > 20.0), "{w} x {h}");
+        // (a row is chosen by a tap, not by the scrolling)
+        assert_eq!(dialog(&r).chosen, file);
+        r.ui.scroll.insert(ScrollId::BarSettings, 0.0);
+        // a key of its own, taken by a tap on the list
+        tap_row(&mut r, "New");
+        tap(&mut r, Hit::Act(Action::Shortcuts(S::Edit)));
+        assert!(press(&mut r, "Ctrl+Alt+F9"));
+        said(&mut r, "Ctrl+Alt+F9");
+        assert_eq!(keys_shown(&r, "New"), "Ctrl+N", "not before it is taken");
+        tap(&mut r, Hit::Act(Action::Shortcuts(S::Take)));
+        assert_eq!(keys_shown(&r, "New"), "Ctrl+Alt+F9");
+        // somebody's key: asked on a page of its own, whose buttons can be pressed
+        tap(&mut r, Hit::Act(Action::Shortcuts(S::Add)));
+        assert!(press(&mut r, "Ctrl+O"));
+        tap(&mut r, Hit::Act(Action::Shortcuts(S::Take)));
+        assert!(matches!(dialog(&r).ask, Some(Ask::Taken { .. })));
+        said(&mut r, "Ctrl+O is already used by");
+        for yes in [Action::DialogCancel, Action::DialogOk] {
+            let q = at(&mut r, Hit::Act(yes)).expect("its button");
+            assert!(q.h >= 35.0 && q.bottom() <= h, "{w} x {h}: {q:?}");
+        }
+        tap(&mut r, Hit::Act(Action::DialogOk));
+        assert_eq!(keys_shown(&r, "Create new from device storage"), "");
+        tap(&mut r, Hit::Act(Action::DialogOk));
+        assert!(r.ui.dialog.is_none());
+        assert_eq!(keys::keys_of(&r.e, &r.e.prefs().shortcuts, "menu:New").len(), 2, "{w} x {h}");
+        // Reset asks the same way; No leaves the keys
+        r.ui.act(&mut r.e, &mut r.t, Action::Shortcuts(S::Open));
+        tap(&mut r, Hit::Act(Action::Shortcuts(S::Reset)));
+        said(&mut r, "its first shortcuts again?");
+        tap(&mut r, Hit::Act(Action::DialogCancel));
+        assert!(r.ui.dialog.is_some() && dialog(&r).ask.is_none());
+        tap_row(&mut r, "File");
+        assert_eq!(keys_shown(&r, "New"), "Ctrl+Alt+F9");
+    }
+}

@@ -620,7 +620,7 @@ pub(super) fn foot(out: &mut Out, a: R, buttons: &[Button<'_>], lk: &Look, th: &
 }
 
 /// A page's large button: the default blue with white words.
-fn wide_button(out: &mut Out, r: R, words: &str, hit: Hit, default: bool, lk: &Look, th: &Theme) {
+pub(super) fn wide_button(out: &mut Out, r: R, words: &str, hit: Hit, default: bool, lk: &Look, th: &Theme) {
     let (fill, ink) = if default { (lk.ok, lk.ok_words) } else { (lk.fill, th.text) };
     out.rimmed(r, lk.rim, fill, RIM, CORNER, CORNER - RIM);
     out.text_fitted(r, words, WORDS, ink, Align::Centre, r.w - 2.0 * TIGHT);

@@ -36,6 +36,9 @@ const KEYS: [f32; 2] = [356.0, 294.0];
 const LINE: u32 = 0x222222;
 /// How far each level stands in (ours, as Command Bar Settings' at its size).
 const INDENT: f32 = 15.0;
+/// What Reset asks (ours).
+pub(super) const RESET_ASKED: [&str; 2] =
+    ["Give every command and tool its first shortcuts again?", "Nothing is kept before OK is pressed."];
 /// The longest name the question shows whole, characters (ours).
 const NAME: usize = 40;
 
@@ -143,9 +146,23 @@ pub(crate) fn lines(ui: &Ui, e: &Editor, d: &ShortcutSettings) -> Vec<Line> {
 }
 
 /// The chosen row, when it is a command's.
-fn chosen(lines: &[Line], d: &ShortcutSettings) -> Option<Line> {
+pub(super) fn chosen(lines: &[Line], d: &ShortcutSettings) -> Option<Line> {
     let (path, nth) = d.chosen.as_ref()?;
     lines.iter().find(|l| l.row.path == *path && l.nth == *nth && l.id.is_some()).cloned()
+}
+
+/// Whether `line` is the chosen row.
+pub(super) fn is_chosen(line: &Line, d: &ShortcutSettings) -> bool {
+    d.chosen.as_ref().is_some_and(|(path, nth)| line.row.path == *path && line.nth == *nth)
+}
+
+/// What row `i` shows of the key waited for, on the row it is waited for: the row of the key replaced,
+/// else the line's last.
+pub(super) fn waited(lines: &[Line], i: usize, d: &ShortcutSettings) -> Option<String> {
+    let (line, w) = (lines.get(i)?, d.waiting.as_ref()?);
+    let last = lines.get(i + 1).is_none_or(|n| n.row.path != line.row.path);
+    let here = line.id == Some(w.id) && w.at.map_or(last, |n| n == line.nth);
+    here.then(|| w.keys.as_ref().map_or_else(|| "...".to_owned(), Keys::text))
 }
 
 /// Draws the dialog in `r`.
@@ -193,11 +210,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &ShortcutSet
     match &d.ask {
         Some(Ask::Taken { lines, .. }) => bar_settings::draw_question(out, r, lines, th),
         Some(Ask::Reset) => {
-            let lines = [
-                "Give every command and tool its first shortcuts again?".to_owned(),
-                "Nothing is kept before OK is pressed.".to_owned(),
-            ];
-            bar_settings::draw_question(out, r, &lines, th);
+            bar_settings::draw_question(out, r, &RESET_ASKED.map(str::to_owned), th);
         }
         None => {}
     }
@@ -224,7 +237,7 @@ fn draw_rows(out: &mut Out, ui: &mut Ui, list: R, left: f32, lines: &[Line], d: 
             break;
         }
         let box_ = R::new(list.x, y, width, ROW - 1.0);
-        if d.chosen.as_ref().is_some_and(|(path, nth)| line.row.path == *path && line.nth == *nth) {
+        if is_chosen(line, d) {
             out.rect(box_, th.chosen_row);
         }
         let x = left + WORDS + INDENT * f32::from(line.row.depth);
@@ -235,16 +248,11 @@ fn draw_rows(out: &mut Out, ui: &mut Ui, list: R, left: f32, lines: &[Line], d: 
         let ink = if line.row.parent || line.id.is_some() { th.text } else { th.text_disabled };
         out.text(R::new(x, y, keys_x - x - 6.0, box_.h), line.row.label.clone(), TEXT, ink, Align::Left);
         let cell = R::new(keys_x - 4.0, y, box_.right() - keys_x + 4.0, box_.h);
-        let of_line = |w: &&Waiting| {
-            // the row of the key replaced, else the line's last
-            let last = lines.get(i + 1).is_none_or(|n| n.row.path != line.row.path);
-            line.id == Some(w.id) && w.at.map_or(last, |n| n == line.nth)
-        };
-        let words = match d.waiting.as_ref().filter(of_line) {
-            Some(w) => {
+        let words = match waited(lines, i, d) {
+            Some(words) => {
                 out.rect(cell, th.field);
                 out.outline(cell, th.focus, 1.0, 0.0);
-                w.keys.as_ref().map_or_else(|| "...".to_owned(), Keys::text)
+                words
             }
             None => line.keys.clone(),
         };
