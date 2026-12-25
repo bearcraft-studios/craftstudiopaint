@@ -1,7 +1,9 @@
 //! What a stroke's pixels are, worked out one after the other over the whole canvas with none of the
 //! engine's short cuts: what it is held to.
 
-use super::mix::{MIXING_OPACITY_POWER, SPRAY_PICK_REACH, THIN_FROM, run_keep, running_amount, shown_amount};
+use super::mix::{
+    MIXING_OPACITY_POWER, SMEAR_ALL_PAST, SPRAY_PICK_REACH, THIN_FROM, run_keep, running_amount, shown_amount,
+};
 use super::*;
 use crate::random::pixel_hash;
 use crate::subtool::{BlendMode, TextureMode};
@@ -51,6 +53,14 @@ fn laid(was: f32, v: f32, darken: bool, p: &mut [f32; 3], col: [f32; 3]) -> f32 
         *p = if darken { if v > was { col * now } else { *p } } else { *p * (1.0 - v) + col * v };
     }
     now
+}
+
+/// A raster's pixel as premultiplied 0..1 numbers (clear outside).
+fn px_of(r: &Raster, x: i32, y: i32) -> Px {
+    if x < 0 || y < 0 {
+        return [0.0; 4];
+    }
+    r.pixel(x as u32, y as u32).map(|v| f32::from(v) / 255.0)
 }
 
 impl Reference {
@@ -162,7 +172,10 @@ impl Reference {
         let area = IRect::around(Vec2::new(dab.x, dab.y), shape.reach()).intersect(IRect::new(0, 0, self.w, self.h));
         // (every other pixel of a big dab, as the engine looks; all of a wide one's: every other one meets a
         // screentone's dots too often or too seldom, up to 9 levels off; the many sums kept finely)
-        let wide = dab.radius >= THIN_FROM;
+        let wide = match self.own.look.s.ink.mixing {
+            ColourMixing::Smear => dab.radius > SMEAR_ALL_PAST,
+            _ => dab.radius >= THIN_FROM,
+        };
         let step = if dab.radius > 24.0 && !wide { 2 } else { 1 };
         let (mut sum, mut w) = ([0.0f32; 4], 0.0f32);
         let (mut all, mut whole) = ([0.0f64; 4], 0.0f64);

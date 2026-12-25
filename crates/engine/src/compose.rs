@@ -32,7 +32,7 @@ use crate::fills::Expression;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::motion::{Past, joined, moved_tile, moved_versions};
 use crate::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
-use crate::rows::byte;
+use crate::rows::{self, Four, ROW, byte};
 use crate::selection::distance_to;
 use crate::subtool::BlendMode;
 
@@ -519,6 +519,11 @@ impl Way<'_> {
         })
     }
 
+    /// Whether the pile the picture starts from is at hand: nothing under it needs working out.
+    fn has_first(&self) -> bool {
+        self.goal().is_some() && self.kept.is_some_and(|k| k.get(self.next).is_some_and(Option::is_some))
+    }
+
     /// The next pile as it was kept.
     fn take(&mut self) -> Option<&Buf> {
         let pile = self.kept?.get(self.next).and_then(Option::as_ref);
@@ -542,14 +547,22 @@ fn tile_of(doc: &Document, tx: u32, ty: u32) -> Tile {
 /// One tile of the document worked out, as the picture keeps it, and without the selection layers
 /// laid over it when one shows (none: the same tile). `way` leads to the layer being painted, if one is.
 fn tile_pair_of(doc: &Document, tx: u32, ty: u32, way: Option<&mut Way>) -> (Tile, Option<Tile>) {
-    let mut buf = compose_tile_by(doc, tx, ty, true, false, way);
+    let mut buf = AT_HAND.take();
+    compose_tile_by(doc, tx, ty, true, false, way, &mut buf);
     let shown = shown_selection_layers(&doc.layers);
-    if shown.is_empty() {
-        return (tile_from(&buf), None);
+    let mut out = (tile_from(&buf), None);
+    if !shown.is_empty() {
+        lay_selection_layers(&shown, &mut buf, tx, ty, doc.dpi, true);
+        out = (tile_from(&buf), Some(out.0));
     }
-    let plain = tile_from(&buf);
-    lay_selection_layers(&shown, &mut buf, tx, ty, doc.dpi, true);
-    (tile_from(&buf), Some(plain))
+    AT_HAND.set(buf);
+    out
+}
+
+thread_local! {
+    /// The pixels a thread works a tile out in, their memory kept from one tile to the next: asking the system
+    /// for it each time takes longer than a layer does.
+    static AT_HAND: std::cell::Cell<Buf> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 /// A tile's worked-out pixels as bytes.
@@ -650,13 +663,17 @@ fn to_bytes(p: Px) -> [u8; 4] {
 
 /// A tile's pixels as worked out from the document: the paper, then the layers.
 pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
-    compose_tile_by(doc, tx, ty, true, true, None)
+    let mut buf = Vec::new();
+    compose_tile_by(doc, tx, ty, true, true, None, &mut buf);
+    buf
 }
 
 /// [`compose_tile`] the long way: every layer's pixels copied out and put on by the general sums,
 /// with none of the short cuts. What the short cuts are checked against.
 pub fn compose_tile_long(doc: &Document, tx: u32, ty: u32) -> Buf {
-    compose_tile_by(doc, tx, ty, false, true, None)
+    let mut buf = Vec::new();
+    compose_tile_by(doc, tx, ty, false, true, None, &mut buf);
+    buf
 }
 
 /// Whether a selection layer shows (it and its folders shown): the picture then has them laid
@@ -668,23 +685,27 @@ pub fn shows_selection_layers(doc: &Document) -> bool {
 /// The pixel at (`x`, `y`) as the picture's readers see it (read: the eyedropper's render has no
 /// pass laying the selection layers over the picture), as premultiplied bytes.
 pub fn pixel_without_selection_layers(doc: &Document, x: u32, y: u32) -> [u8; 4] {
-    let buf = compose_tile_by(doc, x / TILE, y / TILE, true, false, None);
+    let mut buf = Vec::new();
+    compose_tile_by(doc, x / TILE, y / TILE, true, false, None, &mut buf);
     to_bytes(buf.get(((y % TILE) * TILE + x % TILE) as usize).copied().unwrap_or([0.0; 4]))
 }
 
-fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool, way: Option<&mut Way>) -> Buf {
+/// A tile's pixels worked out into `buf`, whatever it held.
+fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool, overlay: bool, way: Option<&mut Way>, buf: &mut Buf) {
     let paper = if doc.paper.shows() {
         let c = doc.paper.colour;
         [c.r, c.g, c.b, 1.0].map(|v| v.clamp(0.0, 1.0))
     } else {
         [0.0; 4]
     };
-    let mut buf = vec![paper; TILE_PX];
-    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick, None, way);
-    if overlay {
-        lay_selection_layers(&shown_selection_layers(&doc.layers), &mut buf, tx, ty, doc.dpi, quick);
+    buf.clear();
+    if !way.as_deref().is_some_and(Way::has_first) {
+        buf.resize(TILE_PX, paper);
     }
-    buf
+    compose_list(&doc.layers, buf, tx, ty, doc.dpi, quick, None, way);
+    if overlay {
+        lay_selection_layers(&shown_selection_layers(&doc.layers), buf, tx, ty, doc.dpi, quick);
+    }
 }
 
 /// Selection layers are never worked into the picture: each shown one is laid over it, by its own
@@ -1213,7 +1234,27 @@ fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
     timing::lay();
     let fade = layer.shown_opacity();
     let mode = mode_of(layer);
-    let normal = mode == BlendMode::Normal;
+    let pixels = tile.px.as_chunks::<4>().0;
+    let hidden = layer.mask.as_ref().filter(|m| m.enabled).and_then(|m| m.hidden.tile(tx, ty));
+    let hidden = hidden.map(|h| h.px.as_chunks::<4>().0);
+    if matches!(mode, BlendMode::Normal | BlendMode::Multiply) {
+        let (mut own, mut under): (Four, Four) = ([[0.0; ROW]; 4], [[0.0; ROW]; 4]);
+        for (j, (back, px)) in back.chunks_mut(ROW).zip(pixels.chunks(ROW)).enumerate() {
+            if px.iter().fold(0, |any, p| any | u32::from_le_bytes(*p)) >> 24 == 0 {
+                continue;
+            }
+            rows::apart(px, &mut own);
+            let mut a = own[3].map(|a| a * fade);
+            if let Some(hidden) = hidden {
+                let row = hidden.iter().skip(j * ROW);
+                a.iter_mut().zip(row).for_each(|(a, h)| *a *= 1.0 - unit(h[3]));
+            }
+            rows::split(back, &mut under);
+            rows::lay(mode, &mut under, &rows::straight(&own), &a, 1.0, ROW);
+            rows::join(&under, back);
+        }
+        return;
+    }
     let put = |b: &mut Px, p: &[u8; 4], k: f32| {
         if p[3] == 0 {
             return;
@@ -1221,14 +1262,12 @@ fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
         let s = p.map(unit);
         let a = s[3] * fade * k;
         if a > 0.0 {
-            let rgb = blend::straight(s);
-            *b = if normal { blend::normal_over(*b, rgb, a) } else { blend::layer_over(mode, *b, rgb, a, false) };
+            *b = blend::layer_over(mode, *b, blend::straight(s), a, false);
         }
     };
-    let pixels = tile.px.as_chunks::<4>().0;
-    match layer.mask.as_ref().filter(|m| m.enabled).and_then(|m| m.hidden.tile(tx, ty)) {
+    match hidden {
         Some(hidden) => {
-            for ((b, p), h) in back.iter_mut().zip(pixels).zip(hidden.px.as_chunks::<4>().0) {
+            for ((b, p), h) in back.iter_mut().zip(pixels).zip(hidden) {
                 put(b, p, 1.0 - unit(h[3]));
             }
         }
@@ -2015,6 +2054,22 @@ mod tests {
             d.layer_mut(inner).unwrap().blend = LayerBlend::Mode(mode);
         }
         d
+    }
+
+    #[test]
+    fn a_thread_works_its_tiles_out_in_the_same_memory() {
+        let d = busy(256, 256);
+        let at_hand = || {
+            let buf = AT_HAND.take();
+            let at = (buf.as_ptr(), buf.capacity());
+            AT_HAND.set(buf);
+            at
+        };
+        tile_of(&d, 0, 0);
+        let first = at_hand();
+        assert!(first.1 >= TILE_PX, "{first:?}");
+        tile_of(&d, 1, 2);
+        assert_eq!(at_hand(), first);
     }
 
     #[test]

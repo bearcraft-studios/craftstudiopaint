@@ -98,18 +98,83 @@ fn each_over(at: &mut Four, rgb: &[Row; 3], a: &Row, n: usize, f: impl Fn(Px, [f
     });
 }
 
+/// `f` of each of the first `n` numbers of each colour channel in `at`, its paint's, its pixel's opacity and the
+/// paint's, then `alpha` of the last two for the pixel's new opacity; pixels with no paint are left alone. (One
+/// channel after the other: in a sum that writes four rows at once the processor is given a pixel at a time.)
+#[inline(always)]
+fn by_channel(
+    at: &mut Four,
+    rgb: &[Row; 3],
+    a: &Row,
+    n: usize,
+    f: impl Fn(f32, f32, f32, f32) -> f32,
+    alpha: impl Fn(f32, f32) -> f32,
+) {
+    let a = a.map(|a| if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 });
+    let [d0, d1, d2, da] = at;
+    let under = *da;
+    for (d, s) in [d0, d1, d2].into_iter().zip(rgb) {
+        d.iter_mut().zip(s).zip(&under).zip(&a).take(n).for_each(|(((d, s), da), a)| {
+            let to = f(*d, *s, *da, *a);
+            *d = if *a <= 0.0 { *d } else { to };
+        });
+    }
+    da.iter_mut().zip(&a).take(n).for_each(|(da, a)| {
+        let to = alpha(*da, *a);
+        *da = if *a <= 0.0 { *da } else { to };
+    });
+}
+
 /// [`blend::lay`] of a row's first `n` pixels: `rgb` at the opacities `a` onto `at` by `mode`, for every mode
 /// but dissolve.
 pub(crate) fn lay(mode: BlendMode, at: &mut Four, rgb: &[Row; 3], a: &Row, opacity: f32, n: usize) {
+    let over = |da: f32, a: f32| a + da * (1.0 - a);
     match mode {
-        BlendMode::Normal => each_over(at, rgb, a, n, blend::normal_over),
-        BlendMode::Multiply => each_over(at, rgb, a, n, blend::multiply_over),
-        BlendMode::Erase => each_over(at, rgb, a, n, |d, _, a| {
-            let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
-            d.map(|v| v * (1.0 - a))
-        }),
+        // (the sums of `blend::normal_over`)
+        BlendMode::Normal => {
+            by_channel(at, rgb, a, n, |d, s, da, a| a * (1.0 - da) * s + a * da * s + (1.0 - a) * d, over);
+        }
+        // (the sums of `blend::multiply_over`)
+        BlendMode::Multiply => {
+            let laid = |d: f32, s: f32, da: f32, a: f32| {
+                let out = over(da, a);
+                let own = (d / da).clamp(0.0, 1.0);
+                let own = if da > 1e-6 { own } else { 0.0 };
+                let blended = own + (own * s - own) * a;
+                let both = (s + (blended - s) * (da / out)) * out;
+                if da < 0.001 { s * a } else { both }
+            };
+            by_channel(at, rgb, a, n, laid, |da, a| if da < 0.001 { a } else { over(da, a) });
+        }
+        BlendMode::Erase => by_channel(at, rgb, a, n, |d, _, _, a| d * (1.0 - a), |da, a| da * (1.0 - a)),
         _ => each_over(at, rgb, a, n, |d, rgb, a| blend::lay(mode, d, rgb, a, opacity, 0.0)),
     }
+}
+
+/// [`blend::straight`] of a row.
+pub(crate) fn straight(px: &Four) -> [Row; 3] {
+    let [r, g, b, a] = px;
+    [r, g, b].map(|c| {
+        let mut out = [0.0; ROW];
+        out.iter_mut().zip(c).zip(a).for_each(|((o, c), a)| {
+            let own = (c / a).clamp(0.0, 1.0);
+            *o = if *a > 1e-6 { own } else { 0.0 };
+        });
+        out
+    })
+}
+
+/// Pixels as rows of their parts, and back.
+#[inline]
+pub(crate) fn split(px: &[Px], out: &mut Four) {
+    let [r, g, b, a] = out;
+    px.iter().zip(r).zip(g).zip(b).zip(a).for_each(|((((p, r), g), b), a)| [*r, *g, *b, *a] = *p);
+}
+
+#[inline]
+pub(crate) fn join(from: &Four, px: &mut [Px]) {
+    let [r, g, b, a] = from;
+    px.iter_mut().zip(r).zip(g).zip(b).zip(a).for_each(|((((p, r), g), b), a)| *p = [*r, *g, *b, *a]);
 }
 
 /// `$body` with `$m` each of the modes in turn a constant, so that the sums are those of that mode alone.
@@ -187,6 +252,45 @@ mod tests {
         assert!(checked > 17_000_000, "{checked}");
     }
 
+    /// A row laid channel by channel against the same sums pixel by pixel, turn about in one run: the frames of a
+    /// soft brush and every layer over it are made of these. Run with `--release --ignored --nocapture`.
+    #[test]
+    #[ignore = "timed: run in release"]
+    fn a_row_laid_channel_by_channel_timed() {
+        let share = some(3);
+        let alpha: Row = some(4);
+        let part = |k: usize| std::array::from_fn(|i| share[(i + k) % ROW] * alpha[i]);
+        let under: Four = [part(0), part(1), part(2), alpha];
+        let (rgb, a) = ([some(5), some(6), some(7)], some(8).map(|v| v * 0.3));
+        let of = |f: &dyn Fn(&mut Four)| {
+            let run = |_| {
+                let mut at = under;
+                let t = std::time::Instant::now();
+                for k in 0..20_000 {
+                    if k % 8 == 0 {
+                        at = under;
+                    }
+                    f(std::hint::black_box(&mut at));
+                }
+                t.elapsed().as_secs_f64() * 1e9 / (20_000 * ROW) as f64
+            };
+            (0..5).map(run).fold(f64::MAX, f64::min)
+        };
+        type One = fn(Px, [f32; 3], f32) -> Px;
+        for (mode, one) in [(BlendMode::Normal, blend::normal_over as One), (BlendMode::Multiply, blend::multiply_over)]
+        {
+            let one = of(&|at| {
+                for i in 0..ROW {
+                    let to = one(at.map(|c| c[i]), [rgb[0][i], rgb[1][i], rgb[2][i]], a[i]);
+                    (0..4).for_each(|c| at[c][i] = to[c]);
+                }
+            });
+            let row = of(&|at| lay(mode, at, &rgb, &a, 1.0, ROW));
+            eprintln!("LAG a row laid by {mode:?}: {row:.2} ns a pixel, {one:.2} pixel by pixel");
+            assert!(row * 2.0 < one, "{mode:?}: {row:.2} ns a pixel, {one:.2} pixel by pixel");
+        }
+    }
+
     /// Rows of numbers of every kind: none, all, more than there is, and those between.
     fn some(seed: u32) -> Row {
         let mut h = seed.wrapping_mul(0x9E37_79B9) | 1;
@@ -223,6 +327,26 @@ mod tests {
                     assert_eq!(row.map(|c| c[i].to_bits()), one.map(f32::to_bits), "{mode:?} {seed} {i}");
                 }
             }
+            // only as many pixels as asked for
+            for mode in [BlendMode::Normal, BlendMode::Multiply, BlendMode::Erase] {
+                let (mut part, mut all) = (under, under);
+                lay(mode, &mut part, &rgb, &a, 0.8, 23);
+                lay(mode, &mut all, &rgb, &a, 0.8, ROW);
+                for (c, (part, all)) in part.iter().zip(&all).enumerate() {
+                    assert_eq!((&part[..23], &part[23..]), (&all[..23], &under[c][23..]), "{mode:?} {seed}");
+                }
+            }
+            // a row's straight colours, and pixels taken apart and put together again
+            let own = straight(&under);
+            let mut px = [[0.0; 4]; ROW];
+            join(&under, &mut px);
+            for (i, px) in px.iter().enumerate() {
+                assert_eq!(*px, under.map(|c| c[i]), "{seed} {i}");
+                assert_eq!(own.map(|c| c[i].to_bits()), blend::straight(*px).map(f32::to_bits), "{seed} {i}");
+            }
+            let mut back = [[0.0; ROW]; 4];
+            split(&px, &mut back);
+            assert_eq!(back, under);
             let (tones, strength) = (some(seed + 500), some(seed + 600));
             for mode in TextureMode::ALL {
                 let share = |laid, before_gap| Some(blend::DabShare { laid, before_gap });

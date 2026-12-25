@@ -158,7 +158,7 @@ impl Look {
             // every other pixel of a big dab is enough; a wide one's are all summed up sooner than some are
             // picked out
             let under = match dab.radius {
-                r if r > 256.0 => mix::average_of_all(target, &shape, dab),
+                r if r > mix::SMEAR_ALL_PAST => mix::average_of_all(target, &shape, dab),
                 r => mix::average(target, &shape, dab, if r > 24.0 { 2 } else { 1 }, |_, _| None).0,
             };
             if under[3] > 0.0 {
@@ -915,14 +915,6 @@ fn grow(rect: IRect, by: i32) -> IRect {
     if rect.is_empty() || by <= 0 { rect } else { IRect::new(rect.x0 - by, rect.y0 - by, rect.x1 + by, rect.y1 + by) }
 }
 
-/// A raster's pixel as premultiplied 0..1 numbers (clear outside).
-fn px_of(r: &Raster, x: i32, y: i32) -> Px {
-    if x < 0 || y < 0 {
-        return [0.0; 4];
-    }
-    r.pixel(x as u32, y as u32).map(|v| f32::from(v) / 255.0)
-}
-
 /// A box blur of `radius` over a `w` × `h` field, `passes` times (three is close to a Gaussian): across,
 /// then down; past the edges counts as clear.
 fn box_blur(src: &[f32], w: usize, h: usize, radius: usize, passes: usize) -> Vec<f32> {
@@ -1468,6 +1460,54 @@ mod tests {
             worst = worst.max(off);
         }
         assert!(worst <= 2, "{worst} levels off");
+    }
+
+    #[test]
+    fn all_of_a_pictures_channels_are_blurred_at_once_as_each_on_its_own() {
+        // (more than two strips of columns wide, and some narrower than the blur)
+        for (w, h, radius, passes) in
+            [(600usize, 140usize, 31usize, 3usize), (257, 90, 49, 1), (20, 33, 27, 3), (5, 1, 2, 1)]
+        {
+            let of = |x: usize, y: usize, c: usize| ((x * 7 + y * 13 + c * 50 + x * y % 31) % 256) as f32 / 255.0;
+            let own: Vec<Px> = (0..h).flat_map(|y| (0..w).map(move |x| [0, 1, 2, 3].map(|c| of(x, y, c)))).collect();
+            let mut at_once = own.clone();
+            mix::blur_pixels(&mut at_once, w, radius, passes);
+            for c in 0..4 {
+                let alone = box_blur(&own.iter().map(|p| p[c]).collect::<Vec<_>>(), w, h, radius, passes);
+                assert!(at_once.iter().zip(&alone).all(|(p, v)| p[c].to_bits() == v.to_bits()), "{w} {h} {radius} {c}");
+            }
+        }
+    }
+
+    /// What lies under a dab 700 pixels wide blurred, all four channels at once and each on its own, turn about in
+    /// one run. Run with `--release --ignored --nocapture`.
+    #[test]
+    #[ignore = "timed: run in release"]
+    fn a_pictures_channels_blurred_at_once_timed() {
+        let (w, h) = (700usize, 700usize);
+        let own: Vec<Px> = (0..w * h).map(|i| [0, 1, 2, 3].map(|c| ((i * 7 + c * 50) % 256) as f32 / 255.0)).collect();
+        let of = |f: &dyn Fn()| {
+            let run = |_| {
+                let t = std::time::Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1e9 / (w * h) as f64
+            };
+            (0..7).map(run).fold(f64::MAX, f64::min)
+        };
+        let each = of(&|| {
+            for c in 0..4 {
+                let one: Vec<f32> = own.iter().map(|p| p[c]).collect();
+                std::hint::black_box(box_blur(&one, w, h, 40, 3));
+            }
+        });
+        let at_once = of(&|| {
+            let mut px = own.clone();
+            mix::blur_pixels(&mut px, w, 40, 3);
+            std::hint::black_box(px);
+        });
+        let threads = rayon::current_num_threads();
+        eprintln!("LAG a wide blur on {threads} threads: {at_once:.2} ns a pixel, {each:.2} each channel on its own");
+        assert!(at_once * 1.3 < each, "{at_once:.2} ns a pixel, {each:.2} each channel on its own");
     }
 
     /// A pen's frames: each three dabs kept and a tail of the next two shown.

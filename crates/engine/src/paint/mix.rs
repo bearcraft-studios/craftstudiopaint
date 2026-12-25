@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::planes::{Grid, Held, Place, Planes, SIDE, Slot, TILE_PX, opened, part, part_mut};
 use super::stamp::{Reach, Stamp};
-use super::{Look, StrokePaint, box_blur, grow};
+use super::{Look, SPREAD_PX, StrokePaint, grow};
 use crate::blend::{self, Px};
 use crate::geom::{IRect, Vec2};
 use crate::raster::{Raster, TILE};
@@ -41,6 +41,10 @@ pub(super) const THIN_FROM: f32 = 128.0;
 const THINNER_FROM: f32 = 512.0;
 /// ...which also serves dabs down to this many of its pixels from their middle to their rim.
 const THIN_LEAST: f32 = 32.0;
+
+/// Past half this wide, pixels, all the pixels under a smearing dab count, else (but for a small one) every
+/// other one.
+pub(super) const SMEAR_ALL_PAST: f32 = 256.0;
 
 /// The widest blur worked out for each pixel, pixels: a wider one for squares of 2, 4 or 8 a side, a
 /// twenty-fifth of it at most.
@@ -170,8 +174,8 @@ pub(super) fn under_bytes(area: IRect, blur: f32) -> usize {
 enum Under {
     /// The layer as it was, not blurred.
     Layer,
-    /// Blurred, for each pixel of the dab's (row by row).
-    Pixels(Vec<Px>),
+    /// Blurred, for each pixel of the dab's (row by row, each channel its own).
+    Pixels([Vec<f32>; 4]),
     /// The paint itself for squares of the canvas.
     Squares(Squares),
 }
@@ -240,45 +244,128 @@ fn reaches(first: i32, n: usize, q: usize, radius: usize, from: i32, to: i32) ->
         .collect()
 }
 
-/// A field of `w` × `h` squares blurred as [`box_blur`] blurs pixels, `passes` times: across (`along`: each
-/// square's reach), then down.
+/// `f` on each strip of columns of a picture `w` wide: its first column and its rows. (A sum down a column is
+/// the column's own, so the threads share the strips out; and a strip's rows stay at hand.)
+fn by_strips(a: &mut [Px], w: usize, much: bool, f: impl Fn(usize, &mut [&mut [Px]]) + Sync) {
+    const STRIP: usize = 256;
+    let mut strips: Vec<(usize, Vec<&mut [Px]>)> = (0..w).step_by(STRIP).map(|x| (x, Vec::new())).collect();
+    for row in a.chunks_mut(w.max(1)) {
+        strips.iter_mut().zip(row.chunks_mut(STRIP)).for_each(|(strip, part)| strip.1.push(part));
+    }
+    crate::par::each_mut(&mut strips, much, |(x, rows)| f(*x, rows));
+}
+
+/// `sum` and `more` together, and `sum` without `less`.
+#[inline]
+fn plus(sum: Px, more: &Px) -> Px {
+    let ([a, b, c, d], [e, f, g, h]) = (sum, *more);
+    [a + e, b + f, c + g, d + h]
+}
+
+#[inline]
+fn minus(sum: Px, less: &Px) -> Px {
+    let ([a, b, c, d], [e, f, g, h]) = (sum, *less);
+    [a - e, b - f, c - g, d - h]
+}
+
+/// A picture `w` wide blurred as [`super::box_blur`] blurs each of its channels, to the bit.
+pub(super) fn blur_pixels(a: &mut [Px], w: usize, radius: usize, passes: usize) {
+    if radius == 0 || w == 0 {
+        return;
+    }
+    let much = a.len() as u64 >= SPREAD_PX;
+    let norm = 1.0 / (2 * radius + 1) as f32;
+    let mut b = vec![[0.0f32; 4]; a.len()];
+    for _ in 0..passes {
+        let mut lines: Vec<(&[Px], &mut [Px])> = a.chunks(w).zip(b.chunks_mut(w)).collect();
+        crate::par::each_mut(&mut lines, much, |(from, to)| {
+            let mut sum = from.iter().take(radius + 1).fold([0.0; 4], plus);
+            for (i, o) in to.iter_mut().enumerate() {
+                *o = sum.map(|v| v * norm);
+                sum = plus(sum, from.get(i + radius + 1).unwrap_or(&[0.0; 4]));
+                sum = minus(sum, i.checked_sub(radius).and_then(|k| from.get(k)).unwrap_or(&[0.0; 4]));
+            }
+        });
+        let b = b.as_flattened();
+        by_strips(a, w, much, |x, rows| {
+            let n = rows.first().map_or(0, |r| r.len());
+            let line = |y: usize| b.get((y * w + x) * 4..(y * w + x + n) * 4);
+            let none = vec![0.0f32; n * 4];
+            let mut sums = none.clone();
+            for from in (0..=radius).map_while(line) {
+                sums.iter_mut().zip(from).for_each(|(s, v)| *s += v);
+            }
+            for (y, to) in rows.iter_mut().enumerate() {
+                let new = line(y + radius + 1).unwrap_or(&none);
+                let old = y.checked_sub(radius).and_then(line).unwrap_or(&none);
+                let sums = sums.iter_mut().zip(new).zip(old);
+                to.as_flattened_mut().iter_mut().zip(sums).for_each(|(o, ((s, new), old))| {
+                    *o = *s * norm;
+                    *s = *s + new - old;
+                });
+            }
+        });
+    }
+}
+
+/// A field of squares, `w` a row, blurred as [`super::box_blur`] blurs pixels, `passes` times: across (`along`:
+/// each square's reach), then down.
 fn blur_squares(
-    a: &mut [f32],
-    (w, h): (usize, usize),
+    a: &mut [Px],
+    w: usize,
     along: &[[(usize, f32); 2]],
     down: &[[(usize, f32); 2]],
     norm: f32,
     passes: usize,
 ) {
-    let get = |s: &[f32], i: usize| s.get(i).copied().unwrap_or(0.0);
-    let mut sums = vec![0.0f32; w + 1];
-    let mut columns = vec![0.0f32; w * (h + 1)];
+    let much = a.len() as u64 >= SPREAD_PX / 4;
+    // the sum up to a place between two squares, `a` before it and `b` after
+    let upto = |a: Px, b: &Px, t: f32| plus(a, &minus(*b, &a).map(|v| v * t));
     for _ in 0..passes {
-        for row in a.chunks_mut(w) {
-            let mut sum = 0.0;
-            for (s, v) in sums.iter_mut().skip(1).zip(&*row) {
-                sum += v;
-                *s = sum;
+        let mut rows: Vec<&mut [Px]> = a.chunks_mut(w.max(1)).collect();
+        crate::par::each_mut(&mut rows, much, |row| {
+            let mut sums = Vec::with_capacity(row.len() + 2);
+            let mut sum = [0.0; 4];
+            sums.push(sum);
+            for v in row.iter() {
+                sum = plus(sum, v);
+                sums.push(sum);
             }
-            let upto = |(i, t): (usize, f32)| get(&sums, i) + (get(&sums, i + 1) - get(&sums, i)) * t;
+            sums.push([0.0; 4]);
+            let at = |(i, t): (usize, f32)| match sums.get(i..).and_then(<[Px]>::first_chunk::<2>) {
+                Some([a, b]) => upto(*a, b, t),
+                None => [0.0; 4],
+            };
             for (o, [from, to]) in row.iter_mut().zip(along) {
-                *o = (upto(*to) - upto(*from)) * norm;
+                *o = minus(at(*to), &at(*from)).map(|v| v * norm);
             }
-        }
-        for (y, row) in a.chunks(w).enumerate() {
-            let (above, rest) = columns.split_at_mut((y + 1) * w);
-            let above = above.get(y * w..).unwrap_or(&[]);
-            rest.iter_mut().zip(above).zip(row).for_each(|((s, a), v)| *s = a + v);
-        }
-        let line = |i: usize| columns.get(i * w..(i + 1) * w).unwrap_or(&[]);
-        for (row, [from, to]) in a.chunks_mut(w).zip(down) {
-            let (f0, f1, t0, t1) = (line(from.0), line(from.0 + 1), line(to.0), line(to.0 + 1));
-            let ends = f0.iter().zip(f1).zip(t0.iter().zip(t1));
-            row.iter_mut().zip(ends).for_each(|(o, ((f0, f1), (t0, t1)))| {
-                *o = ((t0 + (t1 - t0) * to.1) - (f0 + (f1 - f0) * from.1)) * norm;
-            });
-        }
+        });
+        by_strips(a, w, much, |_, rows| {
+            let n = rows.first().map_or(0, |r| r.len());
+            let mut columns = vec![[0.0f32; 4]; n * (rows.len() + 1)];
+            for (y, row) in rows.iter().enumerate() {
+                let (above, rest) = columns.split_at_mut((y + 1) * n);
+                let above = above.get(y * n..).unwrap_or(&[]);
+                rest.iter_mut().zip(above).zip(row.iter()).for_each(|((s, a), v)| *s = plus(*a, v));
+            }
+            let line = |i: usize| columns.get(i * n..(i + 1) * n).unwrap_or(&[]);
+            for (row, [from, to]) in rows.iter_mut().zip(down) {
+                let (f0, f1, t0, t1) = (line(from.0), line(from.0 + 1), line(to.0), line(to.0 + 1));
+                let ends = f0.iter().zip(f1).zip(t0.iter().zip(t1));
+                row.iter_mut().zip(ends).for_each(|(o, ((f0, f1), (t0, t1)))| {
+                    *o = minus(upto(*t0, t1, to.1), &upto(*f0, f1, from.1)).map(|v| v * norm);
+                });
+            }
+        });
     }
+}
+
+/// A picture's channels, each its own, by its rows of `w`.
+type Lines<'a> = Vec<[&'a mut [f32]; 4]>;
+
+fn lines_of(px: &mut [Vec<f32>; 4], w: usize) -> Lines<'_> {
+    let [a, b, c, d] = px.each_mut().map(|c| c.chunks_mut(w.max(1)));
+    a.zip(b).zip(c).zip(d).map(|(((a, b), c), d)| [a, b, c, d]).collect()
 }
 
 /// A layer's averages over the canvas's squares of a few pixels, each tile's worked out when first asked
@@ -389,27 +476,39 @@ impl Look {
         });
     }
 
-    /// The layer as it was over `area` blurred by `radius` pixels (row by row, premultiplied).
-    fn blurred_before(&self, area: IRect, radius: usize, passes: usize) -> Vec<Px> {
+    /// The layer as it was over `area` blurred by `radius` pixels (row by row, premultiplied, each channel its
+    /// own).
+    fn blurred_before(&self, area: IRect, radius: usize, passes: usize) -> [Vec<f32>; 4] {
         let ext = grow(area, radius as i32).intersect(self.before.bounds());
         let (w, h) = (ext.width() as usize, ext.height() as usize);
-        let mut chans = [(); 4].map(|()| vec![0.0f32; w * h]);
-        for (y, k) in (ext.y0..ext.y1).zip((0..).step_by(w.max(1))) {
-            for (x, k) in (ext.x0..ext.x1).zip(k..) {
-                for (c, v) in chans.iter_mut().zip(super::px_of(&self.before, x, y)) {
-                    if let Some(s) = c.get_mut(k) {
-                        *s = v;
-                    }
+        let much = (w * h) as u64 >= SPREAD_PX;
+        let mut own = vec![[0.0f32; 4]; w * h];
+        let mut rows: Vec<_> = (ext.y0..ext.y1).zip(own.chunks_mut(w.max(1))).collect();
+        crate::par::each_mut(&mut rows, much, |(y, row)| {
+            let (ty, j) = (*y as u32 / TILE, *y as usize % SIDE);
+            let mut x = ext.x0 as usize;
+            let mut rest = std::mem::take(row);
+            while !rest.is_empty() {
+                let i = x % SIDE;
+                let (part, more) = rest.split_at_mut((SIDE - i).min(rest.len()));
+                if let Some(tile) = self.before.tile(x as u32 / TILE, ty) {
+                    let from = tile.pixels().iter().skip(j * SIDE + i);
+                    part.iter_mut().zip(from).for_each(|(o, p)| *o = p.map(|v| f32::from(v) / 255.0));
                 }
+                x += part.len();
+                rest = more;
             }
-        }
-        for c in &mut chans {
-            *c = box_blur(c, w, h, radius, passes);
-        }
+        });
+        blur_pixels(&mut own, w, radius, passes);
         let (dx, dy) = ((area.x0 - ext.x0) as usize, (area.y0 - ext.y0) as usize);
         let (across, down) = (area.width() as usize, area.height() as usize);
-        let places = (0..down).flat_map(|y| (0..across).map(move |x| (y + dy) * w + x + dx));
-        places.map(|k| chans.each_ref().map(|c| c.get(k).copied().unwrap_or(0.0))).collect()
+        let mut out = [(); 4].map(|()| vec![0.0f32; across * down]);
+        for (y, [r, g, b, a]) in lines_of(&mut out, across).into_iter().enumerate() {
+            let from = own.get((y + dy) * w + dx..).unwrap_or(&[]);
+            let to = r.iter_mut().zip(g).zip(b).zip(a);
+            to.zip(from).for_each(|((((r, g), b), a), p)| [*r, *g, *b, *a] = *p);
+        }
+        out
     }
 
     /// The running colour's paint `r` for squares of `q` pixels: the layer blurred, then mixed.
@@ -418,32 +517,29 @@ impl Look {
         let side = q as i32;
         let (x, y) = (ext.x0.div_euclid(side), ext.y0.div_euclid(side));
         let (w, h) = (((ext.x1 + side - 1) / side - x) as usize, ((ext.y1 + side - 1) / side - y) as usize);
-        let mut px = [(); 4].map(|()| vec![0.0f32; w * h]);
+        let much = (w * h) as u64 >= SPREAD_PX / 4;
+        let mut own = vec![[0.0f32; 4]; w * h];
         let averages = self.averages(q);
-        for j in 0..h {
-            averages.row(&self.before, x, y + j as i32, w, |k, v| {
-                for (c, v) in px.iter_mut().zip(v) {
-                    if let Some(c) = c.get_mut(j * w + k) {
-                        *c = v;
-                    }
+        let mut rows: Vec<_> = (y..).zip(own.chunks_mut(w.max(1))).collect();
+        crate::par::each_mut(&mut rows, much, |(y, row)| {
+            averages.row(&self.before, x, *y, w, |k, v| {
+                if let Some(o) = row.get_mut(k) {
+                    *o = v;
                 }
             });
-        }
+        });
         let along = reaches(x, w, q, r.radius, ext.x0, ext.x1);
         let down = reaches(y, h, q, r.radius, ext.y0, ext.y1);
         let norm = q as f32 / (2 * r.radius + 1) as f32;
-        for c in &mut px {
-            blur_squares(c, (w, h), &along, &down, norm, r.passes);
-        }
-        for k in 0..w * h {
-            let blurred = px.each_ref().map(|c| c.get(k).copied().unwrap_or(0.0));
-            let paint = r.mixing.paint(blend::lerp4(blurred, r.carried, r.keep), 0.0);
-            for (c, v) in px.iter_mut().zip(paint) {
-                if let Some(c) = c.get_mut(k) {
-                    *c = v;
-                }
+        blur_squares(&mut own, w, &along, &down, norm, r.passes);
+        let mut px = [(); 4].map(|()| vec![0.0f32; w * h]);
+        let mut rows: Vec<_> = own.chunks(w.max(1)).zip(lines_of(&mut px, w)).collect();
+        crate::par::each_mut(&mut rows, much, |(from, [red, green, blue, alpha])| {
+            let to = red.iter_mut().zip(green.iter_mut()).zip(blue.iter_mut()).zip(alpha.iter_mut());
+            for ((((red, green), blue), alpha), blurred) in to.zip(from.iter()) {
+                [*red, *green, *blue, *alpha] = r.mixing.paint(blend::lerp4(*blurred, r.carried, r.keep), 0.0);
             }
-        }
+        });
         Squares { q, x, y, w, h, px }
     }
 
@@ -579,15 +675,19 @@ impl Running {
 
     /// Works out what lies under the dab, if that wasn't yet; from how many pixels, or squares of them.
     pub fn prepare(&self, look: &Look) -> u64 {
-        let under = self.under.get_or_init(|| match blurred_by(self.radius) {
-            0 => Under::Layer,
-            1 => Under::Pixels(look.blurred_before(self.area, self.radius, self.passes)),
-            q => Under::Squares(look.squares(self, q)),
-        });
-        match under {
-            Under::Layer => 0,
-            Under::Pixels(px) => px.len() as u64,
-            Under::Squares(s) => (s.w * s.h) as u64,
+        if self.under.get().is_none() {
+            // (worked out by several threads, which may meet it again meanwhile: not while it is held)
+            let made = match blurred_by(self.radius) {
+                0 => Under::Layer,
+                1 => Under::Pixels(look.blurred_before(self.area, self.radius, self.passes)),
+                q => Under::Squares(look.squares(self, q)),
+            };
+            let _ = self.under.set(made);
+        }
+        match self.under.get() {
+            Some(Under::Pixels([px, ..])) => px.len() as u64,
+            Some(Under::Squares(s)) => (s.w * s.h) as u64,
+            _ => 0,
         }
     }
 
@@ -603,12 +703,8 @@ impl Running {
             }
             Some(Under::Pixels(px)) => {
                 let from = (y - self.area.y0) as usize * self.area.width() as usize + (x - self.area.x0) as usize;
-                for (k, px) in px.iter().skip(from).take(n).enumerate() {
-                    for (c, v) in under.iter_mut().zip(px) {
-                        if let Some(c) = c.get_mut(k) {
-                            *c = *v;
-                        }
-                    }
+                for (c, px) in under.iter_mut().zip(px) {
+                    c.iter_mut().zip(px.iter().skip(from).take(n)).for_each(|(c, v)| *c = *v);
                 }
             }
             _ => {
