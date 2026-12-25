@@ -127,6 +127,10 @@ final class CanvasView: UIView, UIPencilInteractionDelegate {
     // MARK: touches and the Pencil
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // the keys the system says are held with a finger or the Pencil: one whose let-go never came goes
+        if let event, touches.contains(where: { $0.type != .indirectPointer }) {
+            model.keys.touched(held: SystemModifiers(event.modifierFlags))
+        }
         var samples: [SystemTouch] = []
         for touch in inOrder(touches) {
             let id = nextNumber
@@ -302,5 +306,15 @@ final class CanvasView: UIView, UIPencilInteractionDelegate {
         default:
             break
         }
+    }
+}
+
+extension SystemModifiers {
+    /// The modifier keys as UIKit names them.
+    init(_ flags: UIKeyModifierFlags) {
+        self.init(
+            shift: flags.contains(.shift), control: flags.contains(.control),
+            option: flags.contains(.alternate), command: flags.contains(.command)
+        )
     }
 }

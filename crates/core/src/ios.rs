@@ -5,8 +5,10 @@
 
 use std::f64::consts::FRAC_PI_2;
 
+mod keys;
 mod touches;
 
+pub use keys::{KeysTold, SystemKey, SystemKeyboard, SystemModifiers};
 pub use touches::{KnownForce, SystemTouch, SystemTouches, TouchesTold};
 
 /// The pressure a Pencil's force gives, `most` being the most it can tell (both as the system
@@ -42,8 +44,7 @@ pub fn scroll_notches(points: f64) -> f32 {
 /// A key's name as the core's shortcuts know it: `usage` is its number in the USB keyboards' table
 /// (`UIKeyboardHIDUsage`), `characters` what it types on the keyboard's own layout without the
 /// modifier keys. None for a key no shortcut has.
-#[uniffi::export]
-pub fn key_name(usage: u32, characters: String) -> Option<String> {
+fn key_name(usage: u32, characters: String) -> Option<String> {
     let mut typed = characters.chars();
     let c = typed.next().filter(|_| typed.next().is_none());
     // a letter, a digit or a sign goes by what the layout types there, wherever the key is

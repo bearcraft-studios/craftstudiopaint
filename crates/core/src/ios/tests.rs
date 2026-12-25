@@ -1,3 +1,4 @@
+use super::keys::Held;
 use super::*;
 
 use std::f64::consts::PI;
@@ -225,6 +226,126 @@ fn keys_go_by_what_the_layout_types_and_the_others_by_their_place() {
         let known = crate::shortcuts::Keys::new(&n, true, false, false).is_some();
         assert!(known || matches!(n.as_str(), "Enter" | "Escape"), "{n}");
     }
+}
+
+const CMD: u32 = 0xE3;
+const RIGHT_CMD: u32 = 0xE7;
+const NONE: SystemModifiers = SystemModifiers { shift: false, control: false, option: false, command: false };
+const COMMAND: SystemModifiers = SystemModifiers { command: true, ..NONE };
+
+/// The key `usage` typing `typed`, the system naming `with` held.
+fn press(usage: u32, typed: &str, with: SystemModifiers) -> SystemKey {
+    SystemKey { usage, characters: typed.to_owned(), with }
+}
+
+/// A short stroke of the Pencil from `time` on; how much more ink there is after it.
+fn stroke(s: &Session, t: &SystemTouches, time: f64) -> u64 {
+    let was = ink(s);
+    t.touched(vec![pencil(Phase::Down, 0.0, time)], time);
+    for k in 1..=8 {
+        let now = time + f64::from(k) * 0.008;
+        t.touched(vec![pencil(Phase::Move, f64::from(k) * 6.0, now)], now);
+    }
+    t.touched(vec![pencil(Phase::Up, 48.0, time + 0.08)], time + 0.08);
+    ink(s).saturating_sub(was)
+}
+
+#[test]
+fn the_pencil_draws_on_after_an_undo_by_keys() {
+    let z = |with| press(0x1D, "z", with);
+    let cmd = |with| press(CMD, "", with);
+    // what the system tells as the keys are let go: Z's let-go names Command, held when Z went down
+    let let_go: [(&str, Vec<Vec<SystemKey>>); 4] = [
+        ("z first", vec![vec![z(COMMAND)], vec![cmd(NONE)]]),
+        ("command first", vec![vec![cmd(NONE)], vec![z(COMMAND)]]),
+        ("both at once", vec![vec![cmd(NONE), z(COMMAND)]]),
+        ("both at once, z first", vec![vec![z(COMMAND), cmd(COMMAND)]]),
+    ];
+    for (how, reports) in let_go {
+        let (s, t) = app();
+        let k = SystemKeyboard::new(Arc::clone(&s));
+        assert!(stroke(&s, &t, 1.0) > 0, "{how}");
+        k.pressed(vec![cmd(COMMAND)]);
+        let told = k.pressed(vec![z(COMMAND)]);
+        assert_eq!(told, KeysTold { taken: vec![true], changed: true }, "{how}");
+        assert_eq!(ink(&s), 0, "{how}: undone");
+        for keys in reports {
+            k.let_go(keys);
+        }
+        assert_eq!(k.state.lock().held, Held::default(), "{how}");
+        assert!(stroke(&s, &t, 3.0) > 0, "{how}: the pencil draws nothing");
+    }
+}
+
+#[test]
+fn keys_held_are_known_by_their_own_press_and_let_go() {
+    let (s, _t) = app();
+    let k = SystemKeyboard::new(s);
+    let held = |k: &SystemKeyboard| {
+        let h = k.state.lock().held.keys();
+        (h.space, h.shift, h.ctrl, h.alt)
+    };
+    let nothing = (false, false, false, false);
+    let ctrl = (false, false, true, false);
+    // both of a kind down: held until the second is let go
+    k.pressed(vec![press(CMD, "", COMMAND)]);
+    k.pressed(vec![press(RIGHT_CMD, "", COMMAND)]);
+    k.let_go(vec![press(CMD, "", COMMAND)]);
+    assert_eq!(held(&k), ctrl);
+    k.let_go(vec![press(RIGHT_CMD, "", NONE)]);
+    assert_eq!(held(&k), nothing);
+    // Space is the app's own; the modifier keys are the system's too
+    let told = k.pressed(vec![press(0x2C, " ", NONE), press(0xE1, "", NONE), press(0xE2, "", NONE)]);
+    assert_eq!(told, KeysTold { taken: vec![true, false, false], changed: false });
+    assert_eq!(held(&k), (true, true, false, true));
+    k.let_go(vec![press(0xE1, "", NONE), press(0xE2, "", NONE), press(0x2C, " ", NONE)]);
+    assert_eq!(held(&k), nothing);
+    // held before the app had the keys: known by the next key, let go by its own let-go
+    k.pressed(vec![press(0x04, "a", COMMAND)]);
+    assert_eq!(held(&k), ctrl);
+    k.let_go(vec![press(0x04, "a", COMMAND)]);
+    assert_eq!(held(&k), ctrl);
+    k.let_go(vec![press(CMD, "", NONE)]);
+    assert_eq!(held(&k), nothing);
+    // let go where the app didn't see it: known by the next key
+    k.pressed(vec![press(CMD, "", COMMAND)]);
+    k.pressed(vec![press(0x05, "b", NONE)]);
+    assert_eq!(held(&k), nothing);
+    // a modifier key and another in one report are held together, whatever is named with them
+    k.pressed(vec![press(0x05, "b", NONE), press(0xE1, "", NONE)]);
+    assert_eq!(held(&k), (false, true, false, false));
+    // the window lets go of them all
+    k.forget();
+    assert_eq!(held(&k), nothing);
+}
+
+#[test]
+fn a_key_whose_let_go_never_came_is_let_go_by_a_touch() {
+    let (s, t) = app();
+    let k = SystemKeyboard::new(Arc::clone(&s));
+    // until the system names keys with a touch nothing is made of its silence
+    k.pressed(vec![press(CMD, "", COMMAND)]);
+    k.touched(NONE);
+    assert!(k.state.lock().held.keys().ctrl);
+    k.touched(COMMAND);
+    assert!(k.state.lock().held.keys().ctrl);
+    // its let-go kept by the system (another app's switcher): the pencil draws all the same
+    k.touched(NONE);
+    assert!(!k.state.lock().held.keys().ctrl);
+    assert!(stroke(&s, &t, 1.0) > 0);
+}
+
+#[test]
+fn a_field_typed_in_has_the_keys_but_theirs_let_go_there_are_let_go() {
+    let (s, _t) = app();
+    let k = SystemKeyboard::new(Arc::clone(&s));
+    k.pressed(vec![press(CMD, "", COMMAND)]);
+    s.with(|st| st.ui.field = Some((crate::ui::FieldId::DialogName, String::new())));
+    assert!(s.typing());
+    let told = k.pressed(vec![press(0x1D, "z", COMMAND), press(0x2C, " ", COMMAND)]);
+    assert_eq!(told, KeysTold { taken: vec![false, false], changed: false });
+    assert_eq!(k.let_go(vec![press(CMD, "", NONE)]).taken, vec![false]);
+    assert_eq!(k.state.lock().held, Held::default());
 }
 
 #[test]

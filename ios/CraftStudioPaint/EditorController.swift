@@ -21,7 +21,6 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
     /// Reads the interface again when it changes on its own (a tip coming up).
     private var wake: DispatchWorkItem?
     private var memory: Timer?
-    private var held = HeldKeys(space: false, shift: false, ctrl: false, alt: false)
     private var observers: [NSObjectProtocol] = []
 
     init(model: Model) {
@@ -210,75 +209,42 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
 
     /// Something else has the keys now: their let-go won't come here.
     func letsGoOfKeys() {
-        hold(HeldKeys(space: false, shift: false, ctrl: false, alt: false))
-    }
-
-    /// The keys held now, told to the core when they changed.
-    private func hold(_ now: HeldKeys) {
-        guard now != held else { return }
-        held = now
-        model.session.setHeldKeys(keys: now)
+        model.keys.forget()
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let left = presses.filter { !pressed($0, down: true) }
+        let left = handed(presses, down: true)
         if !left.isEmpty { super.pressesBegan(left, with: event) }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let left = presses.filter { !pressed($0, down: false) }
+        let left = handed(presses, down: false)
         if !left.isEmpty { super.pressesEnded(left, with: event) }
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let left = presses.filter { !pressed($0, down: false) }
+        let left = handed(presses, down: false)
         if !left.isEmpty { super.pressesCancelled(left, with: event) }
     }
 
-    /// A key went down or up: what is held (it changes what the pen does), and the press itself for
-    /// the core's shortcuts. False when it is the system's.
-    private func pressed(_ press: UIPress, down: Bool) -> Bool {
-        guard let key = press.key else { return false }
-        var flags = key.modifierFlags
-        // a held key's own let-go still names it
-        if let own = Self.modifiers[key.keyCode] {
-            if down { flags.insert(own) } else { flags.remove(own) }
+    /// Keys went down or were let go: the core is told of them all together (which are held changes what
+    /// the pen does). Those it leaves are given back, for the system.
+    private func handed(_ presses: Set<UIPress>, down: Bool) -> Set<UIPress> {
+        let pressed = presses.filter { $0.key != nil }
+        guard !pressed.isEmpty else { return presses }
+        let order = Array(pressed)
+        let keys = order.compactMap(\.key).map { key in
+            SystemKey(
+                usage: UInt32(clamping: key.keyCode.rawValue), characters: key.charactersIgnoringModifiers,
+                with: SystemModifiers(key.modifierFlags)
+            )
         }
-        let space = key.keyCode == .keyboardSpacebar
-        let now = HeldKeys(
-            space: space ? down : held.space,
-            shift: flags.contains(.shift),
-            ctrl: flags.contains(.control) || flags.contains(.command),
-            alt: flags.contains(.alternate)
-        )
-        // a field being typed in takes the keys (one let go there is still let go for the canvas)
-        if model.session.typing() {
-            hold(HeldKeys(
-                space: held.space && now.space, shift: held.shift && now.shift,
-                ctrl: held.ctrl && now.ctrl, alt: held.alt && now.alt
-            ))
-            return false
-        }
-        hold(now)
-        let usage = UInt32(clamping: key.keyCode.rawValue)
-        if let name = keyName(usage: usage, characters: key.charactersIgnoringModifiers) {
-            let taken = down
-                ? model.session.key(key: name, ctrl: now.ctrl, shift: now.shift, alt: now.alt)
-                : model.session.keyUp(key: name)
-            if taken {
-                model.changed()
-                return true
-            }
-        }
-        return space
+        let told = down ? model.keys.pressed(keys: keys) : model.keys.letGo(keys: keys)
+        if told.changed { model.changed() }
+        var left = presses
+        for (press, taken) in zip(order, told.taken) where taken { left.remove(press) }
+        return left
     }
-
-    private static let modifiers: [UIKeyboardHIDUsage: UIKeyModifierFlags] = [
-        .keyboardLeftShift: .shift, .keyboardRightShift: .shift,
-        .keyboardLeftControl: .control, .keyboardRightControl: .control,
-        .keyboardLeftAlt: .alternate, .keyboardRightAlt: .alternate,
-        .keyboardLeftGUI: .command, .keyboardRightGUI: .command,
-    ]
 
     /// How much of the canvas's view the system's keyboard covers: a typed text's launcher keeps clear
     /// of it.

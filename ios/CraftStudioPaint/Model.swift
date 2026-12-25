@@ -66,6 +66,8 @@ final class Model {
     let session: Session
     /// The touches on their way to it.
     let touches: SystemTouches
+    /// And a keyboard's keys.
+    let keys: SystemKeyboard
     /// The editor on the screen.
     weak var editor: EditorController?
     /// The interface's own revision when last read.
@@ -75,6 +77,7 @@ final class Model {
     private init() {
         session = Session.forApp(kind: .tablet, desktop: false)
         touches = SystemTouches(session: session)
+        keys = SystemKeyboard(session: session)
     }
 
     /// Says what the device is, reads the settings kept in the app's own files and keeps them there

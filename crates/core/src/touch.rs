@@ -762,6 +762,10 @@ impl Touches {
         // what the keys held and the pointer's buttons make of a press (Modifier Key Settings)
         let inputs = modkeys::mask(self.keys) | self.buttons;
         let held = if ev.phase == Phase::Down { modkeys::held_by(e, self.mode, inputs) } else { Process::None };
+        if held != Process::None {
+            // a key left held is the first thing to look for where a pen didn't draw
+            crate::applog::actions::remember(&format!("a press with keys or buttons held: {held:?}"));
+        }
         if ev.phase == Phase::Down && self.for_the_moment(e, ev, held) {
             return true;
         }
