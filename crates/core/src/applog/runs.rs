@@ -61,7 +61,47 @@ pub fn log_device(d: LogDevice) {
 /// system's words for it.
 #[uniffi::export]
 pub fn log_problem(what: String, text: String) {
-    log::warn!(target: "problem", "{what}: {}", cut(&text, TRACE_MOST));
+    log::warn!(target: "problem", "{what}: {}{}", reasons(&text), cut(&text, TRACE_MOST));
+}
+
+/// What a report too long for the log says of why the app ended, wherever in it that stands: it comes
+/// first, so that it isn't cut off with the rest.
+fn reasons(report: &str) -> String {
+    const WHY: [&str; 8] = [
+        "terminationReason",
+        "exceptionType",
+        "exceptionCode",
+        "signal",
+        "exceptionReason",
+        "hangDuration",
+        "virtualMemoryRegionInfo",
+        "appBuildVersion",
+    ];
+    fn look(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                for (k, v) in o {
+                    if WHY.contains(&k.as_str()) {
+                        let line = format!("{k} {v}");
+                        if !out.contains(&line) {
+                            out.push(line);
+                        }
+                    } else {
+                        look(v, out);
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| look(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if report.len() > TRACE_MOST
+        && let Ok(v) = serde_json::from_str(report)
+    {
+        look(&v, &mut out);
+    }
+    if out.is_empty() { String::new() } else { format!("[{}]\n", cut(&out.join("; "), TRACE_MOST / 4)) }
 }
 
 /// An exception nothing caught ends the app: its thread and stack, with the last things done.
@@ -244,6 +284,21 @@ mod tests {
             assert_eq!(take_crashed(), offered, "{reason}");
             assert!(!take_crashed());
         }
+    }
+
+    #[test]
+    fn a_long_report_s_reason_comes_before_what_is_cut() {
+        let frames = "{\"offset\":1},".repeat(2000);
+        let report = format!(
+            "{{\"crashDiagnostics\":[{{\"callStackTree\":[{frames}{{}}],\"diagnosticMetaData\":{{\"signal\":9,\
+             \"terminationReason\":\"watchdog 0x8BADF00D\",\"exceptionType\":10,\"regionFormat\":\"XX\"}}}}]}}"
+        );
+        assert!(!cut(&report, TRACE_MOST).contains("8BADF00D"), "cut off");
+        let said = reasons(&report);
+        assert!(said.contains("watchdog 0x8BADF00D") && said.contains("signal 9") && said.contains("exceptionType 10"));
+        assert!(!said.contains("XX"), "{said}");
+        // a report that is kept whole, or isn't one, has nothing before it
+        assert!(reasons("{\"signal\":9}").is_empty() && reasons(&"x".repeat(TRACE_MOST * 2)).is_empty());
     }
 
     #[test]
