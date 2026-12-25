@@ -13,6 +13,7 @@ use crate::commands::Command;
 use crate::layers::{self, LayerAction};
 use crate::touch::ToolMode;
 use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::tools::SubTool;
 
 pub mod light;
 pub mod phone;
@@ -882,9 +883,10 @@ fn categories(out: &mut Out, ui: &Ui, card: R, first: f32) {
 
 /// One of the sub tools the brush list shows: its name, its stroke's picture or (a tool that lays no
 /// strokes) its icon, what a press on it does, whether it is the one in hand.
-pub(crate) struct SubRow {
+pub(crate) struct SubRow<'a> {
     pub name: String,
-    pub picture: Option<u64>,
+    /// The sub tool whose stroke is shown.
+    pub stroke: Option<&'a SubTool>,
     pub icon: Icon,
     pub hit: Hit,
     pub chosen: bool,
@@ -893,12 +895,12 @@ pub(crate) struct SubRow {
 /// The sub tools of the tool in hand, those of all its groups one after the other: a group has no
 /// name or button in Simple Mode (seen on the phone: the sketch tools' one list holds what Studio Mode
 /// keeps in two groups).
-pub(crate) fn sub_rows(ui: &Ui, e: &Editor) -> Vec<SubRow> {
+pub(crate) fn sub_rows<'a>(ui: &Ui, e: &'a Editor) -> Vec<SubRow<'a>> {
     let mode = palettes::slot_mode(ui.slot);
     if mode != ToolMode::Draw {
         let row = |(i, (name, icon)): (usize, (String, Icon))| {
             let chosen = i == usize::from(ui.mode_sub);
-            SubRow { name, picture: None, icon, hit: Hit::SubTool(i as u16), chosen }
+            SubRow { name, stroke: None, icon, hit: Hit::SubTool(i as u16), chosen }
         };
         return palettes::mode_subs(ui, mode).into_iter().enumerate().map(row).collect();
     }
@@ -910,7 +912,7 @@ pub(crate) fn sub_rows(ui: &Ui, e: &Editor) -> Vec<SubRow> {
         for (i, sub) in group.sub_tools.iter().enumerate() {
             rows.push(SubRow {
                 name: sub.name.clone(),
-                picture: palettes::stroke_picture_in(e, g, i),
+                stroke: palettes::draws_strokes(sub).then_some(sub),
                 icon: palettes::sub_tool_icon(sub.op.as_ref(), icon),
                 // (the group in hand's as in Studio Mode: held they are dragged to another place in it)
                 hit: if own { Hit::SubTool(i as u16) } else { Hit::Act(Action::SimpleSub(g as u16, i as u16)) },
@@ -950,14 +952,15 @@ fn sub_list(out: &mut Out, ui: &mut Ui, e: &Editor, card: R, left: f32, side: f3
         }
         out.round(r, CARD_ROW, 8.0);
         // the stroke it draws, under its name
-        if let Some(picture) = row.picture {
+        if let Some(sub) = row.stroke {
             let area = images::ROW_AREA;
             let k = ((r.w - 4.0) / area.0).min(SUB_STROKE.1 / area.1);
             let p = R::new(r.x + (r.w - area.0 * k) / 2.0, r.y + SUB_STROKE.0, area.0 * k, area.1 * k);
             // (its stroke dark on the light interface's white box)
             let dark = if ui.theme() == super::theme::ThemeKind::Light { images::ROW_DARK } else { 0 };
-            let v = ui.images.want_thumb(picture, p.w, p.h, ui.density, 1, ui.density * k, dark);
-            out.image(p, picture, v);
+            let id = images::sub_tool_picture(images::PREVIEW, sub);
+            let v = ui.images.want_stroke(id, p.w, p.h, ui.density, sub, ui.density * k, dark);
+            out.image(p, id, v);
         } else {
             out.icon(R::new(r.x, r.y + SUB_STROKE.0, r.w, SUB_STROKE.1), row.icon, 24.0, ICON);
         }

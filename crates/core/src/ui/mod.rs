@@ -703,6 +703,9 @@ pub struct Ui {
     /// with, and the rows. Another sub tool in hand, or a press on a row, leaves only its own ticked
     /// (measured: a press on the chosen row took the second row's tick off).
     pub(crate) sub_ticks: ([usize; 3], Vec<usize>),
+    /// The sub tool in hand when the Tool Group palette's list was last drawn: its tool, group, place and
+    /// number (`palettes::show_chosen`).
+    pub(crate) list_hand: Option<[u64; 4]>,
     /// The sub tools registered as tool materials (kept between launches), and the work on them
     /// the session does after the interface's turn (it holds their files).
     pub(crate) tool_materials: Vec<tool_materials::ToolMaterial>,
@@ -1052,6 +1055,7 @@ impl Ui {
             start_tool: None,
             tool_chosen: false,
             sub_ticks: ([0; 3], Vec::new()),
+            list_hand: None,
             tool_materials: Vec::new(),
             material_jobs: Vec::new(),
             comic_group: 0,
@@ -2450,6 +2454,7 @@ impl Ui {
             (Some((FieldId::CanvasText, _)), None) => self.field = None,
             _ => {}
         }
+        self.images.held = self.press.is_some() || t.size_drag().is_some();
         let out = self.build(e, t);
         self.hits = out.hits;
         let (system_text, system_face) = (out.system_text, out.system_face);
@@ -2525,12 +2530,14 @@ impl Ui {
     }
 
     /// A number that changes whenever the interface's own state does, or what shows over the canvas,
-    /// or the sign under a refused stroke's pointer (which follows it).
+    /// or the sign under a refused stroke's pointer (which follows it), or a drag of the brush size begins
+    /// or ends.
     pub(crate) fn shown_revision(&self, e: &Editor, t: &Touches) -> u64 {
         let refused = t.refused_at().map_or(0, |p| {
             ((u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
         });
-        self.revision() ^ self.overlay_key(e, t) ^ refused
+        let sizing = if t.size_drag().is_some() { 1 << 62 } else { 0 };
+        self.revision() ^ self.overlay_key(e, t) ^ refused ^ sizing
     }
 
     fn shown(&self, e: &Editor, t: &Touches) -> Shown {
@@ -6775,6 +6782,16 @@ impl Ui {
             t.mode = ToolMode::Draw;
             self.bump();
         }
+    }
+
+    /// The sub tool in hand came there from outside the palettes (a file brought in, a tool material):
+    /// its tool is the one in use, whatever tool was (a view tool, one of another sort).
+    pub(crate) fn use_hand(&mut self, e: &mut Editor, t: &mut Touches) {
+        let Some(slot) = e.tools().tool().map(|t| palettes::slot_of_tool(&t.name)) else { return };
+        if self.slot != slot || t.mode != ToolMode::Draw {
+            self.select_slot(e, t, slot);
+        }
+        self.bump();
     }
 
     fn set_sub_active(&mut self, e: &mut Editor, sub: bool) {

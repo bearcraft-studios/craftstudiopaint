@@ -84,13 +84,10 @@ impl Editor {
     pub fn tool_for_now(&mut self, r: &ToolRef) -> Option<ToolBack> {
         let target = self.tools.find(&r.tool)?;
         let t = self.tools.tools.get(target)?;
-        let group = match r.group.as_deref() {
-            Some(name) => Some(t.groups.iter().position(|g| g.name == name)?),
-            None => None,
-        };
-        let sub = match (group, r.sub.as_deref()) {
-            (Some(g), Some(name)) => Some(t.groups.get(g)?.sub_tools.iter().position(|s| s.name == name)?),
-            _ => None,
+        let (group, sub) = match (r.group.as_deref(), r.sub.as_deref()) {
+            (Some(group), Some(sub)) => t.place_of(group, sub).map(|(g, s)| (Some(g), Some(s)))?,
+            (Some(group), None) => (Some(t.groups.iter().position(|g| g.name == group)?), None),
+            (None, _) => (None, None),
         };
         let now_group = group.unwrap_or(t.selected);
         let back = ToolBack {

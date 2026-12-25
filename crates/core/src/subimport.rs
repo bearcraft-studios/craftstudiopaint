@@ -322,9 +322,9 @@ impl Session {
         // read and kept without the session: the canvas and the interface go on while a large batch is
         // (held for all of it, the app stood still for seconds, and the system offers to close an app that
         // does). Placed in one go when all are read, whatever the person did meanwhile
-        let (then, kind, dir) = self.look(|st| {
+        let (then, slot, kind, dir) = self.look(|st| {
             let tools = st.editor.tools();
-            (Hand::of(tools), kind_in_hand(tools), st.settings_dir.clone())
+            (Hand::of(tools), st.ui.slot, kind_in_hand(tools), st.settings_dir.clone())
         });
         let Gathered { files, mut problems, over } = gathered(items, unread, zipread::Left::default());
         let mut made = Vec::new();
@@ -338,7 +338,12 @@ impl Session {
             }
         }
         self.with(|st| {
+            // (the last one is in hand and its tool in use, unless the person took up another meanwhile)
+            let waits = Hand::of(st.editor.tools()) == then && !st.editor.drawing() && st.ui.slot == slot;
             let placed = place_all(st, &then, made, &mut problems);
+            if waits && !placed.is_empty() {
+                st.ui.use_hand(&mut st.editor, &mut st.touches);
+            }
             // (kept at once: the person may leave the app just then)
             if !placed.is_empty() {
                 st.keep_if_changed(true);

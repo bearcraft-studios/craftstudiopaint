@@ -1956,7 +1956,7 @@ impl Session {
         self.await_tools();
         self.with(|st| match subimport::bring_in(st, &name, bytes) {
             Ok(_) => {
-                st.ui.bump_revision();
+                st.ui.use_hand(&mut st.editor, &mut st.touches);
                 true
             }
             Err(e) => {
@@ -1974,7 +1974,7 @@ impl Session {
         self.await_tools();
         self.with(|st| match subimport::bring_in_group(st, &name, bytes) {
             Ok(_) => {
-                st.ui.bump_revision();
+                st.ui.use_hand(&mut st.editor, &mut st.touches);
                 true
             }
             Err(e) => {

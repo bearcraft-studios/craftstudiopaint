@@ -10,6 +10,7 @@ use craftstudiopaint_engine::document::{Layer, LayerKind};
 use craftstudiopaint_engine::raster::Raster;
 use craftstudiopaint_engine::stroke::{PathPoint, lay_path};
 use craftstudiopaint_engine::subtool::BrushSettings;
+use craftstudiopaint_engine::tools::SubTool;
 
 use crate::editor::Editor;
 
@@ -71,24 +72,16 @@ pub const ROUND_OPACITY_TRACK: u64 = 31;
 pub const CLEAR_DISC: u64 = 33;
 /// A face's name drawn in that face (the font list): this plus its place in the list.
 pub const FONT_NAME: u64 = 1 << 36;
-/// A sub tool's stroke preview: this plus its tool, group and place ([`sub_tool_picture`]).
+/// A sub tool's stroke preview: this plus its number ([`sub_tool_picture`]).
 pub const PREVIEW: u64 = 1 << 40;
 /// A sub tool's own icon: this plus the same.
 pub const SUB_TOOL_ICON: u64 = 1 << 42;
 
-/// The number of the picture of kind `base` ([`PREVIEW`] or [`SUB_TOOL_ICON`]) of tool `t`'s group `g`'s sub
-/// tool `s`: 8, 16 and 16 bits (a file brought in may hold some hundreds), short of the next kind's
-/// numbers. None past them.
-pub(crate) fn sub_tool_picture(base: u64, t: usize, g: usize, s: usize) -> Option<u64> {
-    let (t, g, s) = (u8::try_from(t).ok()?, u16::try_from(g).ok()?, u16::try_from(s).ok()?);
-    Some(base | (u64::from(t) << 32) | (u64::from(g) << 16) | u64::from(s))
-}
-
-/// The sub tool a picture numbered so is of.
-fn pictured(e: &Editor, base: u64, id: u64) -> Option<&craftstudiopaint_engine::tools::SubTool> {
-    let k = id.checked_sub(base)?;
-    let (t, g, s) = ((k >> 32) as usize, (k >> 16) as usize & 0xFFFF, k as usize & 0xFFFF);
-    e.tools().tools.get(t)?.groups.get(g)?.sub_tools.get(s)
+/// The number of the picture of kind `base` ([`PREVIEW`] or [`SUB_TOOL_ICON`]) of sub tool `sub`: by which
+/// sub tool it is, never by its place, which is another one's once a list changes. (Short of the next
+/// kind's numbers for the first million million sub tools.)
+pub(crate) fn sub_tool_picture(base: u64, sub: &SubTool) -> u64 {
+    base + sub.id.number()
 }
 
 /// The export preview's picture (the export as it will be written).
@@ -132,6 +125,10 @@ const MAX_SIDE: u32 = 2048;
 pub struct Images {
     wanted: HashMap<u64, Want>,
     made: HashMap<u64, UiImage>,
+    /// The settings each stroke picture shows a stroke of, and their version.
+    strokes: HashMap<u64, Stroke>,
+    /// Something is being pressed or dragged: a stroke that takes long to draw waits till it is let go.
+    pub(super) held: bool,
     /// The export preview's picture as written.
     export: Option<std::sync::Arc<super::export_look::Written>>,
     /// The settings the watermark page's preview is made with.
@@ -158,6 +155,22 @@ struct Want {
     flags: u8,
 }
 
+/// What a stroke picture shows a stroke of.
+#[derive(Debug)]
+struct Stroke {
+    settings: BrushSettings,
+    /// A number no other settings had since the app started.
+    version: u64,
+    /// The sub tool's number.
+    of: u64,
+    /// How long it took to draw the last time, milliseconds.
+    took: f64,
+}
+
+/// A stroke's picture that takes longer isn't drawn at every step of a slider (measured in a test build,
+/// a row's and the band's together: 7 ms for most of our brushes, 264 for the slowest).
+const SLOW_MS: f64 = 8.0;
+
 /// A version that changes with the size too.
 pub(super) fn versioned(version: u64, width: u32, height: u32) -> u64 {
     version.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (u64::from(width) << 32 | u64::from(height))
@@ -183,6 +196,34 @@ impl Images {
             x.flags = flags;
         }
         version
+    }
+
+    /// `want_thumb` for the picture `id` of a stroke `sub` draws: another version whenever its settings
+    /// aren't those it was last wanted with. It is drawn from these, whatever is in hand by the time the
+    /// app asks for it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn want_stroke(
+        &mut self,
+        id: u64,
+        w: f32,
+        h: f32,
+        density: f32,
+        sub: &SubTool,
+        pixels: f32,
+        flags: u8,
+    ) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let version = match self.strokes.get(&id) {
+            Some(s) if s.settings == sub.settings => s.version,
+            Some(s) if self.held && s.took > SLOW_MS && s.of == sub.id.number() => s.version,
+            last => {
+                let took = last.map_or(0.0, |s| s.took);
+                let version = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.strokes.insert(id, Stroke { settings: sub.settings.clone(), version, of: sub.id.number(), took });
+                version
+            }
+        };
+        self.want_thumb(id, w, h, density, version, pixels, flags)
     }
 
     /// The export preview's picture as written (none: not yet, or no preview open).
@@ -239,7 +280,12 @@ impl Images {
         {
             return Some(img.clone());
         }
-        let rgba = if (super::story::PAGE_THUMB..THUMBNAIL).contains(&id) {
+        let rgba = if let Some(s) = self.strokes.get_mut(&id) {
+            let from = std::time::Instant::now();
+            let rgba = stroke_picture(id, want, &s.settings);
+            s.took = from.elapsed().as_secs_f64() * 1000.0;
+            rgba
+        } else if (super::story::PAGE_THUMB..THUMBNAIL).contains(&id) {
             let p = self.pages.get(&id)?;
             scaled(p, want.width.max(1), want.height.max(1))
         } else if (SUB_TOOL_ICON..CEL_THUMBNAIL).contains(&id) {
@@ -287,7 +333,8 @@ impl Images {
 /// Sub tool `id`'s own icon in a picture as `w` wants it: whole, its sides in proportion, in the middle,
 /// clear round it.
 fn sub_tool_icon(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
-    let sub = pictured(e, SUB_TOOL_ICON, id)?;
+    let mut subs = e.tools().tools.iter().flat_map(|t| &t.groups).flat_map(|g| &g.sub_tools);
+    let sub = subs.find(|s| sub_tool_picture(SUB_TOOL_ICON, s) == id)?;
     let (pw, ph, px) = crate::imports::picture_rgba("icon", sub.icon_picture.as_ref()?).ok()?;
     let (width, height) = (w.width.max(1), w.height.max(1));
     let times = (width as f32 / pw as f32).min(height as f32 / ph as f32);
@@ -424,9 +471,6 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         PICK_DISC => disc(width, height, w.value),
         PICK_VALUE => value_bar(width, height, (w.value / 1000.0).floor(), (w.value % 1000.0) / 999.0),
         NAVIGATOR => navigator(e, width, height),
-        SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
-        PHONE_PREVIEW => stroke_preview(e.settings(), width, height, w.value, PHONE_BAND_STROKE, 0x000000, None),
-        ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
         CHECKER_DISC => checker_disc(width, height, (CHECKER_LIGHT, CHECKER_DARK), 6.0),
         CLEAR_DISC => checker_disc(width, height, (0xFFFFFF, 0x7F7F7F), 43.0 / 13.0),
@@ -462,13 +506,20 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
             });
             thumbnail(layer, width, height, w.value, w.flags, Ground { checker, flat })
         }
-        _ if id >= PREVIEW => {
-            let sub = pictured(e, PREVIEW, id)?;
-            let colour = if w.flags & ROW_DARK != 0 { 0x000000 } else { row_colour(&sub.settings) };
-            stroke_preview(&sub.settings, width, height, w.value, ROW_STROKE, colour, None)
-        }
         _ => return None,
     })
+}
+
+/// The picture `id` of a stroke drawn with `settings`: the Tool Settings palette's band, the phone's, the
+/// advanced settings', or a sub tool's row.
+fn stroke_picture(id: u64, w: Want, settings: &BrushSettings) -> Vec<u8> {
+    let (shape, colour) = match id {
+        SETTINGS_PREVIEW | ADVANCED_PREVIEW => (BAND_STROKE, 0x000000),
+        PHONE_PREVIEW => (PHONE_BAND_STROKE, 0x000000),
+        _ if w.flags & ROW_DARK != 0 => (ROW_STROKE, 0x000000),
+        _ => (ROW_STROKE, row_colour(settings)),
+    };
+    stroke_preview(settings, w.width, w.height, w.value, shape, colour, None)
 }
 
 /// Face `i`'s name drawn in its own face, `colour` (`0xRRGGBB`) on clear, its em 55 % of the
@@ -1255,8 +1306,9 @@ mod tests {
         let mut e = Editor::new(Document::new(64, 48, 72));
         let mut images = Images::default();
         // the pencil's preview draws something white on clear
-        let id = sub_tool_picture(PREVIEW, 1, 0, 0).expect("a number");
-        let v = images.want(id, 60.0, 20.0, 2.0, 1, 0.0);
+        let pencil = &e.tools().tools[1].groups[0].sub_tools[0];
+        let id = sub_tool_picture(PREVIEW, pencil);
+        let v = images.want_stroke(id, 60.0, 20.0, 2.0, pencil, 0.0, 0);
         let img = images.get(id, &e).expect("preview");
         assert_eq!((img.width, img.height, img.version), (120, 40, v));
         assert!(img.rgba.chunks(4).any(|p| p[3] > 40 && p[0] > 200));
@@ -1275,6 +1327,36 @@ mod tests {
         assert_eq!(&n.rgba[mid..mid + 4], &[255, 255, 255, 255]);
         // an id nothing asked for gives nothing
         assert!(images.get(99, &e).is_none());
+    }
+
+    #[test]
+    fn a_stroke_that_takes_long_is_drawn_when_the_slider_is_let_go() {
+        let e = Editor::new(Document::new(64, 48, 72));
+        let mut subs = e.tools().tools[1].groups[0].sub_tools.clone();
+        let mut images = Images::default();
+        let want = |images: &mut Images, sub: &SubTool, took: f64| {
+            let v = images.want_stroke(SETTINGS_PREVIEW, 60.0, 20.0, 1.0, sub, 1.0, 0);
+            images.strokes.get_mut(&SETTINGS_PREVIEW).unwrap().took = took;
+            v
+        };
+        let v = want(&mut images, &subs[0], 1.0);
+        // a quick one follows each step
+        images.held = true;
+        subs[0].settings.set_size_px(21.0);
+        let quick = want(&mut images, &subs[0], 100.0);
+        assert_ne!(quick, v);
+        // a slow one waits, but never shows another brush's stroke meanwhile
+        subs[0].settings.set_size_px(22.0);
+        assert_eq!(want(&mut images, &subs[0], 100.0), quick);
+        let other = want(&mut images, &subs[1], 100.0);
+        assert_ne!(other, quick);
+        let back = want(&mut images, &subs[0], 100.0);
+        subs[0].settings.set_size_px(3.0);
+        assert_eq!(want(&mut images, &subs[0], 100.0), back);
+        images.held = false;
+        assert_ne!(want(&mut images, &subs[0], 100.0), back);
+        let own = stroke_preview(&subs[0].settings, 60, 20, 1.0, BAND_STROKE, 0x000000, None);
+        assert_eq!(images.get(SETTINGS_PREVIEW, &e).unwrap().rgba, own);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::optools::OpSettings;
 use craftstudiopaint_engine::subtool::ToolKind;
-use craftstudiopaint_engine::tools::{SubTool, ToolSet};
+use craftstudiopaint_engine::tools::{SubTool, Tool, ToolSet};
 use serde_json::{Map, Value, json};
 
 use crate::State;
@@ -843,6 +843,8 @@ fn tools_json(e: &mut Editor, known: &mut Entries) -> Value {
             "name": t.name,
             "group": t.selected,
             "subs": t.groups.iter().map(|g| g.selected).collect::<Vec<_>>(),
+            // (and by their names: a brush whose file has gone moves the places of those after it)
+            "names": t.groups.iter().map(|g| json!([g.name, g.sub_tool().map(|s| &s.name)])).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     });
     let unit = e.prefs().text_unit;
@@ -955,11 +957,7 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>,
             continue;
         };
         let Some(ti) = find(e, tool) else { continue };
-        let place = e.tools().tools.get(ti).and_then(|t| {
-            let gi = t.groups.iter().position(|g| g.name == group)?;
-            let si = t.groups.get(gi)?.sub_tools.iter().position(|s| s.name == sub)?;
-            Some((gi, si))
-        });
+        let place = e.tools().tools.get(ti).and_then(|t| t.place_of(group, sub));
         let Some((gi, si)) = place else { continue };
         e.with_tools_quiet(|set| {
             set.select_tool(ti);
@@ -1056,13 +1054,26 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>,
             .get("subs")
             .and_then(Value::as_array)
             .map_or(Vec::new(), |s| s.iter().map(|x| x.as_u64().map(|x| x as usize)).collect());
+        let names = tv.get("names").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         e.with_tools_quiet(|set| {
             let Some(t) = set.tools.get_mut(ti) else { return };
-            if let Some(g) = g.filter(|g| *g < t.groups.len()) {
+            // where kept group `i` stands now: at its place, or where its name is (kept without names: its place)
+            let at = |t: &Tool, i: usize| match names.get(i).and_then(|n| n.get(0)?.as_str()).map(renamed) {
+                Some(name) if t.groups.get(i).is_none_or(|g| g.name != name) => {
+                    t.groups.iter().position(|g| g.name == name)
+                }
+                _ => (i < t.groups.len()).then_some(i),
+            };
+            if let Some(g) = g.and_then(|g| at(t, g)) {
                 t.selected = g;
             }
-            for (group, s) in t.groups.iter_mut().zip(&subs) {
-                if let Some(s) = s.filter(|s| *s < group.sub_tools.len()) {
+            for (i, s) in subs.iter().enumerate() {
+                let Some(group) = at(t, i).and_then(|g| t.groups.get_mut(g)) else { continue };
+                let name = names.get(i).and_then(|n| n.get(1)?.as_str());
+                let here = s.filter(|s| *s < group.sub_tools.len());
+                let is = |s: usize| group.sub_tools.get(s).is_some_and(|x| Some(x.name.as_str()) == name);
+                let by_name = || group.sub_tools.iter().position(|x| Some(x.name.as_str()) == name);
+                if let Some(s) = here.filter(|s| is(*s)).or_else(by_name).or(here) {
                     group.selected = s;
                 }
             }

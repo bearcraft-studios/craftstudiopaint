@@ -2,6 +2,8 @@
 //! ones "reset to default" brings back, and which is chosen. Each tool remembers its chosen group
 //! and each group its chosen sub tool.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::defaults::{self, ToolDef};
 use crate::optools::{self, OpSettings};
 use crate::subtool::{BrushSettings, Correction, ToolKind};
@@ -9,10 +11,42 @@ use crate::subtool::{BrushSettings, Correction, ToolKind};
 /// A sub tool of one's own's brush size, pixels (GUESS: the reference's new tool's size not known).
 pub const CUSTOM_SIZE: f32 = 10.0;
 
+/// Which sub tool one is, wherever it stands: no two have the same number as long as the app runs. One
+/// moved keeps its own, a copy is another sub tool and gets the next (so cloning gives a new one). It says
+/// nothing of what the sub tool is like: any two compare equal.
+#[derive(Debug)]
+pub struct SubToolId(u64);
+
+impl SubToolId {
+    pub fn number(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for SubToolId {
+    fn default() -> SubToolId {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        SubToolId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Clone for SubToolId {
+    fn clone(&self) -> SubToolId {
+        SubToolId::default()
+    }
+}
+
+impl PartialEq for SubToolId {
+    fn eq(&self, _: &SubToolId) -> bool {
+        true
+    }
+}
+
 /// A sub tool: its name, its settings now, and its default settings; a tool that lays no strokes
 /// (selection, fill, gradient, text) keeps its own settings beside them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubTool {
+    pub id: SubToolId,
     pub name: String,
     /// The default sub tool it was made from (its own name for a default one): copies and renamed
     /// ones are kept by it.
@@ -57,6 +91,7 @@ impl SubTool {
         settings.kind = kind;
         settings.correction = Correction::default_pen();
         SubTool {
+            id: SubToolId::default(),
             name: name.to_owned(),
             origin: String::new(),
             icon_colour: None,
@@ -109,6 +144,13 @@ impl Tool {
     pub fn group(&self) -> Option<&ToolGroup> {
         self.groups.get(self.selected)
     }
+
+    /// Where its sub tool `sub` of a group called `group` stands: the group's and its own place (two groups
+    /// may have one name, as a file brought in twice gives: the one that holds it).
+    pub fn place_of(&self, group: &str, sub: &str) -> Option<(usize, usize)> {
+        let mut named = self.groups.iter().enumerate().filter(|(_, g)| g.name == group);
+        named.find_map(|(i, g)| Some((i, g.sub_tools.iter().position(|s| s.name == sub)?)))
+    }
 }
 
 impl ToolGroup {
@@ -140,6 +182,7 @@ impl ToolSet {
                     .map(|s| {
                         let carried = s.carrier.unwrap_or_else(optools::carrier);
                         SubTool {
+                            id: SubToolId::default(),
                             name: s.name.to_owned(),
                             origin: s.name.to_owned(),
                             icon_colour: None,
@@ -189,6 +232,7 @@ impl ToolSet {
                             .map(|s| {
                                 let settings = (s.settings)();
                                 SubTool {
+                                    id: SubToolId::default(),
                                     name: s.name.to_owned(),
                                     origin: s.name.to_owned(),
                                     icon_colour: None,
@@ -212,6 +256,7 @@ impl ToolSet {
             tools,
             current,
             fallback: SubTool {
+                id: SubToolId::default(),
                 name: String::new(),
                 origin: String::new(),
                 icon_colour: None,
@@ -693,6 +738,36 @@ mod tests {
     fn named<'a>(set: &'a ToolSet, tool: &str, sub: &str) -> &'a BrushSettings {
         let t = &set.tools[set.find(tool).unwrap()];
         &t.groups.iter().flat_map(|g| &g.sub_tools).find(|s| s.name == sub).unwrap().settings
+    }
+
+    #[test]
+    fn a_sub_tool_keeps_its_number_where_it_goes_and_a_copy_has_another() {
+        let mut set = ToolSet::defaults();
+        assert!(set.select_tool(set.find("Pen").unwrap()) || set.tool().unwrap().name == "Pen");
+        let ids = |set: &ToolSet| -> Vec<u64> {
+            let subs = set.tools.iter().flat_map(|t| &t.groups).flat_map(|g| &g.sub_tools);
+            subs.map(|s| s.id.number()).collect()
+        };
+        let mut had = std::collections::BTreeSet::new();
+        assert!(ids(&set).into_iter().all(|id| had.insert(id)), "two of the defaults have one number");
+        // moved along its list
+        let first = set.group().unwrap().sub_tools[0].id.number();
+        assert!(set.move_sub_tool(0, 3));
+        assert_eq!(set.sub_tool().id.number(), first);
+        // copied, made, added from the defaults and deleted, over and over: never a number again
+        for k in 0..5 {
+            for step in 0..3 {
+                assert!(match step {
+                    0 => set.duplicate_sub_tool("Copy", None),
+                    1 => set.create_sub_tool("Mine", ToolKind::Pen, None),
+                    _ => set.add_default_sub_tool(0, 0),
+                });
+                assert!(had.insert(set.sub_tool().id.number()), "round {k}, step {step}: a number used before");
+                assert!(set.delete_sub_tool());
+            }
+        }
+        // (what it is like is all two are compared by)
+        assert_eq!(ToolSet::defaults(), ToolSet::defaults());
     }
 
     #[test]

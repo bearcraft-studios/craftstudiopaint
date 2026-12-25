@@ -1748,6 +1748,7 @@ pub fn key_of(bytes: &[u8]) -> String {
 /// an import takes the file's current settings as the defaults).
 pub fn sub_tool_of(file: SubToolFile, key: String) -> SubTool {
     let mut sub = SubTool {
+        id: craftstudiopaint_engine::tools::SubToolId::default(),
         name: file.name,
         origin: String::new(),
         icon_colour: file.icon_colour,

@@ -127,7 +127,7 @@ fn add(st: &mut State, index: usize) {
         Ok(file) => {
             let sub = crate::sut::sub_tool_of(file, m.key);
             if st.editor.tools_mut().add_sub_tool(sub) {
-                st.ui.bump_revision();
+                st.ui.use_hand(&mut st.editor, &mut st.touches);
             } else {
                 st.ui.tell("There is no tool to take this sub tool.".to_owned());
             }

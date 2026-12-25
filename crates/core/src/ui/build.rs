@@ -31,6 +31,16 @@ pub fn text_width(text: &str, size: f32) -> f32 {
     craftstudiopaint_engine::text::words_advance(text, size)
 }
 
+/// `text` as it is where it fits `room` units at `size`, else as much of its start as does with "…" after it.
+pub(super) fn words_within(text: &str, size: f32, room: f32) -> String {
+    if text_width(text, size) <= room {
+        return text.to_owned();
+    }
+    let room = room - text_width("…", size);
+    let ends = text.char_indices().map(|(i, _)| i).take_while(|i| text_width(&text[..*i], size) <= room);
+    format!("{}…", text[..ends.last().unwrap_or(0)].trim_end())
+}
+
 /// How wide `text` is at `size` in the system's interface face (the menus, the tabs, the titles and
 /// the tips), units, each letter's own advance without pair kerning (as they are measured).
 pub fn text_width_unkerned(text: &str, size: f32) -> f32 {

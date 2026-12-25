@@ -199,8 +199,9 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     // the stroke: its left half on light grey, its right half on the body (measured)
     let band = R::new(inner.x + 1.0, inner.y, inner.w - 2.0, if low { LOW_PREVIEW } else { PREVIEW });
     out.rect(R::new(band.x, band.y, band.w / 2.0, band.h), 0xB4B4B4);
-    let v = ui.images.want(images::ADVANCED_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, ui.density);
-    out.image(band, images::ADVANCED_PREVIEW, v);
+    let id = images::ADVANCED_PREVIEW;
+    let v = ui.images.want_stroke(id, band.w, band.h, ui.density, e.tools().sub_tool(), ui.density, 0);
+    out.image(band, id, v);
     // the object tool on a 3D layer: its own categories
     let on_3d = scene_shown(ui, e);
     let name = if on_3d { "Object".to_owned() } else { e.tools().sub_tool().name.clone() };

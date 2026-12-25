@@ -169,13 +169,16 @@ fn each_sub_tool_of_a_group_of_hundreds_has_its_own_picture_icon_and_press() {
     use super::super::images;
     let mut r = Rig::new(LayoutKind::Desktop);
     pack(&mut r, 300);
-    let numbers: std::collections::BTreeSet<u64> = (0..300).filter_map(|s| palettes::stroke_picture(&r.e, s)).collect();
+    let subs = &r.e.tools().group().unwrap().sub_tools;
+    let numbers: std::collections::BTreeSet<u64> =
+        subs.iter().map(|s| images::sub_tool_picture(images::PREVIEW, s)).collect();
     assert_eq!(numbers.len(), 300, "the 257th had the first one's picture");
-    // (no kind's numbers reach the next one's, however far a list goes)
-    let far = |base| images::sub_tool_picture(base, 255, 65_535, 65_535).unwrap();
+    // (no kind's numbers reach the next one's)
+    let last = subs.last().unwrap();
+    let far = |base| images::sub_tool_picture(base, last);
     assert!(far(images::PREVIEW) < images::SUB_TOOL_ICON && far(images::SUB_TOOL_ICON) < images::CEL_THUMBNAIL);
-    assert_eq!(images::sub_tool_picture(images::PREVIEW, 0, 0, 65_536), None);
     // the last row pressed is the last sub tool, not the one 256 above it
+    r.frame();
     r.ui.scroll.insert(ScrollId::SubTools, 1e6);
     r.click(Hit::SubTool(299));
     assert_eq!(r.e.tools().sub_tool().name, "P299");
@@ -187,12 +190,32 @@ fn each_sub_tool_of_a_group_of_hundreds_has_its_own_picture_icon_and_press() {
         subs[299].icon_picture = Some(png([250, 10, 10, 255]));
         subs[299 - 256].icon_picture = Some(png([10, 10, 250, 255]));
     });
-    let id = images::sub_tool_picture(images::SUB_TOOL_ICON, tool, group, 299).unwrap();
+    let id = images::sub_tool_picture(images::SUB_TOOL_ICON, r.e.tools().sub_tool());
     let shown = r.frame().shapes.iter().filter(|s| matches!(s, Shape::Image { id: i, .. } if *i == id)).count();
     assert!(shown >= 1, "the icon isn't shown");
     let px = r.ui.images.get(id, &r.e).expect("the icon").rgba;
     let middle = px.len() / 8 * 4 + 2 * (px.len() / 4).isqrt();
     assert_eq!(px.get(middle..middle + 4), Some(&[250, 10, 10, 255][..]));
+}
+
+#[test]
+fn slow_strokes_pictures_wait_only_while_something_is_held() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let track = r.rect(Hit::Slider(SliderId::BrushSize));
+    let (x, y) = (track.x + track.w / 2.0, track.y + track.h / 2.0);
+    let held = |r: &mut Rig| {
+        r.frame();
+        r.ui.images.held
+    };
+    assert!(!held(&mut r));
+    r.ev(Phase::Down, x, y);
+    r.ev(Phase::Move, x, y + 20.0);
+    assert!(held(&mut r));
+    let revision = r.ui.shown_revision(&r.e, &r.t);
+    r.ev(Phase::Up, x, y + 20.0);
+    // (the app asks for the frame that draws them)
+    assert_ne!(r.ui.shown_revision(&r.e, &r.t), revision);
+    assert!(!held(&mut r));
 }
 
 #[test]

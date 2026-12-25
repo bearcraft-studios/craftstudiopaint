@@ -312,7 +312,8 @@ fn simple_modes_brush_list_shows_each_sub_tools_stroke_and_scrolls() {
         let f = h.r.frame();
         let count = h.r.e.tools().group().expect("a group").sub_tools.len();
         for i in 0..3 {
-            let id = palettes::stroke_picture(&h.r.e, i).expect("a stroke");
+            let sub = &h.r.e.tools().group().expect("a group").sub_tools[i];
+            let id = super::super::images::sub_tool_picture(super::super::images::PREVIEW, sub);
             let b = h.r.rect(Hit::SubTool(i as u16));
             let inside = f.shapes.iter().any(|s| {
                 matches!(s, Shape::Image { x, y, w, h, id: n, .. }

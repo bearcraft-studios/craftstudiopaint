@@ -10,6 +10,7 @@ mod anim1;
 mod anim2;
 mod auto1;
 mod bar1;
+mod brushes1;
 mod clip1;
 mod colours1;
 mod docks1;

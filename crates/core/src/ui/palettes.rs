@@ -6,6 +6,7 @@ use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::optools::{GradientTool, OpSettings, SelectShape};
 use craftstudiopaint_engine::subtool::{MAX_SIZE, MIN_SIZE};
+use craftstudiopaint_engine::tools::SubTool;
 
 use super::Ui;
 use super::build::text_width;
@@ -692,11 +693,11 @@ fn own_icon(out: &mut Out, ui: &mut Ui, e: &Editor, tool: usize, r: R) -> bool {
     let place = || {
         let t = e.tools().tools.get(tool)?;
         let g = t.group()?;
-        let picture = g.sub_tool()?.icon_picture.as_ref()?;
-        Some((images::sub_tool_picture(images::SUB_TOOL_ICON, tool, t.selected, g.selected)?, picture))
+        let sub = g.sub_tool()?;
+        Some((images::sub_tool_picture(images::SUB_TOOL_ICON, sub), sub.icon_picture.as_ref()?))
     };
     let Some((id, picture)) = place() else { return false };
-    // (another picture at the same place is another version)
+    // (another picture for the same sub tool is another version)
     let version = picture.iter().fold(7u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
     let v = ui.images.want(id, r.w, r.h, ui.density, version, 0.0);
     out.image(r, id, v);
@@ -926,20 +927,19 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let mut gradients: Vec<Option<Vec<u32>>> = Vec::new();
     // the locked sub tools' rows (a padlock by the name, the official guide)
     let mut locks: Vec<bool> = Vec::new();
-    let names: Vec<(String, Option<u64>, Icon)> = match mode {
+    let names: Vec<(String, Option<&SubTool>, Icon)> = match mode {
         ToolMode::Draw => {
             let set = e.tools();
             set.group().map_or(Vec::new(), |grp| {
                 grp.sub_tools
                     .iter()
-                    .enumerate()
-                    .map(|(s, sub)| {
+                    .map(|sub| {
                         gradients.push(match &sub.op {
                             Some(OpSettings::Gradient(gt)) => Some(gradient_colours(gt, e, true)),
                             _ => None,
                         });
                         locks.push(sub.is_locked());
-                        (sub.name.clone(), stroke_picture(e, s), sub_tool_icon(sub.op.as_ref(), icon))
+                        (sub.name.clone(), draws_strokes(sub).then_some(sub), sub_tool_icon(sub.op.as_ref(), icon))
                     })
                     .collect()
             })
@@ -972,6 +972,12 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // the tablet app's thumb the share of the rows shown whole (measured in landscape: 10 px of the
     // 70 px track, seven rows of which one shows whole; their pixels' share would be 12 px)
     let share = tablet.then(|| (view.h / row_h).floor().max(1.0) / count.max(1) as f32);
+    let (group, number) = match mode {
+        ToolMode::Draw => (e.tools().tool().map_or(0, |t| t.selected), e.tools().sub_tool().id.number()),
+        _ => (usize::from(ui.comic_group), 0),
+    };
+    let hand = [u64::from(ui.slot), group as u64, chosen as u64, number];
+    show_chosen(ui, hand, (chosen / across) as f32 * row_h, row_h, view.h);
     let offset = scroll_list_by(out, ui, ScrollId::SubTools, view, count as f32 * row_h, share, th);
     // (the phone's cells reach the panel's right, no track while they fit: measured)
     let room = if cells && fits { view.w } else { view.w - track_space(ui) };
@@ -1046,12 +1052,13 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 let bar = R::new(row.x + 1.0, row.y + 1.0, (row.w * 0.63).min(128.0), (full_row - line) * 0.64);
                 gradient_bar(out, bar, &colours, th);
             }
-            (Some(id), None) => {
+            (Some(sub), None) => {
                 // measured: the preview's area 191 × 35 units from the row's corner, drawn in
                 // screen pixels (the name over it)
                 let p = R::new(row.x, row.y, row.w.min(images::ROW_AREA.0), row.h.min(images::ROW_AREA.1));
                 let dark = if ui.theme == ThemeKind::Light { images::ROW_DARK } else { 0 };
-                let v = ui.images.want_thumb(id, p.w, p.h, ui.density, 1, ui.density, dark);
+                let id = images::sub_tool_picture(images::PREVIEW, sub);
+                let v = ui.images.want_stroke(id, p.w, p.h, ui.density, sub, ui.density, dark);
                 out.image(p, id, v);
             }
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
@@ -1124,6 +1131,18 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.unclip();
 }
 
+/// Another sub tool in hand than when the Tool Group palette's list was last drawn (`hand`: its tool, group,
+/// place and number), however it was taken (a press, a key, Quick Access, a file brought in, the last
+/// run's): the list `view` tall goes no further than it takes to show its whole row, `row` tall at `top`.
+/// After that the list stays where it is scrolled to.
+fn show_chosen(ui: &mut Ui, hand: [u64; 4], top: f32, row: f32, view: f32) {
+    if view < 1.0 || ui.list_hand.replace(hand) == Some(hand) {
+        return;
+    }
+    let at = ui.scroll.get(&ScrollId::SubTools).copied().unwrap_or(0.0);
+    ui.scroll.insert(ScrollId::SubTools, at.max(top + row - view).min(top));
+}
+
 /// GUESS (not measured): a locked sub tool's padlock, its box's size and the room after it before
 /// the name's box.
 pub(crate) const SUB_LOCK_MARK: (f32, f32) = (12.0, 3.0);
@@ -1177,28 +1196,23 @@ fn subs_of(mode: ToolMode, comic_group: u8) -> Vec<(String, Icon)> {
     }
 }
 
-/// The picture of the stroke sub tool `s` of the group in hand draws; none for a tool that lays no
-/// strokes, which shows its icon (the selection pens their stroke, as measured).
-pub(crate) fn stroke_picture(e: &Editor, s: usize) -> Option<u64> {
-    stroke_picture_in(e, e.tools().tool()?.selected, s)
+/// Whether `sub` shows a stroke it draws; a tool that lays no strokes shows its icon (the selection pens
+/// their stroke, as measured).
+pub(crate) fn draws_strokes(sub: &SubTool) -> bool {
+    match &sub.op {
+        None => true,
+        Some(OpSettings::Select(st)) => st.shape == SelectShape::Pen,
+        Some(_) => false,
+    }
 }
 
 /// Whether the tool in hand lays paint with a brush (its size and opacity its own).
 pub(crate) fn paints(e: &Editor) -> bool {
-    e.tools().tool().is_some_and(|t| stroke_picture(e, t.groups.get(t.selected).map_or(0, |g| g.selected)).is_some())
-}
-
-/// The same for sub tool `s` of the tool in hand's group `g`.
-pub(crate) fn stroke_picture_in(e: &Editor, g: usize, s: usize) -> Option<u64> {
-    let set = e.tools();
-    let t = set.current();
-    let sub = set.tool()?.groups.get(g)?.sub_tools.get(s)?;
-    let pen = matches!(&sub.op, Some(OpSettings::Select(st)) if st.shape == SelectShape::Pen);
-    (sub.op.is_none() || pen).then(|| images::sub_tool_picture(images::PREVIEW, t, g, s)).flatten()
+    e.tools().group().and_then(|g| g.sub_tool()).is_some_and(draws_strokes)
 }
 
 /// Whether `sub` is the plain lasso.
-pub(crate) fn is_lasso(sub: &craftstudiopaint_engine::tools::SubTool) -> bool {
+pub(crate) fn is_lasso(sub: &SubTool) -> bool {
     matches!(&sub.op, Some(OpSettings::Select(s)) if s.shape == SelectShape::Lasso && !s.magnetic)
 }
 
@@ -1347,7 +1361,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(R::new(full.x, full.y, full.w / 2.0, full.h), 0xB4B4B4);
             // (the phone's wave runs over most of the band: measured)
             let id = if phone { images::PHONE_PREVIEW } else { images::SETTINGS_PREVIEW };
-            let v = ui.images.want(id, full.w, full.h, ui.density, e.revision() / 64, ui.density);
+            let v = ui.images.want_stroke(id, full.w, full.h, ui.density, e.tools().sub_tool(), ui.density, 0);
             out.image(full, id, v);
         }
         (true, Some(OpSettings::Gradient(g))) => {
@@ -1890,6 +1904,8 @@ fn tablet_setting_row(
             out.unclip();
             let shown = options.get(*selected as usize).cloned().unwrap_or_default();
             let words = if row.enabled { shade(th, TABLET_CHOICE_WORDS, th.text) } else { th.text_disabled };
+            // (the reference's own words fit where measured; longer ones end with "…": ours)
+            let shown = super::build::words_within(&shown, TABLET_TEXT, (b.w - px(12.0)) / k);
             out.text(R::new(b.x + px(6.0), b.y, b.w - px(12.0), b.h), shown, TABLET_TEXT, words, Align::Centre);
             if row.enabled {
                 out.hit(b, Hit::Choice(ChoiceId::Prop(row.item)));
@@ -2039,6 +2055,7 @@ pub(super) fn setting_row(
             out.text(R::new(label_x, top, lw, row_h), row.label.clone(), TEXT, text_c, Align::Left);
             out.round(field, th.field, 2.0);
             let shown = options.get(selected as usize).cloned().unwrap_or_default();
+            let shown = super::build::words_within(&shown, TEXT, field.w - 22.0);
             out.text(R::new(field.x + 4.0, field.y, field.w - 22.0, field.h), shown, TEXT, text_c, Align::Centre);
             out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
             // a folded section's head opens or closes it (ours, not measured)
