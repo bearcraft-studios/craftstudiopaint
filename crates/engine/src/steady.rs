@@ -10,8 +10,8 @@
 //!   from sample to sample, and narrows past a distance the level sets. "More when slow": low
 //!   levels go by the last 30 samples, from none, and widen up to 50 where they lie less than
 //!   2.5 screen pixels apart and run straight.
-//! - **While the pen is held** the line is shown on to it, its end as wide as the rest
-//!   ([`Steady::trail`]).
+//! - **While the pen is held** a thin line stabilized little is shown on to it, its end as wide as the
+//!   rest ([`Steady::trail`]); any other ends where it got to, half a window behind the pen.
 //! - **When a pen lifts** it counts as staying where it is without pressure: the line runs on to it
 //!   while the mean pressure falls to nothing. So the end thins as far as the sub tool's size
 //!   follows the pressure, and not at all where it doesn't. A finger has no pressure to lose: its
@@ -376,12 +376,20 @@ mod tests {
         let s = pen(78);
         let mut e = engine(&s).on_tablet(true);
         let laid = line(&mut e, 700, 2.0, 240.0);
-        // the line trails by half the window of 101 samples; shown on to the pen, all as wide
+        // the line trails by half the window of 101 samples, all as wide, and ends there
         let behind = 1398.0 - laid.last().unwrap().x;
         assert!((97.0..108.0).contains(&behind), "{behind}");
         let held = e.tail();
         assert!(held.iter().all(|d| (d.radius - 20.0).abs() < 0.01), "{:?}", held.last());
-        assert!((held.last().unwrap().x - 1398.0).abs() < 6.0, "{:?}", held.last());
+        assert!(held.iter().all(|d| d.x < 1398.0 - 96.0), "{:?}", held.last());
+        // a thin one at a low level is shown on to the pen
+        let mut thin = pen(6);
+        thin.set_size_px(30.0);
+        let mut f = engine(&thin).on_tablet(true);
+        line(&mut f, 700, 2.0, 240.0);
+        let held = f.tail();
+        assert!(held.iter().all(|d| (d.radius - 15.0).abs() < 0.01), "{:?}", held.last());
+        assert!((held.last().unwrap().x - 1398.0).abs() < 4.0, "{:?}", held.last());
         // lifted, it thins to the pen as the square root of what is left (measured at a desk)
         let end = e.finish().more;
         for d in [80.0f32, 56.0, 40.0, 26.0, 15.0, 7.0] {
@@ -399,6 +407,58 @@ mod tests {
             assert!(end.iter().all(|d| (d.radius - 20.0).abs() < 0.01), "pen {by_pen}: {:?}", end.last());
             assert!((end.last().unwrap().x - 1398.0).abs() < 6.0, "pen {by_pen}: {:?}", end.last());
         }
+    }
+
+    #[test]
+    fn a_held_line_at_a_high_level_only_ever_grows() {
+        // a loop drawn at 240 samples a second, 42 px wide at level 82: what shows while the pen is held is
+        // the line that stays, never a piece on to the pen that the next samples bend another way
+        let mut s = pen(82);
+        s.set_size_px(42.0);
+        s.correction.by_speed = true;
+        s.correction.mode = StabilizationMode::LessWhenFast;
+        let at = |i: i32| {
+            let t = i as f32 / 240.0;
+            (300.0 * (t * 4.0).cos() + 400.0 * t, 300.0 * (t * 4.0).sin())
+        };
+        let mut e = engine(&s).on_tablet(true);
+        let mut shown: Vec<(f32, f32)> = Vec::new();
+        let mut laid: Vec<Dab> = Vec::new();
+        for i in 0..480 {
+            let (x, y) = at(i);
+            laid.extend(e.add(Sample::new(x, y, 1.0, f64::from(i) / 240.0)));
+            shown.extend(e.tail().last().map(|d| (d.x, d.y)));
+        }
+        laid.extend(e.finish().more);
+        let near = |x: f32, y: f32| laid.iter().map(|d| (d.x - x).hypot(d.y - y)).fold(f32::MAX, f32::min);
+        let worst = shown.iter().map(|(x, y)| near(*x, *y)).fold(0.0f32, f32::max);
+        assert!(!shown.is_empty() && worst < 4.0, "an end shown {worst} px off the line that stays");
+        // lifted, the line comes to the pen
+        let (x, y) = at(479);
+        assert!(near(x, y) < 6.0, "{}", near(x, y));
+    }
+
+    #[test]
+    fn which_lines_are_shown_on_to_the_pen() {
+        let ahead = |change: &dyn Fn(&mut BrushSettings)| {
+            let mut s = pen(10);
+            s.set_size_px(14.0);
+            change(&mut s);
+            let mut e = engine(&s).on_tablet(true);
+            line(&mut e, 300, 2.0, 240.0);
+            e.tail().last().is_some_and(|d| d.x > 590.0)
+        };
+        assert!(ahead(&|_| ()));
+        // too much stabilization for its width, a soft tip sooner; too wide at any level
+        assert!(ahead(&|s| s.set_size_px(25.0)) && !ahead(&|s| s.set_size_px(26.0)));
+        assert!(!ahead(&|s| (s.tip.hardness, s.correction.stabilization) = (50.0, 11)));
+        assert!(!ahead(&|s| {
+            s.set_size_px(51.0);
+            s.correction.stabilization = 4;
+        }));
+        // dabs set apart, a second brush
+        assert!(!ahead(&|s| (s.stroke.gap, s.stroke.interval) = (crate::subtool::Gap::Fixed, 21.0)));
+        assert!(!ahead(&|s| s.dual.on = true));
     }
 
     #[test]

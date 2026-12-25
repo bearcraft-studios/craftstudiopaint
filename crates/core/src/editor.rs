@@ -2958,9 +2958,12 @@ mod tests {
         assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
         e.stroke_end();
         assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
-        // on a tablet it is as wide to the pen while held, and thins once the pen lifts, a finger's
-        // not (a pen whose size follows the pressure from nothing)
-        for (finger, held_wide, end_wide) in [(false, true, false), (true, true, true)] {
+        // on a tablet a line stabilized as much for its width ends behind the held pen, as wide as the
+        // rest, and runs on to it once the pen lifts, thinning, a finger's not (a pen whose size follows the
+        // pressure from nothing); one stabilized little is shown on to the pen
+        for (finger, level, held_wide, end_wide) in
+            [(false, 78, false, false), (true, 78, false, true), (false, 20, true, false)]
+        {
             let mut e = editor();
             e.set_on_tablet(true);
             e.set_finger(finger);
@@ -2968,7 +2971,7 @@ mod tests {
             let s = e.tools_mut().settings_mut();
             s.size = craftstudiopaint_engine::subtool::BrushSettings::round(12.0).size;
             s.size_effector = craftstudiopaint_engine::dynamics::Effector::pressure(0.0);
-            s.correction.stabilization = 78;
+            s.correction.stabilization = level;
             s.correction.by_speed = false;
             s.start_end.start = false;
             s.start_end.end = false;
@@ -2979,8 +2982,10 @@ mod tests {
             let wide = |e: &Editor, x: u32| (30..70).filter(|y| pixel(e, x, *y)[3] > 128).count();
             e.flush();
             assert_eq!(wide(&e, 130) >= 10, held_wide, "held, finger {finger}: {}", wide(&e, 130));
+            assert!(wide(&e, 60) >= 10 && (held_wide || wide(&e, 125) == 0));
             e.stroke_end();
             assert_eq!(wide(&e, 130) >= 10, end_wide, "lifted, finger {finger}: {}", wide(&e, 130));
+            assert!(wide(&e, 120) > 1, "lifted, it comes to the pen");
         }
         // a mouse's line isn't stabilized: full width to its end
         let mut e = editor();

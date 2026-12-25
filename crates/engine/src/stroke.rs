@@ -36,7 +36,7 @@ use crate::random::Random;
 use crate::rulers::{Ruler, nearest_on};
 use crate::steady::Steady;
 use crate::subtool::{
-    AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, InOutKind, JitterTarget, Repeat,
+    AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, Gap, InOutKind, JitterTarget, Repeat,
     Spray, StabilizationMode, StrokeSettings, direction, soft_density_share, soft_gap_factor, target,
 };
 
@@ -422,6 +422,14 @@ pub struct StrokeEngine {
     steady: Option<Steady>,
 }
 
+/// What a line shown on to the held pen keeps to ([`StrokeEngine::tail`]): the widest it is, canvas
+/// pixels; the most its level times its width comes to, with a hard tip and a soft one; the widest fixed
+/// gap, percent.
+const SHOWN_SIZE: f32 = 50.0;
+const SHOWN_HARD: f32 = 250.0;
+const SHOWN_SOFT: f32 = 150.0;
+const SHOWN_GAP: f32 = 20.0;
+
 impl StrokeEngine {
     /// A stroke of `settings` in the colours `main` and `sub`, at `zoom` screen pixels a canvas
     /// pixel, its random values seeded by `seed`.
@@ -542,13 +550,26 @@ impl StrokeEngine {
         out
     }
 
+    /// Whether a line stabilized as it comes ([`crate::steady`]) is shown on to the held pen: only a thin
+    /// one that is stabilized little, its tip round and its dabs close (read). Any other ends where it
+    /// got to and runs on to the pen as that lifts: the piece between the two, far from it at a high level,
+    /// would turn, curl and jump with every sample.
+    fn shows_to_pen(&self) -> bool {
+        let (s, size) = (&self.s, self.main_walker.base_size(&self.s, self.zoom));
+        let level = f32::from(s.correction.stabilization.min(100));
+        let most = if s.tip.hardness >= 90.0 { SHOWN_HARD } else { SHOWN_SOFT };
+        let apart = s.stroke.gap == Gap::Fixed && s.stroke.interval > SHOWN_GAP;
+        size <= SHOWN_SIZE && level * size <= most && !apart && !s.dual.on
+    }
+
     /// The stroke's end as it would be laid were the pen lifted now: the line's piece still waiting
     /// for the next sample, and the points waiting for their stabilization windows, tapering to the
     /// pen. Shown while the pen is held and laid afresh each time (nothing here is kept);
     /// [`StrokeEngine::finish`] lays the same.
     pub fn tail(&self) -> Vec<Dab> {
         let waiting: Vec<PathPoint> = match &self.steady {
-            Some(steady) => steady.trail(),
+            Some(steady) if self.shows_to_pen() => steady.trail(),
+            Some(_) => Vec::new(),
             None => (self.smoothed..self.raw.len()).filter_map(|i| self.smoothed_point(i, true)).collect(),
         };
         let first = self.main_walker.first.is_some() || self.dual_walker.as_ref().is_some_and(|w| w.first.is_some());
