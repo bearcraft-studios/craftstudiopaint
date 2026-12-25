@@ -513,7 +513,9 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         }
         _ => return None,
     };
-    Some(PropertyRow::new(id, label, control))
+    // (a picture's edge is its own)
+    let idle = id == item::HARDNESS && !s.tip.is_circle();
+    Some(PropertyRow::new(id, label, control).greyed_if(idle))
 }
 
 fn buttons(icons: &[Icon], selected: usize) -> Control {
@@ -3789,6 +3791,12 @@ mod tests {
         // hardness, its tip being a circle); not numbers and unknown items are refused
         assert!(set_property(&mut e, item::HARDNESS, 1.0));
         assert_eq!(e.settings().tip.hardness, 30.0);
+        // a tip that is a picture has no hardness: its row is greyed
+        e.tools_mut().settings_mut().tip.pictures = vec![craftstudiopaint_engine::materials::tip::PENCIL_SIDE];
+        let row = palette_row(item::HARDNESS, e.settings()).expect("a row");
+        assert!(!row.enabled && !set_property(&mut e, item::HARDNESS, 2.0));
+        e.tools_mut().settings_mut().tip.pictures.clear();
+        assert!(palette_row(item::HARDNESS, e.settings()).is_some_and(|r| r.enabled));
         assert!(!set_property(&mut e, item::SIZE, f32::NAN));
         assert!(!set_property(&mut e, 99_999, 1.0));
         // the blender's own rows

@@ -701,8 +701,9 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
                 selected: u32::from(!s.tip.pictures.is_empty()),
             },
         ),
-        shown::HARDNESS => grey(panels::palette_row(id, s)?, s.tip.pictures.is_empty()),
-        shown::THICKNESS | shown::THICKNESS_DIRECTION | shown::ANGLE | shown::FLOW => panels::palette_row(id, s)?,
+        shown::HARDNESS | shown::THICKNESS | shown::THICKNESS_DIRECTION | shown::ANGLE | shown::FLOW => {
+            panels::palette_row(id, s)?
+        }
         FLIP_H => grey(
             new_row(id, "Flip horizontal", list(&FLIP_NAMES, s.tip.flip_horizontal.code() as usize)),
             !s.tip.pictures.is_empty(),
