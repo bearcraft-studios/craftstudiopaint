@@ -3,6 +3,7 @@
 //! file's names are read from its table directory and name table alone; the rest of it only when
 //! the face is first drawn.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, PoisonError, RwLock};
@@ -65,6 +66,29 @@ impl Face {
         };
         Some((bytes, self.info.index))
     }
+
+    /// Whether it has character `c`, read from its character map alone.
+    fn has(&self, c: char) -> bool {
+        let map = match &self.path {
+            None => character_map(&mut { BUILT_IN }, self.info.index),
+            Some(p) => std::fs::File::open(p).ok().and_then(|mut f| character_map(&mut f, self.info.index)),
+        };
+        map.is_some_and(|map| maps(&map, c))
+    }
+}
+
+/// The character map (`cmap`) of face `index` of a font file.
+fn character_map(src: &mut impl Parts, index: u32) -> Option<Vec<u8>> {
+    let start = *face_starts(src)?.get(usize::try_from(index).ok()?)?;
+    let (at, len) = table(&directory(src, start)?, b"cmap")?;
+    src.part(at, len)
+}
+
+/// Whether character map `map` has a letter for `c`.
+fn maps(map: &[u8], c: char) -> bool {
+    let Some(table) = ttf_parser::cmap::Table::parse(map) else { return false };
+    let mut maps = table.subtables.into_iter().filter(|s| s.is_unicode());
+    maps.any(|s| s.glyph_index(u32::from(c)).is_some_and(|g| g.0 != 0))
 }
 
 fn read_whole(path: &Path) -> Option<Box<[u8]>> {
@@ -107,41 +131,49 @@ fn be32(b: &[u8], at: usize) -> Option<u32> {
 /// The faces a font file holds that we can draw: those with a character map and outlines, not
 /// hidden (a name starting with a dot).
 fn scan(src: &mut impl Parts) -> Vec<FaceInfo> {
-    let Some(head) = src.part(0, 12) else { return Vec::new() };
-    let starts: Vec<u32> = if head.get(..4) == Some(b"ttcf".as_slice()) {
-        let n = be32(&head, 8).unwrap_or(0).min(MOST_FACES);
-        let Some(list) = src.part(12, n * 4) else { return Vec::new() };
-        (0..n as usize).filter_map(|i| be32(&list, i * 4)).collect()
-    } else {
-        vec![0]
-    };
+    let starts = face_starts(src).unwrap_or_default();
     starts.into_iter().zip(0u32..).filter_map(|(at, index)| scan_face(src, at, index)).collect()
 }
 
-fn scan_face(src: &mut impl Parts, at: u32, index: u32) -> Option<FaceInfo> {
+/// Where the faces of a font file start in it (a collection's each).
+fn face_starts(src: &mut impl Parts) -> Option<Vec<u32>> {
+    let head = src.part(0, 12)?;
+    if head.get(..4) != Some(b"ttcf".as_slice()) {
+        return Some(vec![0]);
+    }
+    let n = be32(&head, 8).unwrap_or(0).min(MOST_FACES);
+    let list = src.part(12, n * 4)?;
+    Some((0..n as usize).filter_map(|i| be32(&list, i * 4)).collect())
+}
+
+/// The list of tables of the face that starts at `at`: 16 bytes each, its name, checksum, place and
+/// length.
+fn directory(src: &mut impl Parts, at: u32) -> Option<Vec<u8>> {
     let dir = src.part(at, 12)?;
     let kind = dir.get(..4)?;
     if kind != [0, 1, 0, 0] && kind != b"true" && kind != b"OTTO" {
         return None;
     }
-    let tables = u32::from(be16(&dir, 4)?);
-    let records = src.part(at.checked_add(12)?, tables * 16)?;
-    let find = |tag: &[u8; 4]| {
-        records
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .find(|r| r.starts_with(tag))
-            .and_then(|r| Some((be32(r, 8)?, be32(r, 12)?.min(MOST_TABLE))))
-    };
+    src.part(at.checked_add(12)?, u32::from(be16(&dir, 4)?) * 16)
+}
+
+/// The place and the length of table `tag` in a face's list of them (no more of it than we read).
+fn table(records: &[u8], tag: &[u8; 4]) -> Option<(u32, u32)> {
+    let r = records.as_chunks::<16>().0.iter().find(|r| r.starts_with(tag))?;
+    Some((be32(r, 8)?, be32(r, 12)?.min(MOST_TABLE)))
+}
+
+fn scan_face(src: &mut impl Parts, at: u32, index: u32) -> Option<FaceInfo> {
+    let records = directory(src, at)?;
+    let find = |tag: &[u8; 4]| table(&records, tag);
     find(b"cmap")?;
     // outlines we can draw (TrueType's; CFF too)
     if find(b"glyf").is_none() && find(b"CFF ").is_none() {
         return None;
     }
     let (offset, len) = find(b"name")?;
-    let table = src.part(offset, len)?;
-    let names = ttf_parser::name::Table::parse(&table)?.names;
+    let held = src.part(offset, len)?;
+    let names = ttf_parser::name::Table::parse(&held)?.names;
     let family = pick_name(names, &[name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY])?;
     let style =
         pick_name(names, &[name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]).unwrap_or_else(|| "Regular".to_owned());
@@ -255,6 +287,79 @@ pub fn styled(face: &Face, bold: bool, italic: bool) -> Option<&'static Face> {
         .copied()
 }
 
+/// The families the systems set letters in that a text's own face hasn't, first asked first: Japanese,
+/// Chinese and Korean, then the scripts of South East Asia, the Near East and India, then signs
+/// (Windows', Apple's and Android's / Linux's of each).
+const STAND_IN_FAMILIES: [&str; 40] = [
+    "Yu Gothic",
+    "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN",
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    "Meiryo",
+    "Microsoft YaHei",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Microsoft JhengHei",
+    "PingFang TC",
+    "Noto Sans CJK TC",
+    "Malgun Gothic",
+    "Apple SD Gothic Neo",
+    "Noto Sans CJK KR",
+    "Noto Sans KR",
+    "Leelawadee UI",
+    "Thonburi",
+    "Noto Sans Thai",
+    "Segoe UI",
+    "Geeza Pro",
+    "Noto Naskh Arabic",
+    "Noto Sans Arabic",
+    "Arial Hebrew",
+    "Noto Sans Hebrew",
+    "Nirmala UI",
+    "Kohinoor Devanagari",
+    "Noto Sans Devanagari",
+    "Noto Sans Bengali",
+    "Noto Sans Tamil",
+    "Ebrima",
+    "Gadugi",
+    "Segoe UI Symbol",
+    "Segoe UI Emoji",
+    "Apple Symbols",
+    "Noto Sans Symbols",
+    "Noto Sans Symbols 2",
+    "DejaVu Sans",
+];
+
+/// The regular face standing in for a face that hasn't character `c`: of the families the systems keep
+/// for it ([`STAND_IN_FAMILIES`]), else the first face listed that has it (a regular one before the
+/// others); none when none has. Each character is looked for once, until more faces are listed; only
+/// the faces' character maps are read for it.
+pub fn standing_in(c: char) -> Option<&'static Face> {
+    /// The face found and how many were listed then.
+    type Found = HashMap<char, (Option<&'static Face>, usize)>;
+    static FOUND: OnceLock<RwLock<Found>> = OnceLock::new();
+    let found = FOUND.get_or_init(RwLock::default);
+    let list = faces();
+    if let Some((face, of)) = found.read().unwrap_or_else(PoisonError::into_inner).get(&c)
+        && (face.is_some() || *of == list.len())
+    {
+        return *face;
+    }
+    let regular = |f: &Face| f.info.style.eq_ignore_ascii_case("Regular") || f.info.style == "W3";
+    let place = |f: &Face| {
+        let family = STAND_IN_FAMILIES.iter().position(|n| *n == f.info.family).unwrap_or(STAND_IN_FAMILIES.len());
+        (family, !regular(f))
+    };
+    let mut asked = list.clone();
+    asked.sort_by_key(|f| place(f));
+    let face = asked.into_iter().find(|f| f.has(c));
+    found.write().unwrap_or_else(PoisonError::into_inner).insert(c, (face, list.len()));
+    face
+}
+
 /// The built-in face.
 pub fn built_in() -> &'static Face {
     static FACE: OnceLock<&'static Face> = OnceLock::new();
@@ -315,6 +420,38 @@ pub fn register_folders(dirs: &[PathBuf], depth: usize) -> usize {
     list.len() - before
 }
 
+/// The built-in face's file with character `c` alone, drawn as its A, under the family name `family`
+/// (as long as "Inter").
+#[cfg(test)]
+pub(crate) fn face_with(c: char, family: &str) -> Vec<u8> {
+    let wide = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    let (from, to) = (wide("Inter"), wide(family));
+    let mut file = BUILT_IN.to_vec();
+    for at in 0..file.len() - from.len() {
+        if file[at..].starts_with(&from) {
+            file[at..at + to.len()].copy_from_slice(&to);
+        }
+    }
+    let a = ttf_parser::Face::parse(BUILT_IN, 0).expect("the face").glyph_index('A').expect("its A");
+    // a map of one group (format 12) in place of its own, at the file's end
+    let mut map: Vec<u8> = Vec::new();
+    for v in [0u16, 1, 3, 10] {
+        map.extend(v.to_be_bytes());
+    }
+    map.extend(12u32.to_be_bytes());
+    map.extend([0, 12, 0, 0]);
+    for v in [28, 0, 1, u32::from(c), u32::from(c), u32::from(a.0)] {
+        map.extend(v.to_be_bytes());
+    }
+    let tables = usize::from(be16(&file, 4).expect("a count"));
+    let record = (0..tables).map(|i| 12 + 16 * i).find(|&at| &file[at..at + 4] == b"cmap").expect("its map");
+    let at = u32::try_from(file.len()).expect("a file");
+    file[record + 8..record + 12].copy_from_slice(&at.to_be_bytes());
+    file[record + 12..record + 16].copy_from_slice(&u32::try_from(map.len()).expect("a map").to_be_bytes());
+    file.extend(map);
+    file
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +468,22 @@ mod tests {
         assert!(built_in().data().is_some_and(|(d, i)| d.len() == BUILT_IN.len() && i == 0));
         assert!(faces_in(b"not a font").is_empty());
         assert!(is_font_file(Path::new("a/B.TTC")) && !is_font_file(Path::new("a.txt")));
+    }
+
+    #[test]
+    fn a_letter_the_face_hasnt_is_looked_for_in_the_others_and_found_once_they_are_listed() {
+        // (a sign no face of the systems has either, and one no other test sets text in)
+        let c = '\u{F0F61}';
+        assert!(!built_in().has(c) && built_in().has('A'));
+        assert!(standing_in(c).is_none());
+        let dir = std::env::temp_dir().join(format!("craftpaint-stand-in-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(dir.join("one.ttf"), face_with(c, "Enter")).expect("a file");
+        assert_eq!(register_folders(std::slice::from_ref(&dir), 1), 1);
+        let face = standing_in(c).expect("the face just listed");
+        assert_eq!(face.info.postscript, "Enter-Regular");
+        assert!(face.has(c) && !face.has('A'));
+        assert_eq!(standing_in('A').map(|f| f.info.family.as_str()), Some("Inter"));
     }
 
     #[test]

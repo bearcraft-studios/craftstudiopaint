@@ -138,6 +138,8 @@ targets:
           - -framework
           - CoreGraphics
           - -framework
+          - CoreText
+          - -framework
           - QuartzCore
           - -framework
           - Metal

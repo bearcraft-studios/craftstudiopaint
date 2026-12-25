@@ -11,7 +11,7 @@ use std::sync::Arc;
 use craftstudiopaint_gpu::{Gpu, wgpu};
 use egui::epaint::FontColorTransferFunction;
 
-use super::{Pictures, interface_fonts, paint};
+use super::{Pictures, interface_fonts, paint, system_faces};
 use crate::{Shape, State, TextField, UiFrame, UiImage};
 
 /// A frame of the interface as triangles, ready to be drawn over any number of canvas frames.
@@ -33,6 +33,7 @@ impl Over {
         let ctx = egui::Context::default();
         // the faces the core measured its text with
         ctx.set_fonts(interface_fonts(t::interface_face(), t::words_face()));
+        system_faces(&ctx);
         ctx.all_styles_mut(|s| s.visuals.text_options.color_transfer_function = FontColorTransferFunction::Off);
         Over {
             ctx,

@@ -20,7 +20,8 @@ assets.
 Characters Inter lacks the desktop and iPad apps draw in egui's default fonts (epaint_default_fonts,
 https://github.com/emilk/egui): Ubuntu Light (Ubuntu Font Licence 1.0), Hack (MIT, with the
 Bitstream Vera licence), Noto Emoji (SIL Open Font License 1.1) and a subset of emoji-icon-font
-(MIT).
+(MIT). Letters none of these has (Japanese, Chinese, Arabic...) are drawn in the system's own fonts;
+none of those is carried.
 
 Libraries
 
@@ -32,8 +33,9 @@ The Android app (android, with crates/core) uses:
   under Apache-2.0).
 - AndroidX, Jetpack Compose and Material 3 — Apache-2.0.
 
-The desktop app (desktop, with crates/core) uses egui, egui-winit and egui-wgpu (MIT OR
-Apache-2.0), winit (Apache-2.0) and wgpu (MIT OR Apache-2.0).
+The desktop app (desktop, with crates/core) uses egui, egui-winit, egui-wgpu and
+egui_system_font_provider (MIT OR Apache-2.0), fontique (MIT OR Apache-2.0,
+https://github.com/linebender/parley), winit (Apache-2.0) and wgpu (MIT OR Apache-2.0).
 
 The iPad app (ios, with crates/core) uses egui and egui-wgpu (MIT OR Apache-2.0), wgpu (MIT OR
 Apache-2.0), objc2 (MIT, https://github.com/madsmtm/objc2) and UniFFI (MPL-2.0, as the Android app;
@@ -42,7 +44,8 @@ its Swift bindings are generated at build time, not committed).
 Every app (crates/engine) uses ab_glyph and ab_glyph_rasterizer (Apache-2.0,
 https://github.com/alexheretic/ab-glyph) with owned_ttf_parser (Apache-2.0,
 https://github.com/alexheretic/owned-ttf-parser) and ttf-parser (MIT OR Apache-2.0,
-https://github.com/harfbuzz/ttf-parser) to draw text layers' glyphs.
+https://github.com/harfbuzz/ttf-parser) to draw text layers' glyphs, and unicode-width (MIT OR
+Apache-2.0, https://github.com/unicode-rs/unicode-width).
 
 Every app (crates/core) uses serde_json (MIT OR Apache-2.0, https://github.com/serde-rs/json),
 miniz_oxide (MIT OR Zlib OR Apache-2.0, https://github.com/Frommi/miniz_oxide) and png (MIT OR

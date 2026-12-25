@@ -10,10 +10,12 @@
 //! A box dragged out holds the lines across (wrapping at its width) or the columns down (wrapping
 //! at its height, from its right side); a text on a circle sets its first line round it.
 
+use std::collections::HashMap;
+
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
 
 use crate::colour::Rgba;
-use crate::fonts;
+use crate::fonts::{self, Face};
 use crate::raster::Raster;
 
 /// How a text's lines line up in its box.
@@ -475,7 +477,7 @@ pub fn face_advance(face: &[u8], text: &str, size: f32, kerned: bool) -> Option<
         return Some(0.0);
     }
     let scaled = font.as_scaled(em_scale(&font, size));
-    Some(line_advance(&scaled, text, kerned))
+    Some(line_advance(&scaled, text, size, kerned))
 }
 
 /// How wide one line of `text` is set in the built-in font at `size` (its em, as the apps' text
@@ -486,7 +488,7 @@ pub fn advance(text: &str, size: f32) -> f32 {
         return 0.0;
     }
     let scaled = font.as_scaled(em_scale(&font, size));
-    line_advance(&scaled, text, true)
+    line_advance(&scaled, text, size, true)
 }
 
 /// The glyph scale that makes a face's em `px` (ab_glyph's scale is its height, ascent to
@@ -496,11 +498,35 @@ fn em_scale(font: &impl Font, px: f32) -> PxScale {
     PxScale::from(px * font.height_unscaled() / em)
 }
 
-fn line_advance<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, text: &str, kerned: bool) -> f32 {
+/// Whether the interface's faces have character `c` (if not, the system's own faces draw it).
+pub fn interface_has(c: char) -> bool {
+    let has = |face: &[u8]| FontRef::try_from_slice(face).is_ok_and(|f| f.glyph_id(c).0 != 0);
+    has(interface_face()) || has(words_face())
+}
+
+/// How far a character none of our faces has moves the next one along in the face the system sets it in,
+/// ems: a full-width one and an emoji its whole em, one that joins the one before nothing, any other as
+/// a letter does (GUESS: about the middle of the systems' Thai, Hebrew and Arabic letters).
+pub fn stand_in_advance(c: char) -> f32 {
+    match unicode_width::UnicodeWidthChar::width(c) {
+        None | Some(0) => 0.0,
+        Some(1) => 0.55,
+        Some(_) => 1.0,
+    }
+}
+
+/// How wide `text` runs in `scaled`, a face at `size` to the em; a character it hasn't as
+/// [`stand_in_advance`] has it.
+fn line_advance<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, text: &str, size: f32, kerned: bool) -> f32 {
     let mut x = 0.0;
     let mut prev: Option<GlyphId> = None;
     for ch in text.chars() {
         let id = scaled.glyph_id(ch);
+        if id.0 == 0 {
+            prev = None;
+            x += size * stand_in_advance(ch);
+            continue;
+        }
         if let Some(p) = prev
             && kerned
         {
@@ -582,6 +608,8 @@ struct Faces<'a> {
     fonts: Vec<Option<(FontRef<'a>, bool, bool)>>,
     /// The slot of the text's own face and styles (what an empty line is measured in).
     main: usize,
+    /// The slot of the face that stands in for a slot's which hasn't the character.
+    others: HashMap<(usize, char), usize>,
 }
 
 impl<'a> Faces<'a> {
@@ -591,6 +619,26 @@ impl<'a> Faces<'a> {
             .and_then(Option::as_ref)
             .or_else(|| self.fonts.get(self.main).and_then(Option::as_ref))
             .map(|f| &f.0)
+    }
+
+    /// The slot character `c` of `slot`'s style is drawn from: its own, or that of the face standing in.
+    fn drawn(&self, slot: usize, c: char) -> usize {
+        self.others.get(&(slot, c)).copied().unwrap_or(slot)
+    }
+
+    /// Finds a face of the system's for character `c` when `slot`'s hasn't it, thickened and slanted as
+    /// `slot`'s style says.
+    fn stand_in(&mut self, slot: usize, c: char) {
+        let shows = !c.is_whitespace() && !c.is_control() && stand_in_advance(c) > 0.0;
+        if !shows || self.others.contains_key(&(slot, c)) || self.font(slot).is_none_or(|f| f.glyph_id(c).0 != 0) {
+            return;
+        }
+        let found = fonts::standing_in(c).and_then(Face::data);
+        let Some(font) = found.and_then(|(d, i)| FontRef::try_from_slice_and_index(d, i).ok()) else { return };
+        if font.glyph_id(c).0 != 0 {
+            self.others.insert((slot, c), self.fonts.len());
+            self.fonts.push(Some((font, slot & 1 != 0, slot & 2 != 0)));
+        }
     }
 
     fn fakes(&self, slot: usize) -> (bool, bool) {
@@ -986,7 +1034,9 @@ impl TextBox {
                 .iter()
                 .filter(|p| !p.ruby && p.index >= r.start && p.index < r.end().min(next) && p.index >= first.index)
                 .collect();
-            let (Some(font), Some(mark)) = (faces.font(first.face), marks.get(line)) else { continue };
+            let own = self.style_at(first.index);
+            let own = face_slot(own.font, own.bold, own.italic);
+            let (Some(font), Some(mark)) = (faces.font(own), marks.get(line)) else { continue };
             let (size, space, adjust, distance) = r.kept();
             let rpx = first.px * size / 100.0;
             let scaled = font.as_scaled(em_scale(font, rpx));
@@ -1007,7 +1057,23 @@ impl TextBox {
             if !(lo.is_finite() && hi.is_finite()) {
                 continue;
             }
-            let ids: Vec<GlyphId> = chars.iter().map(|c| scaled.glyph_id(*c)).collect();
+            // (each in its run's face, or the one that stands in for it)
+            let ids: Vec<(GlyphId, usize)> = chars
+                .iter()
+                .map(|c| {
+                    let face = faces.drawn(own, *c);
+                    (faces.font(face).map_or(GlyphId(0), |f| f.glyph_id(*c)), face)
+                })
+                .collect();
+            let across = |(id, face): (GlyphId, usize)| {
+                faces.font(face).map_or(0.0, |f| f.as_scaled(em_scale(f, rpx)).h_advance(id))
+            };
+            let kern = |(id, face): (GlyphId, usize), next: Option<&(GlyphId, usize)>| match next {
+                Some((next, with)) if *with == face => {
+                    faces.font(face).map_or(0.0, |f| f.as_scaled(em_scale(f, rpx)).kern(id, *next))
+                }
+                _ => 0.0,
+            };
             let lens: Vec<f32> = ids
                 .iter()
                 .enumerate()
@@ -1017,7 +1083,7 @@ impl TextBox {
                         rpx
                     } else {
                         // its advance, kerned with the next
-                        scaled.h_advance(*id) + ids.get(k + 1).map_or(0.0, |next| scaled.kern(*id, *next))
+                        across(*id) + kern(*id, ids.get(k + 1))
                     }
                 })
                 .collect();
@@ -1047,11 +1113,11 @@ impl TextBox {
             } + adjust * per_point;
             let away = distance * per_point;
             let mut along = lo + lead;
-            for (id, len) in ids.into_iter().zip(lens) {
+            for ((id, face), len) in ids.into_iter().zip(lens) {
                 let (x, y) = if self.vertical {
                     // a column of its own right of the run's, its characters upright down it
                     let axis = mark.to.0 + away + rpx / 2.0;
-                    (axis - scaled.h_advance(id) / 2.0, along + ascent)
+                    (axis - across((id, face)) / 2.0, along + ascent)
                 } else {
                     // over the line's top, its characters' feet on it
                     (along, mark.from.1 - away - descent)
@@ -1061,7 +1127,7 @@ impl TextBox {
                     x,
                     y,
                     turned: false,
-                    face: first.face,
+                    face,
                     index: r.start,
                     px: rpx,
                     spin: 0.0,
@@ -1105,7 +1171,20 @@ impl TextBox {
                 .ok();
             *f = font.map(|font| (font, fake_bold, fake_italic));
         }
-        Faces { fonts, main }
+        let mut faces = Faces { fonts, main, others: HashMap::new() };
+        if !(self.text.is_ascii() && self.readings.iter().all(|r| r.text.is_ascii())) {
+            for (i, c) in self.text.chars().enumerate().filter(|(_, c)| !c.is_ascii()) {
+                let s = self.style_at(i);
+                faces.stand_in(face_slot(s.font, s.bold, s.italic), c);
+            }
+            for r in &self.readings {
+                let s = self.style_at(r.start);
+                for c in r.text.chars() {
+                    faces.stand_in(face_slot(s.font, s.bold, s.italic), c);
+                }
+            }
+        }
+        faces
     }
 
     /// Each character's face slot and size in pixels (the text's own where it has none).
@@ -1165,6 +1244,7 @@ impl TextBox {
             for (k, ch) in run.iter().enumerate() {
                 let index = first + k;
                 let (face, cpx) = slot_of(index);
+                let face = faces.drawn(face, *ch);
                 let Some(font) = faces.font(face) else { continue };
                 let scaled = font.as_scaled(em_scale(font, cpx));
                 let id = scaled.glyph_id(*ch);
@@ -2188,6 +2268,69 @@ mod tests {
         assert!(!half_width('漢') && !half_width('あ') && !half_width('Ａ'));
         assert_eq!(TextAlign::from_code(TextAlign::Right.code()), TextAlign::Right);
         assert_eq!(TextAlign::from_code(9), TextAlign::Left);
+    }
+
+    #[test]
+    fn letters_the_faces_havent_are_measured_as_the_system_sets_them() {
+        let near = |text: &str, wide: f32| {
+            for w in [advance(text, 10.0), interface_advance_unkerned(text, 10.0), words_advance(text, 10.0)] {
+                assert!((w - wide).abs() < 0.01, "{text:?}: {w}, not {wide}");
+            }
+        };
+        assert!(interface_has('A') && !interface_has('ブ') && !interface_has('刷'));
+        // Japanese, Chinese, Korean and an emoji: an em each
+        near("ブラシ", 30.0);
+        near("笔刷设置", 40.0);
+        near("브러시", 30.0);
+        near("🎨", 10.0);
+        // Thai: the vowels over and under the letters take none
+        near("ที่", 5.5);
+        near("עברית", 27.5);
+        // beside letters it has: those as before
+        near("ブラシ 12", 30.0 + advance(" 12", 10.0));
+    }
+
+    #[test]
+    fn a_letter_its_face_hasnt_is_drawn_from_another_the_system_has() {
+        // a face listed that has one sign alone, drawn as the built-in face's A
+        let c = '\u{F0F62}';
+        let dir = std::env::temp_dir().join(format!("craftpaint-text-stand-in-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        std::fs::write(dir.join("one.ttf"), fonts::face_with(c, "Other")).expect("a file");
+        fonts::register_folders(std::slice::from_ref(&dir), 1);
+        let set = |text: &str, f: &dyn Fn(&mut TextBox)| {
+            let mut t = TextBox::new(text, 10.0, 10.0, 30.0, Rgba::BLACK);
+            f(&mut t);
+            (t.bounds(72), t.render(200, 200, 72))
+        };
+        let same = |text: &str, f: &dyn Fn(&mut TextBox)| {
+            let plain = text.replace(c, "A");
+            assert!(set(text, f) == set(&plain, f), "{text:?} isn't drawn as {plain:?}");
+        };
+        let _ = set(&c.to_string(), &|_| {});
+        // (read once: its file isn't asked for its letters again)
+        let _ = std::fs::remove_dir_all(&dir);
+        same(&format!("x{c} {c}y"), &|_| {});
+        same(&format!("x{c}\n{c}"), &|t| t.vertical = true);
+        same(&format!("{c}{c}"), &|t| (t.bold, t.italic) = (true, true));
+        // a reading over its run
+        let reading = |text: &str| {
+            let text = text.to_owned();
+            move |t: &mut TextBox| {
+                t.readings = vec![Reading {
+                    start: 0,
+                    len: 2,
+                    text: text.clone(),
+                    size: 50.0,
+                    align: 0,
+                    spacing: 0,
+                    space: 0.0,
+                    adjust: 0.0,
+                    distance: 0.0,
+                }];
+            }
+        };
+        assert!(set("Hi", &reading(&c.to_string())) == set("Hi", &reading("A")));
     }
 
     #[test]

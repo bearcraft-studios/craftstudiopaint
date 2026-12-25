@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::pen::{Pose, Strokes, Told};
-use craftstudiopaint_core::paint::{Look, Pictures, argb, interface_fonts, on_whole_pixels, passes, system_line};
+use craftstudiopaint_core::paint::{
+    Look, Pictures, argb, interface_fonts, on_whole_pixels, passes, system_faces, system_line,
+};
 use craftstudiopaint_core::{
     HeldKeys, Phase, PointerButtons, PointerEvent, PointerKind, Session, Shape, UiFrame, paint as painter,
 };
@@ -103,6 +105,8 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         // the interface's faces, the core measuring its text with the same ones
         use craftstudiopaint_core::engine::text as t;
         ui.ctx().set_fonts(interface_fonts(t::interface_face(), t::words_face()));
+        // and the system's own for the letters they haven't (names in Japanese, Chinese, Arabic...)
+        system_faces(ui.ctx());
         // the letters' pictures keep their edges as covered, whatever theme the system is in (egui's
         // dark one lit them more, its light one didn't): `text_passes` says how often each is laid
         ui.ctx().all_styles_mut(|s| s.visuals.text_options.color_transfer_function = FontColorTransferFunction::Off);

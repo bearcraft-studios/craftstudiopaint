@@ -11,7 +11,12 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOp
 use crate::ui::Align;
 use crate::{Icon, Shape, UiFrame, UiImage};
 
+#[cfg(target_vendor = "apple")]
+mod core_text;
+mod foreign;
 pub mod over;
+
+pub use foreign::{in_sight_order, system_faces};
 
 /// An `0xAARRGGBB` colour from the core.
 pub fn argb(c: u32) -> Color32 {
@@ -69,11 +74,13 @@ pub fn ring(painter: &egui::Painter, centre: Pos2, rad: f32, width: f32, colour:
     painter.circle_stroke(centre, (rad - width / 2.0).max(1e-3), Stroke::new(width, colour));
 }
 
-/// The pictures the core made, sent to the GPU: the icons by their size, the images once a version.
+/// The pictures the core made, sent to the GPU: the icons by their size, the images once a version, and
+/// the lines the system drew.
 #[derive(Default)]
 pub struct Pictures {
     icons: HashMap<(Icon, u32), TextureHandle>,
     images: HashMap<u64, (u64, TextureHandle)>,
+    lines: foreign::Lines,
 }
 
 impl Pictures {
@@ -81,6 +88,7 @@ impl Pictures {
     pub fn clear(&mut self) {
         self.icons.clear();
         self.images.clear();
+        self.lines.clear();
     }
 
     /// The images `frame` names that weren't sent yet, or not as they are now.
@@ -139,18 +147,31 @@ pub fn paint(
                 let b = r(*x, *y, *w, *h);
                 let clip = painter.clip_rect().intersect(b.expand(1.0));
                 let look = Look { size: *size, colour: argb(*colour), system: in_system_face(frame, i) };
-                words(&painter.with_clip_rect(clip), b, text, look, *align, *scale_x, text_passes(frame, i));
+                let painter = painter.with_clip_rect(clip);
+                match pictures.lines.line(&ctx, text, look) {
+                    Some(line) => system_words(&painter, b, &line, look, *align, *scale_x, text_passes(frame, i)),
+                    None => _ = words(&painter, b, text, look, *align, *scale_x, text_passes(frame, i)),
+                }
             }
             Shape::TextUp { x, y, w, h, text, size, colour } => {
                 let b = r(*x, *y, *w, *h);
                 let look = Look { size: *size, colour: argb(*colour), system: in_system_face(frame, i) };
+                let clip = painter.clip_rect().intersect(b.expand(1.0));
+                if let Some(line) = pictures.lines.line(&ctx, text, look) {
+                    let (tall, foot) = system_foot(&painter, look);
+                    let at = pos2(b.center().x - tall / 2.0 + foot, b.center().y + line.wide / 2.0);
+                    let at = egui::emath::GuiRounding::round_to_pixels(at, ppp);
+                    for _ in 0..text_passes(frame, i) {
+                        line.lay(&painter.with_clip_rect(clip), at, 1.0, true);
+                    }
+                    continue;
+                }
                 let (galley, tw) = set_line(&painter, text, look);
                 let (th, down) = system_line(&painter, &galley, look);
                 // turned a quarter to the left about its top left corner: it then runs up from there
                 let at = pos2(b.center().x - th / 2.0 + down, b.center().y + tw / 2.0);
                 let shape =
                     egui::epaint::TextShape::new(at, galley, argb(*colour)).with_angle(-std::f32::consts::FRAC_PI_2);
-                let clip = painter.clip_rect().intersect(b.expand(1.0));
                 for _ in 0..text_passes(frame, i) {
                     painter.with_clip_rect(clip).add(shape.clone());
                 }
@@ -204,6 +225,40 @@ pub fn paint(
             Shape::Unclip => painter = ui.painter().with_clip_rect(full),
         }
     }
+    pictures.lines.painted();
+}
+
+/// A line the system drew in box `b`, set by `align`, `scale_x` and `passes` as [`words`] sets ours: on
+/// the foot the words of the system's interface face have there.
+fn system_words(
+    painter: &egui::Painter,
+    b: Rect,
+    line: &foreign::Line,
+    look: Look,
+    align: Align,
+    scale_x: Option<f32>,
+    passes: usize,
+) {
+    let k = scale_x.filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0);
+    let wide = line.wide * k;
+    let (tall, foot) = system_foot(painter, look);
+    let left = match align {
+        Align::Left => b.left(),
+        Align::Centre => b.center().x - wide / 2.0,
+        Align::Right => b.right() - wide,
+    };
+    let at = pos2(left, b.center().y - tall / 2.0 + foot);
+    let at = egui::emath::GuiRounding::round_to_pixels(at, painter.ctx().pixels_per_point());
+    for _ in 0..passes {
+        line.lay(painter, at, k, false);
+    }
+}
+
+/// How tall the system's interface face sets a line at `look`'s size, and how far under its top the
+/// letters stand.
+fn system_foot(painter: &egui::Painter, look: Look) -> (f32, f32) {
+    let line = painter.layout_no_wrap("x".to_owned(), Look { system: true, ..look }.font(), look.colour);
+    (line.size().y, baseline(&line).unwrap_or(line.size().y))
 }
 
 /// How often the frame's shape `i`, a text, is laid over itself (see [`passes`]).
@@ -291,7 +346,7 @@ fn set_line(painter: &egui::Painter, text: &str, look: Look) -> (Arc<egui::Galle
             (painter.layout_job(on_whole_pixels(text, look, None, &letters, ppp)), wide)
         }
         None => {
-            let galley = painter.layout_no_wrap(text.to_owned(), look.font(), look.colour);
+            let galley = painter.layout_no_wrap(in_sight_order(text).into_owned(), look.font(), look.colour);
             let wide = galley.size().x;
             (galley, wide)
         }
@@ -336,11 +391,8 @@ pub fn system_line(painter: &egui::Painter, galley: &egui::Galley, look: Look) -
     if look.system {
         return (tall, 0.0);
     }
-    let line = painter.layout_no_wrap("x".to_owned(), Look { system: true, ..look }.font(), look.colour);
-    match (baseline(&line), baseline(galley)) {
-        (Some(theirs), Some(ours)) => (line.size().y, theirs - ours),
-        _ => (tall, 0.0),
-    }
+    let (line, foot) = system_foot(painter, look);
+    baseline(galley).map_or((tall, 0.0), |ours| (line, foot - ours))
 }
 
 /// `galley` `k` times as wide across from its left: its rows' places and their letters' pictures
