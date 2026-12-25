@@ -719,6 +719,8 @@ pub enum Dialog {
     BlurBorder(f32, LengthUnit, Option<SliderPopup>),
     /// A colour correction or filter (drawn and run by `adjust`).
     Adjust(Box<AdjustDialog>),
+    /// The change its OK was pressed for, still being worked out.
+    Working(Box<super::working::Working>),
     About,
     /// About's Licenses: the notice and every third-party licence the app carries, in full.
     Licences,
@@ -2745,6 +2747,7 @@ impl Dialog {
             Dialog::OutputCurve(_) => "Output Settings",
             Dialog::BlurBorder(..) => "Blur border",
             Dialog::Adjust(a) => a.title(),
+            Dialog::Working(w) => w.title(),
             Dialog::About => "About",
             Dialog::Licences => "Licenses",
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
@@ -2882,6 +2885,7 @@ impl Dialog {
             Dialog::OutputCurve(_) => super::output_curve::SIZE,
             Dialog::BlurBorder(..) => BLUR_SIZE,
             Dialog::Adjust(a) => a.kind.size(),
+            Dialog::Working(_) => super::working::SIZE,
             Dialog::About => (380.0, 150.0),
             // a long line (what an import tells) gets a wider box, up to a screen's worth
             Dialog::Message(m) => {
@@ -3164,6 +3168,10 @@ impl Dialog {
         }
         if let Dialog::Adjust(a) = self {
             a.draw(out, area, lift, th, field);
+            return;
+        }
+        if let Dialog::Working(w) = self {
+            w.draw(out, r, th);
             return;
         }
         // a soft shadow, the frame, its title bar
@@ -3810,6 +3818,7 @@ impl Dialog {
             Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
             | Dialog::Adjust(_)
+            | Dialog::Working(_)
             | Dialog::ToolProps(_)
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)

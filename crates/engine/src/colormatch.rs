@@ -12,7 +12,7 @@
 //! The sources offered at first are our own pictures, drawn here from numbers; more come from
 //! files (kept as 256 × 192 copies, as measured).
 
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE};
 
 /// A source picture: its name and colours, row by row.
 #[derive(Clone, Debug, PartialEq)]
@@ -158,12 +158,18 @@ pub fn stats(colours: &[[u8; 3]]) -> Option<Stats> {
     })
 }
 
-/// The colours of `r`'s painted pixels (straight).
+/// The most colours looked at in a layer: more don't change what they come to.
+const MOST_COLOURS: usize = 1 << 19;
+
+/// The colours of `r`'s painted pixels (straight); of a big layer's, one in so many all over it.
 pub fn colours_of(r: &Raster) -> Vec<[u8; 3]> {
     let mut out = Vec::new();
+    let tiles = r.tiles_in(r.bounds()).filter(|(tx, ty)| r.tile(*tx, *ty).is_some()).count();
+    // (an odd step: a tile's rows aren't read at the same places)
+    let step = (tiles * (TILE * TILE) as usize).div_ceil(MOST_COLOURS).max(1) | 1;
     for (tx, ty) in r.tiles_in(r.bounds()) {
         let Some(tile) = r.tile(tx, ty) else { continue };
-        for p in tile.px.as_chunks::<4>().0 {
+        for p in tile.px.as_chunks::<4>().0.iter().step_by(step) {
             let a = u32::from(p[3]);
             if a == 0 {
                 continue;

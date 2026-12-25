@@ -301,6 +301,7 @@ impl State {
             }
             self.ui.bump_revision();
         }
+        self.ui.follow_work(&mut self.editor, &mut self.touches, now);
         self.touches.settle(&mut self.editor);
         self.ui.held_menu(&mut self.editor, now);
         if self.touches.hold(&mut self.editor, now) {

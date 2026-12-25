@@ -67,6 +67,7 @@ pub mod timeline;
 mod tips;
 pub(crate) mod tool_materials;
 pub mod webtoon;
+mod working;
 pub mod workspaces;
 
 use std::cell::RefCell;
@@ -951,6 +952,8 @@ pub struct Ui {
     /// File › Export animation's settings last OK'd, and the image sequence's frames still to write.
     /// The export preview's picture, written off the interface's thread.
     export_look: export_look::ExportLook,
+    /// When what shows was last read again for something worked out meanwhile (`working`).
+    looked: f64,
     /// The files being opened and saved off the interface's thread.
     filing: Vec<filing::Filing>,
     /// The app is to close once the files being written are.
@@ -1035,6 +1038,7 @@ impl Ui {
             timeline: timeline::TimelineView::default(),
             animated: false,
             export_look: Default::default(),
+            looked: 0.0,
             filing: Vec::new(),
             quit_waits: false,
             anim_export: None,
@@ -1422,9 +1426,9 @@ impl Ui {
         // playback's next frame
         let play = e.play_wake(now);
         let fade = self.fade_wake();
-        // the export preview's file being written
-        let export = self.export_look.working().then_some(0.05);
-        [export, tip, held_menu, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
+        // a filter being worked out, the export preview's file being written
+        let work_out = (e.adjust_working() || self.export_look.working()).then_some(working::EVERY);
+        [work_out, tip, held_menu, hold, self.popup_wake(now), work, play, fade, self.log_offer_wake(now)]
             .into_iter()
             .flatten()
             .reduce(f64::min)
@@ -5902,11 +5906,11 @@ impl Ui {
             }
             Dialog::Adjust(a) => {
                 // kept as set (shown first, in case Preview was off)
-                let change = a.change();
-                e.adjust_show(Some(&change));
-                e.adjust_keep(&change);
                 self.adjust_at.insert(a.kind, a.at);
+                self.adjust_kept(e, a.change());
             }
+            // (kept once it is all there: only Cancel ends the wait)
+            Dialog::Working(w) => self.dialog = Some(Dialog::Working(w)),
             Dialog::About | Dialog::Licences | Dialog::Message(_) | Dialog::BarSettings(_) | Dialog::Shortcuts(_) => {}
             Dialog::ToolProps(t) if t.create => {
                 let kind = match tool_materials::CUSTOM_OUTPUTS.iter().position(|o| *o == t.output) {
@@ -6162,6 +6166,7 @@ impl Ui {
                 e.adjust_cancel();
                 self.adjust_at.insert(a.kind, a.at);
             }
+            Some(Dialog::Working(_)) => e.adjust_cancel(),
             // the colour settings dialog gives the dialog it came from back
             Some(Dialog::ColourPick(c)) => self.dialog = c.back.map(|b| *b),
             // a detail dialog over Modifier Key Settings closes alone
@@ -6185,7 +6190,11 @@ impl Ui {
         let at = self.adjust_at.get(&kind).copied().unwrap_or((0.0, 0.0));
         if !kind.has_dialog() {
             let change = adjust::AdjustDialog::new(kind, at, None).change();
-            e.apply_change(&change);
+            if e.adjusts_at_once() {
+                e.apply_change(&change);
+            } else if e.adjust_begin() {
+                self.adjust_kept(e, change);
+            }
             return;
         }
         if !e.adjust_begin() {

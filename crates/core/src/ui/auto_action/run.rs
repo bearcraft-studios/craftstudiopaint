@@ -613,6 +613,10 @@ impl Ui {
             return;
         }
         if let Some(key) = key {
+            if let Some(Dialog::Working(w)) = &mut self.dialog {
+                w.step = Some(Step::new(key, Value::Null));
+                return;
+            }
             match &self.dialog {
                 None => {
                     let with = switched(e, key).map_or(Value::Null, |on| json!({ "on": on }));
@@ -644,7 +648,16 @@ impl Ui {
     pub(crate) fn dialog_ok(&mut self, e: &mut Editor) {
         let (was, step) = (kind(&self.dialog), self.auto_boxed());
         self.dialog_ok_now(e);
-        if kind(&self.dialog) == was {
+        let now = kind(&self.dialog);
+        if now == was {
+            return;
+        }
+        // worked out first: recorded, or played on from, once it is kept
+        if let Some(Dialog::Working(w)) = &mut self.dialog {
+            w.step = step;
+            if let Some(p) = self.auto.playing.as_mut().filter(|p| p.waits == was) {
+                p.waits = now;
+            }
             return;
         }
         if let (Some(step), Some(r)) = (step, self.auto.recording.as_mut()) {
@@ -656,6 +669,18 @@ impl Ui {
             }
         }
         if let Some(p) = self.auto.playing.as_mut().filter(|p| p.waits == was) {
+            p.answered = true;
+        }
+    }
+
+    /// A change that was worked out after its OK is kept: `step` is what is recorded of it.
+    pub(crate) fn auto_worked(&mut self, e: &Editor, step: Option<Step>) {
+        if let (Some(step), Some(r)) = (step, self.auto.recording.as_mut()) {
+            r.opened = None;
+            self.auto_push(step, false);
+            self.auto_see(e);
+        }
+        if let Some(p) = self.auto.playing.as_mut().filter(|p| p.waits.is_some()) {
             p.answered = true;
         }
     }
@@ -879,8 +904,10 @@ impl Ui {
         }
         self.act_now(e, t, a);
         let Some(d) = self.dialog.as_mut() else { return Did::Done };
-        if matches!(d, Dialog::Message(_)) {
-            return Did::Cannot(true);
+        match d {
+            Dialog::Message(_) => return Did::Cannot(true),
+            Dialog::Working(_) => return Did::Waits,
+            _ => {}
         }
         set_settings(d, v);
         self.line_tone_sync(e);
@@ -901,6 +928,7 @@ impl Ui {
                 Did::Done
             }
             Some(Dialog::Message(_)) => Did::Cannot(true),
+            Some(Dialog::Working(_)) => Did::Waits,
             Some(_) => {
                 self.close_dialog_now(e);
                 self.line_tone_sync(e);

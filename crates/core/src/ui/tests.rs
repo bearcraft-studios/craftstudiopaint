@@ -74,6 +74,7 @@ mod tools6;
 mod tools7;
 mod tools8;
 mod tools9;
+mod working1;
 mod workspace1;
 
 struct Rig {
@@ -125,6 +126,20 @@ impl Rig {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("the export preview was never written");
+    }
+
+    /// What is worked out meanwhile shown, and kept where its OK was pressed: as an app looks on.
+    fn worked(&mut self) {
+        for _ in 0..12_000 {
+            self.clock += 0.03;
+            self.ui.set_clock(self.clock);
+            self.ui.follow_work(&mut self.e, &mut self.t, self.clock);
+            if !self.e.adjust_working() && !matches!(self.ui.dialog, Some(Dialog::Working(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the change was never worked out");
     }
 
     /// The middle of where `hit` shows now.
@@ -1775,6 +1790,7 @@ fn correction_dialogs_preview_keep_and_cancel() {
     r.click(Hit::Field(FieldId::Adjust(0)));
     r.ui.set_field_text(&mut r.e, "50".to_owned());
     r.ui.field_done(&mut r.e, true);
+    r.worked();
     assert_eq!(px(&r), [178, 178, 178, 255]);
     // Preview off shows it as it was; Cancel puts it back
     r.click(Hit::Toggle(ToggleId::AdjustPreview));
@@ -1788,6 +1804,7 @@ fn correction_dialogs_preview_keep_and_cancel() {
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Posterize));
     r.click(Hit::Spin(SliderId::Adjust(0), false));
     r.click(Hit::Act(Action::DialogOk));
+    r.worked();
     assert_eq!(r.e.history_done(), steps + 1);
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Posterization"));
     // the dialog moves by its title bar and opens there again
@@ -1800,8 +1817,9 @@ fn correction_dialogs_preview_keep_and_cancel() {
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Posterize));
     assert!((r.rect(Hit::DialogMove).x - moved.x).abs() < 1.0);
     r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false);
-    // filters with no dialog work at once
+    // filters with no dialog are worked out right away
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Reverse));
+    r.worked();
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Reverse Gradient"));
 }
 
@@ -2280,6 +2298,7 @@ fn a_gradient_map_layer_is_made_and_opened_again_by_a_double_press() {
     assert!(r.e.fill_layer(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x808080)));
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(adjust::AdjustKind::GradientMap));
     r.click(Hit::Act(Action::DialogOk));
+    r.worked();
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Gradient map"));
 }
 
@@ -2297,6 +2316,7 @@ fn color_match_carries_the_layers_colours_to_the_chosen_source() {
     assert!(a.check && a.options[0] == 0);
     // a press on the "Sea" picture: the grey takes the sea's blue, its lightness kept
     r.click(Hit::Act(Action::MatchSource(1)));
+    r.worked();
     let p = px(&r);
     assert!(p[2] > p[0] + 10, "{p:?}");
     let l = craftstudiopaint_engine::colormatch::lab([p[0], p[1], p[2]])[0];

@@ -3,10 +3,13 @@
 //! back.
 
 use craftstudiopaint_engine::adjust::{Correction, histogram};
+use craftstudiopaint_engine::blocks::Watch;
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::filters::Filter;
+use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::raster::Raster;
 
+use super::previewing::{Base, Seen, Worker};
 use super::{Editor, Snapshot};
 
 /// A change to a layer's pixels: a colour correction or a filter.
@@ -30,6 +33,8 @@ pub(crate) struct Preview {
     before: Snapshot,
     layer: LayerId,
     original: Raster,
+    /// Works the changes out (none for a correction layer's: nothing is worked out for it).
+    worker: Option<Worker>,
     /// A new correction layer is being set (the layer it was made above chosen before it).
     correction_layer: Option<LayerId>,
     /// A correction layer's correction being changed (what it was).
@@ -64,11 +69,12 @@ impl Editor {
             return false;
         }
         self.end_work();
-        let Some(original) = self.document.layer(self.layer).map(|l| l.pixels.clone()) else { return false };
+        let Some(base) = self.adjust_base() else { return false };
         self.preview = Some(Preview {
             before: self.snapshot(),
             layer: self.layer,
-            original,
+            original: base.pixels.clone(),
+            worker: Some(Worker::new(base)),
             correction_layer: None,
             editing: None,
         });
@@ -85,8 +91,14 @@ impl Editor {
         }
         let before = self.snapshot();
         let original = Raster::new(1, 1);
-        self.preview =
-            Some(Preview { before, layer: id, original, correction_layer: Some(id), editing: Some(c.clone()) });
+        self.preview = Some(Preview {
+            before,
+            layer: id,
+            original,
+            worker: None,
+            correction_layer: Some(id),
+            editing: Some(c.clone()),
+        });
         Some(c)
     }
 
@@ -102,7 +114,8 @@ impl Editor {
         let id = self.document.add_correction(Some(was), correction);
         self.layer = id;
         let original = Raster::new(1, 1);
-        self.preview = Some(Preview { before, layer: id, original, correction_layer: Some(was), editing: None });
+        self.preview =
+            Some(Preview { before, layer: id, original, worker: None, correction_layer: Some(was), editing: None });
         self.changed();
         true
     }
@@ -136,9 +149,43 @@ impl Editor {
         self.preview.as_ref().map(|p| histogram(&p.original))
     }
 
-    /// Shows `change` worked on the layer as it was (or the layer as it was, with none).
+    /// The chosen layer as changes are worked on it.
+    fn adjust_base(&self) -> Option<Base> {
+        let l = self.document.layer(self.layer)?;
+        let selection = self.selection.as_ref().map(|s| s.selection.clone());
+        Some(Base { pixels: l.pixels.clone(), selection, locked: l.lock_alpha })
+    }
+
+    /// The part of the canvas on the screen, and how many of its pixels go across one of the screen's.
+    fn adjust_seen(&self) -> Seen {
+        let (w, h) = self.canvas_size();
+        let whole = IRect::new(0, 0, w as i32, h as i32);
+        let vp = self.viewport;
+        let shrink = 1.0 / self.zoom().max(1e-3);
+        let shrink = if shrink.is_finite() { shrink.clamp(1.0, 64.0) as u32 } else { 1 };
+        let Some(m) = self.to_screen().inverse() else { return Seen { area: whole, shrink } };
+        let corners = [(0.0, 0.0), (vp.width, 0.0), (0.0, vp.height), (vp.width, vp.height)]
+            .map(|(x, y)| m.apply(Vec2::new(x, y)));
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in corners {
+            (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+        }
+        // (a number too big for a whole one is the biggest there is)
+        let area = IRect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+        Seen { area: area.intersect(whole), shrink }
+    }
+
+    /// Whether changes to the chosen layer are worked out at once, on a canvas this small.
+    pub fn adjusts_at_once(&self) -> bool {
+        self.adjust_base().is_none_or(|b| b.at_once())
+    }
+
+    /// Shows `change` worked on the layer as it was (or the layer as it was, with none). On a big canvas
+    /// it is worked out meanwhile and shows with [`Editor::adjust_follow`]: the newest change asked for
+    /// alone, what is on the screen first.
     pub fn adjust_show(&mut self, change: Option<&Change>) {
-        let Some(p) = &self.preview else { return };
+        let seen = self.adjust_seen();
+        let Some(p) = &mut self.preview else { return };
         if p.correction_layer.is_some() {
             // a correction layer: its correction (none while Preview is off)
             let id = p.layer;
@@ -151,20 +198,59 @@ impl Editor {
             self.changed();
             return;
         }
-        let pixels = match change {
-            Some(c) => self.worked(c, &p.original, p.layer),
-            None => p.original.clone(),
+        let pixels = match (change, &mut p.worker) {
+            (Some(c), Some(w)) => w.ask(c, seen),
+            (None, Some(w)) => {
+                w.rest();
+                Some(p.original.clone())
+            }
+            _ => None,
         };
-        let id = p.layer;
-        if let Some(l) = self.document.layer_mut(id) {
-            l.pixels = pixels;
-        }
-        self.changed();
+        self.adjust_put(pixels);
     }
 
-    /// Keeps what is shown: one undo step named after `change` (nothing when the layer is as it
-    /// was).
+    /// `pixels` shown as the layer being changed.
+    fn adjust_put(&mut self, pixels: Option<Raster>) {
+        let Some(id) = self.preview.as_ref().map(|p| p.layer) else { return };
+        if let (Some(pixels), Some(l)) = (pixels, self.document.layer_mut(id)) {
+            l.pixels = pixels;
+            self.changed();
+        }
+    }
+
+    /// Shows what was worked out since the last call; whether anything was.
+    pub fn adjust_follow(&mut self) -> bool {
+        if !self.adjust_working() {
+            return false;
+        }
+        let seen = self.adjust_seen();
+        let new = self.preview.as_mut().and_then(|p| p.worker.as_mut()).and_then(|w| w.follow(seen));
+        let any = new.is_some();
+        self.adjust_put(new);
+        any
+    }
+
+    /// Whether a change is being worked out.
+    pub fn adjust_working(&self) -> bool {
+        self.preview.as_ref().and_then(|p| p.worker.as_ref()).is_some_and(Worker::working)
+    }
+
+    /// How much of the change being worked out is done, 0..1.
+    pub fn adjust_done(&self) -> f32 {
+        self.preview.as_ref().and_then(|p| p.worker.as_ref()).map_or(1.0, Worker::done)
+    }
+
+    /// Whether `change` can be kept without waiting for it.
+    pub fn adjust_ready(&self, change: &Change) -> bool {
+        self.preview.as_ref().and_then(|p| p.worker.as_ref()).is_none_or(|w| w.made(change).is_some())
+    }
+
+    /// Keeps `change` (waiting for it when it isn't worked out yet): one undo step named after it
+    /// (nothing when the layer is as it was).
     pub fn adjust_keep(&mut self, change: &Change) {
+        let seen = self.adjust_seen();
+        let whole = self.preview.as_mut().and_then(|p| p.worker.as_mut()).and_then(|w| w.wait(change, seen));
+        self.adjust_put(whole);
         let Some(p) = self.preview.take() else { return };
         if p.correction_layer.is_some() {
             if let (Some(l), Change::Correction(c)) = (self.document.layer_mut(p.layer), change) {
@@ -223,9 +309,9 @@ impl Editor {
         let id = self.layer;
         self.name_step(change.name());
         self.edit_document(None, |e| {
-            let Some(before) = e.document.layer(id).map(|l| l.pixels.clone()) else { return false };
-            let after = e.worked(change, &before, id);
-            if after == before {
+            let Some(base) = e.adjust_base() else { return false };
+            let Some(after) = base.worked(change, None, &Watch::default()) else { return false };
+            if after == base.pixels {
                 return false;
             }
             if let Some(l) = e.document.layer_mut(id) {
@@ -234,52 +320,6 @@ impl Editor {
             true
         })
     }
-
-    /// `change` worked on `pixels` (layer `id`'s), inside the selection when there is one; a
-    /// layer whose transparent pixels are locked keeps its opacity everywhere.
-    fn worked(&self, change: &Change, pixels: &Raster, id: LayerId) -> Raster {
-        let selection = self.selection.as_ref().map(|s| &s.selection);
-        let locked = self.document.layer(id).is_some_and(|l| l.lock_alpha);
-        let out = match change {
-            Change::Correction(c) => c.apply(pixels, selection),
-            // the distortions keep the opacity their own way
-            Change::Filter(Filter::Distort(d)) => {
-                let mut out = d.apply_to(pixels, selection, locked);
-                out.keep_off_of(pixels);
-                return out;
-            }
-            Change::Filter(f) => f.apply(pixels, selection),
-        };
-        let mut out = if locked { with_alpha_of(&out, pixels) } else { out };
-        // what lies off the canvas stays as it is
-        out.keep_off_of(pixels);
-        out
-    }
-}
-
-/// `filtered` with the opacity of `original` kept pixel by pixel, its colours as they came out
-/// (a layer whose transparency is locked).
-fn with_alpha_of(filtered: &Raster, original: &Raster) -> Raster {
-    let mut r = filtered.clone();
-    for y in 0..original.height() {
-        for x in 0..original.width() {
-            let (n, o) = (filtered.pixel(x, y), original.pixel(x, y));
-            if n[3] == o[3] {
-                continue;
-            }
-            // the filtered colour, straight, at the original opacity
-            let p = if n[3] == 0 {
-                [0, 0, 0, o[3]]
-            } else {
-                let k = f32::from(o[3]) / f32::from(n[3]);
-                let c = |v: u8| (f32::from(v) * k).round().clamp(0.0, f32::from(o[3])) as u8;
-                [c(n[0]), c(n[1]), c(n[2]), o[3]]
-            };
-            r.set_pixel(x, y, p);
-        }
-    }
-    r.drop_clear_tiles();
-    r
 }
 
 #[cfg(test)]

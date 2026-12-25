@@ -24,6 +24,8 @@
 //! The filters with a centre work on the whole box, each side of the centre on its own, or on an
 //! ellipse round it.
 
+use crate::blocks::{Part, Plan, Watch, rework, side_for};
+use crate::geom::IRect;
 use crate::raster::Raster;
 use crate::selection::Selection;
 
@@ -327,12 +329,11 @@ impl Distortion {
     /// Where the pixel (`x`, `y`) of the box from (`x0`, `y0`) to (`x1`, `y1`) (the far edges
     /// outside: the selection's, else the picture's) comes from.
     pub fn source(&self, x: i32, y: i32, b: (i32, i32, i32, i32)) -> Source {
-        self.source_in(x, y, b, &self.table(b))
+        self.source_in(x, y, self.axes(b), &self.table(b))
     }
 
-    /// As `source`, with the table worked out for the box.
-    fn source_in(&self, x: i32, y: i32, b: (i32, i32, i32, i32), table: &[f64]) -> Source {
-        let (ax, ay) = self.axes(b);
+    /// As `source`, with the axes and the table worked out for the box.
+    fn source_in(&self, x: i32, y: i32, (ax, ay): (Axis, Axis), table: &[f64]) -> Source {
         if !ax.holds(f64::from(x)) || !ay.holds(f64::from(y)) {
             return Source::Keep;
         }
@@ -547,42 +548,84 @@ impl Distortion {
     /// and the opacity alike, rounded down; with `keep_alpha` (transparency locked) a pixel left
     /// clear turns white and every pixel keeps its opacity.
     pub fn apply_to(&self, src: &Raster, selection: Option<&Selection>, keep_alpha: bool) -> Raster {
+        self.work(src, selection, keep_alpha, None, &Watch::default()).unwrap_or_else(|| src.clone())
+    }
+
+    /// As [`Distortion::apply_to`], watched by `watch`: none when it was stopped. With `only`, no more than
+    /// what lies in it is worked out.
+    pub fn work(
+        &self,
+        src: &Raster,
+        selection: Option<&Selection>,
+        keep_alpha: bool,
+        only: Option<IRect>,
+        watch: &Watch,
+    ) -> Option<Raster> {
         let (w, h) = (src.width() as i32, src.height() as i32);
         let b = selection.map(Selection::bounds).filter(|b| b.x1 > b.x0 && b.y1 > b.y0);
         let area = b.map_or((0, 0, w, h), |b| (b.x0, b.y0, b.x1, b.y1));
-        let mut r = src.clone();
-        let (x0, y0, x1, y1) = area;
+        let (x1, y1) = (area.2, area.3);
         let table = self.table(area);
+        let axes = self.axes(area);
         let lens = self.lens_box(area, b.is_some());
-        for y in y0.max(0)..y1.min(h) {
-            for x in x0.max(0)..x1.min(w) {
-                let new = if let Some(e) = lens {
-                    // the far edges of the 256-pixel tile being written, in the box
-                    let tile = |p: i32, hi: i32| ((p.div_euclid(256) + 1) * 256).min(hi);
-                    self.place(x, y, e, &table)
-                        .map_or([0; 4], |(sx, sy)| bilinear(src, sx, sy, (tile(x, x1.min(w)), tile(y, y1.min(h)))))
-                } else {
-                    match self.source_in(x, y, area, &table) {
-                        Source::Keep => continue,
-                        // what the filter leaves out is clear black
-                        Source::Clear => [0; 4],
-                        Source::At(sx, sy) if (0..w).contains(&sx) && (0..h).contains(&sy) => {
-                            straight(src.pixel(sx as u32, sy as u32))
-                        }
-                        // off the layer: clear white
-                        Source::At(..) => [255, 255, 255, 0],
-                    }
-                };
-                let m = selection.map_or(255, |s| s.at(x, y));
-                if m == 0 {
-                    continue;
-                }
-                let old = straight(src.pixel(x as u32, y as u32));
-                r.set_pixel(x as u32, y as u32, premultiplied(mix(old, new, m, keep_alpha)));
+        let new = |x: i32, y: i32| {
+            if let Some(e) = lens {
+                // the far edges of the 256-pixel tile being written, in the box
+                let tile = |p: i32, hi: i32| ((p.div_euclid(256) + 1) * 256).min(hi);
+                let edge = (tile(x, x1.min(w)), tile(y, y1.min(h)));
+                return Some(self.place(x, y, e, &table).map_or([0; 4], |(sx, sy)| bilinear(src, sx, sy, edge)));
             }
-        }
+            match self.source_in(x, y, axes, &table) {
+                Source::Keep => None,
+                // what the filter leaves out is clear black
+                Source::Clear => Some([0; 4]),
+                Source::At(sx, sy) if (0..w).contains(&sx) && (0..h).contains(&sy) => {
+                    Some(straight(src.pixel(sx as u32, sy as u32)))
+                }
+                // off the layer: clear white
+                Source::At(..) => Some([255, 255, 255, 0]),
+            }
+        };
+        let make = |block: IRect, part: &Part| {
+            let mut out = part.cut(&part.px, block);
+            for (y, row) in (block.y0..).zip(out.chunks_mut(block.width() as usize * 4)) {
+                for (x, p) in (block.x0..).zip(row.as_chunks_mut::<4>().0) {
+                    let m = selection.map_or(255, |s| s.at(x, y));
+                    if m > 0
+                        && let Some(new) = new(x, y)
+                    {
+                        *p = premultiplied(mix(straight(*p), new, m, keep_alpha));
+                    }
+                }
+            }
+            out
+        };
+        let whole = IRect::new(area.0, area.1, area.2, area.3);
+        let plan = Plan {
+            area: whole.intersect(only.unwrap_or(whole)),
+            // (mixed in above, straight)
+            selection: None,
+            side: side_for(0),
+            clear_stays: false,
+        };
+        let mut r = rework(src, &plan, watch, |b| b, make)?;
         r.drop_clear_tiles();
-        r
+        Some(r)
+    }
+
+    /// The same distortion for a picture a `k`th as wide and high.
+    pub(crate) fn scaled(mut self, k: f32) -> Distortion {
+        let point = |c: &mut Option<(f32, f32)>| *c = c.map(|(x, y)| (x / k, y / k));
+        match &mut self {
+            Distortion::Pinch { area, .. }
+            | Distortion::Twirl { area, .. }
+            | Distortion::Ripple { area, .. }
+            | Distortion::Curved { area, .. }
+            | Distortion::FishEye { area, .. } => point(&mut area.centre),
+            Distortion::Geometric { centre, .. } | Distortion::Panorama { centre, .. } => point(centre),
+            Distortion::ZigZag { .. } | Distortion::Polar { .. } | Distortion::Wave(_) => {}
+        }
+        self
     }
 }
 

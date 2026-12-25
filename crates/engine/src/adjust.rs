@@ -18,7 +18,9 @@
 //! Pictures are premultiplied; colours are worked on straight and their opacity kept. Inside a
 //! selection the change goes only as far as each pixel is selected.
 
-use crate::raster::{Raster, TILE};
+use crate::blocks::{Part, Plan, Watch, rework, side_for};
+use crate::geom::IRect;
+use crate::raster::Raster;
 use crate::selection::Selection;
 
 /// One channel's (or all channels') level correction, in levels 0..255.
@@ -468,56 +470,53 @@ impl Correction {
 
     /// `src` corrected (only as far as `selection` selects each pixel, when there is one).
     pub fn apply(&self, src: &Raster, selection: Option<&Selection>) -> Raster {
+        self.work(src, selection, None, &Watch::default()).unwrap_or_else(|| src.clone())
+    }
+
+    /// As [`Correction::apply`], watched by `watch`: none when it was stopped. With `only`, no more than
+    /// what lies in it is corrected.
+    pub fn work(
+        &self,
+        src: &Raster,
+        selection: Option<&Selection>,
+        only: Option<IRect>,
+        watch: &Watch,
+    ) -> Option<Raster> {
         let tables = self.tables();
         let by_brightness = self.by_brightness();
         let binarize_alpha = matches!(self, Correction::Binarize { keep_alpha: false, .. });
-        let mut out = src.clone();
-        let (cols, rows) = src.grid();
-        for ty in 0..rows {
-            for tx in 0..cols {
-                if src.tile(tx, ty).is_none() {
-                    continue;
+        let new = |p: [u8; 4]| {
+            let c = straight(p);
+            let new = match (&tables, &by_brightness) {
+                (Some(t), _) => [0, 1, 2].map(|j| {
+                    let v = level(c.get(j).copied().unwrap_or(0.0));
+                    t.get(j).and_then(|t| t.get(usize::from(v))).copied().unwrap_or(v)
+                }),
+                (None, Some(b)) => {
+                    let lv = crate::gradmap::GradientMap::level_of(c.map(level));
+                    b.get(lv).copied().unwrap_or([0; 3])
                 }
-                let Some(tile) = out.tile_mut(tx, ty) else { continue };
-                for (i, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    if p[3] == 0 {
-                        continue;
-                    }
-                    let (x, y) =
-                        ((tx * TILE) as i32 + (i as u32 % TILE) as i32, (ty * TILE) as i32 + (i as u32 / TILE) as i32);
-                    let k = selection.map_or(1.0, |s| s.amount(x, y));
-                    if k <= 0.0 {
-                        continue;
-                    }
-                    let c = straight(*p);
-                    let new = match (&tables, &by_brightness) {
-                        (Some(t), _) => [0, 1, 2].map(|j| {
-                            let v = level(c.get(j).copied().unwrap_or(0.0));
-                            t.get(j).and_then(|t| t.get(usize::from(v))).copied().unwrap_or(v)
-                        }),
-                        (None, Some(b)) => {
-                            let lv = crate::gradmap::GradientMap::level_of(c.map(level));
-                            b.get(lv).copied().unwrap_or([0; 3])
-                        }
-                        (None, None) => self.pixel_colour(c.map(|v| v.round())),
-                    };
-                    let a = if binarize_alpha { if p[3] >= 128 { 255 } else { 0 } } else { p[3] };
-                    let q = premultiplied(new, a);
-                    *p = if k >= 1.0 {
-                        q
-                    } else {
-                        let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (*p, q);
-                        [mix(a0, b0, k), mix(a1, b1, k), mix(a2, b2, k), mix(a3, b3, k)]
-                    };
+                (None, None) => self.pixel_colour(c.map(|v| v.round())),
+            };
+            let a = if binarize_alpha { if p[3] >= 128 { 255 } else { 0 } } else { p[3] };
+            premultiplied(new, a)
+        };
+        let make = |block: IRect, part: &Part| {
+            let mut out = part.cut(&part.px, block);
+            // (pixels alike mostly lie together: each colour is worked out once in a row)
+            let mut last = ([0u8; 4], [0u8; 4]);
+            for p in out.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] > 0) {
+                if *p != last.0 {
+                    last = (*p, new(*p));
                 }
+                *p = last.1;
             }
-        }
-        out
+            out
+        };
+        let area = selection.map_or(src.bounds(), Selection::bounds).intersect(only.unwrap_or(src.bounds()));
+        let plan = Plan { area, selection, side: side_for(0), clear_stays: true };
+        rework(src, &plan, watch, |b| b, make)
     }
-}
-
-fn mix(a: u8, b: u8, k: f32) -> u8 {
-    (f32::from(a) + (f32::from(b) - f32::from(a)) * k).round().clamp(0.0, 255.0) as u8
 }
 
 /// Channel `c` (0 red, 1 green, 2 blue) of level `v` through the colour balance.
@@ -587,23 +586,30 @@ fn balance_level(v: f32, s: f32, m: f32, h: f32) -> f32 {
 /// How many pixels of `src` have each level, per channel (red, green, blue) and for their mean,
 /// for the level correction's histogram (clear pixels left out).
 pub fn histogram(src: &Raster) -> [[u32; 256]; 4] {
-    let mut h = [[0u32; 256]; 4];
     let (cols, rows) = src.grid();
-    for ty in 0..rows {
-        for tx in 0..cols {
-            let Some(tile) = src.tile(tx, ty) else { continue };
-            for p in tile.px.as_chunks::<4>().0 {
-                if p[3] == 0 {
-                    continue;
-                }
-                let c = straight(*p).map(level);
-                for (j, v) in c.iter().enumerate() {
-                    if let Some(n) = h.get_mut(j + 1).and_then(|h| h.get_mut(usize::from(*v))) {
-                        *n += 1;
-                    }
-                }
-                let m = ((u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])) / 3) as usize;
-                if let Some(n) = h.first_mut().and_then(|h| h.get_mut(m)) {
+    let rows: Vec<u32> = (0..rows).collect();
+    let mut h = [[0u32; 256]; 4];
+    for row in crate::par::map(&rows, |ty| levels_in_row(src, cols, *ty)) {
+        for (all, some) in h.iter_mut().flatten().zip(row.iter().flatten()) {
+            *all += some;
+        }
+    }
+    h
+}
+
+/// [`histogram`] of the tiles in row `ty`.
+fn levels_in_row(src: &Raster, cols: u32, ty: u32) -> Box<[[u32; 256]; 4]> {
+    let mut h = Box::new([[0u32; 256]; 4]);
+    for tx in 0..cols {
+        let Some(tile) = src.tile(tx, ty) else { continue };
+        for p in tile.px.as_chunks::<4>().0 {
+            if p[3] == 0 {
+                continue;
+            }
+            let c = if p[3] == 255 { [p[0], p[1], p[2]] } else { straight(*p).map(level) };
+            let m = ((u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])) / 3) as u8;
+            for (h, v) in h.iter_mut().zip([m, c[0], c[1], c[2]]) {
+                if let Some(n) = h.get_mut(usize::from(v)) {
                     *n += 1;
                 }
             }

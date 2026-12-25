@@ -46,6 +46,7 @@ mod ops;
 mod perspective;
 mod placing;
 mod pressing;
+mod previewing;
 pub mod rulers;
 mod run;
 pub mod snapping;

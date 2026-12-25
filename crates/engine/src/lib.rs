@@ -7,6 +7,7 @@ pub mod adjust;
 pub mod animation;
 pub mod area;
 pub mod blend;
+pub mod blocks;
 pub mod canvas;
 pub mod colormatch;
 pub mod colour;

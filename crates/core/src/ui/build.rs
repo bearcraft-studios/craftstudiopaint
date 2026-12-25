@@ -367,7 +367,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         // shows it)
         let page = super::mobile::page::shows(ui, &d);
         let picking = matches!(&d, super::Dialog::ColourPick(c) if c.dropper);
-        if ui.on_phone() && !matches!(d, super::Dialog::Adjust(_)) && !picking {
+        if ui.on_phone() && !matches!(d, super::Dialog::Adjust(_) | super::Dialog::Working(_)) && !picking {
             out.rect(ui.area, th.bar);
         }
         let field = ui.field.as_ref().map(|f| f.0);
@@ -430,6 +430,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                     centre_mark(&mut out, p.x / ui.density, p.y / ui.density);
                 }
             }
+            // nothing shows of a change done in a moment
+            super::Dialog::Working(w) if !w.shows(ui.clock) => out.hit(ui.area, Hit::Block),
             // the export preview shows the export's picture, made by the core
             super::Dialog::ExportPreview(p) => {
                 out.hit(ui.area, Hit::Block);

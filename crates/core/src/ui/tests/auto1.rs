@@ -101,6 +101,8 @@ fn a_settings_box_is_recorded_as_its_ok_leaves_it_and_shown_again_only_when_aske
     }
     assert_eq!(keys(&r, 0), Vec::<&str>::new(), "not before its OK");
     act(&mut r, Action::DialogOk);
+    assert_eq!(keys(&r, 0), Vec::<&str>::new(), "nor before it is worked out");
+    r.worked();
     act(&mut r, Action::SelectAll);
     act(&mut r, Action::ShrinkSelection);
     if let Some(Dialog::Selection(c)) = r.ui.dialog.as_mut() {
@@ -126,6 +128,8 @@ fn a_settings_box_is_recorded_as_its_ok_leaves_it_and_shown_again_only_when_aske
     let middle = |r: &Rig| r.e.document().layer(r.e.layer()).unwrap().pixels.pixel(800, 600);
     let mut r = start(&steps);
     auto(&mut r, AutoDo::Play);
+    assert!(r.e.selection().is_none(), "the next command waits until it is worked out");
+    r.worked();
     assert!(r.ui.dialog.is_none());
     assert_eq!(middle(&r), [255, 255, 255, 255], "at the settings recorded");
     let b = r.e.selection().expect("selected").bounds;
@@ -145,6 +149,7 @@ fn a_settings_box_is_recorded_as_its_ok_leaves_it_and_shown_again_only_when_aske
     }
     assert!(r.e.selection().is_none(), "waits");
     act(&mut r, Action::DialogOk);
+    r.worked();
     assert_eq!(middle(&r), [0, 0, 0, 255], "as set now");
     assert!(r.e.selection().is_some(), "went on");
     assert_eq!(r.e.history_done(), taken + 1, "one step still");
@@ -155,6 +160,33 @@ fn a_settings_box_is_recorded_as_its_ok_leaves_it_and_shown_again_only_when_aske
     auto(&mut r, AutoDo::Play);
     act(&mut r, Action::DialogCancel);
     assert!(r.e.selection().is_none() && r.ui.auto.playing.is_none() && r.ui.dialog.is_none());
+}
+
+#[test]
+fn a_filter_with_no_box_is_recorded_once_it_is_worked_out_and_played() {
+    let mut r = rig(&[("Turn", vec![])]);
+    r.e.fill_layer(Rgba::BLACK);
+    auto(&mut r, AutoDo::Record);
+    act(&mut r, Action::Adjust(adjust::AdjustKind::Reverse));
+    // called off while it is worked out: nothing recorded, nothing changed
+    let middle = |r: &Rig| r.e.document().layer(r.e.layer()).unwrap().pixels.pixel(800, 600);
+    act(&mut r, Action::DialogCancel);
+    assert_eq!((middle(&r), keys(&r, 0).len()), ([0, 0, 0, 255], 0));
+    act(&mut r, Action::Adjust(adjust::AdjustKind::Reverse));
+    r.worked();
+    act(&mut r, Action::SelectAll);
+    auto(&mut r, AutoDo::Record);
+    assert_eq!(keys(&r, 0).len(), 2);
+    let steps = r.ui.auto.sets[0].actions[0].steps.clone();
+    assert!(!steps[0].dialog);
+    let mut r = rig(&[("Turn", steps)]);
+    r.e.fill_layer(Rgba::BLACK);
+    let taken = r.e.history_done();
+    auto(&mut r, AutoDo::Play);
+    r.worked();
+    assert_eq!(middle(&r), [255, 255, 255, 255]);
+    assert!(r.e.selection().is_some() && r.ui.auto.playing.is_none());
+    assert_eq!(r.e.history_done(), taken + 1);
 }
 
 #[test]
@@ -190,6 +222,7 @@ fn a_command_that_cant_be_done_is_told_and_stops_it() {
         for key in ["hueSaturation", "gaussianBlur", "toneCurve", "canvasSize", "imageResolution", "layerName"] {
             let mut r = rig(&[("Odd", vec![Step::new(key, with.clone())])]);
             auto(&mut r, AutoDo::Play);
+            r.worked();
             assert!(r.ui.auto.playing.is_none(), "{key}");
         }
     }
@@ -500,6 +533,8 @@ fn the_shipped_auto_actions_all_play() {
         r.e.deselect();
         let (count, taken) = (r.e.document().all().len(), r.e.history_done());
         auto(&mut r, AutoDo::Play);
+        // (its filters are worked out meanwhile)
+        r.worked();
         assert!(r.ui.dialog.is_none(), "{}: {:?}", a.name, r.ui.dialog);
         assert_eq!(r.e.document().all().len(), count + 1, "{}", a.name);
         assert_eq!(r.e.history_done(), taken + 1, "{}", a.name);
