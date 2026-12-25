@@ -51,6 +51,11 @@ pub enum Action {
     Revert,
     /// File › Create New from Clipboard: a document of the picture on the system's clipboard.
     NewFromClipboard,
+    /// File › Import's pictures and Create new from photo library.
+    Import(super::importing::ImportFrom),
+    /// File › Export to photo library, File › Quick Share: the canvas as one picture.
+    ExportPhoto,
+    ShareCanvas,
     /// The tab bar: document n shown, closed, the list of documents opened.
     SwitchDoc(u8),
     CloseDoc(u8),

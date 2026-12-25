@@ -99,6 +99,9 @@ final class Model {
         session.useSettingsButTools(path: Folders.settings.path)
         // pictures copied in other apps paste in, and our own copies take the clipboard
         session.setSystemClipboard(on: true)
+        session.setSystemPictures(pictures: SystemPictures(
+            photos: true, camera: UIImagePickerController.isSourceTypeAvailable(.camera), share: true
+        ))
         // Display resolution settings start from the screen's own resolution: its width in pixels,
         // and in millimetres by its pixels an inch
         if facts.dpiX > 0 {

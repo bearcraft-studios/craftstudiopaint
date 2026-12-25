@@ -261,7 +261,10 @@ fn the_watermark_is_picked_set_and_laid_on_the_export() {
     // Files asks for a picture, which becomes the watermark's
     r.click(Hit::Act(Action::WatermarkPicture));
     assert!(r.ui.take_requests().contains(&UiRequest::OpenPicture));
-    assert!(r.ui.take_picture_for_watermark() && !r.ui.take_picture_for_watermark());
+    assert!(
+        r.ui.picture_is_for(crate::ui::importing::PictureFor::Watermark)
+            && !r.ui.picture_is_for(crate::ui::importing::PictureFor::Watermark)
+    );
     let mut mark = Document::new(4, 4, 72);
     mark.paper.present = false;
     let id = mark.add_layer();
@@ -299,7 +302,9 @@ fn the_watermark_is_picked_set_and_laid_on_the_export() {
     assert_eq!((x.options.watermark.clone(), x.options.noise), before);
     press(&mut r, wm::OPEN);
     r.click(Hit::Act(Action::WatermarkPicture));
-    assert!(r.ui.take_picture_for_watermark() && r.ui.watermark_picture("mark.png", &png));
+    assert!(
+        r.ui.picture_is_for(crate::ui::importing::PictureFor::Watermark) && r.ui.watermark_picture("mark.png", &png)
+    );
     if let Some(Dialog::ExportSettings(x)) = r.ui.dialog.as_mut() {
         x.options.watermark.scale = (50.0, 50.0);
     }

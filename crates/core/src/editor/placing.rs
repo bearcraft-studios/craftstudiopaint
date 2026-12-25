@@ -21,6 +21,30 @@ impl Editor {
     /// chosen one, chosen, its middle at canvas point `centre` (tiled over the whole canvas with
     /// `tiling`). One "Paste Material" step. False for an empty picture.
     pub fn place_picture(&mut self, name: &str, picture: Raster, centre: Vec2, tiling: bool) -> bool {
+        self.put_picture(name, picture, centre, tiling, 1.0, "Paste Material")
+    }
+
+    /// Picture `picture` of a file or photo called `name` brought in as a new image material layer right
+    /// above the chosen one, chosen, in the middle of the canvas: as it is, or shrunk to fit inside when it
+    /// is larger (GUESS), or `tiling` over the whole canvas at its own size. One "Import Image" step.
+    pub fn import_picture(&mut self, name: &str, picture: Raster, tiling: bool) -> bool {
+        let (w, h) = self.canvas_size();
+        let (w, h) = (w as f32, h as f32);
+        let fit = (w / picture.width().max(1) as f32).min(h / picture.height().max(1) as f32).min(1.0);
+        let scale = if tiling { 1.0 } else { fit };
+        self.put_picture(name, picture, Vec2::new(w / 2.0, h / 2.0), tiling, scale, "Import Image")
+    }
+
+    /// `picture` as a new image material layer, its middle at `centre`, drawn at `scale` (1: as it is).
+    fn put_picture(
+        &mut self,
+        name: &str,
+        picture: Raster,
+        centre: Vec2,
+        tiling: bool,
+        scale: f32,
+        step: &'static str,
+    ) -> bool {
         if picture.width() == 0 || picture.height() == 0 || !(centre.x.is_finite() && centre.y.is_finite()) {
             return false;
         }
@@ -30,7 +54,8 @@ impl Editor {
         let y = centre.y - picture.height() as f32 / 2.0;
         let mut material = ImageMaterial::new(picture, x, y);
         material.tiling = tiling;
-        self.name_step("Paste Material");
+        (material.scale_x, material.scale_y) = (scale * 100.0, scale * 100.0);
+        self.name_step(step);
         self.add_with(
             |e| {
                 let id = e.document.add_above(Some(e.layer), LayerKind::Image);

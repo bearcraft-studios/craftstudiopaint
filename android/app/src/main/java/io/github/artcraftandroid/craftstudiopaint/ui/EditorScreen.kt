@@ -318,6 +318,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                         }
                     }
                 }
+                // (asked only where the app says the system has them, the iPad's: Session.setSystemPictures)
+                is UiRequest.PickPhoto, is UiRequest.TakePhoto, is UiRequest.SavePhoto, is UiRequest.SharePicture -> Unit
                 // the desktop's own title bar asks these; the system draws ours
                 is UiRequest.Window -> Unit
                 is UiRequest.Quit -> Unit

@@ -3749,6 +3749,57 @@ def dialog_mark():
     return rounded_frame(3.0, 4.0, 21.0, 20.0, 1.4, 0.95) + [box(3.4, 4.4, 20.6, 8.6), box(6.6, 14.2, 11.2, 17.0, 0.4), box(12.8, 14.2, 17.4, 17.0, 0.4)]
 
 
+def coming_in(y=13.0, tip=13.2):
+    """An arrow from the left to `tip`, a gap round it (something brought in)."""
+    return [cut([slab(1.4, y - 2.1, tip - 3.4, y + 2.1), tri((tip - 5.6, y - 5.2), (tip + 1.9, y), (tip - 5.6, y + 5.2))]),
+            rod((1.8, y), (tip - 1.6, y), 1.5), path([(tip - 3.9, y - 3.7), (tip, y), (tip - 3.9, y + 3.7)], 1.5)]
+
+
+def view(x0, y0, x1, y1):
+    """What a picture `x0`..`x1` by `y0`..`y1` shows: hills along its foot, a sun over them."""
+    w, h = x1 - x0, y1 - y0
+    hills = tint([(x0, y1), (x0, y0 + 0.72 * h), (x0 + 0.27 * w, y0 + 0.46 * h), (x0 + 0.52 * w, y0 + 0.74 * h), (x0 + 0.76 * w, y0 + 0.5 * h), (x1, y0 + 0.78 * h), (x1, y1)], 0.55)
+    return [hills, dot((x0 + 0.8 * w, y0 + 0.22 * h), 1.5)]
+
+
+def import_image():
+    """A picture, an arrow coming into it from the left (a file's picture put on the canvas)."""
+    return pic([edge(5.4, 4.6, 21.4, 20.0, 1.8, 1.3), view(6.6, 5.8, 20.2, 18.8), coming_in(12.6)])
+
+
+def import_pattern():
+    """A picture of tiles, every other one inked, an arrow coming into it from the left."""
+    step = 4.0
+    tiles = [tint_slab(7.4 + i * step, 6.3 + j * step, 7.4 + (i + 1) * step, 6.3 + (j + 1) * step, 0.6) for j in range(3) for i in range(3) if (i + j) % 2 == 0]
+    return pic([edge(5.4, 4.3, 21.4, 20.3, 1.8, 1.3), tiles, coming_in(12.3)])
+
+
+def import_photo():
+    """A print with a broad foot over another one, an arrow coming into it from the left (a photo out of
+    the library)."""
+    back = path(corners([(9.0, 5.6), (9.0, 2.9), (21.6, 2.9), (21.6, 17.4), (19.6, 17.4)], [0, 1.2, 1.2, 1.2, 0], closed=False), 1.2)
+    return pic([back, edge(5.0, 6.0, 19.2, 21.4, 1.2, 1.3), rod((5.0, 17.4), (19.2, 17.4), 1.0), view(6.2, 7.2, 18.0, 16.9), coming_in(12.4)])
+
+
+def import_camera():
+    """A camera from its front: its body, the hump over the lens, the lens and a small light."""
+    body = path(corners([(2.9, 7.6), (7.4, 7.6), (9.1, 4.9), (14.9, 4.9), (16.6, 7.6), (21.1, 7.6), (21.1, 19.4), (2.9, 19.4)], [1.6, 0.5, 0.8, 0.8, 0.5, 1.6, 1.6, 1.6]), 1.3, True)
+    return pic([body, ring((12.0, 13.2), 3.7, 0.65), tint_disc((12.0, 13.2), 1.9, 0.55), dot((18.3, 10.4), 0.95)])
+
+
+def new_from_photo():
+    """A new page with a photo's hills and sun on it, a plus at its lower right."""
+    page = path(corners([(12.0, 20.6), (4.0, 20.6), (4.0, 3.4), (18.6, 3.4), (18.6, 12.2)], [0, 1.4, 1.4, 1.4, 0], closed=False), 1.3)
+    plus = [cut([dot((17.8, 18.0), 5.4)]), rod((17.8, 13.9), (17.8, 22.1), 1.6), rod((13.7, 18.0), (21.9, 18.0), 1.6)]
+    return pic([page, view(5.9, 5.6, 16.8, 15.6), plus])
+
+
+def share_out():
+    """One round joined to two others (the picture handed on to other apps)."""
+    at = [(6.0, 12.0), (17.6, 5.6), (17.6, 18.4)]
+    return pic([rod(at[0], at[1], 1.4), rod(at[0], at[2], 1.4), [dot(c, 3.0) for c in at]])
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -4001,6 +4052,9 @@ ICONS = [
     # the Auto Action palette's tab and buttons
     ('TabAutoAction', tab_auto_action), ('Record', record_dot), ('AutoActionNew', auto_action_new),
     ('AutoSetNew', auto_set_new), ('AutoSetGet', auto_set_get), ('DialogMark', dialog_mark),
+    # File > Import's pictures and what the system's photo library and other apps are handed
+    ('ImportImage', import_image), ('ImportPattern', import_pattern), ('ImportPhoto', import_photo),
+    ('ImportCamera', import_camera), ('NewFromPhoto', new_from_photo), ('ShareOut', share_out),
 ]
 
 

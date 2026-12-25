@@ -32,6 +32,7 @@ pub mod hits;
 mod icon_data;
 pub mod icons;
 pub mod images;
+pub mod importing;
 pub(crate) mod keys;
 pub mod layout;
 pub(crate) mod layouts;
@@ -163,6 +164,19 @@ pub enum UiRequest {
     /// Pick a picture (PNG, JPEG, BMP, Targa, TIFF or WebP) and hand its bytes to
     /// `Session::add_picture` (the watermark's).
     OpenPicture,
+    /// Pick a picture in the system's photo library and hand its name and bytes to
+    /// `Session::add_picture` (only asked where `SystemPictures` says there is one).
+    PickPhoto,
+    /// Take a picture with the device's camera and hand it to `Session::add_picture`.
+    TakePhoto,
+    /// Put the canvas (`Session::file_bytes` as a PNG) in the system's photo library, named `name`.
+    SavePhoto {
+        name: String,
+    },
+    /// Offer the canvas (`Session::file_bytes` as a PNG), a file named `name`, to other apps.
+    SharePicture {
+        name: String,
+    },
     /// Pick a picture as `OpenPicture` does, or a .clip, PSD or PSB document, for Color Match's
     /// sources or the Sub View (`Session::add_picture` takes it flattened).
     OpenMatchPicture,
@@ -907,10 +921,10 @@ pub struct Ui {
     last_thumb: Option<(Hit, f64)>,
     /// The Sub View's pictures and how the shown one is looked at.
     pub(crate) sub_view: crate::subview::SubView,
-    /// The next picture picked goes to the Sub View (not Color Match).
-    picture_for_sub_view: bool,
-    /// The picture asked for is the export watermark's.
-    picture_for_watermark: bool,
+    /// What the next picture picked is for.
+    picture_for: importing::PictureFor,
+    /// What the system has for pictures (`Session::set_system_pictures`).
+    pub(crate) system_pictures: importing::SystemPictures,
     /// Open image on canvas was pressed: the session opens the picture as a document.
     pub(crate) open_sub_view_picture: bool,
     /// Where the Sub View's image list hangs from (its last row of controls), as last drawn.
@@ -1142,8 +1156,8 @@ impl Ui {
             dynamics: None,
             targets: false,
             sub_view: crate::subview::SubView::default(),
-            picture_for_sub_view: false,
-            picture_for_watermark: false,
+            picture_for: importing::PictureFor::default(),
+            system_pictures: importing::SystemPictures::default(),
             open_sub_view_picture: false,
             sub_list_at: None,
         }
@@ -4477,11 +4491,13 @@ impl Ui {
                 }
                 self.adjust_preview(e);
             }
-            Action::MatchAdd => self.requests.push(UiRequest::OpenMatchPicture),
+            Action::MatchAdd => self.ask_picture(importing::PictureFor::Match, UiRequest::OpenMatchPicture),
             Action::WatermarkPicture => {
-                self.picture_for_watermark = true;
-                self.requests.push(UiRequest::OpenPicture);
+                self.ask_picture(importing::PictureFor::Watermark, UiRequest::OpenPicture);
             }
+            Action::Import(from) => self.import_from(from),
+            Action::ExportPhoto => self.export_photo(),
+            Action::ShareCanvas => self.share_canvas(),
             Action::MatchDelete => {
                 let chosen = match self.dialog.as_ref() {
                     Some(Dialog::Adjust(a)) if a.kind == adjust::AdjustKind::ColorMatch => a.options[0],
@@ -4547,8 +4563,7 @@ impl Ui {
             }
             Action::SubImport => {
                 // read: the Sub View's filter takes .clip documents too
-                self.picture_for_sub_view = true;
-                self.requests.push(UiRequest::OpenMatchPicture);
+                self.ask_picture(importing::PictureFor::SubView, UiRequest::OpenMatchPicture);
             }
             Action::SubOpen => {
                 // measured: the picture opened as a document of its own
@@ -6041,12 +6056,6 @@ impl Ui {
         }
     }
 
-    /// Takes the Sub View's claim on the next picture picked (true: it goes there).
-    /// Whether the picture asked for is the export watermark's (and no longer asked for).
-    pub fn take_picture_for_watermark(&mut self) -> bool {
-        std::mem::take(&mut self.picture_for_watermark)
-    }
-
     /// The watermark's picture read from `bytes` (a file named `name`) into the export settings
     /// open, placed as a new picture first lies (in the middle, shrunk to cover the output when
     /// larger both ways); one that can't be read is told about over them.
@@ -6064,10 +6073,6 @@ impl Ui {
         x.options.watermark.place(out);
         self.bump();
         true
-    }
-
-    pub fn take_picture_for_sub_view(&mut self) -> bool {
-        std::mem::take(&mut self.picture_for_sub_view)
     }
 
     /// A Color Match picture added (read: its file filter takes PNG, JPEG, TIFF, BMP, Targa and

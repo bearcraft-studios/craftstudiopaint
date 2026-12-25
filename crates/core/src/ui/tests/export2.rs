@@ -52,7 +52,7 @@ fn the_watermark_page_previews_it_and_its_handles_move_scale_and_turn_it() {
     press(&mut r, wm::OPEN);
     // a picture smaller than the output lies in the middle as it is
     r.click(Hit::Act(Action::WatermarkPicture));
-    assert!(r.ui.take_picture_for_watermark());
+    assert!(r.ui.picture_is_for(crate::ui::importing::PictureFor::Watermark));
     assert!(r.ui.watermark_picture("mark.png", &png(160, 120, [255, 0, 0, 255])));
     let w = export_settings(&r).options.watermark;
     assert_eq!((w.scale, w.position, w.rotation), ((100.0, 100.0), (0.5, 0.5), 0.0));
@@ -102,7 +102,7 @@ fn the_watermark_page_previews_it_and_its_handles_move_scale_and_turn_it() {
     assert_eq!((w.scale, w.position, w.rotation), ((100.0, 100.0), (0.5, 0.5), 0.0));
     // a picture larger than the output both ways first covers it
     r.click(Hit::Act(Action::WatermarkPicture));
-    assert!(r.ui.take_picture_for_watermark());
+    assert!(r.ui.picture_is_for(crate::ui::importing::PictureFor::Watermark));
     assert!(r.ui.watermark_picture("big.png", &png(3200, 4800, [0, 0, 255, 255])));
     let w = export_settings(&r).options.watermark;
     assert!((w.scale.0 - 50.0).abs() < 0.01 && w.scale.0 == w.scale.1, "{:?}", w.scale);

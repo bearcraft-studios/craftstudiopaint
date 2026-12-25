@@ -315,6 +315,11 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
         }
         match r {
             UiRequest::Quit => state.quit = true,
+            // (the tablets' own: never asked here)
+            UiRequest::PickPhoto
+            | UiRequest::TakePhoto
+            | UiRequest::SavePhoto { .. }
+            | UiRequest::SharePicture { .. } => {}
             UiRequest::ShareLog => {
                 let name = craftstudiopaint_core::applog::shared_log_name();
                 let picked = rfd::FileDialog::new().add_filter("Text", &["txt"]).set_file_name(&name).save_file();

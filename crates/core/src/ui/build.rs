@@ -11,6 +11,7 @@ use super::animation::AnimAction;
 use super::draw::{Align, Out, R, Shape};
 use super::hits::{Action, FieldId, Hit, ScrollId, SliderId};
 use super::icons::Icon;
+use super::importing::ImportFrom;
 use super::layout::{self, Column, LayoutKind, Palette, Side};
 use super::menus::{self, Item};
 use super::story::StoryAction;
@@ -1333,6 +1334,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         object_launcher: ui.object_launcher,
         ruler_bar: ui.ruler_bar,
         revert: ui.location.is_some(),
+        pictures: ui.system_pictures,
         story: ui.story_menu(),
         dock: [ui.work.fixed_width, ui.work.fixed_height, ui.work.locked],
         workspaces: ui.workspaces.names(),
@@ -2717,6 +2719,14 @@ const ADDABLE: &[CommandButton] = &[
     button("newBinarize", Icon::NewBinarize, Action::NewCorrection(AdjustKind::Binarize)),
     button("newGradientMap", Icon::NewGradientMap, Action::NewCorrection(AdjustKind::GradientMap)),
     button("newFromClipboard", Icon::NewFromClipboard, Action::NewFromClipboard),
+    // File > Import's pictures, what the photo library gives and takes, and other apps
+    button("newFromPhoto", Icon::NewFromPhoto, Action::Import(ImportFrom::NewFromPhoto)),
+    button("importImage", Icon::ImportImage, Action::Import(ImportFrom::Image)),
+    button("importPattern", Icon::ImportPattern, Action::Import(ImportFrom::Pattern)),
+    button("importPhoto", Icon::ImportPhoto, Action::Import(ImportFrom::Photo)),
+    button("importCamera", Icon::ImportCamera, Action::Import(ImportFrom::Camera)),
+    button("exportPhoto", Icon::SavePicture, Action::ExportPhoto),
+    button("shareCanvas", Icon::ShareOut, Action::ShareCanvas),
     button("exportCraft", Icon::ExportCraft, Action::Export(FileKind::Project)),
     button("exportClip", Icon::ExportClip, Action::Export(FileKind::Clip)),
     button("exportBmp", Icon::ExportBmp, Action::Export(FileKind::Bmp)),

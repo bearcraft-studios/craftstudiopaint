@@ -972,10 +972,7 @@ impl Ui {
             Kind::Picture { picture, tiling } => {
                 let placed = e.place_picture(&m.name, (**picture).clone(), at, *tiling);
                 if placed {
-                    // the operation tool's Object sub tool chosen, its handles on the material (measured)
-                    self.press_tool(e, t, super::operation_slot() as u8);
-                    self.mode_sub = 0;
-                    t.mode = self.sub_mode(0);
+                    self.object_in_hand(e, t);
                 }
                 placed
             }
@@ -988,6 +985,14 @@ impl Ui {
         if done {
             self.materials.lib.used(id);
         }
+    }
+
+    /// The operation tool's Object sub tool chosen, its handles on the picture just put on the canvas
+    /// (measured).
+    pub(crate) fn object_in_hand(&mut self, e: &mut Editor, t: &mut Touches) {
+        self.press_tool(e, t, super::operation_slot() as u8);
+        self.mode_sub = 0;
+        t.mode = self.sub_mode(0);
     }
 
     /// The press on the interface moved to (`x`, `y`): a material of a list pressed, dragged past the

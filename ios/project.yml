@@ -65,6 +65,9 @@ targets:
         # files are opened, and saved back to, where they are; the app's own folder shows in Files
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
+        # File > Import > Camera and Export to photo library (picking a photo needs no leave)
+        NSCameraUsageDescription: To put a photo you take on the canvas.
+        NSPhotoLibraryAddUsageDescription: To add your drawings to your photo library.
         CFBundleDocumentTypes:
           - CFBundleTypeName: Craft Studio Paint drawing
             LSHandlerRank: Owner

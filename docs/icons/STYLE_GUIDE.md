@@ -235,4 +235,10 @@ The palettes' tabs draw the palettes' pictures whole, at a little over three qua
 | Save (the phone layout's command bar) | a picture's frame with hills in it, an arrow coming down into it through its top |
 | The layer list in two panes (the phone layout's layer palette) | a round-cornered box cut across its middle, two short lines at the left of each half |
 | App Settings (the phone layout's main menu) | the app logo's bear alone, without its frame |
+| Create new from photo library | a page with a photo's hills and sun on it, a plus at its lower right |
+| Import › Image | a picture, an arrow coming into it from the left |
+| Import › Pattern from Image | a picture of tiles, every other one inked, the same arrow |
+| Import › From photo library | a print with a broad foot over another one, the same arrow |
+| Import › Camera | a camera from its front: its body, the hump over the lens, the lens, a small light |
+| Quick Share | one round joined to two others |
 | Pin (a popped up palette's strip) | a push pin on the slant: a solid head, a collar's outline, a needle down to the lower left |

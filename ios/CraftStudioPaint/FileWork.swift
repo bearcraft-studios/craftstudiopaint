@@ -160,6 +160,17 @@ final class FileWork: @unchecked Sendable {
         }
     }
 
+    /// The canvas as a PNG, its layers as one; when it can't be made, that is told and there is none.
+    func picture(_ name: String) -> Data? {
+        do {
+            return try session.fileBytes(kind: .png)
+        } catch {
+            logProblem(what: "a picture of the canvas", text: plainWords(error))
+            session.tell(reason: "\(name) couldn't be made: \(words(error))")
+            return nil
+        }
+    }
+
     /// Files picked to be pages of the work shown (Story > Import Page(s)), in their order.
     func importPages(_ all: [String]) {
         for place in all {

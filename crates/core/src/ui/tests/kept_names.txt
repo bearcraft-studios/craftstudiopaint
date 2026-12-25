@@ -151,6 +151,7 @@ menu:Export(Tga)
 menu:Export(Tiff)
 menu:Export(Webp)
 menu:ExportPdf
+menu:ExportPhoto
 menu:ExportPng
 menu:ExportPsd
 menu:Fill
@@ -161,6 +162,11 @@ menu:GridSettings
 menu:HidePalettes
 menu:HideTitleBar
 menu:ImageResolution
+menu:Import(Camera)
+menu:Import(Image)
+menu:Import(NewFromPhoto)
+menu:Import(Pattern)
+menu:Import(Photo)
 menu:InvertSelection
 menu:LauncherSettings
 menu:Layer(ApplyMask)
@@ -261,6 +267,7 @@ menu:SelectVectors(true)
 menu:SelectionBorder
 menu:SelectionFromLayer
 menu:SelectionLauncher
+menu:ShareCanvas
 menu:ShareLog
 menu:Shortcuts(Open)
 menu:ShrinkSelection

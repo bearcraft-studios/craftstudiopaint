@@ -462,7 +462,14 @@ fn names_today() -> std::collections::BTreeSet<&'static str> {
     }
     all.extend(keys::names_made());
     // lines that only show with something open
-    let hidden = [Action::OpenRecent(0), Action::Story(crate::ui::story::StoryAction::ExportWebtoon)];
+    use crate::ui::importing::ImportFrom;
+    let hidden = [
+        Action::OpenRecent(0),
+        Action::Story(crate::ui::story::StoryAction::ExportWebtoon),
+        // (and those only on the iPad)
+        Action::Import(ImportFrom::Photo),
+        Action::Import(ImportFrom::NewFromPhoto),
+    ];
     all.extend(hidden.into_iter().filter_map(keys::id_of));
     all
 }

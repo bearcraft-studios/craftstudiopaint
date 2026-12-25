@@ -63,15 +63,20 @@ enum AppLog {
                     Model.shared.tell(shareLogFailed())
                     return
                 }
-                let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-                if let popover = sheet.popoverPresentationController {
-                    popover.sourceView = view
-                    popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
-                    popover.permittedArrowDirections = []
-                }
-                topmost(of: controller).present(sheet, animated: true)
+                offer(file, from: controller, over: view)
             }
         }
+    }
+
+    /// The share sheet with `file`, from the middle of `view`.
+    static func offer(_ file: URL, from controller: UIViewController, over view: UIView) {
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        topmost(of: controller).present(sheet, animated: true)
     }
 }
 

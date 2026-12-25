@@ -4,6 +4,7 @@ use super::FileKind;
 use super::adjust::AdjustKind;
 use super::animation::AnimAction;
 use super::hits::Action;
+use super::importing::ImportFrom;
 use super::layout::LayoutKind;
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -308,6 +309,8 @@ pub struct FileInfo {
     pub ruler_bar: bool,
     /// The document shown has a file of its own to go back to (File › Revert).
     pub revert: bool,
+    /// The system's photo library, camera and other apps to hand a picture to.
+    pub pictures: super::importing::SystemPictures,
     /// The Timeline palette shows (the Window menu ticks it).
     pub timeline: bool,
     /// The document shown is an animation work (File › Export animation lit).
@@ -455,17 +458,59 @@ fn single_layer_formats() -> Vec<Item> {
     ]
 }
 
+/// File › Import's lines (measured; read: the words of those after Batch import, the desktop's and the
+/// tablet's). A picture's come in, from a file and where the system has them from the photo library and
+/// the camera; the rest isn't built.
+fn import_items(files: &FileInfo, desktop: bool) -> Vec<Item> {
+    let has = files.pictures;
+    let from = |label: &str, f: ImportFrom, on: bool| item(label, "", Action::Import(f), on);
+    let mut v = vec![
+        from("Image...", ImportFrom::Image, true),
+        from("Pattern from Image...", ImportFrom::Pattern, true),
+        off("Create file object...", ""),
+        off("Movie...", ""),
+        off("3D Data(M)...", ""),
+        off("Vector...", ""),
+        off("Audio...", ""),
+        off("Batch import(U)...", ""),
+        sep(),
+        off("Pose Scanner (image) (Technology preview)...", ""),
+    ];
+    if has.photos {
+        v.extend([off("Pose Scanner (camera)...", ""), off("Pose Scanner (photo library)...", "")]);
+    }
+    v.push(sep());
+    if desktop {
+        v.extend([off("Scan...", ""), off("Select Scan Device...", "")]);
+    } else {
+        v.push(from("Camera...", ImportFrom::Camera, has.camera));
+    }
+    if has.photos {
+        v.push(from("From photo library...", ImportFrom::Photo, true));
+    }
+    v.extend([sep(), off("Exposure sheet...", "")]);
+    v
+}
+
+/// The Android tablet's lines the iPad's File menu doesn't have (read: it names the photo library).
+const STORAGE_ONLY: [&str; 2] = ["Flatten and save to device storage", "File operation/Share..."];
+
 /// The tablet app's File menu (measured): new canvases from the clipboard and from the device's
-/// storage (a picture opened as a new canvas), saving and exporting to the device's storage, the
-/// photo library and sharing (not built: greyed). The settings' rows the desktop keeps in File are
+/// storage (a picture opened as a new canvas; on the iPad from the photo library), saving and exporting
+/// to the device's storage, the photo library and sharing (lit where the system has them). The settings' rows the desktop keeps in File are
 /// in the tablet's logo menu ([`logo_items`]). The clipboard's line in the current version's words
 /// (read: where the measured version had "from app clipboard", its interface strings now hold the
 /// desktop's line, the system's clipboard taking copies).
 fn tablet_file(files: &FileInfo) -> Vec<Item> {
-    vec![
+    let has = files.pictures;
+    let mut v = vec![
         item("New...", "Ctrl+N", Action::New, true),
         item("Create New from Clipboard", "", Action::NewFromClipboard, true),
-        item("Create new from device storage...", "", Action::Open, true),
+        if has.photos {
+            item("Create new from photo library...", "", Action::Import(ImportFrom::NewFromPhoto), true)
+        } else {
+            item("Create new from device storage...", "", Action::Open, true)
+        },
         item("Open...", "Ctrl+O", Action::Open, true),
         sub("Recent", recent_items(&files.recent)),
         sep(),
@@ -481,7 +526,7 @@ fn tablet_file(files: &FileInfo) -> Vec<Item> {
         ),
         item("Revert...", "", Action::Revert, files.revert),
         sep(),
-        off("Export to photo library", ""),
+        item("Export to photo library", "", Action::ExportPhoto, has.photos),
         sub("Export (Single Layer)", single_layer_formats()),
         sub("Flatten and save to device storage", single_layer_formats()),
         sub(
@@ -505,12 +550,14 @@ fn tablet_file(files: &FileInfo) -> Vec<Item> {
         off_sub("Timelapse"),
         item(EXPORT_WEBTOON, "", WEBTOON, files.story.webtoon),
         sep(),
-        off_sub("Import"),
+        sub("Import", import_items(files, false)),
         off("Batch process...", ""),
         sep(),
         off("File operation/Share...", ""),
-        off("Quick Share...", ""),
-    ]
+        item("Quick Share...", "", Action::ShareCanvas, has.share),
+    ];
+    v.retain(|it| !(has.photos && STORAGE_ONLY.contains(&it.label.as_str())));
+    v
 }
 
 /// The tablet app's logo menu, at the menu bar's left (measured: its rows in their order and
@@ -664,7 +711,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 off_sub("Timelapse"),
                 item(EXPORT_WEBTOON, "", WEBTOON, files.story.webtoon),
                 sep(),
-                off_sub("Import"),
+                sub("Import", import_items(files, true)),
                 off("Batch process...", ""),
                 sep(),
                 off("Print Settings(D)...", ""),

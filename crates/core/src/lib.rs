@@ -2128,13 +2128,17 @@ impl Session {
         }
     }
 
-    /// A picture picked as `UiRequest::OpenPicture` or `OpenMatchPicture` asked: the watermark's, the
-    /// Sub View's, or else one of Color Match's sources.
+    /// A picture picked (or taken) as `UiRequest::OpenPicture`, `OpenMatchPicture`, `PickPhoto` or
+    /// `TakePhoto` asked: put on the canvas or on a new one, the watermark's, the Sub View's, or else one
+    /// of Color Match's sources.
     pub fn add_picture(&self, name: String, bytes: Vec<u8>) -> bool {
+        if let Some(put) = self.picture_came(&name, &bytes) {
+            return put;
+        }
         self.with(|st| {
-            if st.ui.take_picture_for_watermark() {
+            if st.ui.picture_is_for(ui::importing::PictureFor::Watermark) {
                 st.ui.watermark_picture(&name, &bytes)
-            } else if st.ui.take_picture_for_sub_view() {
+            } else if st.ui.picture_is_for(ui::importing::PictureFor::SubView) {
                 st.ui.add_sub_view_picture(&mut st.editor, &name, bytes)
             } else {
                 st.ui.add_match_picture(&mut st.editor, &name, &bytes)

@@ -11,6 +11,7 @@ final class Files {
     private let turns = DispatchQueue(label: "files", qos: .userInitiated)
     /// The pickers shown, kept until they are done with.
     private var pickers: [Picking] = []
+    private var photos: [PhotoPicking] = []
     weak var controller: EditorController?
 
     init(model: Model) {
@@ -70,6 +71,14 @@ final class Files {
             pick([.item], then: { files, all in
                 if let one = all.first { files.inTurn { $0.addPicture(one) } }
             })
+        case .pickPhoto:
+            show(.library)
+        case .takePhoto:
+            show(.camera)
+        case let .savePhoto(name):
+            savePhoto(name)
+        case let .sharePicture(name):
+            sharePicture(name)
         case let .openLocation(location):
             open(location)
         case .importSubTool:
@@ -288,6 +297,65 @@ final class Files {
                 } else {
                     UIPasteboard.general.items = []
                 }
+            }
+        }
+    }
+
+    // MARK: photos
+
+    /// The system's photo library or camera, for one picture: the core puts it where it asked for it.
+    private func show(_ source: PhotoSource) {
+        guard let controller else { return }
+        let picking = PhotoPicking { [weak self] picking, answer in
+            guard let self else { return }
+            self.photos.removeAll { $0 === picking }
+            self.controller?.takesKeys()
+            switch answer {
+            case let .photo(name, data):
+                let session = self.model.session
+                self.inTurn { _ in _ = session.addPicture(name: name, bytes: data) }
+            case let .failed(why):
+                logProblem(what: "a photo", text: why)
+                self.model.tell("The photo couldn't be read.")
+            case .none:
+                break
+            }
+        }
+        photos.append(picking)
+        picking.show(source, over: topmost(of: controller))
+    }
+
+    /// The canvas, its layers as one, added to the person's photos.
+    private func savePhoto(_ name: String) {
+        let done = Background.begin("photo")
+        let model = self.model
+        inTurn { files in
+            guard let png = files.picture(name) else { return DispatchQueue.main.async { done() } }
+            addToPhotos(png, name: plainFileName(name: name)) { said in
+                DispatchQueue.main.async {
+                    model.tell(said)
+                    done()
+                }
+            }
+        }
+    }
+
+    /// The canvas, its layers as one, handed to the share sheet as a file named `name`.
+    private func sharePicture(_ name: String) {
+        inTurn { [weak self] files in
+            guard let png = files.picture(name) else { return }
+            // (the last one shared goes)
+            Folders.clear(Folders.shared)
+            Folders.make(Folders.shared)
+            let file = Folders.shared.appendingPathComponent(plainFileName(name: name))
+            let written = (try? png.write(to: file)) != nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let controller = self.controller else { return }
+                guard written else {
+                    self.model.tell("\(name) couldn't be shared: there isn't enough storage free.")
+                    return
+                }
+                AppLog.offer(file, from: controller, over: controller.view)
             }
         }
     }

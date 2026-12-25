@@ -48,7 +48,7 @@ pub fn stem(name: &str) -> String {
 
 /// A picture from straight RGBA rows (`w` × `h`), premultiplied into tiles; tiles with nothing in
 /// them are left out.
-fn raster_from_straight(w: u32, h: u32, rgba: &[u8]) -> Raster {
+pub(crate) fn raster_from_straight(w: u32, h: u32, rgba: &[u8]) -> Raster {
     let mut r = Raster::new(w, h);
     let (cols, rows) = r.grid();
     for ty in 0..rows {

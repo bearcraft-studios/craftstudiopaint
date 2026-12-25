@@ -2780,7 +2780,7 @@ fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
     assert!(r.find(Hit::Act(Action::SubZoomIn)).is_none());
     r.click(Hit::Act(Action::SubImport));
     assert!(r.ui.take_requests().contains(&UiRequest::OpenMatchPicture));
-    assert!(r.ui.take_picture_for_sub_view());
+    assert!(r.ui.picture_is_for(crate::ui::importing::PictureFor::SubView));
     let mut png = Vec::new();
     {
         // red on the left, green on the right
@@ -12279,8 +12279,9 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // seven more: the 3D layer and its six primitives; six more: Story Information, the webtoon view's;
     // eight more: Window > Workspace's; one more: View > Object Launcher(3); twenty-three more: Window >
     // Auto Action and Align/Distribute, and the 21 of Edit > Align/Distribute; two more: File > Shortcut
-    // Settings and Pen Pressure Settings)
-    assert_eq!(addable.len(), 277);
+    // Settings and Pen Pressure Settings; seven more: File > Import's four pictures, Create new from photo
+    // library, Export to photo library and Quick Share)
+    assert_eq!(addable.len(), 284);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
