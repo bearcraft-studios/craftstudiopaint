@@ -32,6 +32,7 @@ use crate::fills::Expression;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::motion::{Past, joined, moved_tile, moved_versions};
 use crate::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
+use crate::rows::byte;
 use crate::selection::distance_to;
 use crate::subtool::BlendMode;
 
@@ -125,6 +126,16 @@ impl Composite {
         let (done, effects) = timing::timed(|| self.work_out(doc));
         self.times.add(started.elapsed(), done, effects);
         done
+    }
+
+    /// No stroke is under way (any more): what was kept for its next frames goes, but for a little.
+    pub fn rest(&mut self) {
+        self.under.rest();
+    }
+
+    /// The bytes kept for a stroke's next frames.
+    pub fn kept(&self) -> usize {
+        self.under.bytes
     }
 
     /// The tiles whose layers changed worked out again; how many.
@@ -349,13 +360,17 @@ fn moved_since(doc: &Document, was: &Seen, now: &Seen) -> Option<Moved> {
     Some(w.out)
 }
 
-/// The most bytes [`Under`] keeps.
-const UNDER_MOST: usize = 16 << 20;
+/// The most bytes [`Under`] keeps while a stroke goes on: a page seen whole under a brush wider than the
+/// window is a couple of thousand tiles at 64 KB each (a tablet has less to spare).
+const UNDER_MOST: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 64 << 20 } else { 256 << 20 };
+/// The most it keeps between strokes.
+const UNDER_RESTS: usize = 16 << 20;
 
 /// What lies under the layer being painted, worked out once for each tile the stroke is on and kept
 /// while nothing else of it changes: a stroke's next frame there works out the layer and what is over it
 /// alone. Let go of when another layer is painted or a property changes, the tiles longest left first
-/// past [`UNDER_MOST`].
+/// past [`UNDER_MOST`]; a frame's own tiles past that aren't kept at all (letting go of each before it is
+/// next wanted would only cost the copying).
 #[derive(Clone, Debug, Default)]
 struct Under {
     /// The properties and the layer it was kept for.
@@ -395,20 +410,35 @@ impl Under {
             *self = Under { of: Some((props, id)), ..Under::default() };
         }
         self.frame += 1;
-        let todo: Vec<_> = at
+        let frame = self.frame;
+        let mut todo: Vec<_> = at
             .iter()
             .map(|&(tx, ty)| {
                 let key = tile_key(doc, props, tx, ty, Some(id)).0;
-                let kept = self.tiles.get(&(tx, ty)).filter(|p| p.key == key).map(|p| p.levels.clone());
-                ((tx, ty), key, kept)
+                let kept = self.tiles.get_mut(&(tx, ty)).filter(|p| p.key == key).map(|p| {
+                    p.used = frame;
+                    p.levels.clone()
+                });
+                if kept.is_none() {
+                    self.forget((tx, ty));
+                }
+                ((tx, ty), key, kept, false)
             })
             .collect();
-        let done = crate::par::map(&todo, |((tx, ty), _, kept)| {
+        // room for the new ones, as many of them as there is
+        let each = path.len().max(1) * TILE_PX * size_of::<Px>();
+        self.make_room(todo.iter().filter(|t| t.2.is_none()).count() * each, UNDER_MOST);
+        let room = UNDER_MOST.saturating_sub(self.bytes) / each;
+        for (_, _, _, keeps) in todo.iter_mut().filter(|t| t.2.is_none()).take(room) {
+            *keeps = true;
+        }
+        let done = crate::par::map(&todo, |((tx, ty), _, kept, keeps)| {
             counted(|| {
                 let mut way = Way {
                     path: &path,
                     depth: 0,
                     kept: kept.as_deref(),
+                    keeps: *keeps,
                     next: 0,
                     piles: Vec::new(),
                     from: timing::laid(),
@@ -417,27 +447,39 @@ impl Under {
             })
         });
         let mut out = Vec::with_capacity(at.len());
-        for ((place, key, kept), done) in todo.into_iter().zip(done) {
+        for ((place, key, ..), done) in todo.into_iter().zip(done) {
             let (tile, piles) = take_in(done);
             out.push(tile);
-            if kept.is_some()
-                && let Some(p) = self.tiles.get_mut(&place)
-            {
-                p.used = self.frame;
-                continue;
-            }
-            self.forget(place);
-            if piles.iter().any(Option::is_some) {
-                let piles = Piles { key, used: self.frame, levels: Arc::new(piles) };
-                self.bytes += piles.bytes();
+            let piles = Piles { key, used: frame, levels: Arc::new(piles) };
+            let more = piles.bytes();
+            if more > 0 && self.bytes + more <= UNDER_MOST {
+                self.bytes += more;
                 self.tiles.insert(place, piles);
             }
         }
-        while self.bytes > UNDER_MOST {
-            let Some(oldest) = self.tiles.iter().min_by_key(|(at, p)| (p.used, **at)).map(|(at, _)| *at) else { break };
-            self.forget(oldest);
-        }
         out
+    }
+
+    /// Lets go of the tiles longest left, but for this frame's, until `need` more bytes stay within `most`.
+    fn make_room(&mut self, need: usize, most: usize) {
+        if self.bytes + need <= most {
+            return;
+        }
+        let mut old: Vec<_> =
+            self.tiles.iter().filter(|(_, p)| p.used < self.frame).map(|(at, p)| (p.used, *at)).collect();
+        old.sort_unstable();
+        for (_, at) in old {
+            if self.bytes + need <= most {
+                break;
+            }
+            self.forget(at);
+        }
+    }
+
+    /// The stroke is over: keeps no more than [`UNDER_RESTS`].
+    fn rest(&mut self) {
+        self.frame += 1;
+        self.make_room(0, UNDER_RESTS);
     }
 
     fn forget(&mut self, place: (u32, u32)) {
@@ -453,8 +495,10 @@ struct Way<'a> {
     path: &'a [usize],
     /// How many folders down.
     depth: usize,
-    /// The piles kept the last time (none: they are being kept now).
+    /// The piles kept the last time.
     kept: Option<&'a Vec<Option<Buf>>>,
+    /// Whether they are to be kept this time.
+    keeps: bool,
     next: usize,
     piles: Vec<Option<Buf>>,
     /// The thread's count of what was laid as the tile began: nothing since, nothing to keep.
@@ -476,14 +520,14 @@ impl Way<'_> {
     }
 
     /// The next pile as it was kept.
-    fn take(&mut self) -> Option<Buf> {
-        let pile = self.kept?.get(self.next).cloned().flatten();
+    fn take(&mut self) -> Option<&Buf> {
+        let pile = self.kept?.get(self.next).and_then(Option::as_ref);
         self.next += 1;
         pile
     }
 
     fn keep(&mut self, pile: &Buf) {
-        if self.kept.is_none() {
+        if self.keeps {
             self.piles.push((timing::laid() != self.from).then(|| pile.clone()));
         }
     }
@@ -511,9 +555,8 @@ fn tile_pair_of(doc: &Document, tx: u32, ty: u32, way: Option<&mut Way>) -> (Til
 /// A tile's worked-out pixels as bytes.
 fn tile_from(buf: &[Px]) -> Tile {
     let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
-    for (out, p) in px.as_chunks_mut::<4>().0.iter_mut().zip(buf) {
-        *out = to_bytes(*p);
-    }
+    // (`to_bytes` of each, several numbers at once)
+    px.iter_mut().zip(buf.as_flattened()).for_each(|(o, v)| *o = byte(*v) as u8);
     Tile { px, version: next_version() }
 }
 
@@ -782,7 +825,7 @@ fn compose_list(
     if let (Some(w), Some(first)) = (way.as_deref_mut(), group)
         && let Some(pile) = w.take()
     {
-        *back = pile;
+        back.clone_from(pile);
         i = first;
     }
     while let Some(base) = layers.get(i) {
@@ -832,7 +875,7 @@ fn compose_list(
         }
         // a layer clipped to this one is painted: this one and those between are kept too
         let clip = goal.filter(|g| *g > first && inner.is_some());
-        let pile = clip.and(inner.as_deref_mut()).and_then(Way::take);
+        let pile = clip.and(inner.as_deref_mut()).and_then(Way::take).cloned();
         let from = clip.filter(|_| pile.is_some()).unwrap_or(first + 1);
         let mut own = match pile {
             Some(own) => own,
@@ -2172,6 +2215,39 @@ mod tests {
                 assert!(now * 2 <= before, "{what}: {before} -> {now}");
             }
         }
+    }
+
+    #[test]
+    fn a_brush_as_wide_as_the_page_works_out_the_painted_layer_alone_too() {
+        // 768 tiles under the brush, each frame all of them: their piles stay from one to the next
+        let (w, h) = (2048, 1536);
+        let mut d = Document::new(w, h, 72);
+        let mut seed = 5;
+        let all = IRect::new(0, 0, w as i32, h as i32);
+        noise(&mut d.layers[0].pixels, all, &mut seed);
+        let mut top = 0;
+        for _ in 0..3 {
+            top = d.add_layer();
+            noise(&mut d.layer_mut(top).unwrap().pixels, all, &mut seed);
+        }
+        let mut c = Composite::new(w, h);
+        c.update(&d);
+        for frame in 0..4u8 {
+            // (each tile put in at one go, as a stroke does)
+            let pixels = &mut d.layer_mut(top).unwrap().pixels;
+            let px = [frame, 9, 9, 200].repeat(TILE_PX).into_boxed_slice();
+            for (tx, ty) in (0..24).flat_map(|ty| (0..32).map(move |tx| (tx, ty))) {
+                pixels.set_tile(tx, ty, Some(Arc::new(Tile { px: px.clone(), version: next_version() })));
+            }
+            c.laid = 0;
+            assert_eq!(c.update(&d), 768);
+            eprintln!("LAG compose, a brush as wide as the page, frame {frame}: gone over {} times", c.laid);
+            assert!(c.laid <= if frame == 0 { 4 * 768 } else { 768 }, "{frame}: {}", c.laid);
+        }
+        assert!(c.under.bytes <= UNDER_MOST && c.under.bytes > UNDER_RESTS);
+        // the stroke over, most of that goes
+        c.rest();
+        assert!(c.under.bytes <= UNDER_RESTS, "{}", c.under.bytes);
     }
 
     #[test]

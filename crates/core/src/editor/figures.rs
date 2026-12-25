@@ -13,7 +13,7 @@
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::document::LayerKind;
-use craftstudiopaint_engine::geom::{IRect, Vec2};
+use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::paint::StrokePaint;
 use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::stroke::{Sample, StrokeEngine};
@@ -301,7 +301,6 @@ impl Editor {
             layer,
             on_mask,
             kind,
-            tail: IRect::EMPTY,
             before,
             snap: None,
             copies,

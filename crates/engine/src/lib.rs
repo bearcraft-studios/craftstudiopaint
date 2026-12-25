@@ -40,6 +40,7 @@ pub mod pixel_width;
 pub mod puppet;
 pub mod random;
 pub mod raster;
+mod rows;
 pub mod rulers;
 pub mod scene3d;
 pub mod selection;

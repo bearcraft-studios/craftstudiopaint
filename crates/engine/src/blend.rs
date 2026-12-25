@@ -12,18 +12,21 @@ use crate::subtool::{BlendMode, DualMode, TextureMode};
 pub type Px = [f32; 4];
 
 /// `f` over each pair of parts of two colours.
+#[inline]
 pub fn zip3(a: [f32; 3], b: [f32; 3], f: impl Fn(f32, f32) -> f32) -> [f32; 3] {
     let ([a0, a1, a2], [b0, b1, b2]) = (a, b);
     [f(a0, b0), f(a1, b1), f(a2, b2)]
 }
 
 /// `f` over each pair of parts of two pixels.
+#[inline]
 pub fn zip4(a: Px, b: Px, f: impl Fn(f32, f32) -> f32) -> Px {
     let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (a, b);
     [f(a0, b0), f(a1, b1), f(a2, b2), f(a3, b3)]
 }
 
 /// `t` of the way from pixel `a` to `b`, each part.
+#[inline]
 pub fn lerp4(a: Px, b: Px, t: f32) -> Px {
     zip4(a, b, |x, y| x + (y - x) * t)
 }
@@ -199,6 +202,27 @@ pub fn normal_over(dst: Px, rgb: [f32; 3], a: f32) -> Px {
     [o0, o1, o2, out_a]
 }
 
+/// [`layer_over`] by the multiply mode, not clipped: the same sums in the same order (the same result
+/// to the bit), without the choice of mode.
+#[inline]
+pub fn multiply_over(dst: Px, rgb: [f32; 3], a: f32) -> Px {
+    let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
+    let da = dst[3];
+    let cb = straight(dst);
+    let out_a = a + da * (1.0 - a);
+    let under = da / out_a;
+    // the backdrop toward the product by the opacity itself, then the source toward that by its share
+    let blended = zip3(cb, rgb, |b, s| b + (b * s - b) * a);
+    let [o0, o1, o2] = zip3(rgb, blended, |s, m| (s + (m - s) * under) * out_a);
+    if a <= 0.0 {
+        dst
+    } else if da < 0.001 {
+        [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]
+    } else {
+        [o0, o1, o2, out_a]
+    }
+}
+
 /// A premultiplied pixel's straight colour.
 #[inline]
 pub fn straight(p: Px) -> [f32; 3] {
@@ -279,6 +303,7 @@ fn color_burn(b: f32, s: f32) -> f32 {
     }
 }
 
+#[inline]
 fn color_dodge(b: f32, s: f32) -> f32 {
     if b <= 0.0 {
         0.0
@@ -457,6 +482,7 @@ pub fn texture_on(mode: TextureMode, d: f32, paper: PaperTone, strength: f32, da
 /// stroke's rim (round 12: 9.5 d - 0.75 t + 0.2, 1.8 levels off) and the splatter wash's 15 % on its
 /// clouds at three brush sizes (its band's cover, grain and ink as measured, its small row's faint
 /// specks); straight between them, the weak fit's below.
+#[inline]
 fn height(d: f32, t: f32, k: f32) -> f32 {
     let weak = ((1.0 - k) / (1.0 - HEIGHT_WEAK)).clamp(0.0, 1.0);
     let rise = HEIGHT_RISE * k * (1.0 - (1.0 - HEIGHT_WEAK_RISE) * weak);
@@ -563,6 +589,7 @@ pub fn steepened(t: f32) -> f32 {
 /// stroke less the second brush's coverage would leave nothing).
 pub const HEIGHT_KEEPS: f32 = 0.15;
 
+#[inline]
 pub fn dual(mode: DualMode, a: f32, d: f32) -> f32 {
     let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
     let d = if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.0 };

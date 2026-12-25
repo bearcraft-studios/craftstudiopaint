@@ -198,8 +198,65 @@ pub const PAPER_NAMES: [&str; paper::COUNT] = [
 #[derive(Debug)]
 pub struct TipImage {
     levels: Vec<(usize, Vec<u8>)>,
+    /// Each copy laid out for reading rows of pixels, made the first time one is read so.
+    fields: Vec<OnceLock<TipField>>,
     tone: Option<Vec<u8>>,
     colours: Option<Vec<u8>>,
+}
+
+/// The side of the squares a [`TipField`] knows the least and the most of, pixels.
+const FIELD_BLOCK: usize = 8;
+
+/// One size of a tip's picture as 0..1 numbers with a clear pixel all round, and how light and dark each
+/// small square of it gets: a dab's rows of pixels are read from it, and a part of a dab where the
+/// picture holds nothing (or all of its paint) is known without reading it.
+#[derive(Debug)]
+pub(crate) struct TipField {
+    side: usize,
+    px: Vec<f32>,
+    /// The least and the most of each square, row by row.
+    blocks: Vec<(f32, f32)>,
+}
+
+impl TipField {
+    fn new(side: usize, pixels: &[u8]) -> TipField {
+        let wide = side + 2;
+        let mut px = vec![0.0; wide * wide];
+        for (to, from) in px.chunks_mut(wide).skip(1).zip(pixels.chunks(side.max(1))) {
+            for (o, v) in to.iter_mut().skip(1).zip(from) {
+                *o = f32::from(*v) / 255.0;
+            }
+        }
+        let across = wide.div_ceil(FIELD_BLOCK);
+        let mut blocks = vec![(1.0f32, 0.0f32); across * across];
+        for (y, row) in px.chunks(wide).enumerate() {
+            for (x, part) in row.chunks(FIELD_BLOCK).enumerate() {
+                if let Some(b) = blocks.get_mut(y / FIELD_BLOCK * across + x) {
+                    *b = part.iter().fold(*b, |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+                }
+            }
+        }
+        TipField { side, px, blocks }
+    }
+
+    /// The picture's side here, pixels.
+    pub fn side(&self) -> usize {
+        self.side
+    }
+
+    /// The numbers row by row, `side + 2` a row, the first and last row and column clear.
+    pub fn px(&self) -> &[f32] {
+        &self.px
+    }
+
+    /// The least and the most of the pixels from (`x0`, `y0`) to (`x1`, `y1`), both counted in, as
+    /// [`TipField::px`] places them: no more than the least, no less than the most.
+    pub fn extremes(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> (f32, f32) {
+        let across = (self.side + 2).div_ceil(FIELD_BLOCK);
+        let rows = self.blocks.chunks(across).take(y1 / FIELD_BLOCK + 1).skip(y0 / FIELD_BLOCK);
+        rows.flat_map(|r| r.iter().take(x1 / FIELD_BLOCK + 1).skip(x0 / FIELD_BLOCK))
+            .fold((1.0, 0.0), |(lo, hi), b| (b.0.min(lo), b.1.max(hi)))
+    }
 }
 
 impl TipImage {
@@ -281,7 +338,22 @@ impl TipImage {
             }
             levels.push((h, down));
         }
-        TipImage { levels, tone: None, colours: None }
+        let fields = levels.iter().map(|_| OnceLock::new()).collect();
+        TipImage { levels, fields, tone: None, colours: None }
+    }
+
+    /// The copy read for pixels that are about `footprint` of the picture's width each.
+    fn level_of(&self, footprint: f32) -> usize {
+        let want = if footprint.is_finite() && footprint > 0.0 { (1.0 / footprint).max(1.0) } else { f32::MAX };
+        let last = self.levels.len().saturating_sub(1);
+        self.levels.iter().position(|(n, _)| (*n as f32) <= want * 1.5).unwrap_or(last)
+    }
+
+    /// The copy [`TipImage::sample`] reads for `footprint`, laid out for reading rows.
+    pub(crate) fn field(&self, footprint: f32) -> Option<&TipField> {
+        let k = self.level_of(footprint);
+        let (side, px) = self.levels.get(k)?;
+        self.fields.get(k).map(|f| f.get_or_init(|| TipField::new(*side, px)))
     }
 
     /// The picture at `u`, `v` (0..1 across it), read from the copy whose pixels are about
@@ -290,13 +362,7 @@ impl TipImage {
         if !(u.is_finite() && v.is_finite()) || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
             return 0.0;
         }
-        let want = if footprint.is_finite() && footprint > 0.0 { (1.0 / footprint).max(1.0) } else { f32::MAX };
-        let (n, px) = self
-            .levels
-            .iter()
-            .find(|(n, _)| (*n as f32) <= want * 1.5)
-            .or(self.levels.last())
-            .map_or((0, &[][..]), |(n, p)| (*n, &p[..]));
+        let (n, px) = self.levels.get(self.level_of(footprint)).map_or((0, &[][..]), |(n, p)| (*n, &p[..]));
         if n == 0 {
             return 0.0;
         }
@@ -399,7 +465,7 @@ impl PaperImage {
         }
         let k = w as f32 / self.across;
         let (fx, fy) = (x * k - 0.5, y * k - 0.5);
-        let (x0, y0) = (fx.floor(), fy.floor());
+        let (x0, y0) = (whole_under(fx), whole_under(fy));
         let (tx, ty) = (fx - x0, fy - y0);
         let at = |x: i64, y: i64| -> f32 {
             let i = (y.rem_euclid(h) * w + x.rem_euclid(w)) as usize;
@@ -414,6 +480,17 @@ impl PaperImage {
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
+}
+
+/// `v.floor()`, without the library call it is on processors without its own instruction.
+#[inline]
+fn whole_under(v: f32) -> f32 {
+    if v.abs() >= 8_388_608.0 {
+        // (it has no part of a whole left)
+        return v;
+    }
+    let t = v as i32 as f32;
+    if t > v { t - 1.0 } else { t }
 }
 
 static TIPS: [OnceLock<TipImage>; tip::COUNT] = [const { OnceLock::new() }; tip::COUNT];

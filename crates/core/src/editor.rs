@@ -8,7 +8,7 @@ use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, PAPER};
 use craftstudiopaint_engine::fills;
-use craftstudiopaint_engine::geom::{Affine, IRect, Vec2};
+use craftstudiopaint_engine::geom::{Affine, Vec2};
 use craftstudiopaint_engine::history::History;
 use craftstudiopaint_engine::paint::StrokePaint;
 use craftstudiopaint_engine::raster::Raster;
@@ -182,8 +182,6 @@ struct Stroke {
     on_mask: bool,
     /// What the layer is (a vector layer keeps the stroke, or has it erase its lines).
     kind: LayerKind,
-    /// Where the stroke's tail (its stabilization still waiting) was last shown.
-    tail: IRect,
     /// The editor before the stroke.
     before: Snapshot,
     /// The ruler (or a special ruler's line through its start) it follows, and the symmetry ruler
@@ -2129,7 +2127,6 @@ impl Editor {
             layer,
             on_mask,
             kind,
-            tail: IRect::EMPTY,
             before,
             snap,
             copies,
@@ -2251,16 +2248,20 @@ impl Editor {
         self.lay_waiting();
         if let Some(mut stroke) = self.stroke.take() {
             if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
-                // last frame's tail goes, this frame's is laid from a copy of the stroke
+                // last frame's tail goes, this frame's is laid over the stroke
                 let tail = stroke.engine.tail();
                 let tail = if tail.is_empty() { tail } else { rulers::with_copies(stroke.copies.as_ref(), &tail) };
-                stroke.tail = stroke.paint.flush_with_tail(stroke.tail, &tail, pixels);
+                stroke.paint.flush_with_tail(&tail, pixels);
             }
             self.stroke = Some(stroke);
         }
         // the onion skins round the cel shown are the screen's alone: laid for this picture only
         let skins = self.document.lay_skins(self.layer);
         self.composite.update(&self.document);
+        if self.stroke.is_none() {
+            // (kept for a stroke's next frames: the last one was let go of, or was no stroke's)
+            self.composite.rest();
+        }
         if skins {
             self.document.clear_skins();
         }
@@ -2349,7 +2350,6 @@ impl Editor {
                 .is_some_and(|l| l.kind == LayerKind::Raster && matches!(l.expression, fills::Expression::Mono { .. }));
         if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
             // the tail shown goes; the end lays it for good
-            stroke.paint.refresh(stroke.tail);
             match &end.redo {
                 Some(all) => {
                     stroke.paint.redo(&rulers::with_copies(stroke.copies.as_ref(), all), pixels);
@@ -2585,6 +2585,40 @@ mod tests {
         assert!((e.settings().size_px() / 10.0 - 1.0).abs() <= 0.03);
         assert_eq!((e.colour(), e.sub_colour()), (Rgba::BLACK, Rgba::WHITE));
         assert!(!e.can_undo() && !e.can_redo());
+    }
+
+    #[test]
+    fn what_is_kept_for_a_strokes_next_frames_goes_when_it_ends_or_is_let_go_of() {
+        const RESTS: usize = 16 << 20;
+        let mut e = Editor::new(Document::new(2048, 1536, 72));
+        e.set_viewport(Viewport { width: 1056.0, height: 800.0, density: 1.0, insets: [0.0; 4] });
+        // an edit that is no stroke, on a layer over a painted one
+        assert!(e.fill_layer(Rgba::from_rgb_hex(0xC04020)));
+        e.add_layer();
+        e.flush();
+        assert!(e.fill_layer(Rgba::from_rgb_hex(0x2040C0)));
+        e.flush();
+        assert!(e.composite.kept() <= RESTS, "{}", e.composite.kept());
+        plain(&mut e);
+        e.tools_mut().settings_mut().set_size_px(1500.0);
+        let mid = e.to_screen().apply(Vec2::new(1024.0, 768.0));
+        let draw = |e: &mut Editor| {
+            e.stroke_begin(mid, pen(1.0));
+            for i in 1..6 {
+                e.stroke_to(mid + Vec2::new(i as f32 * 8.0, 0.0), PenState::new(1.0, f64::from(i) * 0.01));
+                e.flush();
+            }
+            // (24 MB: the brush lies on some 400 tiles)
+            assert!(e.composite.kept() > 3 * RESTS / 2, "{}", e.composite.kept());
+        };
+        draw(&mut e);
+        e.cancel_stroke();
+        e.flush();
+        assert!(e.composite.kept() <= RESTS, "{}", e.composite.kept());
+        draw(&mut e);
+        e.stroke_end();
+        e.flush();
+        assert!(e.composite.kept() <= RESTS, "{}", e.composite.kept());
     }
 
     #[test]

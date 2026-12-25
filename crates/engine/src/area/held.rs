@@ -60,6 +60,11 @@ pub struct Side {
 }
 
 impl Side {
+    /// The memory it holds.
+    pub fn bytes(&self) -> usize {
+        size_of_val(self.rows.px.as_slice())
+    }
+
     /// Whether it may paint pixel (`x`, `y`).
     #[inline]
     pub fn has(&self, x: i32, y: i32) -> bool {

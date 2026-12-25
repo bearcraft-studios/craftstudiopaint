@@ -8,8 +8,13 @@
 //! however small. A picture tip
 //! is read from its picture, scaled so the picture's side is the brush size. Either may be squashed
 //! by the thickness (across or up and down, before turning) and turned by the angle.
+//!
+//! A dab is laid a row of pixels at a time ([`Laid`]): the same sums as pixel by pixel
+//! ([`Shape::coverage_turned`]), written so that the processor takes several pixels at once, and with the
+//! parts of a dab it covers whole or not at all known without working them out.
 
-use crate::materials::TipImage;
+use crate::materials::{TipField, TipImage};
+use crate::rows::{ROW, Row};
 
 /// A dab's shape, ready to rasterise.
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +125,270 @@ impl Shape<'_> {
             tv = 1.0 - tv;
         }
         Some((tu, tv))
+    }
+}
+
+/// Added to a number no larger than a few million it leaves no part of a whole: taken away again, what
+/// remains is the whole number nearest.
+const WHOLES: f32 = 12_582_912.0;
+
+/// What a dab covers of a part of the canvas, as far as is known without working it out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Covers {
+    Nothing,
+    /// Every pixel whole.
+    All,
+    Some,
+}
+
+/// How a shape's coverage is worked out.
+#[derive(Clone, Copy, Debug)]
+enum How<'a> {
+    Nothing,
+    /// A soft circle: its reach and the share of that it is full to.
+    Soft {
+        reach: f32,
+        full: f32,
+    },
+    /// A hard circle and the width of its edge (0: none).
+    Hard {
+        edge: f32,
+    },
+    Picture(&'a TipField),
+    /// A ribbon's strip: pixel by pixel.
+    Strip,
+}
+
+/// A shape at its place on the canvas, ready to cover rows of pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Laid<'a> {
+    pub shape: Shape<'a>,
+    pub x: f32,
+    pub y: f32,
+    pub sin: f32,
+    pub cos: f32,
+    /// Half its size as it is drawn, and what its coverage is scaled by.
+    r: f32,
+    area: f32,
+    squash: (f32, f32),
+    how: How<'a>,
+}
+
+/// A row's pixels across a dab, the same for every row of a tile.
+pub(crate) struct Across {
+    x0: i32,
+    step: i32,
+    /// How many of the row's numbers are worked out (some past those asked for).
+    n: usize,
+    /// Each pixel's share of the place in the dab's own frame.
+    u: Row,
+    v: Row,
+}
+
+/// `n` made up to whole groups of pixels.
+fn grouped(n: usize) -> usize {
+    n.next_multiple_of(8).min(ROW)
+}
+
+impl<'a> Shape<'a> {
+    /// The shape laid with its centre at (`x`, `y`).
+    pub(crate) fn laid(self, x: f32, y: f32) -> Laid<'a> {
+        let (sin, cos) = self.angle.sin_cos();
+        let whole = self.radius >= 1.0 || self.edge <= 0.0;
+        let (r, area) = if whole { (self.radius, 1.0) } else { (1.0, self.radius) };
+        let (su, sv) = self.scales();
+        let sound = x.is_finite() && y.is_finite() && sin.is_finite() && self.radius.is_finite() && self.radius > 0.0;
+        let how = match self.picture {
+            _ if !sound => How::Nothing,
+            Some(_) if self.slice.is_some() => How::Strip,
+            Some(p) => {
+                let footprint = if self.edge > 0.0 { su.min(sv) / (2.0 * r) } else { 0.0 };
+                p.field(footprint).filter(|f| f.side() > 0).map_or(How::Nothing, How::Picture)
+            }
+            None => {
+                let reach = soft_reach(self.hardness) * r;
+                let full = 1.3 * hardness_of(self.hardness) - 0.3;
+                if (1.0 - full) * reach >= 1.0 {
+                    How::Soft { reach, full }
+                } else {
+                    let edge = if self.edge > 0.0 { self.edge.min(r / su.max(sv).max(1.0)) } else { 0.0 };
+                    How::Hard { edge }
+                }
+            }
+        };
+        Laid { shape: self, x, y, sin, cos, r, area, squash: (su, sv), how }
+    }
+}
+
+impl Laid<'_> {
+    /// The pixels `x0`, `x0 + step`, ... (`n` of them) of a row.
+    pub fn across(&self, x0: i32, step: i32, n: usize) -> Across {
+        let n = grouped(n);
+        let (mut u, mut v) = ([0.0; ROW], [0.0; ROW]);
+        u.iter_mut().zip(&mut v).enumerate().take(n).for_each(|(i, (u, v))| {
+            let dx = (x0 + i as i32 * step) as f32 + 0.5 - self.x;
+            *u = dx * self.cos;
+            *v = -dx * self.sin;
+        });
+        Across { x0, step, n, u, v }
+    }
+
+    /// How much of each pixel `a` of row `y` the dab covers ([`Shape::coverage_turned`], to the bit).
+    pub fn row(&self, a: &Across, y: i32, out: &mut Row) {
+        let dy = y as f32 + 0.5 - self.y;
+        let (us, vs) = (dy * self.sin, dy * self.cos);
+        let (su, sv) = self.squash;
+        let (r, area) = (self.r, self.area);
+        let own = out.iter_mut().zip(&a.u).zip(&a.v).take(a.n);
+        let own = own.map(|((o, u), v)| (o, (u + us) * su, (v + vs) * sv));
+        match self.how {
+            How::Nothing => out.fill(0.0),
+            How::Soft { reach, full } => {
+                own.for_each(|(o, u, v)| {
+                    let x = (u * u + v * v).sqrt() / reach;
+                    let t = ((x - full) / (1.0 - full)).clamp(0.0, 1.0);
+                    let near = 1.0 - 2.0 * t * t;
+                    let far = 2.0 * (1.0 - t) * (1.0 - t);
+                    let fall = if t < 0.5 { near } else { far };
+                    let c = if x <= full { 1.0 } else { fall };
+                    let c = if x < 1.0 { c } else { 0.0 };
+                    *o = c * area;
+                });
+            }
+            How::Hard { edge } if edge > 0.0 && su == 1.0 && sv == 1.0 => {
+                own.for_each(|(o, u, v)| {
+                    let d = (u * u + v * v).sqrt();
+                    *o = (-(d - r) / edge).clamp(0.0, 1.0) * area;
+                });
+            }
+            How::Hard { edge } => {
+                own.for_each(|(o, u, v)| {
+                    let d = (u * u + v * v).sqrt();
+                    let (gu, gv) = (su * u, sv * v);
+                    let grad = if d > 1e-6 { (gu * gu + gv * gv).sqrt() / d } else { su.max(sv) };
+                    let to_rim = (d - r) / grad.max(1e-6);
+                    let soft = (-to_rim / edge).clamp(0.0, 1.0);
+                    let hard = if to_rim < 0.0 { 1.0 } else { 0.0 };
+                    let c = if edge > 0.0 { soft } else { hard };
+                    *o = c * area;
+                });
+            }
+            How::Picture(p) => self.picture_row(p, a, us, vs, out),
+            How::Strip => {
+                for (i, o) in out.iter_mut().enumerate().take(a.n) {
+                    let dx = (a.x0 + i as i32 * a.step) as f32 + 0.5 - self.x;
+                    *o = self.shape.coverage_turned(dx, dy, self.sin, self.cos).max(0.0);
+                }
+            }
+        }
+    }
+
+    /// A picture's row: where each pixel falls in the picture, the four of the picture's pixels round
+    /// that, and what is between them.
+    fn picture_row(&self, p: &TipField, a: &Across, us: f32, vs: f32, out: &mut Row) {
+        let side = p.side() as f32;
+        let wide = p.side() + 2;
+        let across = 2.0 * self.r;
+        let (su, sv) = self.squash;
+        let (flip_x, flip_y) = (self.shape.flip_x, self.shape.flip_y);
+        let n = a.n;
+        let (mut tx, mut ty, mut inside) = ([0.0f32; ROW], [0.0f32; ROW], [0.0f32; ROW]);
+        let (mut xi, mut yi) = ([0u32; ROW], [0u32; ROW]);
+        // a place within the picture, from its first pixel's middle: the whole pixels before it (counted
+        // from the clear one round the picture) and the share past them
+        let place = |t: f32| {
+            let f = (t * side - 0.5).clamp(-0.5, side - 0.5);
+            let near = (f + WHOLES) - WHOLES;
+            let under = if near > f { near - 1.0 } else { near };
+            ((under + 1.0 + WHOLES).to_bits().wrapping_sub(WHOLES.to_bits()), f - under)
+        };
+        let to = tx.iter_mut().zip(&mut ty).zip(&mut inside).zip(&mut xi).zip(&mut yi);
+        to.zip(a.u.iter().zip(&a.v)).take(n).for_each(|(((((tx, ty), inside), xi), yi), (u, v))| {
+            let (tu, tv) = (0.5 + (u + us) * su / across, 0.5 + (v + vs) * sv / across);
+            let tu = if flip_x { 1.0 - tu } else { tu };
+            let tv = if flip_y { 1.0 - tv } else { tv };
+            let within = (0.0..=1.0).contains(&tu) & (0.0..=1.0).contains(&tv);
+            *inside = if within { 1.0 } else { 0.0 };
+            (*xi, *tx) = place(tu);
+            (*yi, *ty) = place(tv);
+        });
+        let mut four = [[0.0f32; ROW]; 4];
+        let [a0, b0, a1, b1] = &mut four;
+        let px = p.px();
+        for ((((a0, b0), a1), b1), (x, y)) in a0.iter_mut().zip(b0).zip(a1).zip(b1).zip(xi.iter().zip(&yi)).take(n) {
+            let at = *y as usize * wide + *x as usize;
+            if let (Some([a, b]), Some([c, d])) = (
+                px.get(at..).and_then(<[f32]>::first_chunk::<2>),
+                px.get(at + wide..).and_then(<[f32]>::first_chunk::<2>),
+            ) {
+                (*a0, *b0, *a1, *b1) = (*a, *b, *c, *d);
+            }
+        }
+        let [a0, b0, a1, b1] = &four;
+        let corners = a0.iter().zip(b0).zip(a1.iter().zip(b1));
+        let places = tx.iter().zip(&ty).zip(&inside);
+        let area = self.area;
+        out.iter_mut().zip(corners).zip(places).take(n).for_each(|((o, ((a, b), (c, d))), ((tx, ty), inside))| {
+            let top = a + (b - a) * tx;
+            let bottom = c + (d - c) * tx;
+            *o = (top + (bottom - top) * ty) * inside * area;
+        });
+    }
+
+    /// What the dab covers of the pixels `x0`..`x1`, `y0`..`y1` (their middles), as far as is known
+    /// without working it out.
+    pub fn covers(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Covers {
+        // the outermost pixels' middles from the dab's
+        let (l, r) = (x0 as f32 + 0.5 - self.x, (x1 - 1) as f32 + 0.5 - self.x);
+        let (t, b) = (y0 as f32 + 0.5 - self.y, (y1 - 1) as f32 + 0.5 - self.y);
+        let (su, sv) = self.squash;
+        let corners = [(l, t), (r, t), (l, b), (r, b)]
+            .map(|(dx, dy)| ((dx * self.cos + dy * self.sin) * su, (-dx * self.sin + dy * self.cos) * sv));
+        // (to spare: far more than the sums are ever off by)
+        let spare = 0.01 + 1e-4 * self.r;
+        match self.how {
+            How::Nothing => Covers::Nothing,
+            How::Strip => Covers::Some,
+            How::Soft { .. } | How::Hard { .. } => {
+                let (out, full) = match self.how {
+                    How::Soft { reach, full } => (reach, full * reach),
+                    How::Hard { edge } => (self.r, self.r - edge * su.max(sv)),
+                    _ => (f32::MAX, 0.0),
+                };
+                let near = l.max(-r).max(0.0).hypot(t.max(-b).max(0.0)) * su.min(sv);
+                if near > out + spare {
+                    return Covers::Nothing;
+                }
+                let far = corners.iter().fold(0.0f32, |m, (u, v)| m.max(u.hypot(*v)));
+                if far < full - spare && self.area == 1.0 { Covers::All } else { Covers::Some }
+            }
+            How::Picture(p) => {
+                let span = |at: [f32; 4], flip: bool| {
+                    let at = at.map(|c| 0.5 + c / (2.0 * self.r)).map(|t| if flip { 1.0 - t } else { t });
+                    at.iter().fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(*t), hi.max(*t)))
+                };
+                let [c0, c1, c2, c3] = corners;
+                let (ulo, uhi) = span([c0.0, c1.0, c2.0, c3.0], self.shape.flip_x);
+                let (vlo, vhi) = span([c0.1, c1.1, c2.1, c3.1], self.shape.flip_y);
+                let side = p.side() as f32;
+                let spare = spare / self.r;
+                if uhi < -spare || vhi < -spare || ulo > 1.0 + spare || vlo > 1.0 + spare {
+                    return Covers::Nothing;
+                }
+                // the picture's pixels they are read from (one more each way to spare)
+                let from = |lo: f32| ((lo * side - 0.5).floor().max(0.0)) as usize;
+                let to = |hi: f32| ((hi * side - 0.5).floor() + 3.0).clamp(0.0, side + 1.0) as usize;
+                let (lo, hi) = p.extremes(from(ulo), from(vlo), to(uhi), to(vhi));
+                let within = ulo > spare && vlo > spare && uhi < 1.0 - spare && vhi < 1.0 - spare;
+                if hi <= 0.0 {
+                    Covers::Nothing
+                } else if lo >= 1.0 && within && self.area == 1.0 {
+                    Covers::All
+                } else {
+                    Covers::Some
+                }
+            }
+        }
     }
 }
 

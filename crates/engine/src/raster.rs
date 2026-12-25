@@ -49,6 +49,15 @@ impl Tile {
         Tile { px: vec![0; TILE_BYTES].into_boxed_slice(), version: next_version() }
     }
 
+    /// Its pixels' bytes, row by row.
+    pub(crate) fn pixels(&self) -> &[[u8; 4]] {
+        self.px.as_chunks().0
+    }
+
+    pub(crate) fn pixels_mut(&mut self) -> &mut [[u8; 4]] {
+        self.px.as_chunks_mut().0
+    }
+
     /// Whether every pixel is fully transparent.
     pub fn is_clear(&self) -> bool {
         self.px.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
@@ -72,7 +81,9 @@ pub struct Raster {
     changes: Arc<Changes>,
 }
 
-/// The changes a picture remembers at least, once it had as many; twice as many at most (16 KB).
+/// The changes a small picture remembers at least, once it had as many; twice as many at most (16 KB). A
+/// bigger one remembers as many as it has tiles, so that a stroke of a brush wider than the window, which
+/// changes thousands of them in one frame, never has the whole canvas looked through again.
 const CHANGES_KEPT: usize = 512;
 
 /// A picture's latest changes: from the stamp it had before them, each one's stamp after it (they
@@ -134,10 +145,11 @@ impl Raster {
     /// Tile `i` changed: the picture has `stamp` from now on.
     fn changed(&mut self, i: usize, stamp: u64) {
         self.stamp = stamp;
+        let kept = CHANGES_KEPT.max(self.tiles.len());
         let changes = Arc::make_mut(&mut self.changes);
-        if changes.list.len() >= 2 * CHANGES_KEPT {
-            changes.from = changes.list.get(CHANGES_KEPT - 1).map_or(changes.from, |c| c.0);
-            changes.list.drain(..CHANGES_KEPT);
+        if changes.list.len() >= 2 * kept {
+            changes.from = changes.list.get(kept - 1).map_or(changes.from, |c| c.0);
+            changes.list.drain(..kept);
         }
         changes.list.push((stamp, i as u32));
     }
@@ -208,6 +220,27 @@ impl Raster {
         if let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i) {
             *slot = tile;
             self.changed(i, next_version());
+        }
+    }
+
+    /// Tile `i` (row by row) taken out, to be worked on beside others: [`Raster::hand_back`] puts it back,
+    /// which must follow whatever became of the work.
+    pub(crate) fn lend(&mut self, i: usize) -> Option<Arc<Tile>> {
+        Arc::make_mut(&mut self.tiles).get_mut(i).and_then(Option::take)
+    }
+
+    /// Puts back tile `i`, `changed` or as it was lent.
+    pub(crate) fn hand_back(&mut self, i: usize, mut tile: Option<Arc<Tile>>, changed: bool) {
+        let version = if changed { next_version() } else { 0 };
+        // (a tile shared with another picture is that picture's, version and all)
+        if let Some(own) = tile.as_mut().filter(|_| changed).and_then(Arc::get_mut) {
+            own.version = version;
+        }
+        if let Some(slot) = Arc::make_mut(&mut self.tiles).get_mut(i) {
+            *slot = tile;
+            if changed {
+                self.changed(i, version);
+            }
         }
     }
 
@@ -797,13 +830,14 @@ mod tests {
         // long ago is forgotten, the latest are not, and what is kept is bounded
         let start = a.stamp();
         let mut stamps = Vec::new();
-        for i in 0..1600u32 {
-            a.set_pixel((i % 40) * 64, (i / 40) * 64, [1, 1, 1, 255]);
+        let kept = CHANGES_KEPT.max(a.tiles.len());
+        for i in 0..3 * kept as u32 {
+            a.set_pixel((i % 40) * 64, (i / 40 % 40) * 64, [1 + (i / 1600) as u8, 1, 1, 255]);
             stamps.push(a.stamp());
-            assert!(a.changes.list.len() <= 2 * CHANGES_KEPT);
+            assert!(a.changes.list.len() <= 2 * kept);
         }
         assert_eq!(since(&a, start), None);
-        assert_eq!(since(&a, stamps[1599 - CHANGES_KEPT]).map(|t| t.len()), Some(CHANGES_KEPT));
+        assert_eq!(since(&a, stamps[3 * kept - 1 - kept]).map(|t| t.len()), Some(kept));
     }
 
     #[test]
@@ -823,6 +857,29 @@ mod tests {
         assert!(b.tile_version(1, 1) > v);
         assert_eq!(a.tile_version(0, 0), 0);
         assert!(a.tile_mut(2, 0).is_none());
+    }
+
+    #[test]
+    fn a_big_picture_tells_all_that_one_frame_of_a_wide_brush_changed() {
+        // every tile of a 5000 x 7000 page changed since: each told, not the whole picture looked over
+        let mut r = Raster::new(5000, 7000);
+        let was = r.stamp();
+        let n = r.tiles.len();
+        for i in 0..n {
+            let mut tile = r.lend(i);
+            Arc::make_mut(tile.get_or_insert_with(|| Arc::new(Tile::transparent()))).px[3] = 9;
+            r.hand_back(i, tile, true);
+        }
+        let mut told: Vec<(u32, u32)> = r.changed_since(was).expect("told").collect();
+        told.sort_unstable();
+        told.dedup();
+        assert_eq!(told.len(), n);
+        // one lent and handed back as it was: no change, its version its own
+        let (stamp, version) = (r.stamp(), r.tile_version(0, 0));
+        assert!(version > was);
+        let tile = r.lend(0);
+        r.hand_back(0, tile, false);
+        assert_eq!((r.stamp(), r.tile_version(0, 0)), (stamp, version));
     }
 
     #[test]

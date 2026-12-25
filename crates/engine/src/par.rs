@@ -17,6 +17,15 @@ pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     items.par_iter().map(&f).collect()
 }
 
+/// `f` on each of `items` in place, on several threads at once when there is `much` to do.
+pub fn each_mut<T: Send>(items: &mut [T], much: bool, f: impl Fn(&mut T) + Sync) {
+    if !much || items.len() < 2 || rayon::current_num_threads() < 2 {
+        items.iter_mut().for_each(f);
+    } else {
+        items.par_iter_mut().for_each(&f);
+    }
+}
+
 /// The old way, which starts its own threads for each call: what `map` is checked and timed
 /// against.
 #[cfg(test)]
@@ -69,6 +78,16 @@ mod tests {
         // results that own memory, each left in its own item's place
         let names: Vec<String> = (0..257).map(|i| format!("item {i}")).collect();
         assert_eq!(map(&items[..257], |i| format!("item {i}")), names);
+    }
+
+    #[test]
+    fn items_are_changed_in_place_however_many_threads_work() {
+        for much in [false, true] {
+            let mut items: Vec<u64> = (0..1000).collect();
+            each_mut(&mut items, much, |i| *i = *i * 3 + 1);
+            assert!(items.iter().enumerate().all(|(k, i)| *i == k as u64 * 3 + 1), "{much}");
+        }
+        each_mut(&mut [] as &mut [u8], true, |b| *b += 1);
     }
 
     #[test]
