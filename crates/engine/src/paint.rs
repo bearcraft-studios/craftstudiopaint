@@ -139,6 +139,7 @@ struct Coverage<'a> {
     tex: &'a Texture,
     /// A texture on each dab.
     per_dab: Option<PaperMap<'a>>,
+    share: blend::DabShare,
 }
 
 impl<'a> Coverage<'a> {
@@ -158,7 +159,8 @@ impl<'a> Coverage<'a> {
         let per_dab =
             tex.paper.filter(|_| tex.per_dab || dab.dual).and_then(paper_image).map(|p| PaperMap::new(tex, p));
         let (x, y, flow, texture_density) = (dab.x, dab.y, dab.flow, dab.texture_density);
-        Some((area, Coverage { shape, sin, cos, x, y, flow, texture_density, tex, per_dab }))
+        let share = blend::DabShare { laid: flow, before_gap: dab.flow_before_gap };
+        Some((area, Coverage { shape, sin, cos, x, y, flow, texture_density, tex, per_dab, share }))
     }
 
     /// The dab's coverage times its density at pixel (`x`, `y`); none where it doesn't reach.
@@ -171,7 +173,7 @@ impl<'a> Coverage<'a> {
         // a texture on each dab works on the dab's own density, its coverage times its flow
         Some(match &self.per_dab {
             Some(p) => {
-                blend::texture_on(self.tex.mode, v * self.flow, p.at(x, y), self.texture_density, Some(self.flow))
+                blend::texture_on(self.tex.mode, v * self.flow, p.at(x, y), self.texture_density, Some(self.share))
             }
             None => v * self.flow,
         })
@@ -1921,6 +1923,7 @@ mod tests {
             flip_x: false,
             flip_y: false,
             flow: 1.0,
+            flow_before_gap: 1.0,
             opacity: 1.0,
             texture_density: 0.5,
             colour: Rgba::BLACK,

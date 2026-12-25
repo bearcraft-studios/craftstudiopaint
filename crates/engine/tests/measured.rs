@@ -491,6 +491,42 @@ fn row_means(layer: &Raster) -> Vec<f32> {
         .collect()
 }
 
+#[test]
+fn a_wash_pressed_lightly_through_a_paper_on_each_dab_is_pale_and_whole() {
+    use craftstudiopaint_engine::materials::paper;
+    use craftstudiopaint_engine::subtool::{Gap, TextureMode};
+    // a watercolour brush (53 px, its density by the pressure, a dense paper taken away on each dab):
+    // pressed lightly it lays a pale wash with the paper's grain in it (seen), not specks of it (the
+    // whole paper taken from each faint dab left 97 % of it clear)
+    let mut s = BrushSettings::round(53.0);
+    s.tip.hardness = 40.0;
+    s.tip.flow_effector = Effector::pressure(0.0);
+    s.stroke.gap = Gap::Narrow;
+    s.texture.paper = Some(paper::ROUGH);
+    s.texture.density = 60.0;
+    s.texture.per_dab = true;
+    s.texture.mode = TextureMode::Subtract;
+    let laid = |pressure: f32| {
+        let mut layer = Raster::new(400, 100);
+        stroke_on(&mut layer, &s, (20.0, 380.0, 50.0), pressure, Rgba::BLACK);
+        let band: Vec<f32> = (40..60)
+            .flat_map(|y| (100..300).map(move |x| (x, y)))
+            .map(|(x, y)| f32::from(layer.pixel(x, y)[3]) / 255.0)
+            .collect();
+        let n = band.len() as f32;
+        let mean = band.iter().sum::<f32>() / n;
+        let clear = band.iter().filter(|&&v| v < 0.03).count() as f32 / n;
+        let spread = (band.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / n).sqrt();
+        println!("pressed {pressure}: {mean:.3} laid, {clear:.3} clear, spread {spread:.3}");
+        (mean, clear, spread)
+    };
+    let (light, clear, spread) = laid(0.2);
+    assert!(clear < 0.05, "{clear} of a light wash clear");
+    assert!((0.2..0.8).contains(&light) && spread > 0.02, "{light} laid, its grain {spread}");
+    let (middle, full) = (laid(0.45).0, laid(1.0).0);
+    assert!(light < middle && middle < full && full > 0.9, "{light}, {middle}, {full}");
+}
+
 /// The pencil laid on its side (`upright`, full pressure, leaning across) along y = 100 at 400
 /// px/s: in the rows its shading reaches, the share of pixels left clear, the share painted past
 /// half, and the spread between the tenth and the ninetieth percentile of their coverage.
