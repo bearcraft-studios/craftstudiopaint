@@ -852,6 +852,11 @@ pub enum Dialog {
         set: bool,
         words: String,
     },
+    /// The question before a layer comp is saved over (`save`), or some are deleted.
+    CompAsk {
+        save: bool,
+        words: String,
+    },
     /// Register tool as material: the material's name and where it goes.
     RegisterMaterial(super::tool_materials::RegisterMaterial),
     /// Add tool: the tool materials' list.
@@ -2571,6 +2576,17 @@ impl Dialog {
                 super::batch::BATCH_FORMATS.iter().map(|(_, n)| (*n).to_owned()).collect(),
                 super::batch::BATCH_FORMATS.iter().position(|(k, _)| *k == b.kind),
             ),
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::COMP_LIST)) => {
+                let all = std::iter::once("All".to_owned()).chain(b.comps.names.iter().cloned());
+                (all.collect(), Some(b.comps.one.map_or(0, |k| k + 1)))
+            }
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::COMP_OTHERS_LIST)) => {
+                (super::batch::COMP_OTHERS.iter().map(|n| (*n).to_owned()).collect(), Some(usize::from(b.comps.others)))
+            }
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::COMP_NAMES_LIST)) => (
+                super::batch::COMP_NAMES.iter().map(|n| (*n).to_owned()).collect(),
+                Some(usize::from(b.comps.name_first)),
+            ),
             (Dialog::PdfInfo(p), ChoiceId::AdjustList(super::batch::PDF_LAYOUT_LIST)) => (
                 crate::pdf::LAYOUTS.iter().map(|(n, _)| (*n).to_owned()).collect(),
                 Some(usize::from(p.settings.options.pdf.layout)),
@@ -2680,6 +2696,13 @@ impl Dialog {
                 if let Some((k, _)) = super::batch::BATCH_FORMATS.get(i) {
                     b.kind = *k;
                 }
+            }
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::COMP_LIST)) => {
+                b.comps.one = i.checked_sub(1).filter(|k| *k < b.comps.names.len());
+            }
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::COMP_OTHERS_LIST)) => b.comps.others = i == 1,
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::COMP_NAMES_LIST)) => {
+                b.comps.name_first = i == 1;
             }
             (Dialog::PdfInfo(p), ChoiceId::AdjustList(super::batch::PDF_LAYOUT_LIST)) => {
                 p.settings.options.pdf.layout = i.min(crate::pdf::LAYOUTS.len() - 1) as u8;
@@ -2824,6 +2847,7 @@ impl Dialog {
             Dialog::LapseExport(_) | Dialog::LapseMaking(_) => "Export timelapse",
             Dialog::DeleteGroupAsk(_)
             | Dialog::AutoDelete { .. }
+            | Dialog::CompAsk { .. }
             | Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -2860,7 +2884,9 @@ impl Dialog {
             ),
             Dialog::TurnAsk(_) => (TURN_TEXT.to_owned(), Some(Never::Greyed), vec![cancel, ok("OK")]),
             Dialog::DeleteGroupAsk(name) => (delete_group_text(name), None, vec![cancel, ok("OK")]),
-            Dialog::AutoDelete { words, .. } => (words.clone(), None, vec![cancel, ok("OK")]),
+            Dialog::AutoDelete { words, .. } | Dialog::CompAsk { words, .. } => {
+                (words.clone(), None, vec![cancel, ok("OK")])
+            }
             Dialog::RevertAsk => (REVERT_TEXT.to_owned(), None, vec![("No", Action::DialogCancel, false), ok("Yes")]),
             Dialog::SaveElsewhere { why, .. } | Dialog::WorkAsk { why, .. } => {
                 (why.clone(), None, vec![cancel, ok("OK")])
@@ -3004,7 +3030,7 @@ impl Dialog {
             Dialog::GroupName(_) | Dialog::AutoSet { .. } => (564.0 / 1.5, 153.0 / 1.5),
             // GUESS: the canvas turn's question box, as wide as its line needs
             Dialog::DeleteGroupAsk(name) => ask_size(&delete_group_text(name)),
-            Dialog::AutoDelete { words, .. } => ask_size(words),
+            Dialog::AutoDelete { words, .. } | Dialog::CompAsk { words, .. } => ask_size(words),
             Dialog::RegisterMaterial(_) => super::tool_materials::REGISTER_SIZE,
             Dialog::AddTool(_) => super::tool_materials::ADD_SIZE,
             Dialog::ModifierKeys(_) => super::modifier_keys::SIZE,
@@ -3145,7 +3171,7 @@ impl Dialog {
             ask(out, r, th, &delete_group_text(name), false, false);
             return;
         }
-        if let Dialog::AutoDelete { words, .. } = self {
+        if let Dialog::AutoDelete { words, .. } | Dialog::CompAsk { words, .. } = self {
             ask(out, r, th, words, false, false);
             return;
         }
@@ -3872,6 +3898,7 @@ impl Dialog {
             | Dialog::TurnAsk(_)
             | Dialog::DeleteGroupAsk(_)
             | Dialog::AutoDelete { .. }
+            | Dialog::CompAsk { .. }
             | Dialog::RevertAsk
             | Dialog::SaveElsewhere { .. }
             | Dialog::WorkAsk { .. }

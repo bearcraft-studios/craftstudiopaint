@@ -135,6 +135,12 @@ menu:Cmd(ZoomIn)
 menu:Cmd(ZoomOut)
 menu:ColourGamut
 menu:CommandBar
+menu:Comps(Add)
+menu:Comps(Delete)
+menu:Comps(Next)
+menu:Comps(Previous)
+menu:Comps(Save)
+menu:Comps(ShowAdded)
 menu:ConvertLayer
 menu:Copy
 menu:CropToSelection
@@ -282,6 +288,7 @@ menu:SnapRulers
 menu:SnapSpecial
 menu:Story(Add)
 menu:Story(AddAdvanced)
+menu:Story(ApplyComps)
 menu:Story(AutoScroll)
 menu:Story(Combine)
 menu:Story(CropMarks)
@@ -328,7 +335,9 @@ menu:TogglePalette(History)
 menu:TogglePalette(Information)
 menu:TogglePalette(IntermediateColour)
 menu:TogglePalette(Layer)
+menu:TogglePalette(LayerComps)
 menu:TogglePalette(LayerProperty)
+menu:TogglePalette(LayerSearch)
 menu:TogglePalette(Material(0))
 menu:TogglePalette(Material(1))
 menu:TogglePalette(Material(2))
@@ -392,6 +401,7 @@ palette:History
 palette:Information
 palette:Intermediate Color
 palette:Layer
+palette:Layer Comps
 palette:Layer Properties
 palette:Material: 3D
 palette:Material: Background
@@ -405,6 +415,7 @@ palette:Material: Monochromatic pattern
 palette:Material: Pose
 palette:Navigator
 palette:Quick Access
+palette:Search Layer
 palette:Sub View
 palette:Timeline
 palette:Tool

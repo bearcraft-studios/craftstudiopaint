@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 use super::bar_tools::{self, lasting};
 use super::draw::R;
 use super::hits::Action;
+use super::layer_comps::{self, CompDo};
 use super::menus::{self, Item};
 use super::{Ui, bar_lists, bar_settings, palettes, workspaces};
 use crate::commands::{self, Command};
@@ -39,10 +40,18 @@ const LETTERS: [(&str, char); 10] = [
     ("subTool:Move\tMove\tRotate", 'R'),
     ("tool:Eyedropper", 'I'),
 ];
-/// The commands with a key that none of the lists have a line for: they follow the options.
-const MORE: [(&str, Action); 2] = [
+/// The commands with a key, or that can have one, that none of the lists have a line for: they follow the
+/// options.
+const MORE: [(&str, Action); 8] = [
     ("Switch to transparent color", Action::ClearColour),
     ("Change layer color", Action::Layer(LayerAction::LayerColour)),
+    // (the reference has a command for each of these; where its lists have them: GUESS)
+    (layer_comps::words(CompDo::Previous), Action::Comps(CompDo::Previous)),
+    (layer_comps::words(CompDo::Next), Action::Comps(CompDo::Next)),
+    (layer_comps::words(CompDo::Save), Action::Comps(CompDo::Save)),
+    (layer_comps::words(CompDo::Add), Action::Comps(CompDo::Add)),
+    (layer_comps::words(CompDo::Delete), Action::Comps(CompDo::Delete)),
+    (layer_comps::words(CompDo::ShowAdded), Action::Comps(CompDo::ShowAdded)),
 ];
 /// The modifiers in the order a command's keys are listed (Ctrl, Shift, Alt).
 const HELD: [(bool, bool, bool); 8] = [

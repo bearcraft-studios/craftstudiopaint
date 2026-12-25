@@ -358,7 +358,7 @@ fn stock(i: u8, kind: LayoutKind, desktop: bool) -> Option<Saved> {
     let strip = json!({ "width": size(40.0, 92.0), "collapsed": true, "strip": true, "booths": [] });
     let colours = [P::ColourWheel, P::ColourSet, P::ColourSlider];
     let mixed = [P::IntermediateColour, P::ApproximateColour, P::ColourHistory];
-    let looks = [P::Navigator, P::SubView, P::Information];
+    let looks = [P::Navigator, P::SubView, P::Information, P::LayerComps];
     let layers = [P::Layer, P::History, P::AutoAction];
     let (left, right, units) = match i {
         0 => (
@@ -367,7 +367,11 @@ fn stock(i: u8, kind: LayoutKind, desktop: bool) -> Option<Saved> {
                     size(188.0, 388.0),
                     vec![
                         booth(&looks, &[], Some(size(189.0, 399.0))),
-                        booth(&[P::LayerProperty, P::QuickAccess, P::AlignDistribute], &[], Some(size(134.0, 364.0))),
+                        booth(
+                            &[P::LayerProperty, P::QuickAccess, P::LayerSearch, P::AlignDistribute],
+                            &[],
+                            Some(size(134.0, 364.0)),
+                        ),
                         booth(&layers, &[], None),
                         booth(&[], &materials, None),
                     ],

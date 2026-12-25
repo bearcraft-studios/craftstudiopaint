@@ -32,6 +32,64 @@ pub struct BatchExport {
     pub cover: bool,
     /// Split spread pages (measured: ticked at first, kept).
     pub split: bool,
+    pub comps: CompExport,
+}
+
+/// Batch export's layer comps rows: each comp's pictures go into a folder named after it (the official
+/// help).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CompExport {
+    /// Export layer comps (measured: unticked).
+    pub on: bool,
+    /// The comps there are in the pages, by name, each once.
+    pub names: Vec<String>,
+    /// The one written (none: all of them).
+    pub one: Option<usize>,
+    /// Pages without the comp are written as they stand (else not at all: measured first).
+    pub others: bool,
+    /// Include layer comp in file names (measured: unticked), and before the page's number.
+    pub named: bool,
+    pub name_first: bool,
+}
+
+impl CompExport {
+    pub fn of(names: Vec<String>) -> CompExport {
+        CompExport { names, ..CompExport::default() }
+    }
+
+    /// The comps written: each one's name and its folder's.
+    pub fn wanted(&self) -> Vec<(String, String)> {
+        if !self.on {
+            return Vec::new();
+        }
+        let folders = comp_folders(&self.names);
+        let all = self.names.iter().cloned().zip(folders).enumerate();
+        all.filter(|(k, _)| self.one.is_none_or(|one| one == *k)).map(|(_, c)| c).collect()
+    }
+
+    /// The name, without its ending, of the file of a page of comp folder `folder` (`number`: the page's, none
+    /// for a PDF; the parts joined as the names measured are).
+    pub fn file_stem(&self, prefix: &str, number: Option<&str>, folder: &str) -> String {
+        let comp = self.named.then_some(folder);
+        let parts = if self.name_first { [Some(prefix), comp, number] } else { [Some(prefix), number, comp] };
+        parts.into_iter().flatten().collect::<Vec<_>>().join("_")
+    }
+}
+
+/// The folders for comps of `names`, in the same order: what a file system takes, no two alike.
+fn comp_folders(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+        let plain: String = name.chars().map(|c| if bad(c) { '_' } else { c }).take(80).collect();
+        let plain = plain.trim().trim_matches('.').trim();
+        let plain = if plain.is_empty() { "Layer comp" } else { plain };
+        let taken = |n: &String| out.iter().any(|o| o.to_lowercase() == n.to_lowercase());
+        let more = (2..).map(|n| format!("{plain} {n}"));
+        let free = std::iter::once(plain.to_owned()).chain(more).find(|n| !taken(n));
+        out.push(free.unwrap_or_default());
+    }
+    out
 }
 
 /// The formats Batch export writes (measured list order), with their names in it.
@@ -49,16 +107,24 @@ pub const BATCH_FORMATS: [(FileKind, &str); 9] = [
 pub const BATCH_FORMAT_LIST: u8 = 120;
 pub const PDF_LAYOUT_LIST: u8 = 121;
 pub const PDF_COMPRESSION_LIST: u8 = 122;
+/// The layer comps rows' lists: the comp, the pages without one, and what comes first in the names.
+pub const COMP_LIST: u8 = 123;
+pub const COMP_OTHERS_LIST: u8 = 124;
+pub const COMP_NAMES_LIST: u8 = 125;
+pub const COMP_OTHERS: [&str; 2] = ["Do not export", "Export in current state"];
+pub const COMP_NAMES: [&str; 2] = ["Page number + layer comp name", "Layer comp name + page number"];
 
 impl BatchExport {
     /// The file a page is written to (measured: the prefix and the page's number, "_001"; a PDF
     /// the prefix alone, its pages in one file).
     pub fn file_name(&self) -> String {
-        if self.kind == FileKind::Pdf {
-            format!("{}.pdf", self.prefix)
-        } else {
-            format!("{}_001.{}", self.prefix, self.kind.extension())
-        }
+        let number = (self.kind != FileKind::Pdf).then_some("001");
+        let comp = self.comps.wanted().into_iter().next().map(|c| c.1);
+        let stem = comp.map_or_else(
+            || CompExport::default().file_stem(&self.prefix, number, ""),
+            |c| self.comps.file_stem(&self.prefix, number, &c),
+        );
+        format!("{stem}.{}", self.kind.extension())
     }
 
     fn format_name(&self) -> &'static str {
@@ -80,6 +146,7 @@ pub fn batch_file_name(prefix: &str, kind: FileKind) -> String {
         end: 1,
         cover: false,
         split: true,
+        comps: CompExport::default(),
     }
     .file_name()
 }
@@ -362,22 +429,32 @@ pub fn batch(out: &mut Out, r: R, b: &BatchExport, th: &Theme, typing: Option<Fi
     field_box(out, at(227.0, 300.0, 419.0, 37.0), shown_name, None, typing, th);
     label(out, 218.0, 371.0, "File prefix:", true);
     field_box(out, at(227.0, 353.0, 419.0, 36.0), b.prefix.clone(), Some(FieldId::DialogName), typing, th);
-    // layer comps (not built: greyed as measured, unticked)
+    // layer comps (measured: unticked, the rows under it greyed until it is ticked; ours: nothing to tick
+    // where no page has one)
+    let c = &b.comps;
+    let any = (!c.names.is_empty()).then_some(StoryAction::BatchComps);
     let lc = at(40.0, 406.0, 22.0, 22.0);
-    out.rect(lc, th.field);
-    out.text(R::new(lc.right() + 3.3, lc.y, 200.0, lc.h), "Export layer comps".to_owned(), TEXT, th.text, Align::Left);
+    super::story::check(out, lc, c.on, "Export layer comps", any, th);
     out.hline(
-        lc.right() + 3.3 + super::build::text_width("Export layer comps", TEXT) + 2.0,
+        lc.right() + 4.0 + super::build::text_width("Export layer comps", TEXT) + 4.0,
         right,
         lc.y + lc.h / 2.0,
         th.separator,
     );
-    label(out, 222.0, 462.0, "Layer comp :", false);
-    label(out, 293.0, 515.0, "Pages without layer comps:", false);
-    dropdown(out, at(302.0, 496.0, 344.0, 37.0), "Do not export", None, th);
-    check(out, r.x + u(70.0), r.y + u(561.0), false, "Include layer comp in file names", th);
-    label(out, 263.0, 605.0, "File name format(Y):", false);
-    dropdown(out, at(272.0, 587.0, 374.0, 36.0), "Page number + layer comp name", None, th);
+    label(out, 222.0, 462.0, "Layer comp :", c.on);
+    let list = |live: bool, id: u8| live.then_some(ChoiceId::AdjustList(id));
+    let one = c.one.and_then(|k| c.names.get(k)).map_or("All", String::as_str);
+    dropdown(out, at(231.0, 444.0, 415.0, 36.0), if c.on { one } else { "" }, list(c.on, COMP_LIST), th);
+    label(out, 293.0, 515.0, "Pages without layer comps:", c.on);
+    let others = if c.others { COMP_OTHERS[1] } else { COMP_OTHERS[0] };
+    dropdown(out, at(302.0, 496.0, 344.0, 37.0), others, list(c.on, COMP_OTHERS_LIST), th);
+    let named = c.on.then_some(StoryAction::BatchCompNames);
+    let row = at(70.0, 550.0, 22.0, 22.0);
+    super::story::check(out, row, c.named, "Include layer comp in file names", named, th);
+    let format = c.on && c.named;
+    label(out, 263.0, 605.0, "File name format(Y):", format);
+    let names = if c.name_first { COMP_NAMES[1] } else { COMP_NAMES[0] };
+    dropdown(out, at(272.0, 587.0, 374.0, 36.0), names, list(format, COMP_NAMES_LIST), th);
     // the pages: a single document's one page, all of it; a work's range live (measured: All,
     // the cover greyed without one, the body pages from and to; Split spread pages)
     header(out, lx, r.y + u(650.0), right, "Page range", th);

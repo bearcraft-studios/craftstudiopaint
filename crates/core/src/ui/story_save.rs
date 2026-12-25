@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::dialog::Dialog;
 use super::outside::{FileCheck, Seen, plain};
-use super::story::{After, FolderJob, Job, NewComic, PAGES_OPEN_TEXT, StoryState, TabKind};
+use super::story::{After, FolderJob, Job, NewComic, PAGES_OPEN_TEXT, PageItem, StoryState, TabKind};
 use super::{Pending, Ui, UiRequest};
 use crate::clip::losses::{self, Loss, losses, project_keeps};
 use crate::editor::Editor;
@@ -451,6 +451,11 @@ impl Ui {
                 let page = self.export_page(e, work, item, &options, range)?;
                 Ok(Box::new(move || crate::files::export_bytes(&page()?, kind, &options)))
             }
+            Job::Picture { document, comp, kind, options } => Ok(Box::new(move || {
+                let mut doc = Arc::unwrap_or_clone(document);
+                doc.apply_comp_named(&comp);
+                crate::files::export_bytes(&doc, kind, &options)
+            })),
             Job::Pdf { work, items, options, range } => {
                 let left = self.story.work(work).is_none_or(|w| w.work.binding == Binding::Left);
                 let mut sources = Vec::new();
@@ -471,23 +476,27 @@ impl Ui {
         }
     }
 
-    /// What makes a page of work `id` as an export takes it: its numbers on it, the half asked for, cut
-    /// to the export range.
+    /// What makes a page of work `id` as an export takes it: with its layer comp, its numbers on it, the half
+    /// asked for, cut to the export range.
     fn export_page(
         &self,
         e: &Editor,
         id: u64,
-        item: story::ExportItem,
+        item: PageItem,
         o: &crate::files::ExportOptions,
         range: u8,
     ) -> Result<impl FnOnce() -> Result<craftstudiopaint_engine::document::Document, String> + Send + use<>, String>
     {
         let unread = "The page couldn't be read.";
+        let PageItem { item, comp } = item;
         let page = self.page_source(e, id, item.file).ok_or(unread)?;
         let work = self.story.work(id).map(|w| w.work.clone());
         let (folio, info) = (o.folio, o.story);
         Ok(move || {
-            let doc = page.document().ok_or(unread)?;
+            let mut doc = page.document().ok_or(unread)?;
+            if let Some(comp) = comp {
+                doc.apply_comp_named(&comp);
+            }
             let Some(w) = work else { return Ok(story::export_document(&doc, item.half)) };
             let doc = w.numbered(item.file, &doc, folio, info);
             Ok(story::cropped(&story::export_document(&doc, item.half), &w.setup, range))
@@ -515,6 +524,11 @@ impl Ui {
             && path_in(&w.work, plain(name)) == name
         {
             w.seen.insert(plain(name).to_owned(), b.seen(time));
+        }
+        if let Job::Bytes(b) = &job.job
+            && let Some(why) = b.left()
+        {
+            self.story.comp_left.push((plain(name).to_owned(), why.to_owned()));
         }
         // a page saved is its file from now on, unless it was saved again since
         if let (Some(id), Job::Bytes(b)) = (job.work, &job.job)
@@ -548,6 +562,13 @@ impl Ui {
                 self.dialog = Some(Dialog::Message("The batch export is complete.".to_owned()));
             }
             After::Nothing => {}
+        }
+        // (told once, with the last of them)
+        if !self.story.comp_left.is_empty() && !self.story.jobs.iter().any(|j| j.work.is_some()) {
+            let left = std::mem::take(&mut self.story.comp_left);
+            let files: Vec<&str> = left.iter().map(|(f, _)| f.as_str()).collect();
+            let why = left.first().map_or("", |(_, why)| why);
+            self.tell(format!("The layer comp wasn't applied to {}: {why}", files.join(", ")));
         }
         if let Some(id) = job.work {
             self.work_written(id);

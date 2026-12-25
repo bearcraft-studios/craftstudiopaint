@@ -317,6 +317,7 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
     let mut out = Document::from_parts(width, height, dpi, doc.paper, layers);
     out.basic = doc.basic;
     out.kept = doc.kept.as_ref().map(crate::document::Kept::reshaped);
+    out.comps = doc.comps.clone();
     // an animation's timelines stay, its output frame scaled with the canvas
     out.animation = doc.animation.clone().map(|mut a| {
         a.frame = a.frame.map(|f| crate::geom::IRect {
@@ -370,6 +371,7 @@ pub fn turned(doc: &Document, turn: Turn) -> Document {
     let mut out = Document::from_parts(nw, nh, doc.dpi, doc.paper, layers);
     out.basic = doc.basic;
     out.kept = doc.kept.as_ref().map(crate::document::Kept::reshaped);
+    out.comps = doc.comps.clone();
     // an animation's timelines stay (its output frame left as it was: GUESS)
     out.animation = doc.animation.clone();
     if let Some(a) = out.animation.as_mut() {

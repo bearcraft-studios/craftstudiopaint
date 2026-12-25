@@ -119,8 +119,8 @@ fn the_window_menu_sets_a_booths_icons_to_pop_ups_and_it_is_kept() {
     let mut back = r.ui.work.clone();
     (back.as_pop_up, back.pop) = (Vec::new(), None);
     crate::settings::apply_workspace(&mut back, &kept);
-    // (the two hidden in that booth go with it: shown later, they open the same way)
-    let hidden = [Palette::AutoAction, Palette::AlignDistribute];
+    // (the four hidden in that booth go with it: shown later, they open the same way)
+    let hidden = [Palette::AutoAction, Palette::AlignDistribute, Palette::LayerSearch, Palette::LayerComps];
     assert_eq!(back.as_pop_up, [&[Palette::Layer, Palette::LayerProperty, Palette::History][..], &hidden].concat());
     assert_eq!(back.pop, None);
     // back to the whole dock

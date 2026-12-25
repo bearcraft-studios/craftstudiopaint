@@ -1373,9 +1373,14 @@ impl Work {
 /// A multi-page export's file name for a picture (measured: the prefix, "_" and the page's
 /// number to three places; a spread kept whole both numbers, "_004_005").
 pub fn export_name(prefix: &str, numbers: (u32, Option<u32>), extension: &str) -> String {
+    format!("{prefix}_{}.{extension}", page_number(numbers))
+}
+
+/// A page's number in such a name (a spread's two).
+pub fn page_number(numbers: (u32, Option<u32>)) -> String {
     match numbers.1 {
-        Some(b) => format!("{prefix}_{:03}_{b:03}.{extension}", numbers.0),
-        None => format!("{prefix}_{:03}.{extension}", numbers.0),
+        Some(b) => format!("{:03}_{b:03}", numbers.0),
+        None => format!("{:03}", numbers.0),
     }
 }
 

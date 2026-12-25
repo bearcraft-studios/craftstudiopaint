@@ -148,6 +148,8 @@ fn palette(kind: &str) -> Option<Palette> {
         "quickaccess" => Palette::QuickAccess,
         "action" => Palette::AutoAction,
         "aligndistribute" => Palette::AlignDistribute,
+        "layerfind" => Palette::LayerSearch,
+        "layercomp" => Palette::LayerComps,
         _ => return None,
     })
 }

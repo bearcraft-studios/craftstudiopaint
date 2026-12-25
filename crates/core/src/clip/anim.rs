@@ -638,7 +638,7 @@ fn value_map(items: &[(&str, String, Now)]) -> Vec<u8> {
 }
 
 /// A layer's id string as a track names it: its hex digits as 16 bytes.
-fn uuid_bytes(uuid: &str) -> Vec<u8> {
+pub(super) fn uuid_bytes(uuid: &str) -> Vec<u8> {
     let hex: Vec<u8> = uuid.bytes().filter(u8::is_ascii_hexdigit).collect();
     hex.chunks(2)
         .filter_map(|p| std::str::from_utf8(p).ok().and_then(|s| u8::from_str_radix(s, 16).ok()))

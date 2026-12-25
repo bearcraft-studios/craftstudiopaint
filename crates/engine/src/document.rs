@@ -463,6 +463,8 @@ pub struct Document {
     /// What the file it was read from keeps for saving it back in its own format (what this app
     /// doesn't read carried through); the format's reader and writer alone know what it holds.
     pub kept: Option<Kept>,
+    /// Its layer comps (one copy shared by its undo steps).
+    pub comps: std::sync::Arc<crate::comps::LayerComps>,
     /// What goes to its file and comes back from it with the document, but is no part of what is
     /// drawn (the canvas's time-lapse); the app takes it out as it opens the document.
     pub lapse: Option<Beside>,
@@ -586,6 +588,7 @@ impl Document {
             animation: None,
             kept: None,
             lapse: None,
+            comps: std::sync::Arc::default(),
         };
         d.add_layer();
         d
@@ -607,6 +610,7 @@ impl Document {
             animation: None,
             kept: None,
             lapse: None,
+            comps: std::sync::Arc::default(),
         }
     }
 
@@ -643,6 +647,7 @@ impl Document {
         let mut out = Document::from_parts(w, h, self.dpi, self.paper, layers);
         out.basic = self.basic;
         out.kept = self.kept.as_ref().map(Kept::reshaped);
+        out.comps = self.comps.clone();
         // an animation's timelines stay, its output frame moved with the cut
         out.animation = self.animation.clone().map(|mut a| {
             a.frame = a.frame.map(|f| IRect {

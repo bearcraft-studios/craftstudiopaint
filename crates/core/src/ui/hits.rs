@@ -105,6 +105,10 @@ pub enum Action {
     Align(super::align::AlignAction),
     /// The Auto Action palette's rows, buttons and menu (`super::auto_action`).
     Auto(super::auto_action::AutoDo),
+    /// The Layer Comps palette's buttons and menu (`super::layer_comps`), the Search Layer palette's buttons
+    /// and lists (`super::layer_search`).
+    Comps(super::layer_comps::CompDo),
+    Search(super::layer_search::SearchDo),
     /// Window › Palette dock's ticks: Fix the width of palette dock (0), Lock palette height (1), Lock
     /// palette position (2).
     PaletteDock(u8),
@@ -640,6 +644,9 @@ pub enum ScrollId {
     Layers,
     /// The split layer list's lower pane.
     LayersLower,
+    /// The Search Layer palette's rows, and the Layer Comps palette's.
+    LayerSearch,
+    LayerComps,
     History,
     /// The font list.
     Fonts,
@@ -908,6 +915,9 @@ pub enum FieldId {
     QuickSearch,
     /// An auto action's name, typed on its row.
     AutoName,
+    /// A layer comp's name, typed on its row, and the Search Layer palette's words.
+    CompName,
+    LayerSearch,
 }
 
 /// What a rectangle of the interface does when pressed.
@@ -994,6 +1004,13 @@ pub enum Hit {
     AutoTick(u16),
     AutoAsk(u16),
     AutoOpen(u16),
+    /// A row of the Layer Comps palette, by its place in the list, its eye, its tick and its grip.
+    CompRow(u16),
+    CompEye(u16),
+    CompTick(u16),
+    CompGrip(u16),
+    /// A layer the Search Layer palette found.
+    FoundRow(u64),
     /// A collapsed column's icon: opens it with that palette in front.
     StripIcon {
         side: Side,

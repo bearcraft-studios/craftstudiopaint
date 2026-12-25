@@ -179,7 +179,8 @@ impl Ui {
         let paper = matches!(hit, Hit::PaperRow | Hit::PaperThumb);
         let row = (paper || matches!(hit, Hit::LayerRow(_) | Hit::LayerThumb(..))) && !self.simple;
         let auto = matches!(hit, Hit::AutoRow(_)) && !self.auto.buttons;
-        row || auto || self.icon_palette(hit, at).is_some() || self.on_command_bar(at)
+        let own = matches!(hit, Hit::CompRow(_) | Hit::FoundRow(_));
+        row || auto || own || self.icon_palette(hit, at).is_some() || self.on_command_bar(at)
     }
 
     /// Opens what `hit` has for a menu of its own at `at`: a layer's row the layer palette's menu, the
@@ -203,6 +204,16 @@ impl Ui {
             Hit::AutoRow(i) => {
                 self.auto_own_menu(i);
                 AUTO_MENU
+            }
+            Hit::CompRow(i) => {
+                self.comp_own_menu(e, i);
+                super::COMPS_MENU
+            }
+            Hit::FoundRow(id) => {
+                if !e.is_selected(id) {
+                    layers::select(e, id);
+                }
+                super::SEARCH_MENU
             }
             _ if self.on_command_bar(at) => {
                 let of = super::build::bar_button_at(self, e, super::bar_settings::Bar::Command, at.0, at.1);

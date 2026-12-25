@@ -1704,6 +1704,52 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         if scene == "story-batch" {
             act(Action::BatchExport);
         }
+        if scene == "story-comps" {
+            act(Action::Story(StoryAction::First));
+            session.with_ui(|_, e, _| e.add_comp());
+            act(Action::Story(StoryAction::ApplyComps));
+        }
+    }
+    // the Layer Comps and the Search Layer palette over some layers and comps, the search's kinds listed, and
+    // Batch export's layer comps rows
+    if matches!(scene, "layer-comps" | "layer-search" | "layer-search-kinds" | "batch-comps") {
+        use craftstudiopaint_core::ui::Hit;
+        use craftstudiopaint_core::ui::story::StoryAction;
+        session.with_ui(|ui, e, _| {
+            for name in ["Sky", "Shade", "Ink"] {
+                e.add_layer();
+                e.rename_layer(name);
+                let id = e.add_comp();
+                e.rename_comp(id, &format!("With {name}"));
+            }
+            let first = e.comps().list.first().map(|c| c.id);
+            e.apply_comp(first.unwrap_or_default());
+            match scene {
+                "layer-comps" => ui.show_palette(e, Palette::LayerComps),
+                "batch-comps" => {}
+                _ => ui.show_palette(e, Palette::LayerSearch),
+            }
+        });
+        let press = |hit: Hit| {
+            let at = session.with_ui(|ui, e, t| {
+                ui.frame(e, t);
+                ui.hit_centre(hit)
+            });
+            if let Some((x, y)) = at {
+                for phase in [Phase::Down, Phase::Up] {
+                    session.pointer(PointerEvent::new(7, phase, PointerKind::Mouse, x, y, 1.0, 0.0, 0.0));
+                }
+            }
+        };
+        match scene {
+            "layer-comps" => press(Hit::CompRow(1)),
+            "layer-search-kinds" => press(Hit::MenuTitle(166)),
+            "batch-comps" => {
+                act(Action::BatchExport);
+                act(Action::Story(StoryAction::BatchComps));
+            }
+            _ => {}
+        }
     }
     // File › Export multiple pages: Batch export, a PDF's settings and information, an export's
     // preview

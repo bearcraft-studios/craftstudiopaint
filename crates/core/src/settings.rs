@@ -1111,6 +1111,9 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     crate::ui::materials::keep(ui, &mut m);
     crate::ui::quick_access::keep(ui, &mut m);
     crate::ui::auto_action::keep(ui, &mut m);
+    crate::ui::layer_search::keep(ui, &mut m);
+    // (whether layers made later show in the comps)
+    m.insert("compsShowAdded".into(), json!(st.editor.comps_show_added()));
     m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
     m.insert("scaling".into(), json!(ui.scaling.key()));
     m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
@@ -1339,6 +1342,10 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
     crate::ui::workspaces::put_back(ui, v);
     crate::ui::quick_access::put_back(ui, v);
     crate::ui::auto_action::put_back(ui, v);
+    crate::ui::layer_search::put_back(ui, v);
+    if let Some(on) = v.get("compsShowAdded").and_then(Value::as_bool) {
+        e.set_comps_show_added(on);
+    }
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
         ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();
     }
@@ -1691,6 +1698,8 @@ mod tests {
             // Simple Mode told not to ask before Studio Mode, its colour sliders red, green and blue
             ui.simple_switch_asks = false;
             ui.simple_rgb = true;
+            // layers made later left out of the layer comps
+            e.set_comps_show_added(!e.comps_show_added());
         });
         s.keep_settings();
         let file = dir.join(FILE);
@@ -1713,6 +1722,10 @@ mod tests {
             // View › Selection Border's tick kept
             assert!(!ui.selection_border);
             assert!(!ui.simple_switch_asks && ui.simple_rgb);
+            assert_ne!(
+                e.comps_show_added(),
+                Editor::new(craftstudiopaint_engine::document::Document::new(8, 8, 72)).comps_show_added()
+            );
             // the kept choice beats the touch screen's rule
             assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
             assert_eq!(ui.scaling, Scaling::Large);

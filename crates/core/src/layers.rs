@@ -191,31 +191,32 @@ fn flags(layer: &Layer) -> String {
     out.join(" · ")
 }
 
+/// Layer `l`'s row, `depth` folders in.
+pub(crate) fn layer_row(e: &Editor, depth: u32, l: &Layer) -> LayerRow {
+    LayerRow {
+        id: l.id,
+        // an animation folder's row names the cel it shows (measured: "Animation folder : 1")
+        name: if l.anim_folder {
+            format!("{} : {}", l.name, e.document().shown_cel(l.id).unwrap_or_default())
+        } else {
+            l.name.clone()
+        },
+        depth,
+        folder: l.is_folder(),
+        open: l.open,
+        visible: l.visible,
+        selected: l.id == e.layer(),
+        summary: summary(l),
+        flags: flags(l),
+        palette: l.shown_palette(),
+    }
+}
+
 /// The panel for the editor as it stands.
 pub fn layer_panel(e: &Editor) -> LayerPanel {
     let d = e.document();
     let chosen = e.layer();
-    let rows = d
-        .listed()
-        .into_iter()
-        .map(|(depth, l)| LayerRow {
-            id: l.id,
-            // an animation folder's row names the cel it shows (measured: "Animation folder : 1")
-            name: if l.anim_folder {
-                format!("{} : {}", l.name, d.shown_cel(l.id).unwrap_or_default())
-            } else {
-                l.name.clone()
-            },
-            depth: depth as u32,
-            folder: l.is_folder(),
-            open: l.open,
-            visible: l.visible,
-            selected: l.id == chosen,
-            summary: summary(l),
-            flags: flags(l),
-            palette: l.shown_palette(),
-        })
-        .collect();
+    let rows = d.listed().into_iter().map(|(depth, l)| layer_row(e, depth as u32, l)).collect();
     let layer = d.layer(chosen);
     let (modes, mode, opacity) = match layer {
         Some(l) => {

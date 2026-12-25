@@ -202,6 +202,8 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::QuickAccess => Icon::QuickAccess,
         Palette::AutoAction => Icon::TabAutoAction,
         Palette::AlignDistribute => Icon::TabAlign,
+        Palette::LayerSearch => Icon::TabLayerSearch,
+        Palette::LayerComps => Icon::TabLayerComps,
         Palette::Timeline => Icon::Timeline,
     }
 }
@@ -217,7 +219,10 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
     // Navigator's picture and the Layer palette's rows gone, their controls greyed; ours: the palette
     // left blank, its presses taken; Layer Property's as the Layer palette's: GUESS)
     if matches!(ui.story.shown, super::story::TabKind::Manager { .. })
-        && matches!(p, Palette::Navigator | Palette::Layer | Palette::LayerProperty)
+        && matches!(
+            p,
+            Palette::Navigator | Palette::Layer | Palette::LayerProperty | Palette::LayerSearch | Palette::LayerComps
+        )
     {
         out.rect(r, th.bar);
         out.unclip();
@@ -237,11 +242,16 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::SubView => sub_view(out, ui, r, th),
         Palette::Layer => {
             layer_palette(out, ui, e, r, th);
-            // measured: greyed while Convert to lines and tones is open, its presses taken
-            if lines_tones_open(ui) {
-                out.rect_a(r, 0x9000_0000 | (th.bar & 0x00FF_FFFF), 0.0);
-                out.hit(r, Hit::Block);
-            }
+            greyed_for_lines(out, ui, r, th);
+        }
+        // (GUESS: greyed with it, as they show and choose the same layers)
+        Palette::LayerSearch => {
+            super::layer_search::draw(out, ui, e, r, th);
+            greyed_for_lines(out, ui, r, th);
+        }
+        Palette::LayerComps => {
+            super::layer_comps::draw(out, ui, e, r, th);
+            greyed_for_lines(out, ui, r, th);
         }
         Palette::LayerProperty => layer_property(out, ui, e, r, th),
         Palette::History => history(out, ui, e, r, th),
@@ -322,7 +332,7 @@ fn scroll_track(ui: &Ui, view: R) -> R {
 }
 
 /// The width a list's scroll track keeps at its right, units.
-fn track_space(ui: &Ui) -> f32 {
+pub(super) fn track_space(ui: &Ui) -> f32 {
     if ui.mobile_shown() {
         // the phone's palettes keep none (measured)
         0.0
@@ -3902,6 +3912,14 @@ fn lines_tones_open(ui: &Ui) -> bool {
     matches!(&ui.dialog, Some(super::dialog::Dialog::LinesTones(d)) if !d.preview)
 }
 
+/// Measured: the Layer palette greyed while Convert to lines and tones is open, its presses taken.
+fn greyed_for_lines(out: &mut Out, ui: &Ui, r: R, th: &Theme) {
+    if lines_tones_open(ui) {
+        out.rect_a(r, 0x9000_0000 | (th.bar & 0x00FF_FFFF), 0.0);
+        out.hit(r, Hit::Block);
+    }
+}
+
 fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let p = layers::layer_panel(e);
@@ -3963,9 +3981,10 @@ pub(crate) const LAYER_SPLIT_BAR: f32 = 10.0 / 2.5;
 const LAYER_SPLIT_DOT: u32 = 0xBFBFBF;
 
 /// One pane of the layer list in `view`, scrolled by `scroll`: its rows and the paper's, with
-/// the marks of a row dragged along it (`marks`).
+/// the marks of a row dragged along it (`marks`). The Search Layer palette's (`ScrollId::LayerSearch`) are
+/// the layers found alone: no paper, no folder to open, no order to change.
 #[allow(clippy::too_many_arguments)]
-fn layer_list(
+pub(super) fn layer_list(
     out: &mut Out,
     ui: &mut Ui,
     e: &Editor,
@@ -3990,7 +4009,9 @@ fn layer_list(
     let row_h =
         if cols.tablet { tablet_row_pitch(doc.size(), cols) } else { ui.work.metrics().layer_row + cols.taller() };
     // the rows and the paper's (none without paper: measured)
-    let n = p.rows.len() + usize::from(doc.paper.present) + usize::from(pending);
+    let found = scroll == ScrollId::LayerSearch;
+    let paper = doc.paper.present && !found;
+    let n = p.rows.len() + usize::from(paper) + usize::from(pending);
     out.clip(view);
     let offset = scroll_list(out, ui, scroll, track_view, n as f32 * row_h + cols.line, th);
     let w = track.x - view.x;
@@ -4010,12 +4031,13 @@ fn layer_list(
         let indent = row.depth as f32 * 12.0;
         let body = R::new(rr.x + cols.body(), rr.y, rr.w - cols.body(), rr.h);
         // the row's own press first: its thumbnails, link mark and arrow come over it
-        out.hit(R::new(body.x, rr.y, body.w, rr.h), Hit::LayerRow(row.id));
+        let hit = if found { Hit::FoundRow(row.id) } else { Hit::LayerRow(row.id) };
+        out.hit(R::new(body.x, rr.y, body.w, rr.h), hit);
         if lit {
             out.rect(body, th.chosen_row);
         }
         layer_row_lines(out, rr, cols, th);
-        if !ui.desktop {
+        if !ui.desktop && !found {
             layer_handle(out, rr, th);
         }
         let eye = R::new(rr.x, rr.y, cols.eye, rr.h);
@@ -4071,10 +4093,12 @@ fn layer_list(
         let text_colour = if lit && !ui.desktop { th.text_chosen } else { th.text };
         let mut x = body.x + 4.0 + indent;
         if row.folder {
-            let arrow = R::new(x, rr.y, 14.0, rr.h);
-            out.icon(arrow, if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, th.icon);
-            out.hit(arrow, Hit::LayerFolder(row.id));
-            x += 14.0;
+            if !found {
+                let arrow = R::new(x, rr.y, 14.0, rr.h);
+                out.icon(arrow, if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, th.icon);
+                out.hit(arrow, Hit::LayerFolder(row.id));
+                x += 14.0;
+            }
             let frame = doc.layer(row.id).filter(|l| l.frame.is_some());
             match frame.and_then(|l| l.mask.as_ref()) {
                 // a frame folder (measured): its mark on white, the link and the frames' mask
@@ -4265,7 +4289,7 @@ fn layer_list(
             text_colour,
             Align::Left,
         );
-        if row.folder {
+        if row.folder && !found {
             out.hit(R::new(body.x + 4.0 + indent, rr.y, 14.0, rr.h), Hit::LayerFolder(row.id));
         }
     }
@@ -4296,7 +4320,7 @@ fn layer_list(
         }
     }
     // the paper
-    if !doc.paper.present {
+    if !paper {
         out.unclip();
         return;
     }
@@ -5103,7 +5127,7 @@ fn tablet_mark(out: &mut Out, icon: Icon, (cx, cy): (f32, f32), th: &Theme) {
 }
 const LAYER_HANDLE_FROM: f32 = 33.0 / 2.5;
 
-fn layer_handle(out: &mut Out, rr: R, th: &Theme) {
+pub(super) fn layer_handle(out: &mut Out, rr: R, th: &Theme) {
     // centred in the row (measured: 3 px higher in a 77 px row than in an 83 px one)
     let down = (rr.h * 2.5 - 83.0) / 2.0;
     for top in [33.0, 40.0, 48.0] {
@@ -5235,7 +5259,7 @@ const LAYER_DRAFT_BAR: u32 = 0x96DCF0;
 /// The layer rows' tick (measured `#B2B2B2`), the empty tick box's side (17 px at 150 %), and the
 /// red of a dragged row's landing place.
 const LAYER_TICK: u32 = 0xB2B2B2;
-const TICK_BOX: f32 = 17.0 / 1.5;
+pub(super) const TICK_BOX: f32 = 17.0 / 1.5;
 const LAYER_DROP: u32 = 0xFF0000;
 
 /// The empty tick box `b` (17 px at 150 %) in `rgb`: a 2 px rim in whole pixels, its corners rounded

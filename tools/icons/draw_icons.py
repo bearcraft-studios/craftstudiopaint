@@ -3800,6 +3800,51 @@ def share_out():
     return pic([rod(at[0], at[1], 1.4), rod(at[0], at[2], 1.4), [dot(c, 3.0) for c in at]])
 
 
+# ---- Layer Comps and Search Layer: their tabs, their buttons ----
+
+def tab_layer_comps():
+    """A list of eyes: a shown line, two others."""
+    lines = [rod((13.6, y), (21.6, y), 1.5) for y in (6.6, 13.0, 19.4)]
+    return pic([small_eye((6.8, 6.6), 0.95), lines, path([(4.4, 10.8), (9.2, 10.8), (9.2, 15.2), (4.4, 15.2)], 1.0, True),
+                path([(4.4, 17.2), (9.2, 17.2), (9.2, 21.6), (4.4, 21.6)], 1.0, True)], 14, TAB_S)
+
+
+def tab_layer_search():
+    """Three sheets, a glass over their corner."""
+    c = (16.6, 16.0)
+    return pic([layers_three(), cut([dot(c, 6.2)]), ring(c, 3.7, 0.62), cap((19.4, 18.8), (22.0, 21.4), 0.95)], 14, 1.11 * TAB_S)
+
+
+def comp_added_layers():
+    """A sheet, an eye at its foot."""
+    c = (17.2, 17.6)
+    return rounded_frame(3.8, 4.4, 18.6, 17.8, 1.4, F) + cut([dot(c, 5.6)]) + flat([small_eye(c, 0.95)])
+
+
+def comp_save():
+    """A card with an arrow coming down through its open top."""
+    return rounded_frame(4.0, 7.0, 20.0, 20.0, 1.5, F, gap=(8.2, 15.8)) + \
+        [cap((12.0, 3.4), (12.0, 15.6), F), cap((9.0, 12.7), (12.0, 15.6), F), cap((15.0, 12.7), (12.0, 15.6), F)]
+
+
+def comp_add():
+    """A picture's card, a plus at its foot."""
+    return rounded_frame(3.8, 5.0, 19.0, 17.6, 1.5, F) + [dot((8.4, 9.6), 1.9), poly([(5.6, 15.8), (11.0, 11.6), (15.6, 15.8)], 0.3)] + \
+        cut([dot((18.0, 17.6), 4.4)]) + plus_at((18.0, 17.6), 2.9, 0.7)
+
+
+def search_include():
+    """An eye, a tick at its foot."""
+    return flat([scaled(small_eye((11.0, 10.4), 1.55), 1.0), cut([dot((17.8, 17.0), 4.6)]),
+                 cap((15.2, 17.2), (17.1, 19.2), 0.8), cap((17.1, 19.2), (20.6, 14.6), 0.8)])
+
+
+def search_exclude():
+    """An eye, a cross at its foot."""
+    return flat([scaled(small_eye((11.0, 10.4), 1.55), 1.0), cut([dot((17.8, 17.0), 4.6)]),
+                 cap((15.7, 14.9), (19.9, 19.1), 0.8), cap((19.9, 14.9), (15.7, 19.1), 0.8)])
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -4055,6 +4100,10 @@ ICONS = [
     # File > Import's pictures and what the system's photo library and other apps are handed
     ('ImportImage', import_image), ('ImportPattern', import_pattern), ('ImportPhoto', import_photo),
     ('ImportCamera', import_camera), ('NewFromPhoto', new_from_photo), ('ShareOut', share_out),
+    # the Layer Comps and Search Layer palettes' tabs and buttons
+    ('TabLayerComps', tab_layer_comps), ('TabLayerSearch', tab_layer_search),
+    ('CompAddedLayers', comp_added_layers), ('CompSave', comp_save), ('CompAdd', comp_add),
+    ('SearchInclude', search_include), ('SearchExclude', search_exclude),
 ]
 
 

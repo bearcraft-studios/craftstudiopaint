@@ -23,6 +23,7 @@ pub mod clip;
 pub mod cls;
 pub mod colours;
 pub mod commands;
+mod compsfile;
 pub mod detail;
 pub mod editor;
 #[cfg(test)]

@@ -651,10 +651,14 @@ fn slider_track(out: &mut Out, ui: &mut Ui, e: &Editor, k: u8, hit: R, track: R,
 }
 
 /// Button `r` of a bar across the foot that has `n` as shipped: on the narrowest phones (320 dp) they stand
-/// closer, or the last (the timeline's, Paste) are off the screen (ours).
+/// closer, or the last (the timeline's, Paste) are off the screen (ours). Down its side the same.
 fn closer(bar: R, n: usize, r: R) -> R {
+    if bar.h > bar.w {
+        let k = (bar.h / (SIDE_PALETTE_FIRST + (n as f32 - 0.5) * BAR_STEP)).min(1.0);
+        return R { y: bar.y + (r.y - bar.y) * k, h: r.h * k, ..r };
+    }
     let needs = BAR_FIRST + (n as f32 - 0.5) * BAR_STEP;
-    let k = if bar.h > bar.w { 1.0 } else { (bar.w / needs).min(1.0) };
+    let k = (bar.w / needs).min(1.0);
     R { x: bar.x + (r.x - bar.x) * k, w: r.w * k, ..r }
 }
 

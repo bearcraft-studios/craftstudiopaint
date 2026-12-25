@@ -13,6 +13,7 @@ mod bar1;
 mod brushes1;
 mod clip1;
 mod colours1;
+mod comps1;
 mod docks1;
 mod edits1;
 mod export1;
@@ -53,6 +54,7 @@ mod presets1;
 mod pressure1;
 mod props1;
 mod save1;
+mod search1;
 mod select2;
 mod select3;
 mod select4;
@@ -12302,9 +12304,9 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // seven more: the 3D layer and its six primitives; six more: Story Information, the webtoon view's;
     // eight more: Window > Workspace's; one more: View > Object Launcher(3); twenty-three more: Window >
     // Auto Action and Align/Distribute, and the 21 of Edit > Align/Distribute; two more: File > Shortcut
-    // Settings and Pen Pressure Settings; seven more: File > Import's four pictures, Create new from photo
-    // library, Export to photo library and Quick Share)
-    assert_eq!(addable.len(), 284);
+    // Settings and Pen Pressure Settings; nine more: File > Import's four pictures, Create new from photo
+    // library, Export to photo library and Quick Share, Window > Search Layer and Layer Comps)
+    assert_eq!(addable.len(), 286);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

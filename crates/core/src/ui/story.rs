@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::batch::CompExport;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ScrollId};
 use super::icons::Icon;
@@ -101,6 +102,12 @@ pub enum StoryAction {
     /// Batch export's page range (0 all, 2 the body pages) and Split spread pages.
     BatchRange(u8),
     BatchSplit,
+    /// Its Export layer comps, and Include layer comp in file names.
+    BatchComps,
+    BatchCompNames,
+    /// Apply layer comps..., and its dialog's Selected pages (else All pages).
+    ApplyComps,
+    ApplySelected(bool),
     /// Combine Pages' Delete empty layers.
     DropEmpty,
     /// View › Crop marks/Inner border.
@@ -138,11 +145,20 @@ pub enum Job {
     /// This file of the work's.
     Bytes(PageFile),
     /// A page's export (`range`: the export settings' Export range).
-    Export { work: u64, item: story::ExportItem, kind: FileKind, options: Box<crate::files::ExportOptions>, range: u8 },
+    Export { work: u64, item: PageItem, kind: FileKind, options: Box<crate::files::ExportOptions>, range: u8 },
+    /// A single document with this layer comp applied, exported.
+    Picture { document: Arc<Document>, comp: String, kind: FileKind, options: Box<crate::files::ExportOptions> },
     /// One file of the work's pages as a strip.
     Strip { work: u64, settings: Arc<story::webtoon::Settings>, parts: Vec<story::webtoon::Part> },
     /// One PDF of the work's pages.
-    Pdf { work: u64, items: Vec<story::ExportItem>, options: Box<crate::files::ExportOptions>, range: u8 },
+    Pdf { work: u64, items: Vec<PageItem>, options: Box<crate::files::ExportOptions>, range: u8 },
+}
+
+/// A page to export, and the layer comp applied to it first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageItem {
+    pub item: story::ExportItem,
+    pub comp: Option<String>,
 }
 
 /// What waits on a file written.
@@ -221,8 +237,11 @@ pub struct StoryState {
     last_press: Option<(u64, usize, f64)>,
     /// A page dragged in the manager: the file pressed and where the pointer is.
     pub page_drag: Option<(usize, (f32, f32))>,
-    /// Batch export of a work under way.
+    /// Batch export of a work under way, and the layer comps of one.
     pub batch: Option<BatchPages>,
+    pub(super) batch_comps: CompExport,
+    /// The pages a layer comp wasn't applied to, by their files, and why.
+    pub(super) comp_left: Vec<(String, String)>,
     /// Batch export's Split spread pages (measured: ticked at first, kept).
     pub split: bool,
     /// The export settings' Export range for a work's pages (0 all, 1 to the bleed, 2 to the trim;
@@ -259,6 +278,8 @@ impl Default for StoryState {
             last_press: None,
             page_drag: None,
             batch: None,
+            batch_comps: CompExport::default(),
+            comp_left: Vec::new(),
             split: true,
             range: 0,
             open_in: None,
@@ -623,6 +644,8 @@ pub const BLEED_LIST: u8 = 141;
 pub const DPI_LIST: u8 = 142;
 pub const EXPRESSION_LIST: u8 = 143;
 pub const PAGES_LIST: u8 = 144;
+/// Apply layer comps' list.
+pub const COMP_LIST: u8 = 151;
 
 /// New's comic page (measured rows and first values: B5, 5 mm, 600 dpi, monochrome, 8 pages, no
 /// spreads, left binding, from the right). With `project` it is Change project settings: the
@@ -727,6 +750,18 @@ pub enum StoryDialog {
     Create(super::story_create::CreateStory),
     /// File › Export webtoon.
     Webtoon(webtoon::WebtoonExport),
+    ApplyComps(ApplyComps),
+}
+
+/// Story › Apply layer comps...: a comp's name chosen, and the pages it is applied to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApplyComps {
+    /// The comps there are in the pages, by name, each once.
+    pub names: Vec<String>,
+    pub chosen: usize,
+    /// Only to the chosen pages (else to all: the official help's first), and whether any of them has a comp.
+    pub selected: bool,
+    pub can_select: bool,
 }
 
 impl StoryDialog {
@@ -741,6 +776,7 @@ impl StoryDialog {
             StoryDialog::Delete => crate::APP_NAME,
             StoryDialog::Create(_) => "Create story folder",
             StoryDialog::Webtoon(_) => "Export webtoon",
+            StoryDialog::ApplyComps(_) => "Apply layer comps",
         }
     }
 
@@ -759,6 +795,8 @@ impl StoryDialog {
             StoryDialog::Delete => u(443.0, 164.0),
             StoryDialog::Create(_) => super::story_create::SIZE,
             StoryDialog::Webtoon(_) => webtoon::SIZE,
+            // (the official help's picture, at 100 %)
+            StoryDialog::ApplyComps(_) => (516.0, 134.0),
         }
     }
 
@@ -823,6 +861,9 @@ impl StoryDialog {
         if let (StoryDialog::Webtoon(x), ChoiceId::AdjustList(k)) = (self, id) {
             return x.choices(k);
         }
+        if let (StoryDialog::ApplyComps(a), ChoiceId::AdjustList(COMP_LIST)) = (self, id) {
+            return Some((a.names.clone(), Some(a.chosen)));
+        }
         let StoryDialog::New(n) = self else { return None };
         Some(match id {
             ChoiceId::AdjustList(SIZE_LIST) => (
@@ -849,6 +890,10 @@ impl StoryDialog {
     pub fn choose(&mut self, id: ChoiceId, i: usize) -> bool {
         if let (StoryDialog::Webtoon(x), ChoiceId::AdjustList(k)) = (&mut *self, id) {
             return x.choose(k, i);
+        }
+        if let (StoryDialog::ApplyComps(a), ChoiceId::AdjustList(COMP_LIST)) = (&mut *self, id) {
+            a.chosen = i.min(a.names.len().saturating_sub(1));
+            return true;
         }
         let StoryDialog::New(n) = self else { return false };
         match id {
@@ -905,6 +950,19 @@ impl StoryDialog {
                 let line = "Add a page at the start so the two-page spreads keep their sides?";
                 out.text(at(80.0, 62.0, 630.0, 22.0), line.to_owned(), TEXT, th.text, Align::Left);
                 ok_cancel(out, at(446.0, 115.0, 120.0, 34.0), at(581.0, 115.0, 120.0, 34.0), th);
+            }
+            StoryDialog::ApplyComps(a) => {
+                // (laid out as in the official help's picture)
+                let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x, r.y + y, w, h);
+                label(out, at(4.0, 34.0, 106.0, 24.0), "Layer comp :", true, th);
+                let name = a.names.get(a.chosen).map_or("", String::as_str);
+                list_box(out, at(118.0, 34.0, 280.0, 24.0), name, Some(COMP_LIST), th);
+                label(out, at(4.0, 68.0, 106.0, 24.0), "Apply to:", true, th);
+                let (x, all) = (r.x + 126.0, Some(StoryAction::ApplySelected(false)));
+                radio(out, x, r.y + 80.0, !a.selected, "All pages", all, th);
+                let chosen = a.can_select.then_some(StoryAction::ApplySelected(true));
+                radio(out, x, r.y + 106.0, a.selected, "Selected pages", chosen, th);
+                ok_cancel(out, at(423.0, 34.0, 80.0, 24.0), at(423.0, 64.0, 80.0, 24.0), th);
             }
             StoryDialog::Combine { first, second, drop_empty } => {
                 let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
@@ -1234,6 +1292,8 @@ pub struct MenuState {
     pub wrap_left: bool,
     /// One single illustration shows and no work: the page commands that make a work are live.
     pub single: bool,
+    /// A page of the work has a layer comp.
+    pub comps: bool,
 }
 
 /// Where a page's document comes from.
@@ -1283,6 +1343,7 @@ impl Ui {
             wrap_left: w.is_some_and(|w| w.wrap_left),
             marks: self.story.marks,
             single: false,
+            comps: false,
         }
     }
 
@@ -1610,6 +1671,28 @@ impl Ui {
                     b.split = !b.split;
                 }
             }
+            StoryAction::BatchComps => {
+                if let Some(Dialog::BatchExport(b)) = self.dialog.as_mut()
+                    && !b.comps.names.is_empty()
+                {
+                    b.comps.on = !b.comps.on;
+                }
+            }
+            StoryAction::BatchCompNames => {
+                if let Some(Dialog::BatchExport(b)) = self.dialog.as_mut()
+                    && b.comps.on
+                {
+                    b.comps.named = !b.comps.named;
+                }
+            }
+            StoryAction::ApplyComps => self.ask_apply_comps(e),
+            StoryAction::ApplySelected(on) => {
+                if let Some(Dialog::Story(d)) = self.dialog.as_mut()
+                    && let StoryDialog::ApplyComps(a) = d.as_mut()
+                {
+                    a.selected = on && a.can_select;
+                }
+            }
             StoryAction::Layout(k) => {
                 self.story.layout = ManagerLayout::ALL.get(usize::from(k)).copied().unwrap_or_default();
                 self.sync_viewport(e);
@@ -1853,6 +1936,7 @@ impl Ui {
                     self.refresh_page_names();
                 }
             }
+            StoryDialog::ApplyComps(a) => self.apply_comps(e, &a),
             StoryDialog::Specific(t, _) => {
                 if let Some(id) = id
                     && let Some(n) = t.parse::<u32>().ok()
@@ -2357,7 +2441,13 @@ impl Ui {
 
     /// A work's batch export, its settings done: each page (or spread, or half) into the folder,
     /// named as measured; a PDF all of them in one file.
-    pub(crate) fn export_pages(&mut self, x: &super::dialog::ExportSettings, folder: String, bp: BatchPages) {
+    pub(crate) fn export_pages(
+        &mut self,
+        e: &Editor,
+        x: &super::dialog::ExportSettings,
+        folder: String,
+        bp: BatchPages,
+    ) {
         let Some(w) = self.story.work(bp.work) else { return };
         let items = w.work.export_items(bp.range, bp.split);
         if items.is_empty() {
@@ -2367,19 +2457,71 @@ impl Ui {
         let options = Box::new(x.options.clone());
         let range = x.range.unwrap_or(0);
         self.story.range = range;
-        if x.kind == FileKind::Pdf {
-            let name = format!("{}.pdf", x.name);
-            let job = Job::Pdf { work: bp.work, items, options, range };
-            self.push_job(FolderJob::new(folder, name, job, After::BatchDone));
+        let comps = std::mem::take(&mut self.story.batch_comps);
+        // each folder's pages (a batch without comps: the one folder, the pages as they stand)
+        let mut parts: Vec<(Option<String>, Vec<PageItem>)> = Vec::new();
+        if comps.on {
+            let has: HashMap<usize, Vec<String>> =
+                items.iter().map(|i| (i.file, self.page_comps(e, bp.work, i.file))).collect();
+            for (comp, sub) in comps.wanted() {
+                let page = |item: &story::ExportItem| {
+                    let there = has.get(&item.file).is_some_and(|h| h.contains(&comp));
+                    (there || comps.others).then(|| PageItem { item: *item, comp: there.then(|| comp.clone()) })
+                };
+                parts.push((Some(sub), items.iter().filter_map(page).collect()));
+            }
+        } else {
+            parts.push((None, items.into_iter().map(|item| PageItem { item, comp: None }).collect()));
+        }
+        let ending = x.kind.extension();
+        let mut files = Vec::new();
+        for (sub, items) in parts.into_iter().filter(|(_, items)| !items.is_empty()) {
+            let named = |number: Option<&str>| match &sub {
+                Some(sub) => format!("{sub}/{}.{ending}", comps.file_stem(&x.name, number, sub)),
+                None => format!("{}.{ending}", CompExport::default().file_stem(&x.name, number, "")),
+            };
+            if x.kind == FileKind::Pdf {
+                files.push((named(None), Job::Pdf { work: bp.work, items, options: options.clone(), range }));
+                continue;
+            }
+            for item in items {
+                let name = named(Some(&story::page_number(item.item.numbers)));
+                files.push((name, Job::Export { work: bp.work, item, kind: x.kind, options: options.clone(), range }));
+            }
+        }
+        self.write_batch(folder, files);
+    }
+
+    /// The files of a batch, the last of them saying it is done.
+    fn write_batch(&mut self, folder: String, files: Vec<(String, Job)>) {
+        if files.is_empty() {
+            self.tell("No pages in the range have the layer comp.".to_owned());
             return;
         }
-        let last = items.len() - 1;
-        for (k, item) in items.into_iter().enumerate() {
-            let name = story::export_name(&x.name, item.numbers, x.kind.extension());
+        let last = files.len() - 1;
+        for (k, (name, job)) in files.into_iter().enumerate() {
             let after = if k == last { After::BatchDone } else { After::Nothing };
-            let job = Job::Export { work: bp.work, item, kind: x.kind, options: options.clone(), range };
             self.push_job(FolderJob::new(folder.clone(), name, job, after));
         }
+    }
+
+    /// A single document's batch, its settings done: its one page, or one of each layer comp asked for.
+    pub(super) fn batch_document(&mut self, e: &Editor, x: &super::dialog::ExportSettings, folder: String) {
+        let comps = std::mem::take(&mut self.story.batch_comps);
+        if !comps.on {
+            let name = super::batch::batch_file_name(&x.name, x.kind);
+            self.requests.push(UiRequest::SaveInFolder { folder, name, kind: x.kind });
+            return;
+        }
+        let document = Arc::new(e.document_to_keep());
+        let number = (x.kind != FileKind::Pdf).then_some("001");
+        let file = |(comp, sub): (String, String)| {
+            let name = format!("{sub}/{}.{}", comps.file_stem(&x.name, number, &sub), x.kind.extension());
+            let (document, options) = (Arc::clone(&document), Box::new(x.options.clone()));
+            (name, Job::Picture { document, comp, kind: x.kind, options })
+        };
+        let files = comps.wanted().into_iter().map(file).collect();
+        self.write_batch(folder, files);
     }
 }
 

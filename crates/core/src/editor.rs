@@ -28,6 +28,7 @@ pub mod animating;
 pub(crate) mod clipboard;
 pub mod comic;
 pub mod comic_edit;
+mod comps;
 pub mod correct;
 mod extras;
 pub mod figures;
@@ -271,6 +272,8 @@ pub struct Editor {
     key_drag: Option<keying::KeyDrag>,
     key_interp: craftstudiopaint_engine::animation::Interp,
     object_move_all: bool,
+    /// Layers made show in every layer comp there is (the Layer Comps palette's switch).
+    comps_show_added: bool,
     /// The tool settings' Transform rows of a keyed layer shown.
     key_rows_open: bool,
     drag3d: Option<model3d::Drag3d>,
@@ -462,6 +465,7 @@ impl Editor {
             key_drag: None,
             key_interp: craftstudiopaint_engine::animation::Interp::Smooth,
             object_move_all: false,
+            comps_show_added: true,
             key_rows_open: true,
             object_for_now: false,
             object_select: 0,
@@ -560,6 +564,7 @@ impl Editor {
         }
         // what each animation folder shows follows the frame, the tracks and the cels
         self.document.show_frame();
+        self.document.follow_comps(self.comps_show_added);
         self.revision = self.revision.wrapping_add(1);
         self.last_edit = None;
     }
@@ -596,6 +601,7 @@ impl Editor {
         std::mem::swap(&mut self.object_thickness, &mut other.object_thickness);
         std::mem::swap(&mut self.key_interp, &mut other.key_interp);
         std::mem::swap(&mut self.object_move_all, &mut other.object_move_all);
+        std::mem::swap(&mut self.comps_show_added, &mut other.comps_show_added);
         std::mem::swap(&mut self.key_rows_open, &mut other.key_rows_open);
         std::mem::swap(&mut self.scene_tools, &mut other.scene_tools);
         std::mem::swap(&mut self.object_select, &mut other.object_select);

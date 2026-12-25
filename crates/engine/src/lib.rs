@@ -13,6 +13,7 @@ pub mod colormatch;
 pub mod colour;
 pub mod comic;
 pub mod compose;
+pub mod comps;
 pub mod curve;
 pub mod defaults;
 pub mod distort;

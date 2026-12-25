@@ -14,6 +14,7 @@
 
 mod anim;
 mod comic;
+mod comps;
 mod effects;
 mod fills;
 mod keep;
@@ -218,6 +219,8 @@ struct Writer {
     /// Each layer's id string as written (the paper's apart): an animation's tracks name them.
     uuids: HashMap<LayerId, String>,
     paper_uuid: Option<String>,
+    /// The number of the last document state's record among the layer comps.
+    last_state: u128,
     /// An animation work's rows.
     anim: Option<anim::Tables>,
     /// Layer rows' columns beyond the fixed ones (a text's, a balloon's, a frame's, an effect's),
@@ -1288,6 +1291,11 @@ pub fn canvas_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((px("CanvasWidth"), px("CanvasHeight")))
 }
 
+/// The names of a `.clip` file's layer comps, in their order, without reading its layers.
+pub fn comp_names(bytes: &[u8]) -> Vec<String> {
+    description(bytes).map_or_else(Vec::new, |db| comps::names(&db))
+}
+
 /// How many pixels the unit a canvas's size is kept in has.
 fn canvas_unit(canvas: &Rows, c: &[Value]) -> f64 {
     let dpi = canvas.real(c, "CanvasResolution").max(1.0);
@@ -1404,6 +1412,7 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
         quick_mask,
         uuids: HashMap::new(),
         paper_uuid: None,
+        last_state: 0,
         anim: None,
         extra: HashMap::new(),
         fill_styles: Vec::new(),
@@ -1465,6 +1474,7 @@ pub fn write_with(doc: &Document, chosen: LayerId, quick_mask: Option<LayerId>) 
     }
     // the file read's chunks its kept rows and tables name
     w.carry_chunks();
+    w.last_state = (u128::from(w.ids.random()) << 64) | u128::from(w.ids.random());
     let (pw, ph, png) = preview(doc);
     // the container: the chunks after a header, then the database: where each chunk stands is known
     // before any is written, so that they are written once, into the file itself
@@ -1735,8 +1745,17 @@ fn database(
     let removed_cols = [("ExternalID", "BLOB")];
     let seq_cols = [("name", ""), ("seq", "")];
 
-    let project =
+    let mut project_cols = PROJECT_COLUMNS.to_vec();
+    let mut project =
         vec![vec![int(1), Value::Text("1.1.0".into()), Value::Text("1".into()), int(1), int(1), int(2), int(0)]];
+    // the layer comps, where there are any (a file read whose comps didn't change: its own go back)
+    let anew = w.keep.as_ref().is_none_or(|k| !k.comps);
+    let had = w.keep.as_ref().is_some_and(|k| k.table(comps::TABLES[1]).is_some());
+    let comps = (anew && (had || !doc.comps.list.is_empty())).then(|| {
+        project_cols.push((comps::PROJECT_COLUMN, "INTEGER"));
+        project.iter_mut().for_each(|r| r.push(int(comps::MANAGER)));
+        comps::rows(doc, &w.uuids, w.paper_uuid.as_deref(), w.last_state)
+    });
     // the basic expression colour new layers take: 0 colour, 1 gray, 2 mono, the channel order 33
     // for colour and 17 for gray and mono (the format's table), black and white both drawn
     let basic = doc.basic.index() as i64;
@@ -1893,6 +1912,9 @@ fn database(
     if let Some(a) = &w.anim {
         names_and_rows.extend([("TimeLine", a.timelines.clone()), ("Track", a.tracks.clone())]);
     }
+    if let Some([manager, list]) = comps {
+        names_and_rows.extend(comps::TABLES.into_iter().zip([manager, list]));
+    }
     if lines {
         names_and_rows.extend([
             ("VectorObjectList", w.vector_lists.clone()),
@@ -1911,7 +1933,9 @@ fn database(
         .into_iter()
         .map(|(n, rows)| {
             let cols: &[(&str, &str)] = match n {
-                "Project" => &PROJECT_COLUMNS,
+                "Project" => &project_cols,
+                "LayerCompManager" => &comps::MANAGER_COLUMNS,
+                "LayerComp" => &comps::COMP_COLUMNS,
                 "CanvasItemBank" => &bank_cols,
                 "CanvasItem" => &item_cols,
                 "Canvas" => &canvas_cols,
@@ -2982,6 +3006,7 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
     // output frame
     anim::read(&db, &chunks, &uuids, &layers, &mut doc);
     anim::read_frame(&canvas, c, &mut doc);
+    doc.comps = std::sync::Arc::new(comps::read(&db, &uuids, &layers, &doc));
     doc.show_frame();
     // the canvas's time-lapse, what of it is sound
     let lapse = Rows::of(&db, LAPSE_TABLE);

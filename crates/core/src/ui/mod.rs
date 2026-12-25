@@ -35,6 +35,8 @@ pub mod images;
 pub mod importing;
 pub(crate) mod keys;
 pub mod lapse;
+pub mod layer_comps;
+pub mod layer_search;
 pub mod layout;
 pub(crate) mod layouts;
 mod licences_dialog;
@@ -60,6 +62,7 @@ pub mod size_dialogs;
 mod size_ring;
 mod spws;
 pub mod story;
+mod story_comps;
 pub mod story_create;
 mod story_save;
 mod strip_pop;
@@ -589,6 +592,14 @@ pub(crate) const ALIGN_MENU: u8 = 160;
 pub(crate) const ALIGN_BASE_MENU: u8 = 161;
 pub(crate) const AUTO_MENU: u8 = 162;
 pub(crate) const AUTO_SET_MENU: u8 = 163;
+/// The Layer Comps palette's menu; the Search Layer palette's, and the lists of its kinds, of what must be so,
+/// of what is left out and of the words typed before.
+pub(crate) const COMPS_MENU: u8 = 164;
+pub(crate) const SEARCH_MENU: u8 = 165;
+pub(crate) const SEARCH_KIND_MENU: u8 = 166;
+pub(crate) const SEARCH_INCLUDE_MENU: u8 = 167;
+pub(crate) const SEARCH_EXCLUDE_MENU: u8 = 168;
+pub(crate) const SEARCH_WORDS_MENU: u8 = 169;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -985,6 +996,9 @@ pub struct Ui {
     pub(crate) quick: quick_access::QuickAccess,
     /// The Auto Action palette.
     pub(crate) auto: auto_action::Autos,
+    /// The Layer Comps palette, and the Search Layer palette.
+    pub(crate) comps: layer_comps::Comps,
+    pub(crate) search: layer_search::Search,
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -1067,6 +1081,8 @@ impl Ui {
             materials: materials::Materials::default(),
             quick: quick_access::QuickAccess::default(),
             auto: auto_action::Autos::default(),
+            comps: layer_comps::Comps::default(),
+            search: layer_search::Search::default(),
             last_thumb: None,
             mode_sub: 0,
             start_tool: None,
@@ -2967,14 +2983,17 @@ impl Ui {
                     || self.materials.drag.is_some()
                     || self.quick.drag.is_some()
                     || self.auto.drag.is_some()
+                    || self.comps.drag.is_some()
+                    || matches!(p.hit, Hit::CompGrip(_))
                     || (p.scrolling.is_none() && simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP)))
                     && (self.material_follow(p.hit, p.start, x, y)
                         || self.quick_follow(p.hit, p.start, x, y, t.keys.ctrl)
-                        || self.auto_follow(p.hit, p.start, y))
+                        || self.auto_follow(p.hit, p.start, y)
+                        || self.comp_follow(e, p.hit, p.start, y))
                 {
                     // (a finger holds it first: moved at once it scrolls the list, ours)
                     // a material dragged towards the canvas, a Quick Access item along its set,
-                    // auto actions along their list
+                    // auto actions along their list, layer comps along theirs (by their grips at once)
                 } else if let Hit::SubTool(i) = p.hit
                     && (mouse_or_pen || !(self.simple || self.mobile_shown()))
                     // (Simple Mode's list has no scroll bar: a pen scrolls it too, unless it held first)
@@ -3076,6 +3095,8 @@ impl Ui {
                     self.quick_drop(d, x, y);
                 } else if self.auto.drag.take().is_some() {
                     self.auto_drop(e, y);
+                } else if self.comps.drag.take().is_some() {
+                    self.comp_drop(e, y);
                 } else if let Some(d) = self.bar_tool.take()
                     && self.bar_tool_drop(e, &d, x, y)
                 {
@@ -3165,6 +3186,7 @@ impl Ui {
                     self.materials.drag = None;
                     self.quick.drag = None;
                     self.auto.drag = None;
+                    self.comps.drag = None;
                     self.layer_drag = None;
                     self.tile_drag = None;
                     self.story.page_drag = None;
@@ -3459,6 +3481,10 @@ impl Ui {
                 self.quick.search = text.chars().filter(|c| !c.is_control()).take(256).collect();
                 self.scroll.insert(ScrollId::QuickAccess, 0.0);
             }
+            if *id == FieldId::LayerSearch {
+                self.search.set_words(&text);
+                self.scroll.insert(ScrollId::LayerSearch, 0.0);
+            }
             *t = text;
             self.field_selected = None;
             self.bump();
@@ -3518,6 +3544,12 @@ impl Ui {
             FieldId::MaterialSearch(k) => self.materials.set_search(k, &text),
             FieldId::QuickSearch => self.quick.search = text,
             FieldId::AutoName => self.auto_name_done(e, &text),
+            FieldId::CompName => self.comp_name_done(e, &text),
+            FieldId::LayerSearch => {
+                self.search.set_words(&text);
+                self.search.remember();
+                e.mark_settings_changed();
+            }
             FieldId::DialogName
             | FieldId::DialogWidth
             | FieldId::DialogHeight
@@ -3608,6 +3640,8 @@ impl Ui {
                     | FieldId::MaterialSearch(_)
                     | FieldId::QuickSearch
                     | FieldId::AutoName
+                    | FieldId::CompName
+                    | FieldId::LayerSearch
             ) && !words,
             colour: theme::opaque(th.text),
             background: theme::opaque(page.unwrap_or(th.list)),
@@ -3636,6 +3670,7 @@ impl Ui {
             FieldId::FontSearch => self.font_search.clone(),
             FieldId::MaterialSearch(k) => self.materials.view(k).map_or_else(String::new, |v| v.search.clone()),
             FieldId::QuickSearch => self.quick.search.clone(),
+            FieldId::LayerSearch => self.search.words.clone(),
             _ => self.dialog.as_ref().map_or(String::new(), |d| d.field(id)),
         }
     }
@@ -3767,6 +3802,7 @@ impl Ui {
             Hit::QuickItem(i) => self.quick_press(e, t, i),
             Hit::AutoRow(i) => self.auto_press(e, t, i),
             h @ (Hit::AutoTick(_) | Hit::AutoAsk(_) | Hit::AutoOpen(_)) => self.auto_box(e, h),
+            h @ (Hit::CompRow(_) | Hit::CompEye(_) | Hit::CompTick(_) | Hit::CompGrip(_)) => self.comp_press(e, t, h),
             Hit::FloatFold(i) => self.float_fold(i),
             Hit::FloatClose(i) => self.float_close(i),
             Hit::FloatTab(i, t) => self.float_tab(i, t),
@@ -3996,7 +4032,7 @@ impl Ui {
             }
             Hit::Page(i) => self.press_page(e, usize::from(i), t.keys.ctrl, t.keys.shift),
             Hit::PageArea => self.press_page_area(),
-            Hit::LayerRow(id) => {
+            Hit::LayerRow(id) | Hit::FoundRow(id) => {
                 // Ctrl adds the layer to those selected (or takes it out), Shift selects the run
                 if t.keys.ctrl {
                     e.toggle_selected(id);
@@ -4127,7 +4163,11 @@ impl Ui {
         if !item.enabled {
             return;
         }
-        self.menu = None;
+        // (Search Layer's lists of ticks stay open: several are ticked at a time)
+        use layer_search::SearchDo as S;
+        if !matches!(item.action, Some(Action::Search(S::Kind(_) | S::Include(_) | S::Exclude(_)))) {
+            self.menu = None;
+        }
         if let Some(a) = item.action {
             self.act(e, t, a);
         }
@@ -4296,6 +4336,7 @@ impl Ui {
                     end: 1,
                     split: self.story.split,
                     cover: false,
+                    comps: batch::CompExport::of(self.comp_names(e, None)),
                 };
                 if let Some(w) = self.story.shown_work().and_then(|id| self.story.work(id)) {
                     let count = w.work.count();
@@ -4303,6 +4344,7 @@ impl Ui {
                     b.pages = Some(count);
                     b.cover = w.work.cover;
                     b.end = count;
+                    b.comps = batch::CompExport::of(self.comp_names(e, Some(w.id)));
                     let chosen: Vec<usize> = w.work.selected.iter().copied().collect();
                     if let (Some(&a), Some(&z), story::TabKind::Manager { .. }) =
                         (chosen.first(), chosen.last(), &self.story.shown)
@@ -4340,6 +4382,8 @@ impl Ui {
             Action::Quick(a) => self.quick_action(e, t, a),
             Action::Align(a) => self.align_action(e, a),
             Action::Auto(a) => self.auto_do(e, t, a),
+            Action::Comps(a) => self.comp_do(e, a),
+            Action::Search(a) => self.search_do(e, a),
             Action::PopUp(p, on) => self.set_pop_up(p, on),
             Action::PaletteDock(k) => {
                 let w = &mut self.work;
@@ -5868,14 +5912,14 @@ impl Ui {
                 if x.options.preview && x.kind != FileKind::Pdf && !pages {
                     self.dialog = Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog::new(*x))));
                 } else {
-                    self.finish_export(*x);
+                    self.finish_export(e, *x);
                 }
             }
             Dialog::ExportPreview(p) => {
                 // the quality set here is what's written, and kept for next time
                 self.images.set_export(None);
                 self.export_options = p.settings.options.clone();
-                self.finish_export(p.settings);
+                self.finish_export(e, p.settings);
             }
             Dialog::Story(d) => self.story_ok(e, *d),
             Dialog::PdfInfo(p) => {
@@ -5883,10 +5927,9 @@ impl Ui {
                 self.export_options = p.settings.options.clone();
                 if let (Some(folder), Some(bp)) = (p.settings.batch.clone(), self.story.batch.take()) {
                     // a work's pages in one PDF
-                    self.export_pages(&p.settings, folder, bp);
+                    self.export_pages(e, &p.settings, folder, bp);
                 } else if let Some(folder) = p.settings.batch.clone() {
-                    let name = batch::batch_file_name(&p.settings.name, FileKind::Pdf);
-                    self.requests.push(UiRequest::SaveInFolder { folder, name, kind: FileKind::Pdf });
+                    self.batch_document(e, &p.settings, folder);
                 }
             }
             Dialog::BatchExport(mut b) => match b.folder.clone() {
@@ -6047,6 +6090,7 @@ impl Ui {
             }
             Dialog::AutoSet { new, name } => self.auto_set_done(e, new, &name),
             Dialog::AutoDelete { set, .. } => self.auto_delete_done(e, set),
+            Dialog::CompAsk { save, .. } => self.comp_asked(e, save),
             Dialog::DeleteGroupAsk(_) => {
                 e.tools_mut().delete_group();
                 self.sub_ticks.1.clear();
@@ -6400,6 +6444,7 @@ impl Ui {
         self.batch_folder = Some((folder.clone(), b.shown.clone()));
         // a work's pages: which, for when the settings are done (Split spread pages kept: measured)
         self.story.batch = self.batch_pages(b);
+        self.story.batch_comps = b.comps.clone();
         if b.pages.is_some() {
             self.story.split = b.split;
         }
@@ -6433,17 +6478,14 @@ impl Ui {
 
     /// An export's settings (and preview) done: a batch's PDF asks its information next; the
     /// rest are written (a batch's into its folder, measured names).
-    fn finish_export(&mut self, x: dialog::ExportSettings) {
+    fn finish_export(&mut self, e: &Editor, x: dialog::ExportSettings) {
         match x.batch.clone() {
             Some(_) if x.kind == FileKind::Pdf => {
                 self.dialog = Some(Dialog::PdfInfo(Box::new(batch::PdfDialog { settings: x })));
             }
             Some(folder) => match self.story.batch.take() {
-                Some(bp) => self.export_pages(&x, folder, bp),
-                None => {
-                    let name = batch::batch_file_name(&x.name, x.kind);
-                    self.requests.push(UiRequest::SaveInFolder { folder, name, kind: x.kind });
-                }
+                Some(bp) => self.export_pages(e, &x, folder, bp),
+                None => self.batch_document(e, &x, folder),
             },
             None => {
                 self.asked_doc = Some(self.doc_id);

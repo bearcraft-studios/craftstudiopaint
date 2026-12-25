@@ -409,6 +409,10 @@ pub enum Palette {
     AutoAction,
     /// Lining up and sharing out the chosen layers (`super::align`).
     AlignDistribute,
+    /// The layers of some kinds and names (`super::layer_search`).
+    LayerSearch,
+    /// Which layers are shown, kept under names (`super::layer_comps`).
+    LayerComps,
     /// The animation work's frames and tracks (`super::timeline`): at the canvas window's foot as shipped, a
     /// palette like the others wherever it is put.
     Timeline,
@@ -458,6 +462,8 @@ impl Palette {
             Palette::QuickAccess => "Quick Access",
             Palette::AutoAction => "Auto Action",
             Palette::AlignDistribute => "Align/Distribute",
+            Palette::LayerSearch => "Search Layer",
+            Palette::LayerComps => "Layer Comps",
             Palette::Timeline => "Timeline",
         }
     }
@@ -478,7 +484,9 @@ impl Palette {
             Palette::ApproximateColour,
             Palette::ColourHistory,
             Palette::Layer,
+            Palette::LayerSearch,
             Palette::LayerProperty,
+            Palette::LayerComps,
             Palette::Navigator,
             Palette::SubView,
             Palette::History,
@@ -702,15 +710,17 @@ fn paged_booth() -> Booth {
 /// The Navigator's booth in the tablet's dock: over the layers' (read: the shipped tablet workspaces have it
 /// there), its palettes hidden at first (measured: none on the strip), as tall as the desktop's (GUESS).
 fn look_booth() -> Booth {
-    Booth::holding(&[], &[Palette::Navigator, Palette::SubView, Palette::Information], Some(228.0))
+    let hidden = [Palette::Navigator, Palette::SubView, Palette::Information, Palette::LayerComps];
+    Booth::holding(&[], &hidden, Some(228.0))
 }
 
-/// The layer palettes' booth: Auto Action and Align/Distribute hidden in it at first (read: the shipped
-/// workspaces have Auto Action in the history's booth; ours there for both).
+/// The layer palettes' booth: Auto Action, Align/Distribute and Search Layer hidden in it at first (read: the
+/// shipped workspaces have Auto Action in the history's booth, Search Layer in Layer Property's or Layer's;
+/// ours there for all).
 fn layer_booth() -> Booth {
     Booth::holding(
         &[Palette::Layer, Palette::LayerProperty, Palette::History],
-        &[Palette::AutoAction, Palette::AlignDistribute],
+        &[Palette::AutoAction, Palette::AlignDistribute, Palette::LayerSearch],
         None,
     )
 }
@@ -796,7 +806,7 @@ impl Workspace {
                             // third tab
                             Booth::holding(
                                 &[Palette::Navigator, Palette::SubView],
-                                &[Palette::Information],
+                                &[Palette::Information, Palette::LayerComps],
                                 Some(228.0),
                             ),
                             layer_booth(),

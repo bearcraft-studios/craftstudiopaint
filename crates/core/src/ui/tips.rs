@@ -109,6 +109,9 @@ pub fn text(ui: &Ui, e: &Editor, hit: Hit) -> Option<String> {
         Hit::Act(Action::ShowMaterial(k)) => Some(super::layout::Palette::Material(k).name().to_owned()),
         Hit::Act(Action::TakeTool(k)) => Some(super::bar_tools::label(k).to_owned()),
         Hit::Act(Action::TogglePalette(p)) if p.paged() => Some(p.name().to_owned()),
+        Hit::Act(Action::Comps(a)) => Some(super::layer_comps::words(a).to_owned()),
+        Hit::MenuTitle(super::SEARCH_INCLUDE_MENU) => Some("Include".to_owned()),
+        Hit::MenuTitle(super::SEARCH_EXCLUDE_MENU) => Some("Exclude".to_owned()),
         // a material palette's buttons their menu lines' names
         Hit::Act(Action::Material(_, a)) => Some(
             match a {

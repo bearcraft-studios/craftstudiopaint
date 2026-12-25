@@ -17,6 +17,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use craftstudiopaint_engine::animation::Animation;
+use craftstudiopaint_engine::comps::LayerComps;
 use craftstudiopaint_engine::document::{Document, Kept, Layer, LayerBlend, LayerId, Paper};
 use craftstudiopaint_engine::fills::Expression;
 
@@ -35,6 +36,8 @@ const MERGED: [&str; 6] =
 const OWN_LISTS: [&str; 4] = ["ExternalTableAndColumnName", "RemovedExternal", "ExternalChunk", "sqlite_sequence"];
 /// The timelines' tables.
 const TIMELINES: [&str; 2] = ["TimeLine", "Track"];
+/// The layer comps'.
+const COMPS: [&str; 2] = super::comps::TABLES;
 /// Layer columns naming rows of the tables hanging from it: a changed layer's are its new rows.
 const NAMING: [&str; 6] = [
     "VectorNormalStrokeIndex",
@@ -93,6 +96,8 @@ pub(super) struct Source {
     chosen: LayerId,
     /// The animation as read, and each animation folder's cels by name.
     animation: Option<Animation>,
+    /// The layer comps as read, and the one shown.
+    comps: (Arc<LayerComps>, Option<u128>),
     folders: Vec<(LayerId, Vec<String>)>,
     /// What of the whole file a save can lose, whichever layers changed.
     pub(super) told: Told,
@@ -182,6 +187,8 @@ pub(super) struct Carry {
     /// The rows of layers deleted since: what hangs from them goes with them.
     gone: HashSet<i64>,
     pub lines: Lines,
+    /// The layer comps didn't change: the file's go back.
+    pub comps: bool,
     /// What of the canvas's settings this app changed: the basic expression colour, the output
     /// frame, the onion skin.
     basic: bool,
@@ -242,10 +249,13 @@ impl Carry {
     }
 
     /// Whether the file's table `name` goes back whole: one this app doesn't write, or the
-    /// timelines' while they are kept.
+    /// timelines' and the layer comps' while they are kept.
     fn whole(&self, name: &str) -> bool {
         if TIMELINES.contains(&name) {
             return matches!(self.lines, Lines::Kept(_));
+        }
+        if COMPS.contains(&name) {
+            return self.comps;
         }
         !MERGED.contains(&name)
             && !OWN_LISTS.contains(&name)
@@ -370,6 +380,7 @@ fn more_than_ours(file: &Parsed) -> bool {
             || PER_LAYER.contains(&name)
             || STYLES.contains(&name)
             || TIMELINES.contains(&name)
+            || COMPS.contains(&name)
     };
     let known = |table: &str, column: &str| match table {
         "Canvas" => {
@@ -377,7 +388,9 @@ fn more_than_ours(file: &Parsed) -> bool {
                 || ["CropFrame", "TimeLine", "OnionSkin"].iter().any(|p| column.starts_with(p))
                 || super::CANVAS_COLUMNS.iter().any(|(c, _)| *c == column)
         }
-        "Project" => super::PROJECT_COLUMNS.iter().any(|(c, _)| *c == column),
+        "Project" => column == super::comps::PROJECT_COLUMN || super::PROJECT_COLUMNS.iter().any(|(c, _)| *c == column),
+        "LayerComp" => super::comps::COMP_COLUMNS.iter().any(|(c, _)| *c == column),
+        "LayerCompManager" => super::comps::MANAGER_COLUMNS.iter().any(|(c, _)| *c == column),
         "CanvasItem" => false,
         _ => true,
     };
@@ -421,6 +434,7 @@ pub(super) fn kept(
         basic: doc.basic,
         chosen,
         animation: doc.animation.clone(),
+        comps: (doc.comps.clone(), doc.comp_shown()),
         folders: folders(doc),
         told,
     })))
@@ -563,6 +577,7 @@ pub(super) fn carry(doc: &Document) -> Option<Carry> {
         paper,
         gone,
         lines: lines(doc, &source),
+        comps: doc.comps == source.comps.0 && doc.comp_shown() == source.comps.1,
         basic: doc.basic != source.basic,
         frame: a.as_ref().map(|a| a.frame) != b.as_ref().map(|b| b.frame),
         onion: a.as_ref().map(|a| &a.onion) != b.as_ref().map(|b| &b.onion),
@@ -928,6 +943,7 @@ fn settle(carry: &Carry, t: &Table, ours: &mut Spec) {
             ("Canvas", c) if c.starts_with("OnionSkin") && carry.onion => v.clone(),
             ("Canvas", _) if animated && carry.first_lines && *was == Value::Null => v.clone(),
             ("CanvasPreview", c) if c.starts_with("Image") => v.clone(),
+            ("Project", super::comps::PROJECT_COLUMN) => v.clone(),
             ("AnimationCutBank", "FirstTimeLine" | "CurrentIndex" | "Enable") if !kept_lines => v.clone(),
             ("AnimationCutBank", "CurrentIndex") if carry.shown.is_some() => Value::Int(carry.shown.map_or(0, |s| s.0)),
             ("AnimationCutBank", "Enable") if carry.shown.is_some() => Value::Int(carry.shown.map_or(0, |s| s.1)),
@@ -1140,7 +1156,9 @@ pub(super) fn sound(doc: &Document, bytes: &[u8]) -> bool {
         let rows = old.main(*main).zip(layers.main(*main));
         rows.is_some_and(|(was, is)| same(old, was, layers, is, &SIMPLE)) && hanging(*main)
     });
+    let comps = || new.table(COMPS[1]).map_or(0, |t| t.rows.len());
     layers_kept
+        && (carry.comps || comps() == doc.comps.list.len() + 1 || (doc.comps.list.is_empty() && comps() == 0))
         && carry.file.tables.iter().filter(|(n, _)| carry.whole(n)).all(|(n, t)| {
             let rows: Vec<&Vec<Value>> = t.rows.iter().filter(|r| !carry.orphan(t, r)).collect();
             rows.is_empty()

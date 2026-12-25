@@ -716,6 +716,7 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         "heldTiles": held,
         "animation": doc.animation.as_ref().map(crate::animfile::to_json),
         "timelapse": lapse,
+        "comps": crate::compsfile::to_json(&doc.comps),
     });
     let text = head.to_string();
     let mut out = Vec::with_capacity(text.len() + blobs.iter().map(Vec::len).sum::<usize>() + 64);
@@ -1565,6 +1566,7 @@ pub(crate) fn read_project_within(bytes: &[u8], room: &Room) -> Result<(Document
     let animation = crate::animfile::from_json(head.get("animation"), doc.first_centre(), &saved);
     doc.animation = animation;
     doc.lapse = lapse;
+    doc.comps = std::sync::Arc::new(crate::compsfile::from_json(head.get("comps"), &doc));
     doc.show_frame();
     let chosen = head.get("chosen").and_then(Value::as_u64).filter(|id| doc.layer(*id).is_some_and(|l| !l.is_folder()));
     let chosen = chosen.or_else(|| doc.layers.last().map(|l| l.id)).unwrap_or(0);

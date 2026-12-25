@@ -821,6 +821,9 @@ fn menu_lines(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         super::ALIGN_BASE_MENU => super::align::base_menu(e),
         super::AUTO_MENU => super::auto_action::menu(ui, e),
         super::AUTO_SET_MENU => super::auto_action::set_menu(ui),
+        super::COMPS_MENU => super::layer_comps::menu(ui, e),
+        super::SEARCH_MENU => super::layer_search::menu(ui, layer_lines(ui, e)),
+        super::SEARCH_KIND_MENU..=super::SEARCH_WORDS_MENU => super::layer_search::list_menu(ui, m),
         super::ICON_MENU => super::strip_pop::icon_menu(ui),
         super::BAR_MENU => super::bar_tools::bar_menu(ui),
         m if (super::MATERIAL_MENU..super::MATERIAL_MENU + layout::MATERIAL_PALETTES.len() as u8).contains(&m) => {
@@ -846,7 +849,7 @@ fn menu_lines(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
             .iter()
             .enumerate()
             .map(|(i, title)| {
-                let sub = menus::items(i, e, ui.work.kind, ui.desktop, &file_info(ui));
+                let sub = menus::items(i, e, ui.work.kind, ui.desktop, &file_info_with(ui, e));
                 Item {
                     label: if ui.desktop { (*title).to_owned() } else { menus::tablet_words(title) },
                     keys: "",
@@ -862,7 +865,7 @@ fn menu_lines(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         super::SIMPLE_MENU if ui.simple_phone() => simple_items(super::simple::phone::menu()),
         super::SIMPLE_MENU => simple_items(super::simple::menu()),
         super::SIMPLE_LAYER_MENU => simple_items(super::simple::layer_menu()),
-        i => menus::items(i as usize, e, ui.work.kind, ui.desktop, &file_info(ui)),
+        i => menus::items(i as usize, e, ui.work.kind, ui.desktop, &file_info_with(ui, e)),
     }
 }
 
@@ -1000,7 +1003,8 @@ fn settings_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
 /// without their keys (their letters kept; no Layer Order or Change Selected Layer), then the
 /// thumbnails' size and display, the bars, and the palettes to show or hide, some lines with
 /// letters of their own (the tablet's without letters, as its Layer menu).
-fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
+/// The Layer menu's lines in the layer palettes' own menus, without their keys, down to Flatten image.
+fn layer_lines(ui: &Ui, e: &Editor) -> Vec<Item> {
     fn keyless(items: Vec<Item>) -> Vec<Item> {
         items.into_iter().map(|i| Item { keys: "", sub: keyless(i.sub), ..i }).collect()
     }
@@ -1009,6 +1013,11 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     if let Some(flatten) = v.iter().position(|i| i.action == Some(Action::Layer(LayerAction::Flatten))) {
         v.truncate(flatten + 1);
     }
+    v
+}
+
+fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
+    let mut v = layer_lines(ui, e);
     let words = |label: &str| if ui.desktop { label.to_owned() } else { menus::tablet_words(label) };
     let line = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
         label: words(label),
@@ -1054,10 +1063,10 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     v.push(line("Show Layer Properties palette", Some(Action::ShowPalette(Palette::LayerProperty)), true, false));
     v.push(line("Show History palette", Some(Action::ShowPalette(Palette::History)), true, false));
     for (name, palette) in [
-        ("Show Search Layer palette(F)", None),
+        ("Show Search Layer palette(F)", Some(Palette::LayerSearch)),
         ("Show Animation cels palette", None),
         ("Show Align/Distribute palette(1)", Some(Palette::AlignDistribute)),
-        ("Show Layer Comps palette(2)", None),
+        ("Show Layer Comps palette(2)", Some(Palette::LayerComps)),
         ("Show Auto Action palette", Some(Palette::AutoAction)),
     ] {
         v.push(line(name, palette.map(Action::ShowPalette), palette.is_some(), false));
@@ -1325,6 +1334,13 @@ fn sub_view_menu(ui: &Ui) -> Vec<Item> {
         line("Hide Sub View palette", Some(Action::HidePalette(layout::Palette::SubView)), true, false),
         line("Show Navigator palette", Some(Action::ShowPalette(layout::Palette::Navigator)), true, false),
     ]
+}
+
+/// [`file_info`], with what the documents hold.
+fn file_info_with(ui: &Ui, e: &Editor) -> menus::FileInfo {
+    let mut info = file_info(ui);
+    info.story.comps = ui.has_comps(e);
+    info
 }
 
 /// What the File menu shows of the documents and the files used lately.
@@ -2801,6 +2817,8 @@ const ADDABLE: &[CommandButton] = &[
     button("showHistory", Icon::TabHistory, Action::TogglePalette(Palette::History)),
     button("showAutoAction", Icon::TabAutoAction, Action::TogglePalette(Palette::AutoAction)),
     button("showAlign", Icon::TabAlign, Action::TogglePalette(Palette::AlignDistribute)),
+    button("showLayerSearch", Icon::TabLayerSearch, Action::TogglePalette(Palette::LayerSearch)),
+    button("showLayerComps", Icon::TabLayerComps, Action::TogglePalette(Palette::LayerComps)),
     button("showInformation", Icon::TabInformation, Action::TogglePalette(Palette::Information)),
     button("showBrushSize", Icon::ShowBrushSize, Action::TogglePalette(Palette::BrushSize)),
     button("showQuickAccess", Icon::QuickAccess, Action::TogglePalette(Palette::QuickAccess)),
@@ -3312,6 +3330,7 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         }
         Action::Story(StoryAction::Information) => ui.story_menu().information.is_some(),
         Action::Story(StoryAction::View(_)) => ui.story_menu().work,
+        Action::Story(StoryAction::ApplyComps) => ui.has_comps(e),
         Action::Story(StoryAction::WebtoonWay(_) | StoryAction::ExportWebtoon) => ui.story_menu().webtoon,
         Action::DivideEqually => e.document().frame_folder_of(e.layer()).is_some(),
         Action::Layer(LayerAction::MaskOnOff | LayerAction::ShowMaskArea | LayerAction::MaskLink) => {
@@ -3331,6 +3350,7 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         Action::TakeTool(key) => super::bar_tools::there(e, key),
         // (greyed once its auto action was deleted or renamed elsewhere)
         Action::Auto(a) => super::auto_action::enabled(ui, a),
+        Action::Comps(a) => super::layer_comps::enabled(ui, e, a),
         Action::Nothing => false,
         _ => true,
     }
@@ -5248,6 +5268,8 @@ pub(super) fn palette_menu(p: layout::Palette) -> Option<u8> {
         P::QuickAccess => Some(super::QUICK_MENU),
         P::AutoAction => Some(super::AUTO_MENU),
         P::AlignDistribute => Some(super::ALIGN_MENU),
+        P::LayerSearch => Some(super::SEARCH_MENU),
+        P::LayerComps => Some(super::COMPS_MENU),
         _ => None,
     }
 }

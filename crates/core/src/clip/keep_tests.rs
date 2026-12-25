@@ -1132,3 +1132,123 @@ fn the_canvass_timelapse_goes_in_a_table_of_ours_and_the_formats_own_stay_as_the
     assert!(back.lapse.is_none());
     assert_eq!(of(&without, "TimeLapseBlob").0, was);
 }
+
+/// Three layers and the paper, with two comps: "All" and "Low" (the lowest alone, no paper), which is
+/// the one shown.
+fn with_comps() -> (Document, [LayerId; 3]) {
+    let mut d = Document::new(40, 30, 72);
+    let a = d.layers[0].id;
+    let (b, c) = (d.add_layer(), d.add_fill(None, Rgba::WHITE));
+    d.add_comp(11, "All".into());
+    for id in [b, c] {
+        d.layer_mut(id).unwrap().visible = false;
+    }
+    d.paper.visible = false;
+    d.layer_mut(c).unwrap().mask.as_mut().unwrap().enabled = false;
+    d.add_comp(u128::MAX - 1, "Low \u{590F}".into());
+    assert!(d.apply_comp(11) && d.apply_comp(u128::MAX - 1));
+    (d, [a, b, c])
+}
+
+/// Whether a layer and its mask show.
+type Shown = (bool, Option<bool>);
+
+/// Each comp's name and what shows in it, by the layers' places from the bottom, the paper first.
+fn comps_of(d: &Document) -> Vec<(String, Vec<Shown>)> {
+    let looks =
+        |c: &craftstudiopaint_engine::comps::LayerComp| c.looks.iter().map(|(_, l)| (l.visible, l.mask)).collect();
+    d.comps.list.iter().map(|c| (c.name.clone(), looks(c))).collect()
+}
+
+#[test]
+fn layer_comps_go_into_a_clip_and_come_back() {
+    let (d, [a, ..]) = with_comps();
+    let bytes = write(&d, a);
+    let (mut back, _, _) = read(&bytes).unwrap();
+    assert_eq!(comps_of(&back), comps_of(&d));
+    assert_eq!(back.comps.list.iter().map(|c| c.id).collect::<Vec<_>>(), [11, u128::MAX - 1]);
+    assert_eq!(back.comp_shown(), Some(u128::MAX - 1), "still the one applied");
+    assert!(back.leave_comp());
+    assert_eq!(back.layers.iter().map(|l| l.visible).collect::<Vec<_>>(), [true, false, false], "as before the first");
+    // none: no tables of theirs
+    let (tables, _) = keep::tests_parse(&write(&Document::new(40, 30, 72), 1));
+    assert!(!tables.iter().any(|(n, _)| n.starts_with("LayerComp")));
+    let project = &tables.iter().find(|(n, _)| n == "Project").unwrap().1;
+    assert!(!project.columns.iter().any(|(c, _)| c == comps::PROJECT_COLUMN));
+}
+
+#[test]
+fn a_files_comps_go_back_as_they_were_until_they_change() {
+    let (d, [a, ..]) = with_comps();
+    let (mut tables, chunks) = keep::tests_parse(&write(&d, a));
+    // bits this app doesn't know, set and not, and a layer the file's comps don't list
+    let list = tab(&mut tables, "LayerComp");
+    let info = at(list, "CompLayerInfo");
+    for r in &mut list.rows {
+        let Value::Blob(b) = &mut r[info] else { panic!("no list") };
+        // (the second record's bits: its first word but one)
+        b[8 + 32 + 26] = 0x04;
+        b[7] = 3;
+        b.truncate(8 + 3 * 32);
+    }
+    let source = keep::tests_build(&tables, &chunks);
+    let (doc, chosen, _) = read(&source).unwrap();
+    assert_eq!(
+        comps_of(&doc)[0].1,
+        [(true, None), (true, None), (true, None), (false, Some(false))],
+        "not listed: hidden"
+    );
+    assert_eq!(losses(&doc), NONE);
+    let saved = write(&doc, chosen);
+    assert_eq!(differences(&source, &saved), SAME);
+    // a layer hidden by hand: no comp is the one shown any more, the comps stay
+    let mut hidden = doc.clone();
+    hidden.layers[0].visible = !hidden.layers[0].visible;
+    let told = differences(&source, &write(&hidden, chosen));
+    assert!(told.contains(&Differs {
+        table: "LayerCompManager".into(),
+        row: comps::MANAGER,
+        column: Some("AppliedLayerCompIndex".into()),
+        was: Some(int(1)),
+        is: Some(int(-1)),
+    }));
+    assert!(told.iter().all(|f| f.table != "LayerComp" || f.row == 1), "{told:?}");
+    // one renamed, one saved over: written anew, the bits not known kept
+    let mut changed = doc.clone();
+    assert!(changed.rename_comp(11, "Every one") && changed.apply_comp(11) && changed.save_comp(11));
+    let saved = write(&changed, chosen);
+    assert!(sound(&changed, &saved));
+    let (again, _, _) = read(&saved).unwrap();
+    assert_eq!((comps_of(&again), again.comp_shown()), (comps_of(&changed), Some(11)));
+    assert!(again.comps.list.iter().all(|c| c.looks[1].1.bits == 0x460), "{:?}", again.comps.list);
+    // all deleted: gone from the file, and nothing of the rest changed
+    let mut none = doc.clone();
+    assert!(none.delete_comps(&[11, u128::MAX - 1]));
+    let saved = write(&none, chosen);
+    let told = differences(&source, &saved);
+    assert!(sound(&none, &saved) && told.iter().all(|f| f.table.starts_with("LayerComp")), "{told:?}");
+    assert!(read(&saved).unwrap().0.comps.list.is_empty());
+}
+
+#[test]
+fn a_file_without_comps_takes_new_ones_and_damaged_ones_dont_stop_it() {
+    let (source, mut doc, chosen) = opened();
+    assert!(doc.comps.list.is_empty(), "a list without its manager");
+    doc.add_comp(5, "First".into());
+    let saved = write(&doc, chosen);
+    assert!(sound(&doc, &saved));
+    let may = |f: &Differs| {
+        f.table.starts_with("LayerComp") || (f.table == "Project" && f.column.as_deref() == Some(comps::PROJECT_COLUMN))
+    };
+    let told: Vec<_> = differences(&source, &saved).into_iter().filter(|f| !may(f)).collect();
+    assert_eq!(told, SAME);
+    assert_eq!(read(&saved).unwrap().0.comps.list[0].name, "First");
+    // a chain that turns on itself, a comp without its list, a comp applied that isn't there
+    let (mut tables, chunks) = keep::tests_parse(&saved);
+    let list = tab(&mut tables, "LayerComp");
+    put(list, "CompNextIndex", "INTEGER", |t, r| (r[at(t, "MainId")] == int(2)).then(|| int(2)));
+    put(list, "CompLayerInfo", "BLOB", |_, _| Some(Value::Null));
+    put(tab(&mut tables, "LayerCompManager"), "AppliedLayerCompIndex", "INTEGER", |_, _| Some(int(9)));
+    let (read, _, _) = read(&keep::tests_build(&tables, &chunks)).unwrap();
+    assert_eq!((read.comps.list.len(), read.comp_shown()), (1, None));
+}

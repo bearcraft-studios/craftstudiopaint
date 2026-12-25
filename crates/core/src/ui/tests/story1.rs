@@ -56,7 +56,7 @@ pub(super) fn open(r: &mut Rig, i: u16) {
 }
 
 /// The export's settings (and its preview, a PDF's information) OK'd.
-fn finish(r: &mut Rig) {
+pub(super) fn finish(r: &mut Rig) {
     for _ in 0..4 {
         if matches!(r.ui.dialog, Some(Dialog::ExportSettings(_) | Dialog::ExportPreview(_) | Dialog::PdfInfo(_))) {
             r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
