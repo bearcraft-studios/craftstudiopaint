@@ -3,6 +3,7 @@
 //! app paints them as one picture.
 
 use super::super::Ui;
+use super::super::layout::Palette;
 
 /// How long it takes, seconds (measured: 9 % at 50 ms after the press's first changed frame, 57 % at 108
 /// ms, all of it at 192, the first 40 ms unchanged).
@@ -20,8 +21,8 @@ pub enum Faded {
 /// The fade as it stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fade {
-    /// What showed when last laid out: the palette bar's open button, a menu.
-    shown: (Option<u8>, bool),
+    /// What showed when last laid out: the palette bar's open button or a palette without one, a menu.
+    shown: ((Option<u8>, Option<Palette>), bool),
     /// What is coming up, and since when by the session's clock (none until it is next read).
     of: Option<(Faded, Option<f64>)>,
     /// Its shapes in the frame being laid out.
@@ -32,15 +33,17 @@ impl Ui {
     /// What shows now against what did: a palette or a menu that wasn't there starts its fade.
     pub(super) fn follow_fade(&mut self) {
         // (a tool page comes up as the main menu does)
-        let now = (self.mobile.open, self.mobile.menu.is_some() || self.mobile.tool_page.is_some());
+        let now =
+            ((self.mobile.open, self.mobile.other), self.mobile.menu.is_some() || self.mobile.tool_page.is_some());
+        let popped = self.popped_any();
         let f = &mut self.mobile.fade;
         let was = std::mem::replace(&mut f.shown, now);
         f.shapes = (0, 0);
         if now.1 && !was.1 {
             f.of = Some((Faded::Menu, None));
-        } else if now.0.is_some() && now.0 != was.0 {
+        } else if popped && now.0 != was.0 {
             f.of = Some((Faded::Palette, None));
-        } else if (!now.1 && f.is(Faded::Menu)) || (now.0.is_none() && f.is(Faded::Palette)) {
+        } else if (!now.1 && f.is(Faded::Menu)) || (!popped && f.is(Faded::Palette)) {
             f.of = None;
         }
     }

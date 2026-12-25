@@ -699,6 +699,12 @@ fn paged_booth() -> Booth {
     Booth::holding(&[], &paged, None)
 }
 
+/// The Navigator's booth in the tablet's dock: over the layers' (read: the shipped tablet workspaces have it
+/// there), its palettes hidden at first (measured: none on the strip), as tall as the desktop's (GUESS).
+fn look_booth() -> Booth {
+    Booth::holding(&[], &[Palette::Navigator, Palette::SubView, Palette::Information], Some(228.0))
+}
+
 /// The layer palettes' booth: Auto Action and Align/Distribute hidden in it at first (read: the shipped
 /// workspaces have Auto Action in the history's booth; ours there for both).
 fn layer_booth() -> Booth {
@@ -831,7 +837,7 @@ impl Workspace {
                         collapsed: true,
                         strip: true,
                         pinned_strip: true,
-                        booths: vec![layer_booth(), paged_booth()],
+                        booths: vec![look_booth(), layer_booth(), paged_booth()],
                         page: None,
                     }],
                     large: false,
@@ -1498,7 +1504,7 @@ mod tests {
         assert_eq!(widths, vec![41.0, COLLAPSED, 35.0]);
         assert_eq!(f.right[0].0.w, STRIP);
         assert!(!w.shows(Palette::Layer) && !w.shows(Palette::Navigator) && w.shows(Palette::Tool));
-        assert_eq!(w.find(Palette::Layer), Some((Side::Right, 0, 0, 0)));
+        assert_eq!(w.find(Palette::Layer), Some((Side::Right, 0, 1, 0)));
     }
 
     #[test]

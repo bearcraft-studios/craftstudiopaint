@@ -43,6 +43,7 @@ mod narrow1;
 mod new1;
 mod palettes1;
 mod palettes2;
+mod palettes3;
 mod pointers1;
 mod prefs1;
 mod presets1;
@@ -764,14 +765,14 @@ fn columns_collapse_resize_and_the_tablet_strip_opens_its_palettes() {
     let mut t = Rig::new(LayoutKind::Tablet);
     assert!(!t.ui.work.shows(Palette::Layer));
     let narrow = t.ui.canvas_rect();
-    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 });
+    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 1, tab: 0 });
     assert!(t.ui.work.shows(Palette::Layer));
     // the column opens beside its strip, which stays
     assert!((narrow.w - t.ui.canvas_rect().w - 300.0).abs() < 1e-3);
-    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 });
+    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 1, tab: 0 });
     assert!(!t.ui.work.shows(Palette::Layer));
     // the layer properties' icon opens the column with that tab in front
-    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 1 });
+    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 1, tab: 1 });
     assert!(t.ui.work.shows(Palette::LayerProperty));
 }
 
@@ -8985,7 +8986,7 @@ fn the_tablet_apps_canvas_keeps_its_zoom_and_middle_when_a_palette_opens() {
         let zoom = r.e.zoom();
         let centre = r.e.view_centre();
         let under = r.e.screen_to_canvas(centre).expect("a view");
-        r.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 });
+        r.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 1, tab: 0 });
         assert!(r.ui.work.shows(Palette::Layer));
         let now = r.e.view_centre();
         assert!(now.x < centre.x - 50.0, "the window narrower: {now:?} {centre:?}");

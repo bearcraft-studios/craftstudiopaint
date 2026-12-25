@@ -190,6 +190,9 @@ pub const FIXED_TOOLS: [&str; 2] = ["Selection area", "Operation"];
 pub struct Mobile {
     /// The palette bar button whose palette is popped up.
     pub open: Option<u8>,
+    /// The palette popped up that has no button on the bar (chosen in the Window menu); never one with
+    /// `open`.
+    pub other: Option<Palette>,
     /// The popped up palette's pin: it stays while the canvas is worked on (GUESS: unpinned, a press
     /// on the canvas puts it away).
     pub pinned: bool,
@@ -218,6 +221,7 @@ impl Default for Mobile {
     fn default() -> Mobile {
         Mobile {
             open: None,
+            other: None,
             pinned: false,
             work_only: false,
             first_tool: palettes::slot_of_tool("Pen"),
@@ -381,6 +385,12 @@ pub fn bar_button(e: &Editor, i: u8) -> Option<BarButton> {
     bar_buttons(e).get(usize::from(i)).map(|b| b.1)
 }
 
+/// What is popped up: a palette bar button's palette, or one chosen in the Window menu.
+fn popped(ui: &Ui, e: &Editor) -> Option<BarButton> {
+    let other = ui.mobile.other.map(BarButton::Palette);
+    ui.mobile.open.and_then(|i| bar_button(e, i)).or(other)
+}
+
 /// The colours drawn with: the theme's, the light one's measured on the phone where they differ.
 struct Look {
     tool_square: u32,
@@ -458,9 +468,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
         out.icon(b, Icon::ImageList, WORK_ONLY_ICON, th.icon);
         out.hit(b, Hit::Act(Action::DocList));
     }
-    if let Some(i) = ui.mobile.open
-        && let Some(b) = bar_button(e, i)
-    {
+    if let Some(b) = popped(ui, e) {
         let from = out.shapes.len();
         popup(out, ui, e, t, b, f.popup, th);
         ui.mobile.fade.covers(fade::Faded::Palette, from, out.shapes.len());
@@ -897,7 +905,43 @@ impl Ui {
             return;
         }
         self.mobile.open = if self.mobile.open == Some(i) { None } else { Some(i) };
+        self.mobile.other = None;
         self.mobile.bubble = None;
+        self.bump();
+    }
+
+    /// The palette popped up now.
+    pub(crate) fn popped_up(&self) -> Option<Palette> {
+        let Some(i) = self.mobile.open else { return self.mobile.other };
+        match PALETTE_BUTTONS.get(usize::from(i)) {
+            Some((_, BarButton::Palette(p))) => Some(*p),
+            // the button after those as shipped is the Timeline palette's, with a timeline
+            _ => self.animated.then_some(Palette::Timeline),
+        }
+    }
+
+    /// A palette is popped up.
+    pub(crate) fn popped_any(&self) -> bool {
+        self.mobile.open.is_some() || self.mobile.other.is_some()
+    }
+
+    /// `palette` popped up as from its button on the palette bar, or without one (read: the phone's
+    /// commands pop up any palette).
+    pub(crate) fn pop_palette(&mut self, e: &Editor, palette: Palette) {
+        let of = |b: BarButton| match b {
+            BarButton::Palette(p) => p == palette,
+            BarButton::Timeline => palette == Palette::Timeline,
+        };
+        self.mobile.open = bar_buttons(e).iter().position(|b| of(b.1)).map(|i| i as u8);
+        self.mobile.other = if self.mobile.open.is_none() { Some(palette) } else { None };
+        self.mobile.bubble = None;
+        self.bump();
+    }
+
+    /// The palette popped up put away.
+    pub(crate) fn palette_away(&mut self) {
+        self.mobile.open = None;
+        self.mobile.other = None;
         self.bump();
     }
 
@@ -935,16 +979,15 @@ impl Ui {
     /// The work only button: the bars hidden or shown again, the canvas keeping its zoom and middle.
     pub(crate) fn work_only(&mut self, e: &mut Editor) {
         self.mobile.work_only = !self.mobile.work_only;
-        self.mobile.open = None;
+        self.palette_away();
         self.sync_viewport(e);
         self.bump();
     }
 
     /// A press went to the canvas: an unpinned palette goes (GUESS).
     pub(crate) fn mobile_canvas_pressed(&mut self) {
-        if self.mobile_shown() && self.mobile.open.is_some() && !self.mobile.pinned {
-            self.mobile.open = None;
-            self.bump();
+        if self.mobile_shown() && self.popped_any() && !self.mobile.pinned {
+            self.palette_away();
         }
     }
 }

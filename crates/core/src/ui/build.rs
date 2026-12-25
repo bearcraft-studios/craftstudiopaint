@@ -1316,7 +1316,7 @@ fn sub_view_menu(ui: &Ui) -> Vec<Item> {
 
 /// What the File menu shows of the documents and the files used lately.
 pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
-    let shown = layout::Palette::all().into_iter().filter(|p| ui.work.shows(*p)).collect();
+    let shown = layout::Palette::all().into_iter().filter(|p| ui.palette_shows(*p)).collect();
     menus::FileInfo {
         docs: ui.doc_count(),
         recent: ui.recent.clone(),
@@ -1325,7 +1325,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         scroll_bar: ui.work.scroll_bar,
         advanced: ui.advanced.is_some(),
         always_tabs: ui.work.always_tabs,
-        timeline: ui.work.shows(layout::Palette::Timeline),
+        timeline: ui.palette_shows(layout::Palette::Timeline),
         animated: ui.animated,
         selection_launcher: ui.selection_launcher,
         selection_border: ui.selection_border,
@@ -5475,7 +5475,7 @@ fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &The
     }
     for (b, booth) in col.booths.iter().enumerate() {
         // (the page booth's palettes have buttons of their own beside a dock's other booths)
-        if booth.paged() && !col.booths.iter().all(layout::Booth::paged) {
+        if booth.tabs.is_empty() || (booth.paged() && !col.booths.iter().all(layout::Booth::paged)) {
             continue;
         }
         for (i, p) in booth.tabs.iter().enumerate() {
@@ -5585,7 +5585,7 @@ fn tablet_strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, t
     let (x, w) = (r.x + px(TABLET_STRIP_X.0), px(TABLET_STRIP_X.1));
     let mut y = r.y + px(TABLET_STRIP_TOP);
     for (b, booth) in col.booths.iter().enumerate() {
-        if booth.paged() {
+        if booth.paged() || booth.tabs.is_empty() {
             continue;
         }
         let n = booth.tabs.len();

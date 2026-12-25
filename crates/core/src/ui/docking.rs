@@ -1184,6 +1184,24 @@ pub(crate) fn apply_tree(w: &mut Workspace, v: &serde_json::Value) -> bool {
     w.floats = floats;
     let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
     (w.locked, w.fixed_width, w.fixed_height) = (flag("locked"), flag("fixedWidth"), flag("fixedHeight"));
+    // a booth of palettes the kept tree has none of (kept before the layout had it) stands in its place
+    // in its column, the palettes hidden
+    for (kept, first) in [(&mut w.left, &fresh.left), (&mut w.right, &fresh.right)] {
+        for col in first {
+            let mates: Vec<Palette> = col.booths.iter().flat_map(|b| b.all.iter().copied()).collect();
+            for (i, b) in col.booths.iter().enumerate() {
+                if b.all.is_empty() || b.all.iter().any(|p| seen.contains(p)) {
+                    continue;
+                }
+                let its = |c: &&mut Column| c.booths.iter().any(|k| k.all.iter().any(|p| mates.contains(p)));
+                let Some(c) = kept.iter_mut().find(its) else { continue };
+                let at = i.min(c.booths.len());
+                c.booths.insert(at, Booth { tabs: Vec::new(), front: 0, ..b.clone() });
+                c.page = c.page.map(|p| if usize::from(p) >= at { p + 1 } else { p });
+                seen.extend(b.all.iter().copied());
+            }
+        }
+    }
     for p in Palette::all() {
         if seen.contains(&p) {
             continue;
@@ -1430,6 +1448,26 @@ mod tests {
         for p in P::all() {
             assert_eq!(count(&back, p), 1, "{p:?}");
         }
+    }
+
+    #[test]
+    fn a_layout_kept_before_the_tablet_had_the_navigators_booth_gets_it() {
+        let mut w = Workspace::for_app(LayoutKind::Tablet, crate::ui::layout::InterfaceSize::Touch, false);
+        w.right[0].width = 250.0;
+        // the material palettes' page shown (the dock's last booth)
+        w.bring(P::Material(2));
+        assert_eq!(w.right[0].page, Some(2));
+        let mut kept = crate::settings::workspace_json(&w);
+        let booths = kept["right"][0]["booths"].as_array_mut().unwrap();
+        assert_eq!(booths.remove(0)["all"], serde_json::json!(["Navigator", "Sub View", "Information"]));
+        kept["right"][0]["page"] = serde_json::json!(1);
+        let mut back = Workspace::for_app(LayoutKind::Tablet, crate::ui::layout::InterfaceSize::Touch, false);
+        crate::settings::apply_workspace(&mut back, &kept);
+        assert_eq!(back, w);
+        // no window of its own for each, and it shows in the dock
+        assert!(back.floats.is_empty());
+        back.bring(P::Navigator);
+        assert!(back.shows(P::Navigator) && back.find(P::Navigator).is_some());
     }
 
     #[test]

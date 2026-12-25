@@ -234,7 +234,7 @@ pub fn panel(ui: &Ui, sheet: &Sheet) -> (R, R) {
             R::new(f.canvas.x, area.y, (area.right() - f.canvas.x).max(1.0), area.h)
         }
         None => R::new(area.x, area.y + TOP.min(area.h), area.w, (area.h - TOP).max(0.0)),
-        Some(m) if ![super::super::CANVAS_MENU, super::super::DOC_MENU].contains(&m) && ui.mobile.open.is_some() => {
+        Some(m) if ![super::super::CANVAS_MENU, super::super::DOC_MENU].contains(&m) && ui.popped_any() => {
             let popup = f.popup;
             if f.side {
                 // (on the phone's side all the palette leaves of the screen: measured)
@@ -406,7 +406,7 @@ impl Ui {
     pub(crate) fn main_menu(&mut self) {
         if self.mobile.menu.take().is_none() {
             self.mobile.menu = Some(Sheet::main());
-            self.mobile.open = None;
+            self.palette_away();
         }
         self.scroll.remove(&ScrollId::MainMenu);
         self.bump();

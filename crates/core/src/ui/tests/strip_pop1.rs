@@ -6,8 +6,8 @@ use craftstudiopaint_engine::document::Mask;
 use super::super::{ICON_MENU, LAYER_MENU, layers, simple};
 use super::*;
 
-const LAYER: Hit = Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 };
-const HISTORY: Hit = Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 2 };
+const LAYER: Hit = Hit::StripIcon { side: Side::Right, col: 0, booth: 1, tab: 0 };
+const HISTORY: Hit = Hit::StripIcon { side: Side::Right, col: 0, booth: 1, tab: 2 };
 const MERGE: Action = Action::Layer(LayerAction::MergeDown);
 
 fn finger(r: &mut Rig, phase: Phase, (x, y): (f32, f32)) {
@@ -57,7 +57,7 @@ fn a_strips_icon_opens_its_palette_alone_once_set_to_a_pop_up() {
     // as shipped the whole dock opens beside its icons (measured), and shuts again
     tap(&mut r, LAYER);
     assert!(r.ui.work.shows(Palette::Layer) && r.ui.canvas_rect().w < canvas.w);
-    assert!(r.find(Hit::Tab { side: Side::Right, col: 0, booth: 0, tab: 2 }).is_some());
+    assert!(r.find(Hit::Tab { side: Side::Right, col: 0, booth: 1, tab: 2 }).is_some());
     tap(&mut r, LAYER);
     // the icon's own menu, by a held finger: its two lines, the first ticked
     hold(&mut r, LAYER);

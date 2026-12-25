@@ -149,10 +149,10 @@ fn a_palette_docks_into_a_folded_column_and_a_strip_of_icons() {
         // the right strip's icons: after the one it is let go on the lower half of
         let mut r = tablet();
         float(&mut r, Palette::ColourWheel);
-        let icon = r.rect(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 });
+        let icon = r.rect(Hit::StripIcon { side: Side::Right, col: 0, booth: 1, tab: 0 });
         let at = title(&mut r);
         drag(&mut r, kind, at, (icon.x + icon.w / 2.0, icon.y + icon.h * 0.75), 0.0);
-        assert_eq!(r.ui.work.find(Palette::ColourWheel), Some((Side::Right, 0, 0, 1)), "{kind:?}");
+        assert_eq!(r.ui.work.find(Palette::ColourWheel), Some((Side::Right, 0, 1, 1)), "{kind:?}");
         assert!(r.ui.work.shows(Palette::ColourWheel));
     }
 }

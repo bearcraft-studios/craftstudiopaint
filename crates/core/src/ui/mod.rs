@@ -1331,7 +1331,7 @@ impl Ui {
 
     /// The pointer left the window: nothing is lit and no tip shows.
     pub fn hover_gone(&mut self, e: &mut Editor) {
-        if e.pointer_pixel().is_some() && self.work.shows(layout::Palette::Information) {
+        if e.pointer_pixel().is_some() && self.palette_shows(layout::Palette::Information) {
             self.bump();
         }
         e.hover_at(None);
@@ -1418,7 +1418,7 @@ impl Ui {
 
     /// Whether the Information palette shows, with its work time.
     fn work_time_shows(&self) -> bool {
-        self.info_shows[3] && self.work.shows(layout::Palette::Information)
+        self.info_shows[3] && self.palette_shows(layout::Palette::Information)
     }
 
     /// How many documents are open beside the shown one's place.
@@ -2010,11 +2010,10 @@ impl Ui {
         self.activate(e, t, Hit::Tool(slot));
     }
 
-    /// Brings `palette` to the front of its booth, opening its column.
     /// The Window menu's palette line (measured): a palette that shows is hidden, any other shown in
     /// front (a hidden one back in its booth).
     pub fn toggle_palette(&mut self, e: &mut Editor, palette: Palette) {
-        if self.work.shows(palette) {
+        if self.palette_shows(palette) {
             self.hide_palette(e, palette);
         } else {
             self.show_palette(e, palette);
@@ -2025,6 +2024,12 @@ impl Ui {
     /// A material palette's button on the right strip goes with it (GUESS: as a hidden palette's icon
     /// goes); the strip's own button only shuts its palette (`Action::ShowMaterial`).
     pub fn hide_palette(&mut self, e: &mut Editor, palette: Palette) {
+        if self.mobile_shown() {
+            if self.palette_shows(palette) {
+                self.palette_away();
+            }
+            return;
+        }
         if let Palette::Material(k) = palette {
             self.work.keep_strip_material(k, false);
         }
@@ -2034,10 +2039,20 @@ impl Ui {
         }
     }
 
+    /// Brings `palette` to the front of its booth, opening its column; on the phone, which has no docks,
+    /// it pops up.
     pub fn show_palette(&mut self, e: &mut Editor, palette: Palette) {
+        if self.mobile_shown() {
+            return self.pop_palette(e, palette);
+        }
         self.work.bring(palette);
         self.sync_viewport(e);
         self.bump();
+    }
+
+    /// Whether `palette` shows now: in the docks or a window, or popped up on the phone.
+    pub(crate) fn palette_shows(&self, palette: Palette) -> bool {
+        if self.mobile_shown() { self.popped_up() == Some(palette) } else { self.work.shows(palette) }
     }
 
     /// The canvas window's rectangle, units.
@@ -3127,7 +3142,7 @@ impl Ui {
         let was = e.pointer_pixel();
         e.hover_at(on_canvas.then_some(Vec2::new(sx, sy)));
         // the Information palette follows the pointer's canvas pixel
-        if self.info_shows[1] && e.pointer_pixel() != was && self.work.shows(layout::Palette::Information) {
+        if self.info_shows[1] && e.pointer_pixel() != was && self.palette_shows(layout::Palette::Information) {
             self.bump();
         }
         if self.menu.is_some() {
