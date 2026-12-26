@@ -40,6 +40,11 @@ fn shown(frames: &[Arc<Frame>], k: usize) -> Vec<u8> {
     p.rgb
 }
 
+/// What a recording shows that begins with the page `r`.
+fn alone(r: &Raster, mode: LapseMode) -> Vec<u8> {
+    shown(&[Arc::new(Working::default().frame(r, mode.jpeg()).unwrap())], 0)
+}
+
 fn rgb_of(r: &Raster) -> Vec<u8> {
     r.read_rect(r.bounds()).as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
 }
@@ -75,7 +80,8 @@ fn a_frame_holds_the_changed_tiles_alone_and_plays_back_as_drawn() {
     }
     for k in [0, 5, 11] {
         let d = apart(&shown(&film.frames, k), &rgb_of(&pages[k]));
-        assert!(d < 1.5, "frame {k}: {d} apart");
+        assert!(d < 0.5, "frame {k}: {d} apart");
+        assert!(shown(&film.frames, k) == alone(&pages[k], LapseMode::Quality), "frame {k}: as one made of its page");
     }
     // nothing changed: no frame
     let mut w = Working::default();
@@ -113,9 +119,12 @@ fn what_is_kept_stays_within_its_bounds_and_still_begins_and_ends_right() {
     let (mut f, pages) = film(40, LapseMode::Quality);
     f.keep_within(10, usize::MAX);
     assert!(f.frames.len() == 6 && f.every == 8, "{} frames, {} changes each", f.frames.len(), f.every);
-    assert!(apart(&shown(&f.frames, 0), &rgb_of(&pages[0])) < 1.5, "the first");
     let last = f.frames.len() - 1;
-    assert!(apart(&shown(&f.frames, last), &rgb_of(&pages[39])) < 1.5, "the last");
+    for (k, page) in [(0, &pages[0]), (last, &pages[39])] {
+        let d = apart(&shown(&f.frames, k), &rgb_of(page));
+        assert!(d < 1.5, "frame {k}: {d} apart");
+        assert!(shown(&f.frames, k) == alone(page, LapseMode::Quality), "frame {k}: as one made of its page");
+    }
     assert_eq!(f.bytes, f.frames.iter().map(|f| f.bytes()).sum::<usize>());
     // by its size too, as it grows: nothing goes over
     let (small, _) = film(200, LapseMode::Size);

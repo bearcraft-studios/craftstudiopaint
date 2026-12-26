@@ -339,7 +339,9 @@ impl Working {
         for (at, _) in due.iter().enumerate().filter(|(_, due)| **due) {
             let (x, y, w, h) = piece_rect(size, at);
             let (Some(xs), Some(ys)) = (wide.get(x..x + w), high.get(y..y + h)) else { continue };
-            let ((x0, x1), (y0, y1)) = (reach(xs), reach(ys));
+            // (drawn as large as the canvas its pixels are the canvas's own; else each covers several)
+            let same = size == (canvas.0 as usize, canvas.1 as usize);
+            let ((x0, x1), (y0, y1)) = if same { ((x, x + w), (y, y + h)) } else { (reach(xs), reach(ys)) };
             let rect = IRect { x0: x0 as i32, y0: y0 as i32, x1: x1 as i32, y1: y1 as i32 };
             // (what the canvas leaves clear lies on white)
             let rgb: Vec<u8> = picture
@@ -349,11 +351,7 @@ impl Working {
                 .iter()
                 .flat_map(|[r, g, b, a]| [r, g, b].map(|v| v.saturating_add(255 - a)))
                 .collect();
-            let made = if size == (canvas.0 as usize, canvas.1 as usize) {
-                rgb
-            } else {
-                scaled(&rgb, x1 - x0, (x0, y0), xs, ys)
-            };
+            let made = if same { rgb } else { scaled(&rgb, x1 - x0, (x0, y0), xs, ys) };
             let Some(old) = self.pieces.get_mut(at) else { continue };
             if !whole && *old == made {
                 continue;
