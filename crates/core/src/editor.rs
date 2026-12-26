@@ -3130,27 +3130,43 @@ mod tests {
 
     #[test]
     fn the_tail_shows_while_held_and_the_end_lays_it_as_shown() {
-        let mut e = editor();
-        e.select_tool_named("Pen");
-        let s = e.tools_mut().settings_mut();
-        s.size_effector = craftstudiopaint_engine::dynamics::Effector::off();
-        s.correction.stabilization = 30;
-        s.correction.by_speed = false;
-        s.start_end.start = false;
-        s.start_end.end = false;
-        // a line held at its end: the stroke reaches the pen, tapering to it
-        e.stroke_begin(Vec2::new(30.0, 66.0), pen(1.0));
-        for i in 1..=60 {
-            e.stroke_to(Vec2::new(30.0 + 2.0 * i as f32, 66.0), PenState::new(1.0, f64::from(i) * 0.005));
-        }
+        let drawn = || {
+            let mut e = editor();
+            e.select_tool_named("Pen");
+            let s = e.tools_mut().settings_mut();
+            s.size_effector = craftstudiopaint_engine::dynamics::Effector::off();
+            s.correction.stabilization = 30;
+            s.correction.by_speed = false;
+            s.start_end.start = false;
+            s.start_end.end = false;
+            // a line held at its end: the stroke reaches the pen, tapering to it
+            e.stroke_begin(Vec2::new(30.0, 66.0), pen(1.0));
+            for i in 1..=60 {
+                e.stroke_to(Vec2::new(30.0 + 2.0 * i as f32, 66.0), PenState::new(1.0, f64::from(i) * 0.005));
+            }
+            e
+        };
+        let mut e = drawn();
         e.flush();
-        let held: Vec<[u8; 4]> = (0..200).map(|x| pixel(&e, x, 50)).collect();
+        let row = |e: &Editor| (0..200).map(|x| pixel(e, x, 50)).collect::<Vec<_>>();
+        let held = row(&e);
         // drawn up to near the pen (canvas x 134) while held
         assert!(held.get(125).is_some_and(|p| p[3] > 0), "{:?}", held.get(120..136));
+        // a brush that lays one dab a frame leaves the tail to the last of them, and there it is: the frames go
+        // on until then, the pen at rest
+        let mut slow = drawn();
+        let mut frames = 0;
+        while frames == 0 || slow.stroke_is_behind() {
+            assert!(row(&slow) != held, "{frames}");
+            slow.flush_within(Duration::ZERO);
+            frames += 1;
+        }
+        assert!(frames > 10, "{frames}");
+        assert_eq!(row(&slow), held);
         e.flush();
-        assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
+        assert_eq!(row(&e), held);
         e.stroke_end();
-        assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
+        assert_eq!(row(&e), held);
         // on a tablet a line stabilized as much for its width ends behind the held pen, as wide as the
         // rest, and runs on to it once the pen lifts, thinning, a finger's not (a pen whose size follows the
         // pressure from nothing); one stabilized little is shown on to the pen

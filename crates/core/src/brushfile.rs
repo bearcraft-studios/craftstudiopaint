@@ -510,7 +510,16 @@ impl Brushes {
                 json!({ "tip": tip, "builtin": (*id < materials::ADDED).then_some(*id), "name": name, "blob": first + k });
             let shape = if *tip {
                 // (a tip of paint alone says nothing more, as before there were others)
-                materials::tip_image(*id).map(|t| t.all_planes().0).filter(|n| *n > 1).map(|n| json!({ "planes": n }))
+                materials::tip_image(*id).map(|t| {
+                    let mut said = Map::new();
+                    if let n @ 2.. = t.all_planes().0 {
+                        said.insert("planes".into(), json!(n));
+                    }
+                    if let Some(wide) = t.fills().width() {
+                        said.insert("wide".into(), json!(wide));
+                    }
+                    Value::Object(said)
+                })
             } else {
                 materials::paper_image(*id)
                     .map(|p| json!({ "width": p.size().0, "height": p.size().1, "across": p.across() }))
@@ -582,7 +591,11 @@ fn picture(v: &Value, blobs: &[&[u8]]) -> Option<(bool, u16)> {
     let pixels = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, most).ok()?;
     let whole = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
     let id = if tip {
-        materials::add_tip_picture(materials::TipPicture::from_planes(whole("planes").unwrap_or(1), pixels)?, name)
+        let mut p = materials::TipPicture::from_planes(whole("planes").unwrap_or(1), pixels)?;
+        if let Some(wide) = v.get("wide").and_then(number) {
+            p.fills = materials::Fills::wide(wide);
+        }
+        materials::add_tip_picture(p, name)
     } else if let (Some(width), Some(height)) = (whole("width"), whole("height")) {
         let across = v.get("across").and_then(number).unwrap_or(width as f32);
         materials::add_paper_picture(materials::PaperPicture { width, height, across, pixels }, name)
@@ -686,6 +699,9 @@ mod tests {
             .iter()
             .map(|px| materials::add_tip_picture(materials::TipPicture::from_rgba(150, 150, px), "Own").unwrap())
             .collect();
+        // and one three times as wide as it is tall, which a ribbon lays by its own sides
+        let strip = materials::TipPicture::from_rgba(90, 30, &[0, 0, 0, 255].repeat(90 * 30));
+        own.tip.pictures.push(materials::add_tip_picture(strip, "Strip").unwrap());
         let paper = materials::PaperPicture { width: 6, height: 4, across: 24.0, pixels: (0..24).collect() };
         own.texture.paper = materials::add_paper_picture(paper, "Small");
         assert!(own.texture.paper.is_some());

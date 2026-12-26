@@ -32,6 +32,7 @@
 use crate::colour::Rgba;
 use crate::dynamics::{Effector, FULL_VELOCITY, Input, velocity_input};
 use crate::geom::Vec2;
+use crate::materials::tip_image;
 use crate::random::Random;
 use crate::rulers::{Ruler, nearest_on};
 use crate::steady::Steady;
@@ -39,6 +40,8 @@ use crate::subtool::{
     AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, Gap, InOutKind, JitterTarget, Repeat,
     Spray, StabilizationMode, StrokeSettings, direction, soft_density_share, soft_gap_factor, target,
 };
+use crate::tip::Strip;
+use std::f32::consts::{PI, TAU};
 
 /// One input sample, in canvas pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,8 +170,8 @@ pub struct Dab {
     /// How far the brush moved since its last dab (the running colour's smear), pixels.
     pub dx: f32,
     pub dy: f32,
-    /// Ribbon: the slice of the picture this dab lays.
-    pub ribbon: Option<Ribbon>,
+    /// Ribbon: the piece of the picture this dab lays, ending at its centre.
+    pub ribbon: Option<Strip>,
     /// A dab of the second brush.
     pub dual: bool,
     /// A spray's particle: the whole spray it belongs to (the colour-mixing brushes pick their paint
@@ -192,13 +195,42 @@ const PARTICLE_SKIPS: u32 = crate::dynamics::PRESSURE | crate::dynamics::RANDOM;
 /// gap's floor of [`AUTO_MIN_STEP`] too).
 pub const MIN_STEP: f32 = 0.25;
 
-/// A ribbon dab's slice of its picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ribbon {
-    /// Where along the picture the dab's centre falls, 0..1.
-    pub u: f32,
-    /// How far along the line the slice reaches either side, pixels.
-    pub reach: f32,
+/// The shortest pieces a ribbon is laid in, pixels (read), and the share of its size they grow to with a
+/// broad one (a bend's outer side then strays by a thousandth of its width at the most).
+const RIBBON_STEP: (f32, f32) = (4.0, 0.04);
+
+/// A ribbon as far as it is laid.
+#[derive(Clone, Copy, Debug)]
+struct Trail {
+    /// The picture being laid and its flips; none once the pictures have run out.
+    picture: Option<(u16, bool, bool)>,
+    /// How much of it is laid, 0..1.
+    used: f32,
+    /// Where it ends, the line's way there (radians) and how far along the stroke that is.
+    x: f32,
+    y: f32,
+    way: f32,
+    at: f32,
+    /// The size and thickness there.
+    size: f32,
+    thickness: f32,
+}
+
+impl Trail {
+    /// Between this end and `to`, `share` of the way.
+    fn towards(&self, to: &Trail, share: f32) -> Trail {
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        let turn = (to.way - self.way + PI).rem_euclid(TAU) - PI;
+        Trail {
+            x: mix(self.x, to.x),
+            y: mix(self.y, to.y),
+            way: self.way + turn * share,
+            at: mix(self.at, to.at),
+            size: mix(self.size, to.size),
+            thickness: mix(self.thickness, to.thickness),
+            ..*self
+        }
+    }
 }
 
 /// Continuous spraying while no samples come: dabs a second (measured: about one every 200 ms;
@@ -876,6 +908,8 @@ struct Walker {
     /// The chances of the dab laid last: the gap after a dab follows its own size, chance included
     /// (measured: the stars' gaps 1.57 times the star before, not the star after).
     laid: Option<[f32; 13]>,
+    /// The ribbon behind the pen; none before its first point.
+    trail: Option<Trail>,
 }
 
 impl Walker {
@@ -895,6 +929,7 @@ impl Walker {
             way: None,
             pending: None,
             laid: None,
+            trail: None,
         }
     }
 
@@ -983,7 +1018,13 @@ impl Walker {
         let whole = !spray.on || spray.direction.sources & direction::WHOLE_SPRAY != 0;
         (whole && tip.direction.sources & direction::LINE != 0)
             || (spray.on && spray.direction.sources & direction::LINE != 0)
-            || (self.stroke(s).ribbon && !tip.pictures.is_empty())
+            || self.lays_ribbon(s)
+    }
+
+    /// Whether its picture is laid end to end along the line, bent with it: not a round tip's and not
+    /// a spray's.
+    fn lays_ribbon(&self, s: &BrushSettings) -> bool {
+        self.stroke(s).ribbon && !self.spray(s).on && !self.tip(s).pictures.is_empty()
     }
 
     /// The first dab, if it still waits for the line to run: the pen lifted where it came down, so
@@ -1119,6 +1160,8 @@ impl Walker {
             // fixed ones: the bristle blender's, smudge's and dry-brush ink's rows)
             let step = (share * base).max(AUTO_MIN_STEP);
             let step = if narrow < 1.0 { (step * narrow).max(MIN_STEP) } else { step };
+            // (a ribbon has no gaps: it is laid in short pieces that meet)
+            let step = if self.lays_ribbon(s) { RIBBON_STEP.0.max(base * RIBBON_STEP.1) } else { step };
             let next = at + (step - self.since);
             if next > length {
                 self.since += length - at;
@@ -1170,7 +1213,6 @@ impl Walker {
         if s.at_least_one_pixel {
             size = size.max(1.0);
         }
-        let share = self.gap_share(s, &input(1), io(target::INTERVAL));
         // a vector line faded at a control point lays fainter dabs that build up (measured)
         let mut flow =
             tip.flow / 100.0 * tip.flow_effector.factor(&own(2)) * io(target::FLOW) * p.opacity.clamp(0.0, 1.0);
@@ -1182,7 +1224,7 @@ impl Walker {
             t if spray.on => t,
             t => Walker::squash(t, size),
         };
-        if tip.adjust_flow_by_gap {
+        if tip.adjust_flow_by_gap && !self.lays_ribbon(s) {
             // each dab's density follows the gap actually laid (measured), which the interval's own
             // chance stays out of (measured: the spatter's random interval; fitted: the clouds' lines
             // at 40 px laid 0.37-0.51 of the reference's ink with the chance in, 0.68-1.0 without)
@@ -1252,14 +1294,76 @@ impl Walker {
             let particle = Walker::particle_size(spray, at_set * kept, set);
             return self.spray_particles(s, base, p, line, &io, particle, steady_size / 2.0, (main, set_sub));
         }
+        if self.lays_ribbon(s) {
+            return self.lay_ribbon(tip, stroke, Dab { angle: line, ..base }, at);
+        }
         let Some((picture, reversed)) = self.pick(tip, stroke) else { return Vec::new() };
         let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
-        let ribbon = (stroke.ribbon && picture.is_some()).then(|| {
-            let length = (size * thickness.max(0.01)).max(1.0);
-            Ribbon { u: (at / length).rem_euclid(1.0), reach: share * size / 2.0 + 0.75 }
-        });
-        let angle = if ribbon.is_some() { line + tip.direction.angle.to_radians() } else { angle };
-        vec![Dab { picture, flip_x, flip_y, ribbon, angle, ..base }]
+        vec![Dab { picture, flip_x, flip_y, ..base }]
+    }
+
+    /// The ribbon from where it ended last to `base`, `at` along the stroke: the picture end to end along
+    /// the line, the brush size its side across it and its length in proportion, so that a pressed size
+    /// changes how fast it runs from there on, not where in it the line is. The next picture follows
+    /// where one ends. The thickness narrows the strip, or (up and down) shortens the pictures in it.
+    fn lay_ribbon(&mut self, tip: &BrushTip, stroke: &StrokeSettings, base: Dab, at: f32) -> Vec<Dab> {
+        let next = |w: &mut Walker| {
+            let (id, reversed) = w.pick(tip, stroke)?;
+            Some((id?, w.flip(tip.flip_horizontal, reversed), w.flip(tip.flip_vertical, reversed)))
+        };
+        let here = Trail {
+            picture: None,
+            used: 0.0,
+            x: base.x,
+            y: base.y,
+            way: base.angle,
+            at,
+            size: base.radius * 2.0,
+            thickness: base.thickness,
+        };
+        let Some(mut end) = self.trail else {
+            self.trail = Some(Trail { picture: next(self), ..here });
+            return Vec::new();
+        };
+        let turns = quarter_turns(tip.direction.angle);
+        let half = |t: &Trail| t.size / 2.0 * if tip.vertical { 1.0 } else { t.thickness };
+        let mut out = Vec::new();
+        while let Some((id, flip_x, flip_y)) = end.picture
+            && here.at - end.at > 1e-3
+        {
+            let (across, down) = tip_image(id).map_or((1.0, 1.0), |p| p.fills().shares());
+            let long = if turns.is_multiple_of(2) { down / across } else { across / down };
+            // (at least a pixel each: the picture's own shapes are lost long before)
+            let length = (here.size * long * if tip.vertical { here.thickness } else { 1.0 }).max(1.0);
+            let left = here.at - end.at;
+            let share = ((1.0 - end.used) * length / left).min(1.0);
+            let to = end.towards(&here, share);
+            let used = if share < 1.0 { 1.0 } else { (end.used + left / length).min(1.0) };
+            out.push(Dab {
+                x: to.x,
+                y: to.y,
+                radius: to.size / 2.0,
+                thickness: to.thickness,
+                angle: to.way,
+                picture: Some(id),
+                flip_x,
+                flip_y,
+                ribbon: Some(Strip {
+                    start: (end.x - to.x, end.y - to.y),
+                    start_way: end.way.sin_cos(),
+                    halves: (half(&end), half(&to)),
+                    along: (end.used, used),
+                    turns,
+                }),
+                ..base
+            });
+            end = Trail { used, ..to };
+            if used >= 1.0 {
+                end = Trail { picture: next(self), used: 0.0, ..end };
+            }
+        }
+        self.trail = Some(end);
+        out
     }
 
     /// The way the line ran last, from the path.
@@ -1432,6 +1536,13 @@ fn scattered(bias: f32, u: f32, v: f32) -> f32 {
 /// The velocity input (0..1) at `speed` canvas pixels a second.
 fn velocity(speed: f32) -> f32 {
     velocity_input(speed)
+}
+
+/// The quarter turns nearest an angle in degrees (a ribbon's picture lies along the line or across it,
+/// nothing between: read).
+fn quarter_turns(degrees: f32) -> u8 {
+    let d = if degrees.is_finite() { degrees.rem_euclid(360.0) } else { 0.0 };
+    (((d + 45.0) / 90.0) as u8) % 4
 }
 
 /// The tip's angle: its set angle and what turns it.
@@ -2882,21 +2993,77 @@ mod tests {
     }
 
     #[test]
-    fn a_ribbon_lays_slices_of_its_picture_along_the_line() {
+    fn a_ribbon_lays_its_picture_end_to_end_along_the_line() {
+        // a picture three times as wide as it is tall
+        let wide = |name: &str, paint: u8| {
+            let px = [0, 0, 0, paint].repeat(96 * 32);
+            crate::materials::add_tip_picture(crate::materials::TipPicture::from_rgba(96, 32, &px), name).unwrap()
+        };
+        let (one, other) = (wide("One", 255), wide("Other", 254));
         let mut s = flat(20.0);
-        s.tip.pictures = vec![3];
+        s.tip.pictures = vec![one, other];
+        s.tip.direction.angle = 90.0;
         s.stroke.ribbon = true;
-        let mut e = engine(&s);
-        let dabs = line(&mut e, 0.0, 40.0, 0.0, 2.0, 1000.0, 1.0);
-        let slices: Vec<f32> = dabs.iter().filter_map(|d| d.ribbon.map(|r| r.u)).collect();
-        assert_eq!(slices.len(), dabs.len());
-        // the picture repeats every brush size along the line
-        assert!(slices.iter().all(|u| (0.0..1.0).contains(u)));
-        assert!(slices.windows(2).any(|w| w[1] < w[0]));
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 95.0;
+        let laid = |s: &BrushSettings| {
+            let dabs = line(&mut engine(s), 0.0, 200.0, 0.0, 2.0, 1000.0, 1.0);
+            dabs.iter().map(|d| (*d, d.ribbon.unwrap())).collect::<Vec<_>>()
+        };
+        let pieces = laid(&s);
+        // each starts where the last ended, whatever the gap says
+        for w in pieces.windows(2) {
+            let ((a, _), (b, p)) = (w[0], w[1]);
+            assert!((b.x + p.start.0 - a.x).abs() < 1e-3 && p.start.0 < 0.0, "{} {p:?}", b.x);
+        }
+        assert!(pieces[0].0.x + pieces[0].1.start.0 < 0.01 && pieces.last().unwrap().0.x > 190.0);
+        // the size is the strip's width, its picture as long as it is wide for its height: 60 px each,
+        // one after the other
+        assert!(pieces.iter().all(|(_, p)| p.halves == (10.0, 10.0) && p.turns == 1));
+        let ends: Vec<(f32, u16)> =
+            pieces.iter().filter(|(_, p)| p.along.1 >= 1.0).map(|(d, _)| (d.x, d.picture.unwrap())).collect();
+        assert_eq!(ends.len(), 3, "{ends:?}");
+        for ((x, id), (at, picture)) in ends.iter().zip([(60.0, one), (120.0, other), (180.0, one)]) {
+            assert!((x - at).abs() < 0.3 && *id == picture, "{ends:?}");
+        }
+        // with its height along the line: a third of the size each
+        let count = |s: &BrushSettings| laid(s).iter().filter(|(_, p)| p.along.1 >= 1.0).count();
+        s.tip.direction.angle = 1.0;
+        assert!((29..=30).contains(&count(&s)), "{}", count(&s));
+        // the thickness makes the strip narrower, or (up and down) the pictures shorter
+        s.tip.direction.angle = 90.0;
+        s.tip.thickness = 50.0;
+        s.tip.vertical = false;
+        assert!(laid(&s).iter().all(|(_, p)| p.halves == (5.0, 5.0)) && count(&s) == 3);
+        s.tip.vertical = true;
+        assert!(laid(&s).iter().all(|(_, p)| p.halves == (10.0, 10.0)) && count(&s) == 6);
         // a round tip has no ribbon
         let mut round = flat(20.0);
         round.stroke.ribbon = true;
         assert!(engine(&round).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0].ribbon.is_none());
+    }
+
+    #[test]
+    fn a_ribbons_picture_runs_on_as_the_pen_presses_harder() {
+        let mut s = flat(40.0);
+        s.tip.pictures = vec![crate::materials::tip::WAVE];
+        s.size_effector = Effector::pressure(0.2);
+        s.stroke.ribbon = true;
+        let mut e = engine(&s);
+        let mut dabs = Vec::new();
+        for k in 0..=200 {
+            let f = k as f32 / 200.0;
+            dabs.extend(e.add(Sample::new(1000.0 + f * 400.0, 0.0, f, f64::from(f) * 0.5)));
+        }
+        // from one piece to the next it goes on where it was, never back or over a part of itself
+        let pieces: Vec<Strip> = dabs.iter().filter_map(|d| d.ribbon).collect();
+        // (one each 4 px, and one more where each picture ends)
+        assert!((95..115).contains(&pieces.len()), "{}", pieces.len());
+        for w in pieces.windows(2) {
+            let starts = if w[0].along.1 >= 1.0 { 0.0 } else { w[0].along.1 };
+            assert_eq!(w[1].along.0, starts);
+            assert!(w[1].along.1 > w[1].along.0 && w[1].halves.0 == w[0].halves.1);
+        }
     }
 
     #[test]

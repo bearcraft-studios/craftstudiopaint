@@ -13,6 +13,7 @@
 //! ([`Shape::coverage_turned`]), written so that the processor takes several pixels at once, and with the
 //! parts of a dab it covers whole or not at all known without working them out.
 
+use crate::geom::{IRect, Vec2};
 use crate::materials::{TipField, TipImage};
 use crate::rows::{ROW, Row};
 
@@ -34,14 +35,130 @@ pub struct Shape<'a> {
     pub picture: Option<&'a TipImage>,
     pub flip_x: bool,
     pub flip_y: bool,
-    /// A ribbon's slice: where along the picture the centre falls (0..1) and how far along the
-    /// line the slice reaches either side (pixels).
-    pub slice: Option<(f32, f32)>,
+    /// A ribbon's piece, ending at the dab's centre.
+    pub strip: Option<Strip>,
+}
+
+/// A piece of a ribbon: a length of its picture bent along the line between two points of it, each end
+/// square to the line there, so that one piece starts where the last ended however the line bends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    /// Where it starts, from where it ends (the dab's centre), canvas pixels.
+    pub start: (f32, f32),
+    /// The sine and cosine of the line's angle there (the dab's angle is the line's where it ends).
+    pub start_way: (f32, f32),
+    /// Half its width where it starts and where it ends, pixels.
+    pub halves: (f32, f32),
+    /// How far along the picture it starts and ends, 0..1.
+    pub along: (f32, f32),
+    /// The picture's quarter turns: none with its height along the line, its head first and its left on
+    /// the right of the way; one with its width along the line, upright on one drawn to the right.
+    pub turns: u8,
+}
+
+impl Strip {
+    /// The same piece `k` times as large.
+    pub fn scaled(self, k: f32) -> Self {
+        let by = |(a, b): (f32, f32)| (a * k, b * k);
+        Self { start: by(self.start), halves: by(self.halves), ..self }
+    }
+
+    /// Half its width where it starts and where it ends as it is laid (`least` at the least), each along the
+    /// line's right there; the line at its end runs the way of sine `s` and cosine `c`.
+    fn sides(&self, s: f32, c: f32, least: f32) -> [(f32, f32); 2] {
+        let (s0, c0) = self.start_way;
+        let (h0, h1) = (self.halves.0.max(least), self.halves.1.max(least));
+        [(-s0 * h0, c0 * h0), (-s * h1, c * h1)]
+    }
+
+    /// Where the point (`dx`, `dy`) from its end falls, the line there running the way of sine `s` and
+    /// cosine `c`: how far on in the piece (0..1) and how far off the line, -1..1 from its left edge to its
+    /// right one; none off the piece. It lies between the four corners its two ends make, its edges straight
+    /// from one end to the other (read), however far the line turns in it; where a sharp turn folds it over
+    /// itself the fold counts too, under what lies flat.
+    fn place(&self, dx: f32, dy: f32, s: f32, c: f32, least: f32) -> Option<(f32, f32)> {
+        let cross = |a: (f32, f32), b: (f32, f32)| a.0 * b.1 - a.1 * b.0;
+        let from = self.start;
+        let p = (dx - from.0, dy - from.1);
+        let [w0, w1] = self.sides(s, c, least);
+        let w = (w1.0 - w0.0, w1.1 - w0.1);
+        // the share t of the way at which the point lies on the line from the left edge to the right one:
+        // k + l t + m t² = 0
+        let (k, l, m) = (cross(p, w0), cross(p, w) + cross(from, w0), cross(from, w));
+        let root = (l * l - 4.0 * k * m).sqrt();
+        if root.is_nan() {
+            return None;
+        }
+        // (each written so that it doesn't take two like numbers from each other)
+        let flat = if l <= 0.0 { 2.0 * k / (root - l) } else { -(l + root) / (2.0 * m) };
+        let folded = if l <= 0.0 { (root - l) / (2.0 * m) } else { -2.0 * k / (l + root) };
+        // (the two that meet at an end share it by a hair, so that no pixel there falls between them)
+        let hair = 1e-3 / from.0.hypot(from.1).max(1e-3);
+        let on = |t: f32| {
+            if !(-hair..=1.0 + hair).contains(&t) {
+                return None;
+            }
+            let t = t.clamp(0.0, 1.0);
+            let side = (w0.0 + w.0 * t, w0.1 + w.1 * t);
+            let off = (p.0 + from.0 * t, p.1 + from.1 * t);
+            let off = (off.0 * side.0 + off.1 * side.1) / (side.0 * side.0 + side.1 * side.1);
+            (off.abs() <= 1.0).then_some((t, off))
+        };
+        on(flat).or_else(|| on(folded))
+    }
+
+    /// The point of the picture (0..1 across it and down it) `along` it and `off` the line, -1..1 from
+    /// its left side to its right.
+    fn turned(&self, along: f32, off: f32) -> (f32, f32) {
+        let right = 0.5 + off / 2.0;
+        match self.turns % 4 {
+            0 => (1.0 - right, along),
+            1 => (along, right),
+            2 => (right, 1.0 - along),
+            _ => (1.0 - along, 1.0 - right),
+        }
+    }
+
+    /// The farthest it reaches from its end left, up, right and down, pixels, the line there running the
+    /// way of sine `s` and cosine `c`: to its four corners, as it lies between them.
+    fn bounds(&self, s: f32, c: f32) -> [f32; 4] {
+        let [w0, w1] = self.sides(s, c, 1.0);
+        let mut most = [0.0f32; 4];
+        for (at, side) in [(self.start, w0), ((0.0, 0.0), w1)] {
+            for (x, y) in [(at.0 - side.0, at.1 - side.1), (at.0 + side.0, at.1 + side.1)] {
+                for (m, v) in most.iter_mut().zip([-x, -y, x, y]) {
+                    *m = m.max(v);
+                }
+            }
+        }
+        most
+    }
+
+    /// The picture lies with its height along the line (else its width).
+    pub fn upright(&self) -> bool {
+        self.turns.is_multiple_of(2)
+    }
 }
 
 impl Shape<'_> {
+    /// The pixels it may reach, its centre at `at`.
+    pub fn area(&self, at: Vec2) -> IRect {
+        let Some(p) = &self.strip else { return IRect::around(at, self.reach()) };
+        let (s, c) = self.angle.sin_cos();
+        let [left, up, right, down] = p.bounds(s, c);
+        IRect::new(
+            (at.x - left).floor() as i32,
+            (at.y - up).floor() as i32,
+            (at.x + right).ceil() as i32,
+            (at.y + down).ceil() as i32,
+        )
+    }
+
     /// How far from its centre the dab may reach, pixels.
     pub fn reach(&self) -> f32 {
+        if let Some(p) = &self.strip {
+            return p.start.0.hypot(p.start.1) + p.halves.0.max(p.halves.1).max(1.0) + 1.0;
+        }
         let r = self.radius.max(1.0);
         let t = if self.thickness.is_finite() { self.thickness.max(1.0) } else { 1.0 };
         // a picture's corners reach out to its diagonal; a soft circle's band past its rim
@@ -66,6 +183,10 @@ impl Shape<'_> {
         if !(dx.is_finite() && dy.is_finite() && self.radius.is_finite() && self.radius > 0.0) {
             return 0.0;
         }
+        if let (Some(strip), Some(p)) = (&self.strip, self.picture) {
+            let Some((tu, tv, footprint, share)) = self.strip_place(strip, p, dx, dy, s, c) else { return 0.0 };
+            return p.sample(tu, tv, footprint) * share;
+        }
         // a dab under two pixels wide: drawn two pixels wide, its coverage scaled by its size
         // (measured); without anti-aliasing, all or nothing at its own size: a pixel whose middle
         // it covers (measured: a 1 px click between pixels draws nothing, 1.5 to 2.5 px a 2 x 2
@@ -77,7 +198,7 @@ impl Shape<'_> {
         let cover = match self.picture {
             None => circle(u, v, su, sv, r, self.hardness, self.edge),
             Some(p) => {
-                let Some((tu, tv)) = self.picture_place(dx, dy, s, c, u, v, r) else { return 0.0 };
+                let (tu, tv) = self.picture_place(u, v, r);
                 // anti-aliased, read from the copy as fine as the dab's pixels along its longer side
                 // (a squashed picture keeps its crisp rim: measured, the stipple's 30 x 9 px marks);
                 // without, the full picture at each pixel's middle, as it is there (measured: the
@@ -97,34 +218,56 @@ impl Shape<'_> {
         if !(dx.is_finite() && dy.is_finite() && self.radius.is_finite() && self.radius > 0.0) {
             return None;
         }
+        if let Some(strip) = &self.strip {
+            let (tu, tv, ..) = self.strip_place(strip, p, dx, dy, s, c)?;
+            return p.tone(tu, tv);
+        }
         let r = if self.radius >= 1.0 || self.edge <= 0.0 { self.radius } else { 1.0 };
         let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
         let (su, sv) = self.scales();
-        let (tu, tv) = self.picture_place(dx, dy, s, c, u * su, v * sv, r)?;
+        let (tu, tv) = self.picture_place(u * su, v * sv, r);
         p.tone(tu, tv)
     }
 
     /// Where in the picture (0..1 across it) the point `u`, `v` of the tip's own frame (scaled)
-    /// falls, a ribbon's strip and the flips taken into account; none beyond a strip's reach.
-    #[allow(clippy::too_many_arguments)]
-    fn picture_place(&self, dx: f32, dy: f32, s: f32, c: f32, u: f32, v: f32, r: f32) -> Option<(f32, f32)> {
-        let mut tu = 0.5 + u / (2.0 * r);
-        if let Some((u0, reach)) = self.slice {
-            // a strip across the line, its picture read on from where the last left off
-            let along = dx * c + dy * s;
-            if along.abs() > reach {
-                return None;
-            }
-            tu = (u0 + along / (2.0 * r)).rem_euclid(1.0);
+    /// falls, the flips taken into account.
+    fn picture_place(&self, u: f32, v: f32, r: f32) -> (f32, f32) {
+        self.flipped(0.5 + u / (2.0 * r), 0.5 + v / (2.0 * r))
+    }
+
+    fn flipped(&self, u: f32, v: f32) -> (f32, f32) {
+        (if self.flip_x { 1.0 - u } else { u }, if self.flip_y { 1.0 - v } else { v })
+    }
+
+    /// Where in its picture's square the point (`dx`, `dy`) from a ribbon's end falls, how much of the
+    /// square a canvas pixel spans there, and the share of its paint a strip drawn wider than it is keeps
+    /// (under two pixels, as a dab is); none off the strip.
+    fn strip_place(
+        &self,
+        strip: &Strip,
+        p: &TipImage,
+        dx: f32,
+        dy: f32,
+        s: f32,
+        c: f32,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let least = if self.edge > 0.0 { 1.0 } else { 0.0 };
+        let (at, off) = strip.place(dx, dy, s, c, least)?;
+        let mix = |(a, b): (f32, f32)| a + (b - a) * at;
+        let half = mix(strip.halves);
+        let wide = mix((strip.halves.0.max(least), strip.halves.1.max(least)));
+        if half <= 0.0 {
+            return None;
         }
-        let mut tv = 0.5 + v / (2.0 * r);
-        if self.flip_x {
-            tu = 1.0 - tu;
-        }
-        if self.flip_y {
-            tv = 1.0 - tv;
-        }
-        Some((tu, tv))
+        let (u, v) = strip.turned(mix(strip.along), off);
+        let (u, v) = self.flipped(u, v);
+        let (across, down) = p.fills().shares();
+        // as fine as the picture's pixels lie along or across the line, the finer of the two
+        let longest = 2.0 * self.radius * self.thickness.max(1.0);
+        let side = if strip.upright() { across } else { down };
+        let footprint = if self.edge > 0.0 { side / longest.max(2.0) } else { 0.0 };
+        let (tu, tv) = p.end_to_end(u, v, strip.upright(), footprint);
+        Some((tu, tv, footprint, half / wide))
     }
 }
 
@@ -155,7 +298,7 @@ enum How<'a> {
         edge: f32,
     },
     Picture(&'a TipField),
-    /// A ribbon's strip: pixel by pixel.
+    /// A ribbon's piece: pixel by pixel.
     Strip,
 }
 
@@ -200,7 +343,7 @@ impl<'a> Shape<'a> {
         let sound = x.is_finite() && y.is_finite() && sin.is_finite() && self.radius.is_finite() && self.radius > 0.0;
         let how = match self.picture {
             _ if !sound => How::Nothing,
-            Some(_) if self.slice.is_some() => How::Strip,
+            Some(_) if self.strip.is_some() => How::Strip,
             Some(p) => {
                 let footprint = if self.edge > 0.0 { su.min(sv) / (2.0 * r) } else { 0.0 };
                 p.field(footprint).filter(|f| f.side() > 0).map_or(How::Nothing, How::Picture)
@@ -449,7 +592,7 @@ fn circle(u: f32, v: f32, su: f32, sv: f32, r: f32, hardness: f32, edge: f32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::materials::{tip, tip_image};
+    use crate::materials::{TipPicture, tip, tip_image};
 
     fn circle_shape(radius: f32, hardness: f32, edge: f32) -> Shape<'static> {
         Shape {
@@ -462,7 +605,7 @@ mod tests {
             picture: None,
             flip_x: false,
             flip_y: false,
-            slice: None,
+            strip: None,
         }
     }
 
@@ -529,7 +672,7 @@ mod tests {
             picture: Some(picture),
             flip_x: false,
             flip_y: false,
-            slice: None,
+            strip: None,
         };
         let hits = |edge: f32| {
             let s = shape(edge);
@@ -555,7 +698,7 @@ mod tests {
             picture: Some(tip_image(tip::INK_BLOT).expect("picture")),
             flip_x: false,
             flip_y: false,
-            slice: None,
+            strip: None,
         };
         let greys = (0..50).map(|k| shape.coverage(0.5, -(k as f32) - 0.5)).filter(|v| *v > 0.05 && *v < 0.9).count();
         assert!(greys >= 8, "{greys} grey pixels out along the rim");
@@ -684,9 +827,85 @@ mod tests {
         let v = hard.coverage(3.0, 1.0);
         assert!((v - s.coverage(3.0, 1.0)).abs() < 0.1, "{v}");
         assert_eq!(hard.coverage(30.0, 30.0), 0.0);
-        // a ribbon's strip: nothing beyond its reach along the line
-        let strip = Shape { slice: Some((0.5, 2.0)), ..s };
-        assert_eq!(strip.coverage(3.0, 0.0), 0.0);
-        assert!((strip.coverage(1.0, 0.0) - s.coverage(1.0, 0.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_ribbons_piece_keeps_between_its_corners_however_far_the_line_turns() {
+        let id =
+            crate::materials::add_tip_picture(TipPicture::from_rgba(64, 64, &[0, 0, 0, 255].repeat(64 * 64)), "Full");
+        let at = Vec2::new(60.3, 59.8);
+        for (way, turn, length) in (0..12).flat_map(|k| {
+            let turns = [-180.0f32, -150.0, -80.0, -30.0, 0.0, 20.0, 75.0, 120.0];
+            turns.into_iter().flat_map(move |t| [(k, t, 4.0f32), (k, t, 20.0)])
+        }) {
+            let from = (way as f32 * 30.0 + 7.0).to_radians();
+            let to = from + turn.to_radians();
+            let (s, c) = ((from + to) / 2.0).sin_cos();
+            let strip = Strip {
+                start: (-length * c, -length * s),
+                start_way: from.sin_cos(),
+                halves: (10.0, 14.0),
+                along: (0.2, 0.3),
+                turns: 0,
+            };
+            let shape = Shape {
+                picture: id.and_then(tip_image),
+                angle: to,
+                strip: Some(strip),
+                ..circle_shape(14.0, 1.0, 1.0)
+            };
+            let area = shape.area(at);
+            let mut laid = 0;
+            for (x, y) in (0..120).flat_map(|y| (0..120).map(move |x| (x, y))) {
+                let paint = shape.coverage(x as f32 + 0.5 - at.x, y as f32 + 0.5 - at.y) > 0.0;
+                let held = (area.x0..area.x1).contains(&x) && (area.y0..area.y1).contains(&y);
+                assert!(held || !paint, "{way} {turn} {length}: {x}, {y} outside {area:?}");
+                // no further off the way between its ends than half its width: no point where the line turns
+                let (dx, dy) = (x as f32 + 0.5 - at.x, y as f32 + 0.5 - at.y);
+                let t = ((dx * strip.start.0 + dy * strip.start.1) / (length * length)).clamp(0.0, 1.0);
+                let off = (dx - t * strip.start.0).hypot(dy - t * strip.start.1);
+                assert!(!paint || off <= 14.01, "{way} {turn} {length}: {x}, {y} is {off} off");
+                laid += i32::from(paint);
+            }
+            // and all of it between its corners
+            let whole = length * 24.0 * (turn.to_radians() / 2.0).cos();
+            assert!(laid as f32 > whole * 0.85 - 2.0, "{way} {turn} {length}: {laid} of {whole}");
+        }
+    }
+
+    #[test]
+    fn a_ribbons_piece_lies_between_its_ends_its_picture_turned_by_quarters() {
+        // paint in the picture's upper left quarter only, twice as wide as it is tall
+        let px: Vec<u8> =
+            (0..64 * 128).flat_map(|i| [0, 0, 0, if i % 128 < 64 && i / 128 < 32 { 255 } else { 0 }]).collect();
+        let id = crate::materials::add_tip_picture(TipPicture::from_rgba(128, 64, &px), "Upper left").unwrap();
+        let strip = |turns: u8| Shape {
+            picture: tip_image(id),
+            edge: 1.0,
+            strip: Some(Strip {
+                start: (-40.0, 0.0),
+                start_way: (0.0, 1.0),
+                halves: (10.0, 10.0),
+                along: (0.0, 1.0),
+                turns,
+            }),
+            ..circle_shape(10.0, 1.0, 1.0)
+        };
+        // of the four quarters of the strip run to the right: which holds the paint (its start or its
+        // end, above the line or below it)
+        let held = |turns: u8| {
+            let at = |x: f32, y: f32| strip(turns).coverage(x, y) > 0.5;
+            [at(-30.0, -5.0), at(-10.0, -5.0), at(-30.0, 5.0), at(-10.0, 5.0)]
+        };
+        assert_eq!(held(1), [true, false, false, false], "upright");
+        assert_eq!(held(0), [false, false, true, false], "its left on the right of the way");
+        assert_eq!(held(3), [false, false, false, true], "upside down");
+        assert_eq!(held(2), [false, true, false, false]);
+        // nothing past either end or beside it
+        let whole = strip(1);
+        for (x, y) in [(1.0, -5.0), (-41.0, -5.0), (-30.0, -11.0)] {
+            assert_eq!(whole.coverage(x, y), 0.0, "{x}, {y}");
+        }
+        assert!(whole.coverage(-39.5, -5.0) > 0.99, "whole to its end");
     }
 }

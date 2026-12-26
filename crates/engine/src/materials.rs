@@ -202,6 +202,7 @@ pub struct TipImage {
     fields: Vec<OnceLock<TipField>>,
     tone: Option<Vec<u8>>,
     colours: Option<Vec<u8>>,
+    fills: Fills,
 }
 
 /// The side of the squares a [`TipField`] knows the least and the most of, pixels.
@@ -260,15 +261,15 @@ impl TipField {
 }
 
 impl TipImage {
-    fn with_tone(pixels: Vec<u8>, tone: Option<Vec<u8>>) -> TipImage {
-        let mut t = TipImage::new(pixels);
+    fn with_tone(pixels: Vec<u8>, tone: Option<Vec<u8>>, fills: Fills) -> TipImage {
+        let mut t = TipImage { fills, ..TipImage::new(pixels) };
         let n = t.side();
         t.tone = tone.filter(|v| v.len() == n * n);
         t
     }
 
     fn of(p: TipPicture) -> TipImage {
-        let mut t = TipImage::with_tone(p.paint, p.tone);
+        let mut t = TipImage::with_tone(p.paint, p.tone, p.fills);
         let n = t.side();
         t.colours = p.colours.filter(|v| v.len() == n * n * 3);
         t
@@ -277,6 +278,26 @@ impl TipImage {
     /// The full-size picture's side, pixels.
     pub fn side(&self) -> usize {
         self.levels.first().map_or(0, |(n, _)| *n)
+    }
+
+    /// How much of its square the picture itself fills.
+    pub fn fills(&self) -> Fills {
+        self.fills
+    }
+
+    /// Where in the square (0..1 across it) the point `u`, `v` of the picture itself (0..1 across the
+    /// part it fills) falls, for a ribbon laying it end to end down its height (`down`) or its width, read
+    /// from the copy whose pixels are about `footprint` of the square's width each: held off its ends, so
+    /// that nothing of the empty square beyond them shows where one picture follows another.
+    pub fn end_to_end(&self, u: f32, v: f32, down: bool, footprint: f32) -> (f32, f32) {
+        let (w, h) = self.fills.shares();
+        let n = self.levels.get(self.level_of(footprint)).map_or(1, |l| l.0.max(1)) as f32;
+        let held = |t: f32, share: f32| {
+            let off = (if share < 1.0 { 1.0 } else { 0.5 } / (n * share.max(1e-3))).min(0.5);
+            t.clamp(off, 1.0 - off)
+        };
+        let (u, v) = if down { (u, held(v, h)) } else { (held(u, w), v) };
+        (0.5 + (u - 0.5) * w, 0.5 + (v - 0.5) * h)
     }
 
     /// Whether the picture holds its own two tones.
@@ -339,7 +360,7 @@ impl TipImage {
             levels.push((h, down));
         }
         let fields = levels.iter().map(|_| OnceLock::new()).collect();
-        TipImage { levels, fields, tone: None, colours: None }
+        TipImage { levels, fields, tone: None, colours: None, fills: Fills::default() }
     }
 
     /// The copy read for pixels that are about `footprint` of the picture's width each.
@@ -503,7 +524,7 @@ pub fn tip_image(id: u16) -> Option<&'static TipImage> {
         return made(&ADDED_TIPS, id);
     }
     let slot = TIPS.get(usize::from(id))?;
-    Some(slot.get_or_init(|| TipImage::with_tone(draw_tip(id), draw_tone(id))))
+    Some(slot.get_or_init(|| TipImage::with_tone(draw_tip(id), draw_tone(id), drawn_fills(id))))
 }
 
 /// Paper `id`, drawn the first time it is asked for (from [`ADDED`] on: one brought in).
@@ -525,6 +546,45 @@ pub const ADDED: u16 = 0x8000;
 /// The most pictures of each kind brought in while the app runs.
 const MOST_ADDED: usize = 4096;
 
+/// How much of a tip picture's square its own frame fills, across and down, in thousandths (the longer
+/// side all of it): a ribbon lays the frame end to end, whatever lies empty beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fills {
+    across: u16,
+    down: u16,
+}
+
+impl Default for Fills {
+    fn default() -> Fills {
+        Fills { across: 1000, down: 1000 }
+    }
+}
+
+impl Fills {
+    /// Of a picture `width` times as wide as it is tall (a square of anything that is no such number).
+    pub fn wide(width: f32) -> Fills {
+        if !(width.is_finite() && width > 0.0) {
+            return Fills::default();
+        }
+        let part = |share: f32| (share * 1000.0).round().clamp(1.0, 1000.0) as u16;
+        Fills { across: part(width), down: part(1.0 / width) }
+    }
+
+    fn of(w: usize, h: usize) -> Fills {
+        Fills::wide(w as f32 / h.max(1) as f32)
+    }
+
+    /// Its width over its height; none for a square.
+    pub fn width(self) -> Option<f32> {
+        (self != Fills::default()).then(|| f32::from(self.across) / f32::from(self.down.max(1)))
+    }
+
+    /// The shares of the square it fills, across and down.
+    pub fn shares(self) -> (f32, f32) {
+        (f32::from(self.across) / 1000.0, f32::from(self.down) / 1000.0)
+    }
+}
+
 /// A tip picture to bring in: a square of paint (255 = all of it); for one of several tones where
 /// between the main colour (0) and the sub colour (255) each pixel lies; for one with colours of its
 /// own those (red, green, blue).
@@ -534,6 +594,7 @@ pub struct TipPicture {
     pub paint: Vec<u8>,
     pub tone: Option<Vec<u8>>,
     pub colours: Option<Vec<u8>>,
+    pub fills: Fills,
 }
 
 /// A paper to bring in, row by row, 255 where paint holds, and how many canvas pixels its width covers
@@ -560,7 +621,7 @@ impl TipPicture {
     /// One of paint alone: none unless it makes a square of at most [`MOST_TIP_SIDE`].
     pub fn plain(paint: Vec<u8>) -> Option<TipPicture> {
         let side = square_side(paint.len()).filter(|n| *n <= MOST_TIP_SIDE)?;
-        Some(TipPicture { side, paint, tone: None, colours: None })
+        Some(TipPicture { side, paint, tone: None, colours: None, fills: Fills::default() })
     }
 
     /// A picture of paint alone (`w` x `h`, 255 = all of it), fitted into the square with its sides in
@@ -568,7 +629,8 @@ impl TipPicture {
     pub fn from_paint(w: usize, h: usize, paint: &[u8]) -> TipPicture {
         let side = tip_side(w.max(h));
         let src: Vec<f32> = paint.iter().map(|&p| f32::from(p) / 255.0).collect();
-        TipPicture { side, paint: to_bytes(&fitted(&src, w, h, side)), tone: None, colours: None }
+        let paint = to_bytes(&fitted(&src, w, h, side));
+        TipPicture { side, paint, tone: None, colours: None, fills: Fills::of(w, h) }
     }
 
     /// A picture's straight RGBA pixels as a sub tool file's materials have them: the paint is where it
@@ -600,7 +662,7 @@ impl TipPicture {
             Some(c) => Some(c.as_chunks::<3>().0.iter().map(|p| luma(*p)).collect()),
             None => toned.then(|| share(part(&|p| alpha(p) * f32::from(luma([p[0], p[1], p[2]])) / 255.0))),
         };
-        TipPicture { side, paint: to_bytes(&paint), tone, colours }
+        TipPicture { side, paint: to_bytes(&paint), tone, colours, fills: Fills::of(w, h) }
     }
 
     /// From its paint, tone and colours one after the other, as [`TipImage::all_planes`] gives them (one
@@ -612,6 +674,7 @@ impl TipPicture {
             paint: Vec::new(),
             tone: (planes >= 2).then(Vec::new),
             colours: (planes >= 5).then(Vec::new),
+            fills: Fills::default(),
         };
         p.put(all);
         p.is_whole().then_some(p)
@@ -801,7 +864,9 @@ pub fn add_tip_picture(p: TipPicture, name: &str) -> Option<u16> {
         return None;
     }
     let none: &[u8] = &[];
-    let print = fingerprint(&[&p.paint, p.tone.as_deref().unwrap_or(none), p.colours.as_deref().unwrap_or(none)]);
+    let shape = p.fills.width().map_or([0; 4], f32::to_le_bytes);
+    let print =
+        fingerprint(&[&p.paint, p.tone.as_deref().unwrap_or(none), p.colours.as_deref().unwrap_or(none), &shape]);
     add(&ADDED_TIPS, p, print, name, TipImage::of)
 }
 
@@ -925,6 +990,30 @@ fn stretched(src: &[f32], (w, h): (usize, usize), (nw, nh): (usize, usize)) -> V
 
 // ---- drawing the tips ----
 
+/// The crack's square's side, pixels: a big brush lays its thin strip.
+const CRACK_SIDE: usize = 4 * TIP_SIZE;
+
+/// The frames of our own pictures that lie along a line: upright strips, the line running down them, as
+/// wide for their height as the ones they stand for (measured); the rest square.
+fn drawn_fills(id: u16) -> Fills {
+    match id {
+        tip::CRACK => Fills::wide(0.183),
+        tip::DASH => Fills::wide(0.31),
+        tip::WAVE => Fills::wide(0.39),
+        tip::JAGGED => Fills::wide(0.625),
+        _ => Fills::default(),
+    }
+}
+
+/// [`field`] within the frame of `id` alone (0..1 across it and down it), nothing beside it.
+fn strip(id: u16, n: usize, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
+    let (w, h) = drawn_fills(id).shares();
+    field(n, |x, y| {
+        let (x, y) = (0.5 + (x - 0.5) / w, 0.5 + (y - 0.5) / h);
+        if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) { f(x, y) } else { 0.0 }
+    })
+}
+
 fn draw_tip(id: u16) -> Vec<u8> {
     use tip::*;
     match id {
@@ -942,9 +1031,10 @@ fn draw_tip(id: u16) -> Vec<u8> {
         }
         PENCIL_SIDE => pencil_side(),
         ROUGH_LINE => field(TIP_SIZE, |x, y| {
-            let n = fbm(x * 5.0, y * 5.0, 5, 3, 19);
-            let r = radius(x, y) + (n - 0.5) * 0.5;
-            smooth((1.0 - r) * 6.0) * (0.7 + 0.3 * fbm(x * 20.0, y * 20.0, 20, 2, 3))
+            // a line down the middle, its edges and its paint uneven, the foot meeting the head
+            let edge = |seed: u32| 0.3 + (fbm(0.5, y * 14.0, 14, 3, seed) - 0.5) * 0.3;
+            let inside = if x < 0.5 { edge(19) - (0.5 - x) } else { edge(23) - (x - 0.5) };
+            smooth(inside * 16.0) * (0.7 + 0.3 * fbm(x * 20.0, y * 20.0, 20, 2, 3))
         }),
         FINE_BRISTLE => field(TIP_SIZE, |x, y| {
             // an upright oval 0.72 as wide as tall, solid to half way out, its rim soft, faint hairs
@@ -1358,13 +1448,24 @@ fn draw_tip(id: u16) -> Vec<u8> {
             let pieces = rubble(id);
             field(TIP_SIZE, move |x, y| pieces(x, y).0)
         }
-        CRACK => field(TIP_SIZE, |x, y| {
-            let path = (fbm(y * 4.0, 0.5, 4, 4, 181) - 0.5) * 0.5 + 0.5;
-            let branch = (fbm(y * 6.0 + 3.0, 0.2, 6, 3, 183) - 0.5) * 0.6 + 0.5;
-            let a = smooth((1.0 - (x - path).abs() / 0.03) * 2.0);
-            let b = smooth((1.0 - (x - branch).abs() / 0.015) * 2.0) * if y > 0.4 { 1.0 } else { 0.0 };
-            a.max(b) * smooth((1.0 - (y - 0.5).abs() * 2.0) * 8.0)
-        }),
+        CRACK => {
+            // a crack running down the strip, its foot meeting its head, and twigs off it to both sides
+            let path = |y: f32| 0.5 + (fbm(y * 9.0, 0.5, 9, 3, 181) - 0.5) * 0.8;
+            let tall = 1.0 / 0.183;
+            strip(CRACK, CRACK_SIDE, move |x, y| {
+                let main = smooth((1.0 - (x - path(y)).abs() / 0.035) * 2.0);
+                let twigs = (0..11).map(|k| {
+                    let from = (k as f32 + 0.5 + 0.7 * (hash(k, 3, 183) - 0.5)) / 11.0;
+                    let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    let (dx, dy) = (side * (0.2 + 0.16 * hash(k, 5, 183)), 0.5 * (hash(k, 7, 183) - 0.35));
+                    let (px, py) = (x - path(from), (y - from) * tall);
+                    let t = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                    let off = (px - dx * t).hypot(py - dy * t);
+                    smooth((1.0 - off / (0.03 * (1.0 - 0.6 * t))) * 2.0)
+                });
+                twigs.fold(main, f32::max)
+            })
+        }
         GAUZE | HATCH_ONE | HATCH_FOUR | HATCH_SOFT => {
             // short fine strokes laid side by side in a round patch with a ragged edge: one way
             // (hatching), four ways (cross-hatching, the soft one sparser and broken), or a fine
@@ -1425,16 +1526,20 @@ fn draw_tip(id: u16) -> Vec<u8> {
             let signed = if inside { d } else { -d };
             smooth((signed + round) * 200.0)
         }),
-        DASH => field(TIP_SIZE, |x, y| {
-            smooth((1.0 - (x - 0.5).abs() / 0.35) * 8.0) * smooth((1.0 - (y - 0.5).abs() / 0.12) * 8.0)
+        // (each to the measured proportions: the dash 0.56 of the strip's width and 0.52 of its height,
+        // the wave's line 0.14 of the width thick swinging 0.43 of it either side once down the strip,
+        // the zigzag's one tooth 0.14 of it across)
+        DASH => strip(DASH, TIP_SIZE, |x, y| {
+            smooth((0.28 - (x - 0.5).abs()) * 24.0) * smooth((0.26 - (y - 0.5).abs()) * 64.0)
         }),
-        WAVE => field(TIP_SIZE, |x, y| {
-            let mid = 0.5 + 0.2 * (x * TAU).sin();
-            smooth((1.0 - (y - mid).abs() / 0.08) * 3.0)
+        WAVE => strip(WAVE, TIP_SIZE, |x, y| {
+            let mid = 0.5 + 0.43 * (y * TAU).sin();
+            let slope = 0.43 * TAU * 0.39 * (y * TAU).cos();
+            smooth((0.07 - (x - mid).abs() / slope.hypot(1.0)) * 40.0 + 0.5)
         }),
-        JAGGED => field(TIP_SIZE, |x, y| {
-            let mid = 0.5 + 0.2 * (1.0 - 4.0 * ((x * 2.0).fract() - 0.5).abs());
-            smooth((1.0 - (y - mid).abs() / 0.07) * 3.0)
+        JAGGED => strip(JAGGED, TIP_SIZE, |x, y| {
+            let mid = 0.5 + 0.39 * (1.0 - 4.0 * (y - 0.5).abs());
+            smooth((0.07 - (x - mid).abs()) * 40.0 + 0.5)
         }),
         _ => field(TIP_SIZE, |x, y| smooth((1.0 - radius(x, y)) * 8.0)),
     }
@@ -2412,11 +2517,11 @@ mod tests {
         for id in 0..tip::COUNT as u16 {
             let t = tip_image(id).unwrap();
             let px = t.pixels();
-            assert_eq!(px.len(), TIP_SIZE * TIP_SIZE);
+            assert_eq!(px.len(), t.side() * t.side());
             let painted = px.iter().filter(|&&p| p > 32).count();
             assert!(painted > 40, "tip {id} ({}) is nearly empty: {painted}", TIP_NAMES[id as usize]);
             // no paint in the very corners, so a turned tip has no square edges
-            assert!(px[0] < 40 && px[TIP_SIZE * TIP_SIZE - 1] < 40, "tip {id}");
+            assert!(px[0] < 40 && px[px.len() - 1] < 40, "tip {id}");
         }
         assert!(tip_image(tip::COUNT as u16).is_none());
     }

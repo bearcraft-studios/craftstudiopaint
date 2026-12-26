@@ -93,7 +93,7 @@ impl Reference {
             return (IRect::EMPTY, Vec::new());
         }
         let shape = self.own.look.shape(dab);
-        let area = IRect::around(Vec2::new(dab.x, dab.y), shape.reach()).intersect(IRect::new(0, 0, self.w, self.h));
+        let area = shape.area(Vec2::new(dab.x, dab.y)).intersect(IRect::new(0, 0, self.w, self.h));
         if area.is_empty() {
             return (area, Vec::new());
         }
@@ -167,7 +167,7 @@ impl Reference {
 
     /// The average of `px` under the dab, weighted by its shape.
     fn under(&self, dab: &Dab, px: impl Fn(i32, i32) -> Px) -> Px {
-        let shape = Shape { picture: None, hardness: 1.0, edge: 1.0, slice: None, ..self.own.look.shape(dab) };
+        let shape = Shape { picture: None, hardness: 1.0, edge: 1.0, strip: None, ..self.own.look.shape(dab) };
         let area = IRect::around(Vec2::new(dab.x, dab.y), shape.reach()).intersect(IRect::new(0, 0, self.w, self.h));
         // (every other pixel of a big dab, as the engine looks; all of a wide one's: every other one meets a
         // screentone's dots too often or too seldom, up to 9 levels off; the many sums kept finely)

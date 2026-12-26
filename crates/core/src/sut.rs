@@ -783,7 +783,8 @@ fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> 
         for (k, id) in pictures.iter().enumerate() {
             let (png, planes) = tip_png(*id).unzip();
             let planes = planes.map_or(Value::Null, |n| int(n as i64));
-            add(place, k, *id, materials::tip_name(*id), png, [planes, Value::Null]);
+            let wide = materials::tip_image(*id).and_then(|t| t.fills().width());
+            add(place, k, *id, materials::tip_name(*id), png, [planes, wide.map_or(Value::Null, real)]);
         }
     }
     let papers = [("paper", "TextureImage", s.texture.paper), ("dualpaper", "DualTextureImage", s.dual.texture.paper)];
@@ -838,14 +839,19 @@ fn own_pictures_of(db: &sqlite::Database, s: &mut BrushSettings, node: Option<us
             builtin.filter(|b| if tip { materials::tip_name(*b) == name } else { materials::paper_name(*b) == name });
         let id = ours.or_else(|| {
             let png = r.get(xc).and_then(Value::as_bytes)?;
-            if tip {
-                return materials::add_tip_picture(tip_of(png)?, name);
-            }
+            // (a paper's canvas pixels; a tip picture's width over its height, none for a square)
             let across = col("Across").and_then(|c| match r.get(c) {
                 Some(Value::Real(v)) => Some(*v as f32),
                 Some(Value::Int(v)) => Some(*v as f32),
                 _ => None,
             });
+            if tip {
+                let mut p = tip_of(png)?;
+                if let Some(wide) = across {
+                    p.fills = materials::Fills::wide(wide);
+                }
+                return materials::add_tip_picture(p, name);
+            }
             materials::add_paper_picture(paper_of(png, across)?, name)
         });
         if let Some(id) = id {
@@ -2098,6 +2104,11 @@ mod tests {
         s.tip.pictures = vec![stripes];
         let again = read("Striped.sut", &write("Striped", s.kind, 102, &s, None)).unwrap();
         assert_eq!(again.settings.tip.pictures, vec![stripes], "the same pixels: the same picture");
+        // and one three times as wide as it is tall with its own sides
+        let wide = TipPicture::from_rgba(90, 30, &[0, 0, 0, 255].repeat(90 * 30));
+        s.tip.pictures = vec![materials::add_tip_picture(wide, "Wide").unwrap()];
+        let again = read("Wide.sut", &write("Wide", s.kind, 102, &s, None)).unwrap();
+        assert_eq!(again.settings.tip.pictures, s.tip.pictures);
     }
 
     #[test]

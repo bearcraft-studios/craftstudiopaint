@@ -1217,7 +1217,7 @@ fn draw_dots(r: &mut Raster, l: &StreamLine, s: &StreamSettings, gap: f32, hardn
             picture: None,
             flip_x: false,
             flip_y: false,
-            slice: None,
+            strip: None,
         };
         let p = l.from + dir * t;
         let reach = shape.reach().ceil() as i32;

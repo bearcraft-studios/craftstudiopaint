@@ -144,7 +144,7 @@ impl Look {
             picture: dab.picture.and_then(tip_image),
             flip_x: dab.flip_x,
             flip_y: dab.flip_y,
-            slice: dab.ribbon.map(|r| (r.u, r.reach)),
+            strip: dab.ribbon.filter(|_| dab.picture.is_some()),
         }
     }
 
@@ -551,7 +551,7 @@ impl StrokePaint {
             return None;
         }
         let shape = self.look.shape(dab);
-        let area = IRect::around(Vec2::new(dab.x, dab.y), shape.reach()).intersect(self.look.before.bounds());
+        let area = shape.area(Vec2::new(dab.x, dab.y)).intersect(self.look.before.bounds());
         (!area.is_empty()).then_some((shape, area))
     }
 
@@ -1029,8 +1029,9 @@ mod tests {
     use super::*;
     use crate::dynamics::Effector;
     use crate::materials::{paper, tip};
-    use crate::stroke::{Ribbon, Sample, SprayDisc, StrokeEngine};
+    use crate::stroke::{Sample, SprayDisc, StrokeEngine};
     use crate::subtool::{AntiAliasing, BlendMode, Length, Texture, TextureMode};
+    use crate::tip::Strip;
 
     fn dab(x: f32, y: f32, radius: f32) -> Dab {
         Dab {
@@ -1056,6 +1057,11 @@ mod tests {
             dual: false,
             spray: None,
         }
+    }
+
+    /// A ribbon's piece run `length` to the right, `half` its width, a whole picture upright on it.
+    fn piece(length: f32, half: f32) -> Strip {
+        Strip { start: (-length, 0.0), start_way: (0.0, 1.0), halves: (half, half), along: (0.0, 1.0), turns: 1 }
     }
 
     fn pen(opacity: f32, aa: AntiAliasing) -> BrushSettings {
@@ -1769,6 +1775,7 @@ mod tests {
         s.ink.mixing = ColourMixing::RunningColour;
         s.ink.colour_stretch = 40.0;
         let at = |k: usize| Dab {
+            colour: red(),
             paint_amount: 0.5,
             paint_density: 0.6,
             blur: 20.0,
@@ -1784,10 +1791,16 @@ mod tests {
         p.flush(&mut once);
         assert!(p.work().stamped > 0 && p.waits() == 0);
         assert!(!p.add(&[dab(-400.0, 100.0, 50.0)]));
-        // a frame with no time at all lays one of them; the tail waits with the others
+        // a frame with no time at all lays one of them; the tail waits with the others, and the frame that lays
+        // the last of them shows it too: what a pen at rest leaves on the screen is all there
         let mut parts = layer.clone();
         let mut p = StrokePaint::new(&layer, &s, red(), 1);
         let (kept, tail) = dabs.split_at(10);
+        let mut rests = layer.clone();
+        let mut at_once = StrokePaint::new(&layer, &s, red(), 1);
+        at_once.add(kept);
+        at_once.flush_with_tail(tail, &mut rests);
+        assert!(rests.pixel(1080, 450) != layer.pixel(1080, 450));
         p.add(kept);
         for left in (0..10).rev() {
             p.flush_within(tail, Duration::ZERO, &mut parts);
@@ -1795,6 +1808,7 @@ mod tests {
             // (only the tail's last dab reaches this far)
             assert_eq!(parts.pixel(1080, 450) != layer.pixel(1080, 450), left == 0, "{left}");
         }
+        assert_eq!(apart(&parts, &rests), 0);
         // and in the end it is the stroke laid at one go
         p.add(tail);
         p.finish(&mut parts);
@@ -1907,7 +1921,7 @@ mod tests {
                     thickness: if k % 3 == 0 { 0.6 } else { 1.0 },
                     dual: k % 4 == 1,
                     picture: if k % 7 == 3 { toned } else { None },
-                    ribbon: (k % 9 == 5).then_some(Ribbon { u: 0.4, reach: 3.0 }),
+                    ribbon: (k % 14 == 10).then_some(piece(6.0, radius)),
                     ..dab(-60.0 + f * 27.0, 350.0 + (f * 0.6).sin() * 300.0, radius)
                 }
             })
@@ -2718,10 +2732,10 @@ mod tests {
         assert!(layer.pixel(50, 50)[3] > 200);
         assert_eq!(layer.pixel(2, 2)[3], 0);
         let mut layer = Raster::new(100, 100);
-        let strip = Dab { ribbon: Some(Ribbon { u: 0.5, reach: 2.0 }), ..blot };
+        let strip = Dab { ribbon: Some(piece(8.0, 15.0)), ..blot };
         StrokePaint::new(&layer, &s, Rgba::BLACK, 1).paint(&[strip], &mut layer);
-        assert!(layer.pixel(50, 50)[3] > 200);
-        assert_eq!(layer.pixel(60, 50)[3], 0);
+        assert!(layer.pixel(46, 50)[3] > 200);
+        assert_eq!((layer.pixel(51, 50)[3], layer.pixel(40, 50)[3]), (0, 0));
     }
 
     #[test]

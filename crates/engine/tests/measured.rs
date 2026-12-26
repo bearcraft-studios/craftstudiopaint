@@ -507,9 +507,9 @@ fn a_wash_pressed_lightly_through_a_paper_on_each_dab_is_pale_and_whole() {
     s.texture.emphasize = true;
     s.texture.per_dab = true;
     s.texture.mode = TextureMode::Subtract;
-    let laid = |pressure: f32| {
+    let of = |s: &BrushSettings, pressure: f32| {
         let mut layer = Raster::new(400, 100);
-        stroke_on(&mut layer, &s, (20.0, 380.0, 50.0), pressure, Rgba::BLACK);
+        stroke_on(&mut layer, s, (20.0, 380.0, 50.0), pressure, Rgba::BLACK);
         let band: Vec<f32> = (40..60)
             .flat_map(|y| (100..300).map(move |x| (x, y)))
             .map(|(x, y)| f32::from(layer.pixel(x, y)[3]) / 255.0)
@@ -521,11 +521,29 @@ fn a_wash_pressed_lightly_through_a_paper_on_each_dab_is_pale_and_whole() {
         println!("pressed {pressure}: {mean:.3} laid, {clear:.3} clear, spread {spread:.3}");
         (mean, clear, spread)
     };
+    let laid = |pressure: f32| of(&s, pressure);
     let (light, clear, spread) = laid(0.2);
     assert!(clear < 0.05, "{clear} of a light wash clear");
     assert!((0.2..0.8).contains(&light) && spread > 0.02, "{light} laid, its grain {spread}");
     let (middle, full) = (laid(0.45).0, laid(1.0).0);
-    assert!(light < middle && middle < full && full > 0.9, "{light}, {middle}, {full}");
+    // (a fully pressed soft tip isn't whole through a paper this dark: the measured pencil's line, whose
+    // paper is taken away so too, peaks at 0.77; for a paper of 0.32 on average the sums, worked out apart,
+    // give 0.29, 0.53 and 0.80)
+    let mean = craftstudiopaint_engine::materials::paper_image(paper::ROUGH).map_or(0.0, |p| p.mean());
+    println!("the paper {mean:.3} on average");
+    assert!((0.28..0.36).contains(&mean), "{mean}");
+    assert!(light < middle && middle < full && (0.75..0.85).contains(&full), "{light}, {middle}, {full}");
+    // pressed fully the dab's share is all of it: the same paper, not emphasised, takes as much; it takes
+    // all of a faint dab too
+    let mut whole = s.clone();
+    whole.texture.density = 100.0;
+    whole.texture.emphasize = false;
+    let mut shared = s.clone();
+    shared.texture.density = 10.0;
+    let [(all, ..), (own, ..)] = [&whole, &shared].map(|s| of(s, 1.0));
+    assert!((all - own).abs() < 0.004, "{own} emphasised, {all} not");
+    let [(_, specks, _), (_, pale, _)] = [&whole, &shared].map(|s| of(s, 0.2));
+    assert!(specks > 0.8 && pale < specks / 2.0, "{specks} clear, {pale} emphasised");
 }
 
 /// The pencil laid on its side (`upright`, full pressure, leaning across) along y = 100 at 400

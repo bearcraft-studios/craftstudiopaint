@@ -664,7 +664,7 @@ impl Look {
     pub fn picking(shape: Shape<'static>, step: i32) -> Shape<'static> {
         let wide = step.max(1) as f32;
         let radius = shape.radius + (wide - 1.0) / 2.0;
-        Shape { picture: None, hardness: 1.0, edge: wide, slice: None, radius, ..shape }
+        Shape { picture: None, hardness: 1.0, edge: wide, strip: None, radius, ..shape }
     }
 }
 

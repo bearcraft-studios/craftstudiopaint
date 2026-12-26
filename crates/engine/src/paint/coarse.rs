@@ -18,7 +18,7 @@ use crate::colour::Rgba;
 use crate::geom::IRect;
 use crate::raster::Raster;
 use crate::rows::{Four, ROW};
-use crate::stroke::{Dab, Ribbon, SprayDisc};
+use crate::stroke::{Dab, SprayDisc};
 use crate::subtool::{AntiAliasing, BlendMode, BrushSettings, ColourMixing, Length, Quality, Texture};
 
 /// The stroke on its larger cells.
@@ -115,7 +115,7 @@ impl Coarse {
                 dx: dab.dx * k,
                 dy: dab.dy * k,
                 colour: Rgba { r, g, b, ..dab.colour },
-                ribbon: dab.ribbon.map(|r| Ribbon { reach: r.reach * k, ..r }),
+                ribbon: dab.ribbon.map(|r| r.scaled(k)),
                 spray: dab.spray.map(|s| SprayDisc { x: s.x * k, y: s.y * k, radius: s.radius * k }),
                 ..*dab
             }
@@ -441,6 +441,67 @@ mod tests {
         // with no paint of its own it lays what lies under it, on either side
         let (left, right) = (pixel_on_line(&low, 0.25), pixel_on_line(&low, 0.75));
         assert!(left[0] > left[1] && right[1] > right[0], "{left:?} {right:?}");
+    }
+
+    /// A ribbon's piece is as long and as wide on larger cells, and lies where it does on fine ones.
+    #[test]
+    fn a_ribbons_piece_is_as_large_at_a_low_quality() {
+        use crate::materials::tip::INK_BLOT;
+        use crate::tip::Strip;
+        let strip =
+            Strip { start: (-60.0, 0.0), start_way: (0.0, 1.0), halves: (20.0, 20.0), along: (0.0, 1.0), turns: 1 };
+        let under = Raster::new(200, 100);
+        let laid = |quality| {
+            let mut s = pen(quality);
+            s.set_size_px(40.0);
+            let one = Dab { x: 120.0, y: 50.0, radius: 20.0, angle: 0.0, ..dabs(&s)[0] };
+            let one = Dab { picture: Some(INK_BLOT), ribbon: Some(strip), ..one };
+            let mut layer = under.clone();
+            let mut p = StrokePaint::new(&under, &s, Rgba::BLACK, 3);
+            p.paint(&[one], &mut layer);
+            p.finish(&mut layer);
+            layer
+        };
+        let ink = |r: &Raster| (0..200 * 100).map(|i| u64::from(r.pixel(i % 200, i / 200)[3])).sum::<u64>() as f64;
+        let high = laid(Quality::High);
+        assert!(high.pixel(90, 50)[3] > 200);
+        for low in [laid(Quality::Medium), laid(Quality::Low)] {
+            assert!(low.pixel(90, 50)[3] > 200);
+            assert!((ink(&low) / ink(&high) - 1.0).abs() < 0.1, "{} of {}", ink(&low), ink(&high));
+            // (a cell's softness past its ends and sides, no more)
+            for (x, y) in [(50, 50), (130, 50), (90, 22), (90, 78)] {
+                assert_eq!(low.pixel(x, y)[3], 0, "{x}, {y}");
+            }
+        }
+    }
+
+    /// A paper held against each faint dab takes as much of it on larger cells, its density emphasised or not.
+    #[test]
+    fn a_paper_takes_as_much_of_a_faint_stroke_at_a_low_quality() {
+        use crate::materials::paper;
+        use crate::subtool::TextureMode;
+        let clear = Raster::new(300, 200);
+        for (emphasize, mode) in [false, true].into_iter().flat_map(|e| {
+            [TextureMode::Subtract, TextureMode::Compare, TextureMode::Multiply].into_iter().map(move |m| (e, m))
+        }) {
+            let ink = |quality, papered: bool| {
+                let mut s = pen(quality);
+                s.set_size_px(40.0);
+                s.tip.flow = 20.0;
+                if papered {
+                    let paper = Some(paper::ROUGH);
+                    s.texture = Texture { paper, density: 10.0, mode, emphasize, per_dab: true, ..Texture::none() };
+                }
+                let r = drawn(&s, &clear);
+                (0..300 * 200).map(|i| u64::from(r.pixel(i % 300, i / 300)[3])).sum::<u64>() as f64
+            };
+            let left = |quality| ink(quality, true) / ink(quality, false);
+            let high = left(Quality::High);
+            assert!((0.05..0.99).contains(&high), "{mode:?} {emphasize}: {high}");
+            for low in [left(Quality::Medium), left(Quality::Low)] {
+                assert!((low - high).abs() < 0.04, "{mode:?} {emphasize}: {low} of {high}");
+            }
+        }
     }
 
     #[test]
