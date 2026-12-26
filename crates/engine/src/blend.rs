@@ -386,37 +386,19 @@ pub struct PaperTone {
     pub emphasized: bool,
 }
 
-/// The density from which a dab takes the whole of a subtracting paper (the lightest measured that does,
-/// 0.66: the dry-brush ink's at a quarter of the pressure).
-const WHOLE_PAPER_FROM: f32 = 0.65;
-
-/// How much of its paint a dab lays, as a texture on each dab goes by it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DabShare {
-    /// Its density, 0..1.
-    pub laid: f32,
-    /// Its density before it was brought down for the gap, 0..1: what the many close dabs it is one of
-    /// lay between them.
-    pub before_gap: f32,
-}
-
-/// [`texture`] for a paper that may be emphasised and, with a texture on each dab, for one dab (none:
-/// the whole stroke at once).
+/// [`texture`] for a paper that may be emphasised and, with a texture on each dab, for a dab laying
+/// `dab` (its density, 0..1; none: the whole stroke at once).
 ///
-/// On a dab a texture that cuts the stroke off takes no more than the dab's share of the paper, so that
-/// a faint dab keeps its shape. For subtract that is the whole paper from a density of about two thirds
-/// up (measured: the dry-brush ink's lines pressed lightly lay up to half more with any less taken) and
-/// below it as much less as the dab is fainter (seen: a watercolour brush whose density follows the
-/// pressure lays an even pale wash pressed lightly, where the whole paper taken from each dab left
-/// specks of it). It goes by the density before the gap's share: the many faint dabs a narrow gap makes
-/// of one meet the whole paper between them (measured: the pencil on its side shades with a grain a
-/// twentieth to a sixth clear). Compare, height and an emphasised outline take the share the dab lays,
-/// an emphasised subtract or compare the whole. Outline adds the stroke only as far as the texture is
-/// dense: at half density 1.5 d less half the paper. An emphasised texture has the paper's contrast
-/// raised ten times by its density about the paper's mean, so that a density of 10 shows the paper as it
-/// is and higher ones cut it out hard; height isn't emphasised.
+/// On a dab subtract and compare hold the whole paper against it, however faint it is (measured: the
+/// pencil on its side, faint dabs over a paper of 20 %, shades with a grain a twentieth to a sixth clear;
+/// its line and the dry-brush ink's pressed lightly lay the measured ink so). An emphasised paper takes
+/// no more than the dab's own share of it in every mode that cuts the stroke off, so that a faint dab
+/// keeps its shape and a light wash its whole width; so does height. Outline adds the stroke only as far
+/// as the texture is dense: at half density 1.5 d less half the paper. An emphasised texture has the
+/// paper's contrast raised ten times by its density about the paper's mean, so that a density of 10
+/// shows the paper as it is and higher ones cut it out hard; height isn't emphasised.
 #[inline]
-pub fn texture_on(mode: TextureMode, d: f32, paper: PaperTone, strength: f32, dab: Option<DabShare>) -> f32 {
+pub fn texture_on(mode: TextureMode, d: f32, paper: PaperTone, strength: f32, dab: Option<f32>) -> f32 {
     if !(d.is_finite() && d > 0.0) {
         return 0.0;
     }
@@ -426,7 +408,7 @@ pub fn texture_on(mode: TextureMode, d: f32, paper: PaperTone, strength: f32, da
     if mode == TextureMode::Height {
         let v = match dab {
             // each dab's height rises against its share of the paper, no higher than the dab lays
-            Some(DabShare { laid: f, .. }) => (10.0 * k * d - f * t).min(f),
+            Some(f) => (10.0 * k * d - f * t).min(f),
             None => height(d, t, k),
         };
         return if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
@@ -434,15 +416,13 @@ pub fn texture_on(mode: TextureMode, d: f32, paper: PaperTone, strength: f32, da
     let (emphasized, mean) = (paper.emphasized, paper.mean);
     let k = if emphasized { 10.0 * k } else { k };
     let t = if emphasized { (mean + k * (t - mean)).clamp(0.0, 1.0) } else { 1.0 - k * (1.0 - t) };
-    // the dab's share of what is taken away: an emphasised texture takes the whole of it
-    let f = dab.map_or(1.0, |d| d.laid);
-    let (share, taken) =
-        if emphasized { (1.0, 1.0) } else { (f, dab.map_or(1.0, |d| (d.before_gap / WHOLE_PAPER_FROM).min(1.0))) };
+    // how much of the paper is held against the dab
+    let f = if emphasized { dab.unwrap_or(1.0) } else { 1.0 };
     let textured = match mode {
         TextureMode::Normal => d * (t + if emphasized { 1.0 - mean } else { 0.5 }),
         TextureMode::Multiply => d * t,
-        TextureMode::Subtract => d - taken * (1.0 - t),
-        TextureMode::Compare => d.min(share * t),
+        TextureMode::Subtract => d - f * (1.0 - t),
+        TextureMode::Compare => d.min(f * t),
         // outline and hard mix measured alike at a full density: the paper's dark parts eat the
         // stroke's thin rim
         TextureMode::Outline if emphasized => (d - 0.5) * k + 0.5 - f * (1.0 - t),
@@ -952,31 +932,26 @@ mod tests {
     }
 
     #[test]
-    fn a_texture_on_each_dab_takes_the_dabs_share_away() {
-        let on = |mode, d: f32, t: f32, k: f32, laid: f32, before_gap: f32| {
-            let paper = PaperTone { t, mean: 0.5, emphasized: false };
-            texture_on(mode, d, paper, k, Some(DabShare { laid, before_gap }))
+    fn an_emphasised_paper_takes_a_dabs_share_away_and_a_plain_one_all_of_it() {
+        let on = |mode, emphasized: bool, d: f32, t: f32, k: f32, f: f32| {
+            texture_on(mode, d, PaperTone { t, mean: 0.5, emphasized }, k, Some(f))
         };
-        // a faint dab (a tenth) keeps its shape: what is taken from a full one, a tenth of it here
         let (compare, subtract) = (TextureMode::Compare, TextureMode::Subtract);
-        for t in [0.0, 0.3, 0.8, 1.0] {
-            let (full, faint) = (on(compare, 0.9, t, 0.6, 1.0, 1.0), on(compare, 0.09, t, 0.6, 0.1, 0.1));
-            assert!((full - faint * 10.0).abs() < 1e-4, "at {t}: {full}, {faint}");
-            // subtract from two thirds down; above it takes all of it
-            let (full, faint) = (on(subtract, 0.6, t, 0.6, 0.65, 0.65), on(subtract, 0.06, t, 0.6, 0.065, 0.065));
-            assert!((full - faint * 10.0).abs() < 1e-4, "at {t}: {full}, {faint}");
-            assert!((on(subtract, 0.6, t, 0.6, 0.9, 0.9) - full).abs() < 1e-5);
+        // emphasised (a density of 10: the paper as it is), a faint dab keeps its shape: a tenth of what
+        // a full one lays
+        for mode in [compare, subtract, TextureMode::Outline] {
+            for t in [0.0, 0.3, 0.8, 1.0] {
+                let (full, faint) = (on(mode, true, 0.9, t, 0.1, 1.0), on(mode, true, 0.09, t, 0.1, 0.1));
+                let cut = if mode == TextureMode::Outline { 0.09 - 0.1 * (1.0 - t) } else { full / 10.0 };
+                assert!((faint - cut.max(0.0)).abs() < 1e-4, "{mode:?} at {t}: {full}, {faint}");
+            }
         }
-        // a denser dab never lays less
-        for t in [0.2, 0.5, 0.8] {
-            let laid: Vec<f32> = (0..=20).map(|k| k as f32 / 20.0).map(|f| on(subtract, f, t, 1.0, f, f)).collect();
-            assert!(laid.is_sorted(), "{laid:?}");
-        }
-        // one of the many close dabs a full one is made of: subtract bites whole, nothing is left of it
-        // on a dark part, little on a light one
-        assert_eq!(on(TextureMode::Subtract, 0.09, 0.8, 0.6, 0.1, 1.0), 0.0);
-        assert!((on(TextureMode::Subtract, 0.09, 0.95, 0.6, 0.1, 1.0) - 0.06).abs() < 1e-5);
-        assert!((on(TextureMode::Height, 0.05, 0.5, 1.0, 0.1, 1.0) - 0.1).abs() < 1e-6);
+        // plain, the whole paper is held against it: subtract leaves nothing of it on a dark part and
+        // little on a light one, compare all of it where the paper holds more
+        assert_eq!(on(subtract, false, 0.09, 0.8, 0.6, 0.1), 0.0);
+        assert!((on(subtract, false, 0.09, 0.95, 0.6, 0.1) - 0.06).abs() < 1e-5);
+        assert!((on(compare, false, 0.09, 0.5, 0.6, 0.1) - 0.09).abs() < 1e-6);
+        assert!((on(TextureMode::Height, false, 0.05, 0.5, 1.0, 0.1) - 0.1).abs() < 1e-6);
     }
 
     #[test]

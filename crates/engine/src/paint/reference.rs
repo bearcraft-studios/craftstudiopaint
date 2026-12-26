@@ -110,8 +110,7 @@ impl Reference {
             let v = match &paper {
                 Some(p) => {
                     let tone = blend::PaperTone { t: p.tone(x, y), mean: p.mean, emphasized: p.emphasized };
-                    let share = blend::DabShare { laid: dab.flow, before_gap: dab.flow_before_gap };
-                    blend::texture_on(p.mode, v * dab.flow, tone, dab.texture_density, Some(share))
+                    blend::texture_on(p.mode, v * dab.flow, tone, dab.texture_density, Some(dab.flow))
                 }
                 None => v * dab.flow,
             };

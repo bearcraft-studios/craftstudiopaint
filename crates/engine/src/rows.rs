@@ -196,7 +196,7 @@ pub(crate) fn textured(
     tones: &[f32],
     paper: (f32, bool),
     strength: &Row,
-    dab: Option<blend::DabShare>,
+    dab: Option<f32>,
 ) {
     let (mean, emphasized) = paper;
     by_mode!(mode, TextureMode [
@@ -349,8 +349,7 @@ mod tests {
             assert_eq!(back, under);
             let (tones, strength) = (some(seed + 500), some(seed + 600));
             for mode in TextureMode::ALL {
-                let share = |laid, before_gap| Some(blend::DabShare { laid, before_gap });
-                let dabs = [None, share(0.3, 0.3), share(0.05, 0.9), share(0.7, 0.7)];
+                let dabs = [None, Some(0.3), Some(0.05), Some(0.7)];
                 for (emphasized, dab) in [false, true].into_iter().flat_map(|e| dabs.map(|d| (e, d))) {
                     let mut row = a;
                     textured(mode, &mut row, &tones, (0.6, emphasized), &strength, dab);

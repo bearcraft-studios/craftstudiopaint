@@ -151,9 +151,6 @@ pub struct Dab {
     pub flip_y: bool,
     /// This dab's own opacity (brush density), 0..1.
     pub flow: f32,
-    /// The same before it was brought down for the gap ([`crate::subtool::BrushTip::adjust_flow_by_gap`]):
-    /// the share of a texture that a dab takes with it.
-    pub flow_before_gap: f32,
     /// The stroke's most opacity here, 0..1.
     pub opacity: f32,
     /// The texture's density here, 0..1.
@@ -1185,7 +1182,6 @@ impl Walker {
             t if spray.on => t,
             t => Walker::squash(t, size),
         };
-        let flow_before_gap = flow.clamp(0.0, 1.0);
         if tip.adjust_flow_by_gap {
             // each dab's density follows the gap actually laid (measured), which the interval's own
             // chance stays out of (measured: the spatter's random interval; fitted: the clouds' lines
@@ -1234,7 +1230,6 @@ impl Walker {
             flip_x: false,
             flip_y: false,
             flow: flow.clamp(0.0, 1.0),
-            flow_before_gap,
             opacity: opacity.clamp(0.0, 1.0),
             texture_density: texture_density.clamp(0.0, 1.0),
             colour,
@@ -1403,7 +1398,6 @@ impl Walker {
                 flip_x,
                 flip_y,
                 flow: base.flow * own_flow,
-                flow_before_gap: base.flow_before_gap * own_flow,
                 opacity,
                 colour,
                 sub,

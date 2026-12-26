@@ -495,15 +495,16 @@ fn row_means(layer: &Raster) -> Vec<f32> {
 fn a_wash_pressed_lightly_through_a_paper_on_each_dab_is_pale_and_whole() {
     use craftstudiopaint_engine::materials::paper;
     use craftstudiopaint_engine::subtool::{Gap, TextureMode};
-    // a watercolour brush (53 px, its density by the pressure, a dense paper taken away on each dab):
-    // pressed lightly it lays a pale wash with the paper's grain in it (seen), not specks of it (the
-    // whole paper taken from each faint dab left 97 % of it clear)
+    // a watercolour brush (53 px, its density by the pressure, an emphasised paper taken away on each
+    // dab): pressed lightly it lays a pale wash with the paper's grain in it (seen), not specks of it
+    // (the whole paper taken from each faint dab left 97 % of it clear)
     let mut s = BrushSettings::round(53.0);
     s.tip.hardness = 40.0;
     s.tip.flow_effector = Effector::pressure(0.0);
     s.stroke.gap = Gap::Narrow;
     s.texture.paper = Some(paper::ROUGH);
-    s.texture.density = 60.0;
+    s.texture.density = 6.0;
+    s.texture.emphasize = true;
     s.texture.per_dab = true;
     s.texture.mode = TextureMode::Subtract;
     let laid = |pressure: f32| {

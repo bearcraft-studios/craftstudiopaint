@@ -11,7 +11,6 @@ use super::paper::PaperMap;
 use super::planes::{Grid, Held, Place, SIDE, Slot, TILE_PX, opened, part_mut};
 use super::{Look, build_held};
 use crate::area::Side;
-use crate::blend::DabShare;
 use crate::geom::IRect;
 use crate::rows::{self, ROW, Row};
 use crate::tip::{Across, Covers, Laid};
@@ -23,8 +22,6 @@ pub(super) struct Stamp {
     /// The canvas's pixels it may reach.
     pub area: IRect,
     pub flow: f32,
-    /// The flow before it was brought down for the gap (see [`DabShare`]).
-    pub flow_before_gap: f32,
     pub opacity: f32,
     /// Its texture's density.
     pub density: f32,
@@ -110,8 +107,7 @@ impl<'a> Reach<'a> {
         if let Some((tones, map)) = &self.paper {
             let from = gy.rem_euclid(SIDE as i32) as usize * SIDE + i;
             let tones = tones.get(from..from + n).unwrap_or(&[]);
-            let share = DabShare { laid: flow, before_gap: self.stamp.flow_before_gap };
-            rows::textured(map.mode, row, tones, (map.mean, map.emphasized), &self.strength, Some(share));
+            rows::textured(map.mode, row, tones, (map.mean, map.emphasized), &self.strength, Some(flow));
         }
         true
     }
