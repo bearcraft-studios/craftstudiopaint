@@ -20,6 +20,8 @@
 //! hundreds of tiles, so what costs nothing to know is known first: which tiles a dab covers whole or not
 //! at all ([`crate::tip`]), and which hold all the paint it could lay ([`planes::Mark`]). A tile whose
 //! pixels stay as they were is left as it was, for the canvas and the graphics card too.
+//!
+//! At a lower quality a stroke is painted on larger cells, stretched over the layer ([`coarse`]).
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,6 +37,7 @@ use crate::stroke::{Dab, SprayDisc};
 use crate::subtool::{BrushSettings, ColourMixing, DualMode};
 use crate::tip::Shape;
 
+mod coarse;
 mod edge;
 mod lay;
 mod mix;
@@ -44,6 +47,7 @@ mod planes;
 mod reference;
 mod stamp;
 
+use coarse::Coarse;
 use mix::{Averages, Carried, MIXING_OPACITY_POWER, Paint};
 use paper::{PAPERS_KEPT, PaperMap};
 use planes::{Bins, Grid, Held, Place, Planes, TILE_PX};
@@ -232,6 +236,8 @@ pub struct StrokePaint {
     /// share it).
     sprayed: Option<(SprayDisc, f32, Option<Arc<Side>>)>,
     work: Work,
+    /// The stroke on larger cells, at a lower quality: that is painted then, and no numbers are kept here.
+    coarse: Option<Box<Coarse>>,
 }
 
 /// A tile being worked out for a frame: its numbers and its layer's tile, taken out meanwhile.
@@ -381,6 +387,7 @@ impl StrokePaint {
             fence: None,
             sprayed: None,
             work: Work::default(),
+            coarse: Coarse::new(before, settings, colour, seed),
         }
     }
 
@@ -388,6 +395,9 @@ impl StrokePaint {
     /// vector line whose opacity was set at its control points). Before the first dab.
     pub fn cap_each_pixel(&mut self) {
         self.look.has.cap = true;
+        if let Some(c) = &mut self.coarse {
+            c.cap_each_pixel();
+        }
     }
 
     /// The layer's picture before the stroke.
@@ -397,12 +407,13 @@ impl StrokePaint {
 
     /// Everything the stroke has touched so far.
     pub fn touched(&self) -> IRect {
-        self.touched
+        let fine = |c: &Coarse| c.fine(c.stroke().touched()).intersect(self.look.before.bounds());
+        self.coarse.as_deref().map_or(self.touched, fine)
     }
 
     /// How much it worked at so far.
     pub fn work(&self) -> Work {
-        self.work
+        self.coarse.as_ref().map_or(self.work, |c| c.stroke().work())
     }
 
     /// Keeps each pixel's opacity as it was before the stroke (the layer's transparent pixels
@@ -418,8 +429,12 @@ impl StrokePaint {
         self.look.whole = on;
     }
 
-    /// Each dab's paint stops at the lines of `fence`, on the side its centre is on.
+    /// Each dab's paint stops at the lines of `fence`, on the side its centre is on (pixel by pixel, whatever
+    /// the quality: larger cells reach over them).
     pub fn hold(&mut self, fence: Option<Arc<Fence>>) {
+        if fence.is_some() {
+            self.coarse = None;
+        }
         self.fence = fence;
     }
 
@@ -656,6 +671,9 @@ impl StrokePaint {
     /// them, with them. (Only a brush that works long at each dab is cut short so: the others' dabs are laid all
     /// at once, tile by tile, which costs less than in parts.)
     pub fn flush_within(&mut self, tail: &[Dab], most: Duration, target: &mut Raster) -> IRect {
+        if let Some(c) = &mut self.coarse {
+            return c.flush(&self.look, &std::mem::take(&mut self.coming), tail, target);
+        }
         let t = Instant::now();
         self.take_up(most, target);
         let tail = if self.coming.is_empty() { tail } else { &[] };
@@ -831,8 +849,11 @@ impl StrokePaint {
     /// The stroke is worked out again from scratch with `dabs` (its end corrected); returns the
     /// pixels that may have changed.
     pub fn redo(&mut self, dabs: &[Dab], target: &mut Raster) -> IRect {
-        let old = self.touched.union(std::mem::replace(&mut self.pending, IRect::EMPTY)).union(self.shown);
         self.coming.clear();
+        if let Some(c) = &mut self.coarse {
+            return c.redo(&self.look, dabs, target);
+        }
+        let old = self.touched.union(std::mem::replace(&mut self.pending, IRect::EMPTY)).union(self.shown);
         self.waiting.clear();
         self.held_up = 0;
         for held in &mut self.planes.tiles {
@@ -856,6 +877,9 @@ impl StrokePaint {
     /// pixels changed.
     pub fn finish(&mut self, target: &mut Raster) -> IRect {
         let flushed = self.flush(target);
+        if let Some(c) = &mut self.coarse {
+            return flushed.union(c.finish(&self.look, target));
+        }
         let w = &self.look.s.water_edge;
         if !(w.on && w.after_stroke) || self.touched.is_empty() {
             return flushed;

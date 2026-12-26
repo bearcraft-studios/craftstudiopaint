@@ -512,7 +512,9 @@ const MIXING_NAMES: [&str; 3] = ["Blend", "Running color", "Smear"];
 const MIXING_MODE_NAMES: [&str; 2] = ["Standard", "Perceptual"];
 const BRIGHTNESS_NAMES: [&str; 5] = ["None", "Low", "Medium", "High", "Highest"];
 const QUALITY_NAMES: [&str; 4] =
-    ["High quality (default)", "Medium quality (faster)", "Low quality (fastest)", "Automatic"];
+    ["Automatic", "High quality (default)", "Medium quality (faster)", "Low quality (fastest)"];
+/// The qualities as the row lists them (their stored numbers go from the high one to the automatic).
+const QUALITIES: [Quality; 4] = [Quality::Automatic, Quality::High, Quality::Medium, Quality::Low];
 const DUAL_MODE_NAMES: [&str; 13] = [
     "Normal",
     "Multiply",
@@ -691,7 +693,15 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
         ),
         shown::JITTER_TARGET => panels::palette_row(id, s).map(|r| PropertyRow { label: "Change:".into(), ..r })?,
         shown::ANTI_ALIASING => panels::palette_row(id, s)?,
-        QUALITY => new_row(id, "Speed and Quality", list(&QUALITY_NAMES, s.quality.code() as usize)),
+        // (the brushes that lay their mixed colours straight on the layer are always worked whole)
+        QUALITY => grey(
+            new_row(
+                id,
+                "Speed and Quality",
+                list(&QUALITY_NAMES, QUALITIES.iter().position(|q| *q == s.quality).unwrap_or(0)),
+            ),
+            !s.ink.mixing.paints_directly(),
+        ),
         PRESETS => grey(new_row(id, "Current brush shape", list(&["(none)"], 0)), false),
         TIP_SHAPE => new_row(
             id,
@@ -924,7 +934,7 @@ pub fn set(e: &mut Editor, id: u32, value: f32) -> bool {
         STROKE_SATURATION => s.jitter.stroke_saturation = unit(value, 0.0, 100.0),
         STROKE_LUMINOSITY => s.jitter.stroke_luminosity = unit(value, 0.0, 100.0),
         STROKE_SUB_COLOUR => s.jitter.stroke_sub_colour = unit(value, 0.0, 100.0),
-        QUALITY => s.quality = Quality::from_code(index.min(3) as i32),
+        QUALITY => s.quality = QUALITIES.get(index.min(3)).copied().unwrap_or(s.quality),
         TIP_SHAPE => s.tip.pictures = if index == 1 { initial_tip } else { Vec::new() },
         FLIP_H => s.tip.flip_horizontal = flip(index),
         FLIP_V => s.tip.flip_vertical = flip(index),
@@ -1356,6 +1366,25 @@ mod tests {
             assert_eq!(rows(&e, category_of(*id).unwrap()).iter().filter(|r| r.row.item == *id).count(), 1);
         }
         assert_eq!(CATEGORIES.iter().filter(|c| c.1).count(), 8);
+    }
+
+    #[test]
+    fn the_quality_row_sets_the_quality_it_names() {
+        let mut e = editor();
+        let names = ["Automatic", "High quality (default)", "Medium quality (faster)", "Low quality (fastest)"];
+        let all = [Quality::Automatic, Quality::High, Quality::Medium, Quality::Low];
+        for (i, (name, quality)) in names.into_iter().zip(all).enumerate() {
+            assert!(set(&mut e, QUALITY, i as f32));
+            assert_eq!(e.settings().quality, quality);
+            let Control::Choice { options, selected } = find(&e, QUALITY).unwrap().control else { panic!() };
+            assert_eq!(options.get(selected as usize).map(String::as_str), Some(name));
+        }
+        // the brushes that mix colours take it only when they smear
+        for mixing in [ColourMixing::None, ColourMixing::Smear, ColourMixing::Blend, ColourMixing::RunningColour] {
+            e.tools_mut().settings_mut().ink.mixing = mixing;
+            let takes = matches!(mixing, ColourMixing::None | ColourMixing::Smear);
+            assert_eq!(find(&e, QUALITY).unwrap().enabled, takes, "{mixing:?}");
+        }
     }
 
     /// The tool settings' labels for a sub tool whose list is `list`, in order.

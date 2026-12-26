@@ -1135,6 +1135,8 @@ fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32) -> B
     // soft bloom 4.2 to 1.9 levels, the dry wash 2.6 to 1.9, the finger tip 4.1 to 3.4, the round
     // and flat watercolours a little)
     s.water_edge.on = false;
+    // as fine at any "Speed and Quality" (seen: a pen's row stays smooth at the low one)
+    s.quality = craftstudiopaint_engine::subtool::Quality::High;
     s
 }
 
@@ -1279,6 +1281,16 @@ mod tests {
         assert_eq!(px(0, 470).1, 255);
         // measured 939 px down the track (its left 173): white at 174..178, #7F7F7F at 179..184
         assert!(px(3, 939).0 >= 250 && (125..=128).contains(&px(8, 939).0), "{:?} {:?}", px(3, 939), px(8, 939));
+    }
+
+    #[test]
+    fn a_preview_is_as_fine_at_any_quality() {
+        use craftstudiopaint_engine::subtool::Quality;
+        let at = |quality: Quality| {
+            let s = BrushSettings { quality, ..BrushSettings::round(10.0) };
+            stroke_preview(&s, 120, 40, 1.0, PreviewShape { half: 50.0, ..straight_line(1.0, 200.0) }, 0, None)
+        };
+        assert!(at(Quality::Low) == at(Quality::High) && at(Quality::Low).iter().any(|v| *v > 0));
     }
 
     #[test]

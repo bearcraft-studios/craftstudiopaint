@@ -549,7 +549,8 @@ impl JitterTarget {
     }
 }
 
-/// Speed against quality for big brushes.
+/// Speed against quality for big brushes: how large the cells are that a stroke is worked on (see
+/// `paint::coarse`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Quality {
     High,
