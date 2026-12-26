@@ -3,10 +3,16 @@
 //! the keys' "Flip liquify mode" (Alt as shipped) the drag works the opposite mode; with their
 //! "Straight line" (Shift as shipped) the drag lays a line from the press, worked along it when it
 //! lifts (as a drawing tool's straight line).
+//!
+//! The dabs wait for the next frame, which works them into the layer all at once: the pointer's
+//! moves cost next to nothing however large the disc. What a drag did to the layer is kept as ways
+//! rather than pixels, and the next drag goes on from those while nothing else changed the layer
+//! (an undo goes back to its own): each pixel is read once from the picture as it was before the
+//! first of them, so drag after drag stays sharp.
 
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::liquify::{self, Liquify, LiquifyMode};
+use craftstudiopaint_engine::liquify::{Liquify, LiquifyMode, Warp};
 
 use super::{Editor, Snapshot};
 
@@ -15,6 +21,11 @@ pub const STEP: &str = "Liquify";
 
 /// The tool's size range (px; ours, as a brush's).
 pub const SIZE_RANGE: (f32, f32) = (1.0, 1000.0);
+
+/// The finished drags' warps kept for the next to go on from (an undo or two back too), and the bytes
+/// they may hold together; the last is kept whatever it holds, until something is drawn.
+const KEPT: usize = 16;
+const KEPT_BYTES: u64 = 128 << 20;
 
 /// A liquify drag under way.
 pub(crate) struct LiquifyDrag {
@@ -25,8 +36,18 @@ pub(crate) struct LiquifyDrag {
     /// The settings for this drag (the mode flipped when the keys ask).
     settings: Liquify,
     changed: bool,
+    /// The dabs the next frame lays: from where, to where, how hard.
+    waiting: Vec<(Vec2, Vec2, f32)>,
+    /// What the drag did so far (none before its first dabs).
+    warp: Option<Warp>,
     /// A straight line's press and where the pointer is now (canvas pixels), and its pressure.
     line: Option<(Vec2, Vec2, f32)>,
+}
+
+impl LiquifyDrag {
+    pub fn warp(&mut self) -> Option<&mut Warp> {
+        self.warp.as_mut()
+    }
 }
 
 impl Editor {
@@ -82,7 +103,9 @@ impl Editor {
     /// line from here, worked when it lifts). False when nothing can be warped.
     pub fn liquify_press(&mut self, at: Vec2, flip: bool, straight: bool) -> bool {
         self.end_stroke();
-        self.liquify_drag = None;
+        if self.liquifying() {
+            self.liquify_release();
+        }
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let ok =
             self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && l.visible && !l.fixed());
@@ -95,7 +118,16 @@ impl Editor {
         }
         let before = self.snapshot();
         let line = straight.then_some((p, p, 1.0));
-        self.liquify_drag = Some(LiquifyDrag { layer: self.layer, before, last: p, settings, changed: false, line });
+        self.liquify_drag = Some(LiquifyDrag {
+            layer: self.layer,
+            before,
+            last: p,
+            settings,
+            changed: false,
+            waiting: Vec::new(),
+            warp: None,
+            line,
+        });
         true
     }
 
@@ -113,27 +145,45 @@ impl Editor {
         self.liquify_along(p, pressure);
     }
 
-    /// The drag's dabs from its last to canvas point `p` at pressure `pressure`.
+    /// The drag's dabs from its last to canvas point `p` at pressure `pressure`, for the next frame.
     fn liquify_along(&mut self, p: Vec2, pressure: f32) {
         let Some(d) = self.liquify_drag.as_mut() else { return };
-        let Some(layer) = self.document.layer_mut(d.layer) else { return };
-        let selection = self.selection.as_ref().map(|s| &s.selection);
         let step = d.settings.spacing();
-        let mut dabs = 0;
-        while d.last.distance(p) >= step && dabs < 10_000 {
+        let had = d.waiting.len();
+        while d.last.distance(p) >= step && d.waiting.len() < had + 10_000 {
             let next = d.last + (p - d.last) * (step / d.last.distance(p));
-            let r = liquify::dab(&mut layer.pixels, &d.settings, d.last, next, pressure, selection);
-            d.changed |= !r.is_empty();
+            d.waiting.push((d.last, next, pressure));
             d.last = next;
-            dabs += 1;
         }
-        let in_place = !matches!(d.settings.mode, LiquifyMode::Push | LiquifyMode::PushLeft | LiquifyMode::PushRight);
-        if dabs == 0 && in_place {
-            let r = liquify::dab(&mut layer.pixels, &d.settings, d.last, p, pressure, selection);
-            d.changed |= !r.is_empty();
+        if d.waiting.len() == had && !d.settings.pushes() {
+            d.waiting.push((d.last, p, pressure));
             d.last = p;
         }
-        self.changed();
+        if d.waiting.len() > had {
+            self.changed();
+        }
+    }
+
+    /// Lays the drag's dabs since the last frame (see [`Editor::flush`]).
+    pub(super) fn lay_liquify(&mut self) {
+        let Some(d) = self.liquify_drag.as_mut().filter(|d| !d.waiting.is_empty()) else { return };
+        let waiting = std::mem::take(&mut d.waiting);
+        let Some(layer) = self.document.layer_mut(d.layer) else { return };
+        // on from the ways that made the layer what it is, this drag's or an earlier one's; else from
+        // the layer's pixels
+        let mut warp = match d.warp.take() {
+            Some(w) if w.left(&layer.pixels) => w,
+            _ => match self.liquified.iter().rev().find(|w| w.left(&layer.pixels)) {
+                Some(w) => w.clone(),
+                None => Warp::of(&layer.pixels),
+            },
+        };
+        let selection = self.selection.as_ref().map(|s| &s.selection);
+        for (from, at, pressure) in waiting {
+            warp.dab(&d.settings, from, at, pressure, selection);
+        }
+        d.changed |= warp.lay(&mut layer.pixels, d.settings.anti_alias);
+        d.warp = Some(warp);
     }
 
     /// The liquify drag lifts: a straight line worked from its press to where it lifts; one undo
@@ -142,12 +192,31 @@ impl Editor {
         if let Some((_, to, force)) = self.liquify_drag.as_ref().and_then(|d| d.line) {
             self.liquify_along(to, force);
         }
+        self.lay_liquify();
         let Some(d) = self.liquify_drag.take() else { return };
         if d.changed {
             self.history.record(d.before, STEP.to_owned());
             self.edits += 1;
+            if let Some(w) = d.warp {
+                self.liquified.push(w);
+                self.keep_liquified();
+            }
         }
         self.changed();
+    }
+
+    /// Lets the oldest of the finished drags' warps go until those left keep to [`KEPT`] and [`KEPT_BYTES`].
+    fn keep_liquified(&mut self) {
+        let (mut bytes, mut from) = (0, 0);
+        for (i, w) in self.liquified.iter().enumerate().rev() {
+            // (one drag's ways are mostly the next one's too)
+            bytes += w.bytes_beside(self.liquified.get(i + 1));
+            if self.liquified.len() - i > KEPT || (bytes > KEPT_BYTES && i + 1 < self.liquified.len()) {
+                from = i + 1;
+                break;
+            }
+        }
+        self.liquified.drain(..from);
     }
 
     /// Whether a liquify drag is under way.
@@ -329,5 +398,144 @@ mod tests {
             l.locked = true;
         }
         assert!(!e.liquify_press(s.apply(at), false, false));
+    }
+
+    /// A canvas of `side` x `side` with stripes 4 px wide, the view one to one.
+    fn stripes(side: u32) -> Editor {
+        let mut e = Editor::new(Document::new(side, side, 72));
+        let screen = side as f32;
+        e.set_viewport(crate::editor::Viewport { width: screen, height: screen, density: 1.0, insets: [0.0; 4] });
+        let id = e.layer();
+        let l = e.document.layer_mut(id).unwrap();
+        for y in 0..side {
+            for x in (0..side).filter(|x| x / 4 % 2 == 0) {
+                l.pixels.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+        e
+    }
+
+    /// How sharp the stripes are round the middle: each row's strongest step, their mean (1: whole).
+    fn sharp(e: &Editor) -> f32 {
+        let px = &e.document().layer(e.layer()).unwrap().pixels;
+        let a = |x: u32, y: u32| f32::from(px.pixel(x, y)[3]) / 255.0;
+        let m = px.width() / 2;
+        let row = |y: u32| (m - 40..m + 40).map(|x| (a(x + 1, y) - a(x, y)).abs()).fold(0.0, f32::max);
+        (m - 30..m + 30).map(row).sum::<f32>() / 60.0
+    }
+
+    /// The `k`th drag to and fro across the middle.
+    fn to_and_fro(e: &mut Editor, k: usize) {
+        let m = e.document().width as f32 / 2.0;
+        let (a, b) = (Vec2::new(m - 60.0, m), Vec2::new(m + 60.0, m));
+        let (a, b) = if k.is_multiple_of(2) { (a, b) } else { (b, a) };
+        let s = e.to_screen();
+        assert!(e.liquify_press(s.apply(a), false, false));
+        for i in 1..=10 {
+            e.liquify_to(s.apply(a.lerp(b, i as f32 / 10.0)), 1.0);
+            if i % 2 == 0 {
+                e.flush();
+            }
+        }
+        e.liquify_release();
+    }
+
+    #[test]
+    fn drag_after_drag_leaves_the_picture_sharp_an_undo_between_them_too() {
+        let mut e = stripes(300);
+        e.set_liquify(Liquify { size: 147.0, strength: 60.0, hardness: 98.0, ..Liquify::default() });
+        let steps = e.history_done();
+        for k in 0..12 {
+            to_and_fro(&mut e, k);
+        }
+        assert_eq!(e.history_done(), steps + 12);
+        assert!(sharp(&e) > 0.95, "{}", sharp(&e));
+        // back two steps, and on from there: those steps' own ways
+        let twelve = e.document().layer(e.layer()).unwrap().pixels.clone();
+        assert!(e.undo() && e.undo());
+        for k in 10..14 {
+            to_and_fro(&mut e, k);
+        }
+        assert!(sharp(&e) > 0.95, "{}", sharp(&e));
+        assert!(e.undo() && e.undo());
+        assert!(e.document().layer(e.layer()).unwrap().pixels == twelve, "the same drags again, the same picture");
+        // a drag on after something else was drawn starts from the pixels as they are now
+        let id = e.layer();
+        for i in 0..64 {
+            e.document.layer_mut(id).unwrap().pixels.set_pixel(146 + i % 8, 146 + i / 8, [255, 0, 0, 255]);
+        }
+        to_and_fro(&mut e, 12);
+        let px = &e.document().layer(id).unwrap().pixels;
+        let red = (0..300 * 300).filter(|i| px.pixel(i % 300, i / 300)[0] > 128).map(|i| (i % 300) as f32);
+        let (n, x) = red.fold((0.0, 0.0), |(n, sum), x| (n + 1.0, sum + x));
+        assert!(n > 10.0 && x / n > 170.0, "the dot went along: {n} px, about {}", x / n);
+    }
+
+    #[test]
+    fn a_drag_goes_on_sharp_from_layers_packed_since_the_last() {
+        use craftstudiopaint_engine::raster::Rest;
+        let drags = |packed: bool| {
+            let mut e = stripes(300);
+            e.set_liquify(Liquify { size: 147.0, strength: 60.0, hardness: 98.0, ..Liquify::default() });
+            for k in 0..6 {
+                to_and_fro(&mut e, k);
+                if !packed {
+                    continue;
+                }
+                let mut grids = Vec::new();
+                e.each_picture(&mut |r, _| grids.push(r.tiles_held()));
+                let mut rest = Rest::of(&grids, &[], true);
+                assert!(rest.tiles() > 0);
+                e.settle_tiles(&mut rest);
+                // the picture the drag's ways read from is packed with the rest, not held open beside it
+                let mut open = 0;
+                let last = e.liquified.last_mut().unwrap();
+                last.each_picture(&mut |r| {
+                    let (cols, rows) = r.grid();
+                    let at = (0..cols * rows).map(|i| r.tile(i % cols, i / cols));
+                    open += at.flatten().filter(|t| t.px.is_open()).count();
+                });
+                assert_eq!(open, 0);
+            }
+            assert!(sharp(&e) > 0.95, "{}", sharp(&e));
+            assert_eq!(e.liquified.len(), 6);
+            e.document().layer(e.layer()).unwrap().pixels.clone()
+        };
+        assert!(drags(true) == drags(false));
+    }
+
+    #[test]
+    fn a_drags_dabs_wait_for_the_frame() {
+        let mut e = column();
+        e.set_liquify(Liquify { size: 80.0, hardness: 100.0, ..Liquify::default() });
+        let s = e.to_screen();
+        let revision = e.revision();
+        assert!(e.liquify_press(s.apply(Vec2::new(120.0, 100.0)), false, false));
+        e.liquify_to(s.apply(Vec2::new(170.0, 100.0)), 1.0);
+        // the pointer's move only leaves them for the frame, which it asks for
+        assert!((ink_x(&e, 100) - 150.0).abs() < 1e-3);
+        assert_ne!(e.revision(), revision);
+        e.flush();
+        let shown = ink_x(&e, 100);
+        assert!(shown > 155.0, "{shown}");
+        e.liquify_release();
+        assert_eq!(ink_x(&e, 100), shown);
+    }
+
+    #[test]
+    fn the_warps_kept_are_the_last_few_until_something_is_drawn() {
+        let mut e = stripes(300);
+        e.set_liquify(Liquify { size: 60.0, ..Liquify::default() });
+        for k in 0..KEPT + 4 {
+            to_and_fro(&mut e, k);
+        }
+        assert_eq!(e.liquified.len(), KEPT);
+        // they share what they have in common
+        let bytes: u64 = e.liquified.iter().enumerate().map(|(i, w)| w.bytes_beside(e.liquified.get(i + 1))).sum();
+        assert!(bytes < KEPT_BYTES);
+        let s = e.to_screen();
+        assert!(e.stroke_begin(s.apply(Vec2::new(20.0, 20.0)), crate::editor::PenState::new(1.0, 0.0)));
+        e.stroke_end();
+        assert!(e.liquified.is_empty());
     }
 }

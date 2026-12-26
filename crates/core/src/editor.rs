@@ -372,6 +372,8 @@ pub struct Editor {
     /// The liquify tool's settings and its drag under way.
     liquify: craftstudiopaint_engine::liquify::Liquify,
     liquify_drag: Option<liquifying::LiquifyDrag>,
+    /// What the last drags did to their layers, oldest first (see [`liquifying`]).
+    liquified: Vec<craftstudiopaint_engine::liquify::Warp>,
     /// A ruler being dragged out; strokes snap to rulers; the symmetry ruler's lines and line
     /// symmetry.
     ruler_drag: Option<rulers::RulerDrag>,
@@ -516,6 +518,7 @@ impl Editor {
             snapping: Default::default(),
             liquify: Default::default(),
             liquify_drag: None,
+            liquified: Vec::new(),
             ruler_drag: None,
             ruler_making: None,
             ruler_shapes: rulers::RulerShapes::default(),
@@ -1882,6 +1885,8 @@ impl Editor {
         if let Some(l) = &mut self.clipboard {
             l.each_picture(f);
         }
+        let under_way = self.liquify_drag.as_mut().and_then(liquifying::LiquifyDrag::warp);
+        self.liquified.iter_mut().chain(under_way).for_each(|w| w.each_picture(f));
         self.composite.each_picture(f);
     }
 
@@ -2087,6 +2092,7 @@ impl Editor {
         }
         self.end_stroke();
         self.job = None;
+        self.liquified.clear();
         let Some(target) = self.document.layer(self.layer) else { return false };
         let on_mask = self.on_mask && target.mask.is_some();
         if !(if on_mask { target.mask_paintable() } else { target.paintable() }) {
@@ -2304,6 +2310,7 @@ impl Editor {
     /// What a drag of a transform, a gradient or a layer shows, laid as it stands now (once a frame).
     /// What ended meanwhile has put the layer right itself.
     fn lay_waiting(&mut self) {
+        self.lay_liquify();
         let waiting = std::mem::take(&mut self.waiting);
         if waiting.transform {
             self.lay_transform(false);
