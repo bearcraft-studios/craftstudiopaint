@@ -894,6 +894,8 @@ fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, groun
         ((width as f32 / 6.0).max(2.0), 0.0)
     };
     let band = if desktop { DESKTOP_THUMB_BAND } else { [0.0; 4] };
+    // (what is looked at of a packed layer goes again with the thumbnail)
+    let pixels = layer.pixels.apart();
     let mut out = Vec::with_capacity((width * height * 4) as usize);
     for j in 0..height {
         for i in 0..width {
@@ -913,7 +915,7 @@ fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, groun
                     let c = first.lerp(last, t);
                     [c.r, c.g, c.b, 1.0]
                 }
-                _ => sample(&layer.pixels, x, y),
+                _ => sample(&pixels, x, y),
             };
             let check = (((i as f32 + phase) / cell) as u32 + ((j as f32 + phase) / cell) as u32).is_multiple_of(2);
             put(&mut out, over_ground([r, g, b, a], check, ground));
@@ -943,6 +945,7 @@ fn area_thumbnail(
     } else {
         ((width as f32 / 6.0).max(2.0), 0.0)
     };
+    let pixels = layer.pixels.apart();
     let mut out = Vec::with_capacity((width * height * 4) as usize);
     for j in 0..height {
         for i in 0..width {
@@ -952,8 +955,7 @@ fn area_thumbnail(
                 put(&mut out, DESKTOP_THUMB_BAND);
                 continue;
             }
-            let [r, g, b, a] =
-                if inside { sample(&layer.pixels, area.x0 as f32 + x, area.y0 as f32 + y) } else { [0.0; 4] };
+            let [r, g, b, a] = if inside { sample(&pixels, area.x0 as f32 + x, area.y0 as f32 + y) } else { [0.0; 4] };
             let check = (((i as f32 + phase) / cell) as u32 + ((j as f32 + phase) / cell) as u32).is_multiple_of(2);
             put(&mut out, over_ground([r, g, b, a], check, ground));
         }
@@ -982,6 +984,7 @@ fn over_ground(c: [f32; 4], light: bool, ground: Ground) -> [f32; 4] {
 fn mask_thumbnail(mask: &craftstudiopaint_engine::document::Mask, width: u32, height: u32) -> Vec<u8> {
     let (cw, ch) = (mask.hidden.width(), mask.hidden.height());
     let (s, ox, oy) = fit(cw, ch, width as f32, height as f32);
+    let hidden = mask.hidden.apart();
     let mut out = Vec::with_capacity((width * height * 4) as usize);
     for j in 0..height {
         for i in 0..width {
@@ -990,7 +993,7 @@ fn mask_thumbnail(mask: &craftstudiopaint_engine::document::Mask, width: u32, he
                 put(&mut out, [0.0; 4]);
                 continue;
             }
-            let v = 1.0 - sample(&mask.hidden, x, y)[3];
+            let v = 1.0 - sample(&hidden, x, y)[3];
             put(&mut out, [v, v, v, 1.0]);
         }
     }

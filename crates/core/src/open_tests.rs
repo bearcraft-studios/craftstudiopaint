@@ -20,14 +20,25 @@ fn unknown(_: u64) -> Option<Memory> {
     None
 }
 
-/// A canvas of `side` px with `layers` layers, each painted all over its first `rows` rows of tiles (one tile
-/// a layer stands at every place, so making it takes next to nothing).
-fn large(side: u32, layers: u32, rows: u32) -> Document {
+/// Grain: a tile that takes `TILE_BYTES` however it is held.
+fn grain(seed: u32) -> Vec<u8> {
+    let mut n = seed.wrapping_mul(2) + 1;
+    let mut next = || {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        // (premultiplied: no colour is more than the opacity)
+        [(n >> 25) as u8, (n >> 18) as u8 & 127, (n >> 11) as u8 & 127, 128 + ((n >> 5) as u8 & 127)]
+    };
+    (0..TILE_BYTES / 4).flat_map(|_| next()).collect()
+}
+
+/// A canvas of `side` px with `layers` layers, each painted all over its first `rows` rows of tiles with grain,
+/// or one `flat` colour (one tile a layer stands at every place, so making it takes next to nothing).
+fn painted(side: u32, layers: u32, rows: u32, flat: bool) -> Document {
     let mut d = Document::new(side, side, 350);
     d.layers.clear();
     for i in 0..layers {
         let mut l = d.blank_layer(u64::from(i) + 1, format!("Layer {}", i + 1), LayerKind::Raster);
-        let px: Vec<u8> = [i as u8, 60, 90, 255].repeat(TILE_BYTES / 4);
+        let px = if flat { [i as u8, 60, 90, 255].repeat(TILE_BYTES / 4) } else { grain(i) };
         let tile = Arc::new(Tile { px: px.into(), version: next_version() });
         for ty in 0..rows {
             (0..side / TILE).for_each(|tx| l.pixels.set_tile(tx, ty, Some(Arc::clone(&tile))));
@@ -37,9 +48,19 @@ fn large(side: u32, layers: u32, rows: u32) -> Document {
     d
 }
 
-/// The project file of [`large`]: its layers all name one picture, so that it is made at once.
+/// One of grain.
+fn large(side: u32, layers: u32, rows: u32) -> Document {
+    painted(side, layers, rows, false)
+}
+
+/// The project file of [`large`].
 fn large_project(side: u32, layers: u32, rows: u32) -> Vec<u8> {
-    let one = files::project_bytes(&large(side, 1, rows), 1);
+    project_of(side, layers, rows, false)
+}
+
+/// The project file of [`painted`]: its layers all name one picture, so that it is made at once.
+fn project_of(side: u32, layers: u32, rows: u32, flat: bool) -> Vec<u8> {
+    let one = files::project_bytes(&painted(side, 1, rows, flat), 1);
     let n = u32::from_be_bytes(one[12..16].try_into().unwrap()) as usize;
     let mut head: Value = serde_json::from_slice(&one[16..16 + n]).unwrap();
     let layer = head["layers"][0].clone();
@@ -71,19 +92,56 @@ fn tablet(total: u64) -> Arc<Session> {
     s
 }
 
-/// 10,000 px square, 100 layers a quarter covered: about 10 GB of tiles from a file of a few MB. A tablet of
-/// 8 GB refuses it before the first layer is unpacked; a PC that has the memory isn't asked.
+/// Layers that take more than there is however they are held (grain all over): refused by what the file has
+/// stored, before the first is unpacked; a PC that has the memory isn't asked.
 #[test]
 fn a_clip_whose_layers_dont_fit_is_refused_before_any_is_unpacked() {
-    let bytes = Arc::new(clip::write(&large(10_000, 100, 39), 1));
-    let room = Room::test(8 * GB, unknown);
+    // (four tiles side by side, none like another: one over and over takes a quarter of it in the file)
+    let mut d = large(1_024, 20, 16);
+    for (i, l) in (0..).zip(&mut d.layers) {
+        let tiles = [0, 1, 2, 3].map(|k| Arc::new(Tile { px: grain(4 * i + k).into(), version: next_version() }));
+        for (tx, tile) in (0..16).zip(tiles.iter().cycle()) {
+            (0..16).for_each(|ty| l.pixels.set_tile(tx, ty, Some(Arc::clone(tile))));
+        }
+    }
+    let bytes = Arc::new(clip::write(&d, 1));
+    let room = Room::test(64 * MB, unknown);
     let began = std::time::Instant::now();
     let why = clip::read_within(&bytes, &room).map(|_| ()).unwrap_err();
     let ms = began.elapsed().as_millis();
     println!("the file {} MB, refused in {ms} ms, {} MB taken: {why}", bytes.len() as u64 / MB, room.held() / MB);
-    assert!(why.contains("about 10.") && why.contains("8.0 GB"), "{why}");
+    assert!(why.starts_with("This file takes more than") && why.contains("this device's 0.1 GB"), "{why}");
     assert_eq!(room.held(), 0);
     assert!(ms < 2_000, "{ms} ms");
+}
+
+/// 10,000 px square, 50 layers a quarter covered: 5 GB of pixels, refused on a tablet of 8 GB while layers were
+/// held as they are. Packed they take a few MB, and it opens.
+#[test]
+fn a_file_of_more_pixels_than_the_memory_has_opens_where_its_layers_pack() {
+    let (side, layers, rows) = (10_000, 50, 39);
+    let unpacked = u64::from(layers * rows * (side / TILE)) * TILE_BYTES as u64;
+    let pictures = 2 * u64::from(side) * u64::from(side) * 4;
+    assert!(unpacked + pictures > 4 * GB, "more than half of the memory");
+    // (`one`: every layer names the first one's picture, as `project_of` makes them)
+    let check = |d: &Document, room: &Room, what: &str, one: bool| {
+        let held: u64 = d.layers.iter().map(|l| l.pixels.held_bytes()).sum();
+        println!("{what}: {} MB of pixels in {} KB, {} KB taken", unpacked / MB, held >> 10, room.held() >> 10);
+        assert_eq!(d.layers.len(), layers as usize);
+        assert!(held < 8 * MB && room.held() < 8 * MB, "{held} bytes held, {} taken", room.held());
+        for (i, l) in d.layers.iter().enumerate() {
+            let (here, at) = ([if one { 0 } else { i as u8 }, 60, 90, 255], |x, y| l.pixels.pixel(x, y));
+            assert_eq!((at(0, 0), at(9_983, 2_495), at(5, 2_496)), (here, here, [0; 4]));
+        }
+    };
+    let bytes = Arc::new(clip::write(&painted(side, layers, rows, true), 1));
+    let room = Room::test(8 * GB, unknown);
+    let (d, _, whole) = clip::read_within(&bytes, &room).unwrap();
+    assert!(whole);
+    check(&d, &room, "a .clip", false);
+    let room = Room::test(8 * GB, unknown);
+    let (d, ..) = files::read_project_within(&project_of(side, layers, rows, true), &room).unwrap();
+    check(&d, &room, "a project", true);
 }
 
 /// A project file doesn't say how much its pictures take: it is refused once they took what there is.
@@ -109,7 +167,7 @@ fn a_file_is_refused_when_the_memory_free_runs_out() {
     let room = Room::test(8 * GB, |held| {
         Some(Memory { total: 8 * GB, available: (700 * MB).saturating_sub(held), ours: held })
     });
-    let bytes = Arc::new(clip::write(&large(4_000, 40, 16), 1));
+    let bytes = Arc::new(clip::write(&large(4_000, 28, 16), 1));
     let why = clip::read_within(&bytes, &room).map(|_| ()).unwrap_err();
     assert!(why.contains("memory free"), "{why}");
     // 256 MB is left to the system (the picture of all the layers, 64 MB, would come after; the memory is

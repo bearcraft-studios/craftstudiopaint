@@ -169,7 +169,7 @@ pub fn colours_of(r: &Raster) -> Vec<[u8; 3]> {
     let step = (tiles * (TILE * TILE) as usize).div_ceil(MOST_COLOURS).max(1) | 1;
     for (tx, ty) in r.tiles_in(r.bounds()) {
         let Some(tile) = r.tile(tx, ty) else { continue };
-        for p in tile.px.as_chunks::<4>().0.iter().step_by(step) {
+        for p in tile.px.read().as_chunks::<4>().0.iter().step_by(step) {
             let a = u32::from(p[3]);
             if a == 0 {
                 continue;

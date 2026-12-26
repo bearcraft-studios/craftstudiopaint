@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::{Camera, Frame, Projection, Scene, V3};
 use crate::geom::Vec2;
-use crate::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
+use crate::raster::{Raster, TILE, Tile};
 
 /// Nothing nearer the camera than this is drawn, units.
 const NEAR: f32 = 1.0;
@@ -302,7 +302,7 @@ impl Scene {
                 }
             }
         }
-        let mut tile = Tile { px: vec![0; TILE_BYTES].into_boxed_slice(), version: next_version() };
+        let mut tile = Tile::transparent();
         let mut any = false;
         let share = 1.0 / (SS * SS) as f32;
         for (k, px) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {

@@ -5,13 +5,11 @@
 //! map alone, and a keyed folder's map is joined to its layers' own before anything is drawn: no
 //! picture is ever resampled twice.
 
-use std::sync::Arc;
-
 use crate::animation::{Interp, NumKey, value_at};
 use crate::blend::Px;
 use crate::document::LayerId;
 use crate::geom::{Affine, IRect, Vec2};
-use crate::raster::{Raster, TILE, Tile};
+use crate::raster::{Raster, Reading, TILE};
 
 /// What a keyed layer's keys can set, each on a curve of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,7 +481,8 @@ pub fn moved_tile(r: &Raster, m: Affine, tx: u32, ty: u32, past: Past) -> Option
     let (t0x, t0y) = (area.x0 as u32 / TILE, area.y0 as u32 / TILE);
     let (t1x, t1y) = ((area.x1 as u32 - 1) / TILE, (area.y1 as u32 - 1) / TILE);
     let cols = (t1x - t0x + 1) as usize;
-    let tiles: Vec<Option<&Arc<Tile>>> = (t0y..=t1y).flat_map(|y| (t0x..=t1x).map(move |x| r.tile(x, y))).collect();
+    let read = |x: u32, y: u32| r.tile(x, y).map(|t| t.px.look());
+    let tiles: Vec<Option<Reading>> = (t0y..=t1y).flat_map(|y| (t0x..=t1x).map(move |x| read(x, y))).collect();
     if tiles.iter().all(Option::is_none) {
         return None;
     }
@@ -499,9 +498,9 @@ pub fn moved_tile(r: &Raster, m: Affine, tx: u32, ty: u32, past: Past) -> Option
             return [0.0; 4];
         }
         let i = (cy - t0y) as usize * cols + (cx - t0x) as usize;
-        let Some(tile) = tiles.get(i).copied().flatten() else { return [0.0; 4] };
+        let Some(Some(tile)) = tiles.get(i) else { return [0.0; 4] };
         let at = ((y % TILE) * TILE + x % TILE) as usize;
-        tile.px.as_chunks::<4>().0.get(at).map_or([0.0; 4], |p| p.map(f32::from))
+        tile.as_chunks::<4>().0.get(at).map_or([0.0; 4], |p| p.map(f32::from))
     };
     let side = TILE as i32;
     let mut out = Vec::with_capacity((side * side) as usize);

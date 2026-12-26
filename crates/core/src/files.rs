@@ -23,7 +23,7 @@ use craftstudiopaint_engine::fills::{
     LayerColour, MONO_THRESHOLD, Tone, ToneShape,
 };
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES, Tile};
+use craftstudiopaint_engine::raster::{Flats, Px, Raster, TILE, TILE_BYTES, Tile};
 use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::stroke::PathPoint;
 use craftstudiopaint_engine::subtool::{BlendMode, BrushSettings};
@@ -80,28 +80,84 @@ const OFF_PLACE: i32 = 1 << 20;
 /// The most tiles off the canvas a picture's file holds (256 MB of them unpacked).
 const OFF_TILES: usize = 16_384;
 
-/// A raster's painted tiles, compressed.
+/// A raster's painted tiles, compressed: a tile after another, so that no picture is held unpacked whole
+/// (several are made at once).
 fn tiles_blob(r: &Raster) -> Vec<u8> {
-    let (cols, rows) = r.grid();
+    let mut packer = Packer::new();
+    each_record(r, |b| packer.put(b));
+    packer.finish().unwrap_or_else(|| tiles_blob_long(r))
+}
+
+/// [`tiles_blob`] as it was, all tiles beside one another first: what it is checked against, and what is
+/// left should it fail.
+fn tiles_blob_long(r: &Raster) -> Vec<u8> {
     let mut raw = Vec::new();
+    each_record(r, |b| raw.extend_from_slice(b));
+    miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)
+}
+
+/// Hands `put` a raster's painted tiles as the file has them, each its column, its row and its pixels.
+fn each_record(r: &Raster, mut put: impl FnMut(&[u8])) {
+    let mut record = |x: u32, y: u32, t: &Tile| {
+        put(&x.to_be_bytes());
+        put(&y.to_be_bytes());
+        put(&t.px.read());
+    };
+    let (cols, rows) = r.grid();
     for ty in 0..rows {
         for tx in 0..cols {
             if let Some(t) = r.tile(tx, ty)
                 && !t.is_clear()
             {
-                put32(&mut raw, tx);
-                put32(&mut raw, ty);
-                raw.extend_from_slice(&t.px);
+                record(tx, ty, t);
             }
         }
     }
     // what lies off the canvas, its places written apart from the canvas's (older readers skip them)
     for ((tx, ty), t) in r.off_tiles().filter(|(_, t)| !t.is_clear()).take(OFF_TILES) {
-        put32(&mut raw, (tx + OFF_PLACE) as u32);
-        put32(&mut raw, (ty + OFF_PLACE) as u32);
-        raw.extend_from_slice(&t.px);
+        record((tx + OFF_PLACE) as u32, (ty + OFF_PLACE) as u32, t);
     }
-    miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)
+}
+
+/// Bytes packed as they come, as `compress_to_vec_zlib` packs them at level 6.
+struct Packer {
+    state: Box<miniz_oxide::deflate::core::CompressorOxide>,
+    piece: Vec<u8>,
+    out: Vec<u8>,
+    sound: bool,
+}
+
+impl Packer {
+    fn new() -> Packer {
+        use miniz_oxide::deflate::core::{CompressorOxide, create_comp_flags_from_zip_params};
+        let state = Box::new(CompressorOxide::new(create_comp_flags_from_zip_params(6, 1, 0)));
+        Packer { state, piece: vec![0; 1 << 15], out: Vec::new(), sound: true }
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        self.feed(bytes, miniz_oxide::deflate::core::TDEFLFlush::None);
+    }
+
+    /// All of it packed; none when it went wrong.
+    fn finish(mut self) -> Option<Vec<u8>> {
+        self.feed(&[], miniz_oxide::deflate::core::TDEFLFlush::Finish);
+        self.sound.then_some(self.out)
+    }
+
+    fn feed(&mut self, mut bytes: &[u8], flush: miniz_oxide::deflate::core::TDEFLFlush) {
+        use miniz_oxide::deflate::core::{TDEFLFlush, TDEFLStatus, compress};
+        while self.sound {
+            let (status, used, made) = compress(&mut self.state, bytes, &mut self.piece, flush);
+            self.out.extend_from_slice(self.piece.get(..made).unwrap_or_default());
+            bytes = bytes.get(used..).unwrap_or_default();
+            match status {
+                TDEFLStatus::Done => return,
+                TDEFLStatus::Okay if flush == TDEFLFlush::None && bytes.is_empty() => return,
+                TDEFLStatus::Okay if used + made > 0 => {}
+                _ => self.sound = false,
+            }
+        }
+    }
 }
 
 fn rgba(c: Rgba) -> Value {
@@ -768,23 +824,29 @@ fn colour(v: Option<&Value>, default: Rgba) -> Rgba {
 }
 
 /// Tiles back into a raster `width` × `height` (what doesn't fit is left out), and whether all of it was
-/// there: of a picture cut short, the tiles that are. They are laid as they are unpacked, so that a large
-/// picture is never held twice; `room` is asked as they come (none left: the rest isn't unpacked).
+/// there: of a picture cut short, the tiles that are. They are laid as they are unpacked, each packed again
+/// for itself, so that a large picture is never held as it is; `room` is asked as they come (none left: the
+/// rest isn't unpacked).
 fn raster_from(blob: Option<&[u8]>, width: u32, height: u32, room: &Room) -> (Raster, bool) {
     const RECORD: usize = TILE_BYTES + 8;
-    /// The tiles `room` is asked for at a time (1 MB).
+    /// The tiles `room` is asked for at a time (1 MB at the most).
     const TILES: usize = 64;
     let mut r = Raster::new(width, height);
     let Some(blob) = blob else { return (r, false) };
     let (cols, rows) = r.grid();
     let mut left = cols as usize * rows as usize + OFF_TILES;
+    let mut flats = Flats::default();
+    // what the tiles laid since `room` was last asked take
+    let stays = Cell::new(0u64);
     let mut lay = |tx: u32, ty: u32, px: &[u8]| {
-        let tile = Tile { px: px.into(), version: craftstudiopaint_engine::raster::next_version() };
+        let px = Px::packed(px.into());
+        stays.set(stays.get() + if px.colour().is_some() { 0 } else { px.held() });
         if tx < cols && ty < rows {
-            r.set_tile(tx, ty, Some(Arc::new(tile)));
+            r.set_tile(tx, ty, flats.tile(px));
         } else if let (Ok(tx), Ok(ty)) = (i32::try_from(tx), i32::try_from(ty))
             && (tx.min(ty)) > OFF_PLACE / 2
         {
+            let tile = Tile { px, version: craftstudiopaint_engine::raster::next_version() };
             r.set_off_tile(tx - OFF_PLACE, ty - OFF_PLACE, tile);
         }
     };
@@ -813,7 +875,7 @@ fn raster_from(blob: Option<&[u8]>, width: u32, height: u32, room: &Room) -> (Ra
             if part.len() == RECORD {
                 if tiles == TILES {
                     tiles = 0;
-                    if !room.take((TILES * TILE_BYTES) as u64, 0) {
+                    if !room.take(stays.take(), 0) {
                         return false;
                     }
                 }
@@ -827,7 +889,7 @@ fn raster_from(blob: Option<&[u8]>, width: u32, height: u32, room: &Room) -> (Ra
         }
         true
     });
-    room.take((tiles * TILE_BYTES) as u64, 0);
+    room.take(stays.take(), 0);
     // (of a tile cut short, its rows that are there)
     if part.len() >= 8 {
         whole = false;
@@ -901,7 +963,7 @@ fn raster_from_long(blob: Option<&[u8]>, width: u32, height: u32) -> (Raster, bo
             px.resize(TILE_BYTES, 0);
             px
         });
-        let tile = Tile { px: px.into_boxed_slice(), version: craftstudiopaint_engine::raster::next_version() };
+        let tile = Tile { px: px.into(), version: craftstudiopaint_engine::raster::next_version() };
         if on {
             r.set_tile(tx, ty, Some(Arc::new(tile)));
         } else if let (Ok(tx), Ok(ty)) = (i32::try_from(tx), i32::try_from(ty))
@@ -1558,6 +1620,9 @@ pub(crate) fn read_project_within(bytes: &[u8], room: &Room) -> Result<(Document
     let redraw: Vec<u64> = doc.all().iter().filter(|l| l.kind.drawn()).map(|l| l.id).collect();
     for id in redraw {
         doc.redraw(id);
+        if let Some(l) = doc.layer_mut(id) {
+            l.pixels.pack();
+        }
         room.take(doc.layer(id).map_or(0, |l| l.pixels.held_bytes()), 0);
         no_room()?;
     }
@@ -2214,6 +2279,8 @@ fn blend_key(b: LayerBlend) -> &'static [u8; 4] {
 fn layer_picture(doc: &Document, l: &Layer) -> Raster {
     let moved = doc.shown_map(l.id).map(|m| craftstudiopaint_engine::compose::layer_through(l, m));
     let l = moved.as_ref().unwrap_or(l);
+    // (the tiles opened to look at each pixel go with the picture made)
+    let (own, hidden) = (l.pixels.apart(), l.mask.as_ref().filter(|m| m.enabled).map(|m| m.hidden.apart()));
     let mut r = Raster::new(doc.width, doc.height);
     let (cols, rows) = r.grid();
     for ty in 0..rows {
@@ -2231,7 +2298,7 @@ fn layer_picture(doc: &Document, l: &Layer) -> Raster {
                         [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
                     }
                     LayerKind::Gradient => l.gradient.as_ref().map_or([0.0; 4], |g| g.layer_at(x, y)),
-                    _ => l.pixels.pixel(x, y).map(|v| f32::from(v) / 255.0),
+                    _ => own.pixel(x, y).map(|v| f32::from(v) / 255.0),
                 };
                 if px[3] <= 0.0 {
                     continue;
@@ -2244,8 +2311,8 @@ fn layer_picture(doc: &Document, l: &Layer) -> Raster {
                 if l.colour.on {
                     px = l.colour.apply(px);
                 }
-                if let Some(m) = l.mask.as_ref().filter(|m| m.enabled) {
-                    let hide = f32::from(m.hidden.pixel(x, y)[3]) / 255.0;
+                if let Some(m) = &hidden {
+                    let hide = f32::from(m.pixel(x, y)[3]) / 255.0;
                     px = px.map(|v| v * (1.0 - hide));
                 }
                 if px[3] > 0.0 {
@@ -3523,6 +3590,33 @@ mod tests {
         let turned: Vec<u8> = raw.as_chunks::<{ TILE_BYTES + 8 }>().0.iter().rev().flatten().copied().collect();
         assert!(same(&miniz_oxide::deflate::compress_to_vec_zlib(&turned, 6), "turned round"));
         assert!(!same(&miniz_oxide::deflate::compress_to_vec_zlib(&raw[..raw.len() - 100], 6), "a tile short"));
+    }
+
+    /// A picture packed for its file a tile after another holds what one packed at once does, whether its tiles
+    /// are open or packed, and stays as it is meanwhile.
+    #[test]
+    fn a_picture_packed_a_tile_at_a_time_is_the_one_packed_at_once() {
+        let mut r = Raster::new(900, 700);
+        let mut n = 1u32;
+        for i in 0..60_000u32 {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let (x, y) = ((n >> 8) as i32 % 1_100 - 100, (n >> 20) as i32 % 800 - 50);
+            r.set_pixel_at(x, y, [(i % 251) as u8, (n >> 24) as u8 / 2, (i % 7) as u8, 255]);
+        }
+        let mut packed = r.clone();
+        packed.pack();
+        let held = packed.held_bytes();
+        let raw = |blob: Vec<u8>| miniz_oxide::inflate::decompress_to_vec_zlib(&blob).unwrap();
+        let want = raw(tiles_blob_long(&r));
+        assert!(want.len() > 150 * TILE_BYTES);
+        let (now, small) = (tiles_blob(&r), tiles_blob(&packed));
+        assert!(now == small, "the same file whichever way it is held");
+        println!("{} bytes, {} packed at once", now.len(), tiles_blob_long(&r).len());
+        assert!(now.len() <= tiles_blob_long(&r).len() * 101 / 100);
+        assert!(raw(now) == want);
+        assert_eq!(packed.held_bytes(), held, "no tile was left open");
+        // (nothing on it)
+        assert_eq!(raw(tiles_blob(&Raster::new(64, 64))), Vec::<u8>::new());
     }
 
     /// What lies off the canvas is kept column by column, the canvas row by row: a picture whose end is damaged

@@ -21,3 +21,5 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 unicode-width = "0.2"
 # The pictures of brushes brought in, kept packed until they are drawn with.
 miniz_oxide = "0.8"
+# Tiles nobody works on, packed in memory.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }

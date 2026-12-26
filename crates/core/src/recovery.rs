@@ -149,6 +149,7 @@ fn write(folder: &Path, run: &str, u: &Unsaved) -> std::io::Result<()> {
         FileKind::Clip => clip::write(&u.document, u.chosen),
         _ => files::project_bytes(&u.document, u.chosen),
     };
+    let bytes = crate::whole(bytes).map_err(std::io::Error::other)?;
     write_whole(&data_path(folder, run, u.doc, kind), &bytes)?;
     let record = json!({
         "name": u.name,
@@ -516,6 +517,32 @@ mod tests {
         drop(s);
         assert!(kept(&dir).is_empty());
         assert_eq!(names(&session(&dir)).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_was_kept_stays_when_a_part_of_the_picture_is_lost() {
+        let dir = folder("part-lost");
+        let mut u = super::Unsaved {
+            doc: 1,
+            edits: 1,
+            document: Document::new(64, 64, 72),
+            chosen: 1,
+            name: "Page".into(),
+            format: FileKind::Project,
+            location: None,
+            seen: None,
+        };
+        super::write(&dir, "run", &u).unwrap();
+        let kept = || std::fs::read(super::data_path(&dir, "run", 1, FileKind::Project)).unwrap();
+        let before = kept();
+        u.document = Document::new(128, 64, 72);
+        crate::tests::LOST.set(1);
+        let why = super::write(&dir, "run", &u).unwrap_err().to_string();
+        crate::tests::LOST.set(0);
+        assert!(why.contains(crate::DAMAGED_TEXT) && kept() == before);
+        super::write(&dir, "run", &u).unwrap();
+        assert!(kept() != before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

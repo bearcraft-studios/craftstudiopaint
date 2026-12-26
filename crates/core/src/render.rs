@@ -24,7 +24,7 @@ const REFUSED_MOST: u32 = 250;
 /// Android's interface, which its app paints itself in a window over the canvas's.
 #[cfg(target_os = "android")]
 #[derive(Default)]
-struct Interface;
+struct Interface {}
 
 #[cfg(target_os = "android")]
 impl Interface {

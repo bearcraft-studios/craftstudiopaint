@@ -114,6 +114,12 @@ impl Composite {
         &self.plain
     }
 
+    /// Hands the pictures kept to `f`, to have their tiles packed.
+    pub fn each_picture(&mut self, f: &mut impl FnMut(&mut Raster)) {
+        f(&mut self.picture);
+        f(&mut self.plain);
+    }
+
     /// Works out again the tiles whose layers changed since the last time; returns how many. What
     /// it took is kept (see [`Composite::take_times`]).
     pub fn update(&mut self, doc: &Document) -> usize {
@@ -222,11 +228,7 @@ impl Composite {
         {
             return Some(t.clone());
         }
-        let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
-        for p in px.as_chunks_mut::<4>().0 {
-            *p = bytes;
-        }
-        let tile = Arc::new(Tile { px, version: next_version() });
+        let tile = Arc::new(Tile { px: crate::raster::Px::flat(bytes), version: next_version() });
         self.paper = Some((key, tile.clone()));
         Some(tile)
     }
@@ -562,6 +564,8 @@ fn tile_pair_of(doc: &Document, tx: u32, ty: u32, way: Option<&mut Way>) -> (Til
 thread_local! {
     /// The pixels a thread works a tile out in, their memory kept from one tile to the next: asking the system
     /// for it each time takes longer than a layer does.
+    // (it is const: clippy takes Android's way of writing these for one that isn't)
+    #[allow(clippy::missing_const_for_thread_local)]
     static AT_HAND: std::cell::Cell<Buf> = const { std::cell::Cell::new(Vec::new()) };
 }
 
@@ -570,7 +574,8 @@ fn tile_from(buf: &[Px]) -> Tile {
     let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
     // (`to_bytes` of each, several numbers at once)
     px.iter_mut().zip(buf.as_flattened()).for_each(|(o, v)| *o = byte(*v) as u8);
-    Tile { px, version: next_version() }
+    // (open however much is: it is shown next)
+    Tile { px: crate::raster::Px::open(px), version: next_version() }
 }
 
 /// The document's tiles at `at` worked out, in that order.
@@ -1007,10 +1012,9 @@ pub(crate) fn plain(layer: &Layer) -> bool {
 fn own_pixels(layer: &Layer, tx: u32, ty: u32, map: Option<Affine>) -> Buf {
     let clear = || vec![[0.0; 4]; TILE_PX];
     match map {
-        None => layer
-            .pixels
-            .tile(tx, ty)
-            .map_or_else(clear, |t| t.px.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect()),
+        None => layer.pixels.tile(tx, ty).map_or_else(clear, |t| {
+            t.px.look().as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect()
+        }),
         Some(m) => moved_tile(&layer.pixels, m, tx, ty, Past::Clear).unwrap_or_else(clear),
     }
 }
@@ -1121,7 +1125,7 @@ fn border(layer: &Layer, buf: &mut Buf, tx: u32, ty: u32, map: Option<Affine>) {
         match map {
             None => {
                 let Some(tile) = layer.pixels.tile(cx, cy) else { continue };
-                for (i, _) in tile.px.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 0) {
+                for (i, _) in tile.px.look().as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 0) {
                     mark(i);
                 }
             }
@@ -1157,10 +1161,9 @@ fn mask_factors(layer: &Layer, tx: u32, ty: u32, map: Option<Affine>) -> Vec<f32
     let whole = || vec![1.0; TILE_PX];
     let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled) else { return whole() };
     match map {
-        None => mask
-            .hidden
-            .tile(tx, ty)
-            .map_or_else(whole, |t| t.px.as_chunks::<4>().0.iter().map(|p| 1.0 - f32::from(p[3]) / 255.0).collect()),
+        None => mask.hidden.tile(tx, ty).map_or_else(whole, |t| {
+            t.px.look().as_chunks::<4>().0.iter().map(|p| 1.0 - f32::from(p[3]) / 255.0).collect()
+        }),
         Some(m) => moved_tile(&mask.hidden, m, tx, ty, Past::Edge)
             .map_or_else(whole, |t| t.iter().map(|p| 1.0 - p[3]).collect()),
     }
@@ -1234,9 +1237,11 @@ fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
     timing::lay();
     let fade = layer.shown_opacity();
     let mode = mode_of(layer);
-    let pixels = tile.px.as_chunks::<4>().0;
+    let pixels = tile.px.look();
+    let pixels = pixels.as_chunks::<4>().0;
     let hidden = layer.mask.as_ref().filter(|m| m.enabled).and_then(|m| m.hidden.tile(tx, ty));
-    let hidden = hidden.map(|h| h.px.as_chunks::<4>().0);
+    let hidden = hidden.map(|h| h.px.look());
+    let hidden = hidden.as_ref().map(|h| h.as_chunks::<4>().0);
     if matches!(mode, BlendMode::Normal | BlendMode::Multiply) {
         let (mut own, mut under): (Four, Four) = ([[0.0; ROW]; 4], [[0.0; ROW]; 4]);
         for (j, (back, px)) in back.chunks_mut(ROW).zip(pixels.chunks(ROW)).enumerate() {
@@ -2292,7 +2297,7 @@ mod tests {
             let pixels = &mut d.layer_mut(top).unwrap().pixels;
             let px = [frame, 9, 9, 200].repeat(TILE_PX).into_boxed_slice();
             for (tx, ty) in (0..24).flat_map(|ty| (0..32).map(move |tx| (tx, ty))) {
-                pixels.set_tile(tx, ty, Some(Arc::new(Tile { px: px.clone(), version: next_version() })));
+                pixels.set_tile(tx, ty, Some(Arc::new(Tile { px: px.clone().into(), version: next_version() })));
             }
             c.laid = 0;
             assert_eq!(c.update(&d), 768);
@@ -2348,7 +2353,7 @@ mod tests {
     type TilesOf = fn(&Document, &[(u32, u32)]) -> Vec<Tile>;
 
     /// What `f` gives of the tiles of `d` at `at`, and the effects it timed.
-    fn tiles_and_times(d: &Document, at: &[(u32, u32)], f: TilesOf) -> (Vec<Box<[u8]>>, Times) {
+    fn tiles_and_times(d: &Document, at: &[(u32, u32)], f: TilesOf) -> (Vec<crate::raster::Px>, Times) {
         let (tiles, effects) = timing::timed(|| f(d, at));
         let mut seen: Times = effects.iter().map(|e| (e.what, e.layer, e.tiles)).collect();
         seen.sort_unstable();

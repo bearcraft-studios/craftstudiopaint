@@ -45,7 +45,8 @@ Every app (crates/engine) uses ab_glyph and ab_glyph_rasterizer (Apache-2.0,
 https://github.com/alexheretic/ab-glyph) with owned_ttf_parser (Apache-2.0,
 https://github.com/alexheretic/owned-ttf-parser) and ttf-parser (MIT OR Apache-2.0,
 https://github.com/harfbuzz/ttf-parser) to draw text layers' glyphs, and unicode-width (MIT OR
-Apache-2.0, https://github.com/unicode-rs/unicode-width).
+Apache-2.0, https://github.com/unicode-rs/unicode-width) to lay them out, and lz4_flex (MIT,
+https://github.com/pseitz/lz4_flex) to keep layers packed in memory.
 
 Every app (crates/core) uses serde_json (MIT OR Apache-2.0, https://github.com/serde-rs/json),
 miniz_oxide (MIT OR Zlib OR Apache-2.0, https://github.com/Frommi/miniz_oxide) and png (MIT OR

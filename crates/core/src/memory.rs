@@ -51,10 +51,10 @@ pub(crate) fn too_large(total: Option<u64>, desktop: bool, width: u32, height: u
     ))
 }
 
-/// What a file being opened may take of the memory. Every painted tile of a document is held unpacked: a
-/// file of a few hundred MB may come to ten times that, more than the device has, and the system ends an
-/// app that takes it. So the readers ask before they unpack each layer, and a file too large is refused
-/// with words.
+/// What a file being opened may take of the memory. A document's layers are held packed, a layer as it is read
+/// (see [`craftstudiopaint_engine::raster::Px`]): about what the file takes on the disk, a few times that for
+/// some. The system ends an app that takes more than the device has, so the readers tell what each layer takes
+/// and ask before they unpack the next, and a file too large is refused with words.
 pub(crate) struct Room {
     /// The device's memory (none: not known, nothing is refused by it).
     total: Option<u64>,
@@ -95,17 +95,23 @@ impl Room {
         Room { total, most, now, patience, held: none(), asked: none(), later: none(), refused: OnceLock::new() }
     }
 
-    /// The canvas read is `width` x `height`: the picture of all its layers, and one more while one is
-    /// worked on, are held beside the layers. Whether there is room for it.
+    /// The canvas read is `width` x `height`: the picture of all its layers, and the layer worked on unpacked,
+    /// are held beside the layers. Whether there is room for it.
     pub(crate) fn canvas(&self, width: u32, height: u32) -> bool {
         let picture = u64::from(width) * u64::from(height) * 4;
         self.later.store(picture, Relaxed);
         self.all(0) && self.take(0, 0)
     }
 
-    /// What the file says all its layers take, known before the first is unpacked. Whether there is room.
+    /// What is held beside a document's layers once it is open: the two pictures, and the open tiles of layers
+    /// worked on before (packed again past a quarter of an eighth of the memory: see [`crate::resting`]).
+    fn rest(&self) -> u64 {
+        self.later.load(Relaxed).saturating_mul(2).saturating_add(self.total.unwrap_or(0) / 32)
+    }
+
+    /// The least all the file's layers take, known before the first is unpacked. Whether there is room.
     pub(crate) fn all(&self, layers: u64) -> bool {
-        let rest = self.later.load(Relaxed).saturating_mul(2);
+        let rest = self.rest();
         if self.held.load(Relaxed).saturating_add(layers).saturating_add(rest) > self.most {
             self.refuse(Some(layers).filter(|l| *l > 0));
         }
@@ -119,7 +125,7 @@ impl Room {
             return false;
         }
         let held = self.held.fetch_add(stays, Relaxed).saturating_add(stays);
-        if held.saturating_add(self.later.load(Relaxed).saturating_mul(2)) > self.most {
+        if held.saturating_add(self.rest()) > self.most {
             self.refuse(None);
             return false;
         }
@@ -148,11 +154,8 @@ impl Room {
 
     fn refuse(&self, layers: Option<u64>) {
         let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64);
-        let rest = self.later.load(Relaxed).saturating_mul(2);
-        let much = match layers {
-            Some(l) => format!("about {}", gb(l.saturating_add(rest))),
-            None => format!("more than {}", gb(self.most)),
-        };
+        let least = layers.map_or(self.most, |l| l.saturating_add(self.rest()).max(self.most));
+        let much = format!("more than {}", gb(least));
         let _ = self.refused.set(format!(
             "This file takes {much} of memory once open, too much for this device's {}. It wasn't opened.",
             gb(self.total.unwrap_or(self.most))

@@ -438,7 +438,7 @@ fn all_alike(grid: Grid, at: At, tile: Option<&Tile>, seed: [i32; 4], limit: i32
     match tile {
         Some(tile) => {
             let (mut last, mut last_is) = ([0; 4], is([0; 4]));
-            for (row, px) in out.iter_mut().zip(tile.px.as_chunks::<4>().0.chunks(SIDE)) {
+            for (row, px) in out.iter_mut().zip(tile.px.read().as_chunks::<4>().0.chunks(SIDE)) {
                 let mut bits = 0u64;
                 for (x, p) in px.iter().enumerate() {
                     if *p != last {

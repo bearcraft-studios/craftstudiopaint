@@ -522,7 +522,7 @@ fn lay_tile(
     selection: Option<&Selection>,
     one: &impl Fn([u8; 4], u8, f32) -> [u8; 4],
 ) -> IRect {
-    let mut px = target.tile(tx, ty).map_or_else(|| vec![0u8; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
+    let mut px = target.tile(tx, ty).map_or_else(|| vec![0u8; TILE_BYTES].into(), |t| t.px.clone());
     let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
     let mut here = IRect::EMPTY;
     // (most pixels are like the one before them)

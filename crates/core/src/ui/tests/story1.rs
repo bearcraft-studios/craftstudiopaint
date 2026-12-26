@@ -263,6 +263,25 @@ fn the_story_menus_page_commands_add_delete_duplicate_combine_and_split_pages() 
 }
 
 #[test]
+fn a_batch_export_makes_no_file_that_misses_a_part_of_the_picture() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let reqs = new_work(&mut r, "4", false);
+    write_all(&mut r, &reqs);
+    r.ui.act(&mut r.e, &mut r.t, Action::BatchExport);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    r.ui.folder_chosen(&mut r.e, "/out", "/out");
+    finish(&mut r);
+    let files = written(&r.ui.take_requests());
+    assert_eq!(files.len(), 4);
+    for (i, name) in files.iter().enumerate() {
+        crate::tests::LOST.set(i as u64 % 2);
+        let made = r.ui.folder_bytes(&r.e, name);
+        crate::tests::LOST.set(0);
+        assert_eq!(made.err().as_deref(), (i % 2 == 1).then_some(crate::DAMAGED_TEXT));
+    }
+}
+
+#[test]
 fn deleting_a_page_before_a_spread_is_refused_and_add_page_adds_two_there() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let reqs = new_work(&mut r, "4", true);

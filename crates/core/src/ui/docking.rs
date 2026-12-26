@@ -1459,7 +1459,8 @@ mod tests {
         assert_eq!(w.right[0].page, Some(2));
         let mut kept = crate::settings::workspace_json(&w);
         let booths = kept["right"][0]["booths"].as_array_mut().unwrap();
-        assert_eq!(booths.remove(0)["all"], serde_json::json!(["Navigator", "Sub View", "Information"]));
+        let first = serde_json::json!(["Navigator", "Sub View", "Information", "Layer Comps"]);
+        assert_eq!(booths.remove(0)["all"], first);
         kept["right"][0]["page"] = serde_json::json!(1);
         let mut back = Workspace::for_app(LayoutKind::Tablet, crate::ui::layout::InterfaceSize::Touch, false);
         crate::settings::apply_workspace(&mut back, &kept);

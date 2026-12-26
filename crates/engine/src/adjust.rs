@@ -602,7 +602,7 @@ fn levels_in_row(src: &Raster, cols: u32, ty: u32) -> Box<[[u32; 256]; 4]> {
     let mut h = Box::new([[0u32; 256]; 4]);
     for tx in 0..cols {
         let Some(tile) = src.tile(tx, ty) else { continue };
-        for p in tile.px.as_chunks::<4>().0 {
+        for p in tile.px.read().as_chunks::<4>().0 {
             if p[3] == 0 {
                 continue;
             }

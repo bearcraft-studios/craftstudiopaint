@@ -5,12 +5,10 @@
 //! chosen. A **JPEG** opens as a PNG does. Reading is lenient: what can't be read is left out,
 //! never a crash.
 
-use std::sync::Arc;
-
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, MAX_SIDE, Mask, Paper};
 use craftstudiopaint_engine::gradmap::GradientMap;
-use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
+use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES};
 use craftstudiopaint_engine::subtool::BlendMode;
 
 use crate::memory::Room;
@@ -50,31 +48,26 @@ pub fn stem(name: &str) -> String {
 /// them are left out.
 pub(crate) fn raster_from_straight(w: u32, h: u32, rgba: &[u8]) -> Raster {
     let mut r = Raster::new(w, h);
-    let (cols, rows) = r.grid();
-    for ty in 0..rows {
-        for tx in 0..cols {
-            let mut tile = Tile::transparent();
-            let mut any = false;
-            for (k, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (x, y) = (tx * TILE + k as u32 % TILE, ty * TILE + k as u32 / TILE);
-                if x >= w || y >= h {
-                    continue;
-                }
-                let at = (y as usize * w as usize + x as usize) * 4;
-                let Some(&[cr, cg, cb, ca]) = rgba.get(at..at + 4) else { continue };
-                if ca == 0 {
-                    continue;
-                }
-                any = true;
-                let a = u32::from(ca);
-                let pm = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
-                *p = [pm(cr), pm(cg), pm(cb), ca];
+    r.lay_packed(r.bounds(), |tx, ty, _| {
+        let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+        let mut any = false;
+        for (k, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (tx * TILE + k as u32 % TILE, ty * TILE + k as u32 / TILE);
+            if x >= w || y >= h {
+                continue;
             }
-            if any {
-                r.set_tile(tx, ty, Some(Arc::new(tile)));
+            let at = (y as usize * w as usize + x as usize) * 4;
+            let Some(&[cr, cg, cb, ca]) = rgba.get(at..at + 4) else { continue };
+            if ca == 0 {
+                continue;
             }
+            any = true;
+            let a = u32::from(ca);
+            let pm = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+            *p = [pm(cr), pm(cg), pm(cb), ca];
         }
-    }
+        any.then_some(px)
+    });
     r
 }
 
@@ -1776,10 +1769,13 @@ pub(crate) fn read_psd_within(name: &str, bytes: &[u8], room: &Room) -> Result<(
                 }
                 pic = raster_from_straight(w, h, &rgba);
             }
-            let mask = match (mask, real) {
+            let mut mask = match (mask, real) {
                 (Some(vector), Some(user)) => Some(both_masks(&vector, user)),
                 (vector, user) => user.or(vector),
             };
+            if let Some(m) = &mut mask {
+                m.hidden.pack();
+            }
             room.take(pic.held_bytes() + mask.as_ref().map_or(0, |m| m.hidden.held_bytes()), 0);
             no_room()?;
             list.push((rec, pic, mask));

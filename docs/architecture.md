@@ -32,6 +32,12 @@ Craft Studio Paint is one Rust core with thin native shells.
   copies and copied on the first change (`raster.rs`), so an undo step is a cheap copy of the
   document (`history.rs`, each step named: the History palette lists them and goes back to any).
   Showing or hiding a layer is no step: it stays as it is whichever step is gone to.
+- **Large files.** A tile is open (its 16 KB of pixels) or packed (`raster/px.rs`): one flat colour takes no
+  pixels at all, the rest about a tenth. Files are read a tile at a time into packed ones, so a page opens
+  that wouldn't fit unpacked. Borrowing a tile's pixels opens it for good, `Px::read` looks at them in
+  passing: use it wherever a loop goes over whole layers (`Px::look` where a tile is laid on the canvas). Once a quarter of what may be open is, tiles nobody
+  works on are packed on a thread of their own and put in place between two strokes (`crates/core`'s
+  `resting.rs`). `memory.rs` says what a file may take on the device and refuses a larger one in words.
 - **The layers** (`document.rs`) are a tree: folders hold layers, bottom to top. A layer is a
   raster layer, a vector layer (its strokes kept as paths with their settings, its pixels drawn
   from them: `vector.rs`, with the vector eraser), a fill or gradient layer (`fills.rs`), a text

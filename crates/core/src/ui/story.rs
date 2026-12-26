@@ -1555,6 +1555,7 @@ impl Ui {
             Ok(()) => self.write_work(id, &[]),
             Err(story::Refused::SpreadSplit) => self.tell(SPREAD_TEXT.to_owned()),
             Err(story::Refused::Uneven) => self.tell(UNEVEN_TEXT.to_owned()),
+            Err(story::Refused::Damaged) => self.tell(crate::DAMAGED_TEXT.to_owned()),
             Err(story::Refused::Nothing) => {}
         }
         self.refresh_page_names();
@@ -2239,6 +2240,7 @@ impl Ui {
             }
             Err(story::Refused::SpreadSplit) => self.tell(SPREAD_TEXT.to_owned()),
             Err(story::Refused::Uneven) => self.tell(UNEVEN_TEXT.to_owned()),
+            Err(story::Refused::Damaged) => self.tell(crate::DAMAGED_TEXT.to_owned()),
             Err(story::Refused::Nothing) => self.tell(LAST_PAGE_TEXT.to_owned()),
         }
     }
@@ -2269,6 +2271,12 @@ impl Ui {
             self.dialog = Some(Dialog::WorkAsk { why, then: Then::Combine { drop_empty } });
             return;
         }
+        // (the file first: the pages' tabs are closed once there is one)
+        let Some(made) = self.story.work(id).map(|w| w.work.combined_file(&first, &second, drop_empty)) else { return };
+        let Ok(spread) = made else {
+            self.tell(crate::DAMAGED_TEXT.to_owned());
+            return;
+        };
         let files: Vec<String> = [a, b]
             .iter()
             .filter_map(|k| self.story.work(id).and_then(|w| w.work.pages.get(*k)).map(|p| p.file.clone()))
@@ -2277,7 +2285,7 @@ impl Ui {
             self.close_page_tab(e, id, f);
         }
         let Some(w) = self.story.work_mut(id) else { return };
-        if w.work.combine(a, &first, &second, drop_empty).is_ok() {
+        if w.work.put_combined(a, spread).is_ok() {
             let gone: Vec<String> = files.into_iter().filter(|f| !w.work.pages.iter().any(|p| &p.file == f)).collect();
             self.write_work(id, &gone);
             self.refresh_page_names();
@@ -2293,10 +2301,15 @@ impl Ui {
             self.dialog = Some(Dialog::WorkAsk { why, then: Then::Split });
             return;
         }
+        let Some(made) = self.story.work(id).map(|w| w.work.halved_files(&doc)) else { return };
+        let Ok(pages) = made else {
+            self.tell(crate::DAMAGED_TEXT.to_owned());
+            return;
+        };
         let file = self.story.work(id).and_then(|w| w.work.pages.get(i)).map(|p| p.file.clone()).unwrap_or_default();
         self.close_page_tab(e, id, &file);
         if let Some(w) = self.story.work_mut(id)
-            && w.work.split(i, &doc).is_ok()
+            && w.work.put_halves(i, pages).is_ok()
         {
             self.write_work(id, &[]);
             self.refresh_page_names();

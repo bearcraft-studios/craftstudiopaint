@@ -10,6 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::geom::IRect;
 
+mod px;
+mod rest;
+
+pub use px::{Flats, Px, Reading, lost_tiles, most_open, open_bytes, set_most_open};
+pub use rest::{Grid, Rest};
+
 /// A tile's side in pixels.
 pub const TILE: u32 = 64;
 /// Bytes in a tile.
@@ -39,14 +45,15 @@ pub fn next_version() -> u64 {
 /// One tile: `TILE` × `TILE` premultiplied RGBA pixels, row by row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
-    pub px: Box<[u8]>,
+    /// (open or packed: see [`Px`])
+    pub px: Px,
     /// Stamped on every change (see [`next_version`]).
     pub version: u64,
 }
 
 impl Tile {
     pub fn transparent() -> Tile {
-        Tile { px: vec![0; TILE_BYTES].into_boxed_slice(), version: next_version() }
+        Tile { px: Px::flat([0; 4]), version: next_version() }
     }
 
     /// Its pixels' bytes, row by row.
@@ -60,7 +67,10 @@ impl Tile {
 
     /// Whether every pixel is fully transparent.
     pub fn is_clear(&self) -> bool {
-        self.px.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
+        match self.px.colour() {
+            Some(c) => c[3] == 0,
+            None => self.px.read().as_chunks::<4>().0.iter().all(|p| p[3] == 0),
+        }
     }
 }
 
@@ -249,29 +259,29 @@ impl Raster {
         self.bytes_not_in(&Raster::new(self.width, self.height))
     }
 
-    /// The bytes of the tiles this picture holds and `other` doesn't share at the same places (one tile
-    /// standing at many, as in an even fill, counts once a run of them).
+    /// The bytes the tiles take that this picture holds and `other` doesn't share at the same places, open
+    /// or packed as they are now (one tile standing at many, as in an even fill, counts once a run of them).
     pub fn bytes_not_in(&self, other: &Raster) -> u64 {
         // what lies off the edges, kept to come back
         let off = self.off_tiles().filter(|(at, t)| {
             let there = other.off.as_deref().and_then(|o| o.get(at));
             !there.is_some_and(|o| Arc::ptr_eq(o, t))
         });
-        let off = off.count() as u64 * TILE_BYTES as u64;
+        let off = off.map(|(_, t)| t.px.held()).sum::<u64>();
         if Arc::ptr_eq(&self.tiles, &other.tiles) {
             return off;
         }
         let same_grid = (self.cols, self.rows) == (other.cols, other.rows);
         let mut last: Option<&Arc<Tile>> = None;
-        let own = self.tiles.iter().enumerate().filter(|(i, t)| {
-            let Some(t) = t else { return false };
+        let own = self.tiles.iter().enumerate().filter_map(|(i, t)| {
+            let t = t.as_ref()?;
             if last.replace(t).is_some_and(|l| Arc::ptr_eq(l, t)) {
-                return false;
+                return None;
             }
-            let there = other.tiles.get(*i).filter(|_| same_grid).and_then(Option::as_ref);
-            !there.is_some_and(|o| Arc::ptr_eq(o, t))
+            let there = other.tiles.get(i).filter(|_| same_grid).and_then(Option::as_ref);
+            (!there.is_some_and(|o| Arc::ptr_eq(o, t))).then(|| t.px.held())
         });
-        off + own.count() as u64 * TILE_BYTES as u64
+        off + own.sum::<u64>()
     }
 
     /// The pixel at `x`, `y` (premultiplied), clear outside the picture.
@@ -279,6 +289,9 @@ impl Raster {
         #[cfg(test)]
         SINGLY.with(|n| n.set(n.get() + 1));
         let Some(tile) = self.tile(x / TILE, y / TILE) else { return [0; 4] };
+        if let Some(c) = tile.px.colour() {
+            return c;
+        }
         let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
         match tile.px.get(at..at + 4) {
             Some(&[r, g, b, a]) => [r, g, b, a],
@@ -332,7 +345,7 @@ impl Raster {
         for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             *p = self.pixel_at(x0 + i as i32 % side, y0 + i as i32 / side);
         }
-        Some(Arc::new(Tile { px, version: next_version() }))
+        Some(Arc::new(Tile { px: px.into(), version: next_version() }))
     }
 
     /// A picture whose tiles `make` gives (by column and row; none: nothing there), several worked
@@ -340,12 +353,26 @@ impl Raster {
     pub fn by_tile(width: u32, height: u32, make: impl Fn(u32, u32) -> Option<Box<[u8]>> + Sync) -> Raster {
         let mut out = Raster::new(width, height);
         let at: Vec<(u32, u32)> = out.tiles_in(out.bounds()).collect();
-        for ((tx, ty), px) in at.iter().zip(crate::par::map(&at, |(tx, ty)| make(*tx, *ty))) {
+        for ((tx, ty), px) in at.iter().zip(crate::par::map(&at, |(tx, ty)| make(*tx, *ty).map(Px::from))) {
             if let Some(px) = px {
                 out.set_tile(*tx, *ty, Some(Arc::new(Tile { px, version: next_version() })));
             }
         }
         out
+    }
+
+    /// Puts the tiles `make` gives in place of those `rect` touches, packed as they are made, several at
+    /// once: it is told the column, the row and the tile there now, and gives none where that one stays. One
+    /// tile stands for all of a flat colour, none where nothing is.
+    pub fn lay_packed(&mut self, rect: IRect, make: impl Fn(u32, u32, Option<&Tile>) -> Option<Box<[u8]>> + Sync) {
+        let at: Vec<(u32, u32)> = self.tiles_in(rect).collect();
+        let made = crate::par::map(&at, |&(tx, ty)| make(tx, ty, self.tile(tx, ty).map(|t| &**t)).map(Px::packed));
+        let mut flats = Flats::default();
+        for ((tx, ty), px) in at.into_iter().zip(made) {
+            if let Some(px) = px {
+                self.set_tile(tx, ty, flats.tile(px));
+            }
+        }
     }
 
     /// Sets the pixel at `x`, `y` wherever it lies; nothing past [`OFF_REACH`].
@@ -492,14 +519,14 @@ impl Raster {
         let mut out = vec![0u8; wide * r.height() as usize];
         let side = TILE as i32;
         for (tx, ty) in self.tiles_in(r) {
-            let Some(tile) = self.tile(tx, ty) else { continue };
+            let Some(tile) = self.tile(tx, ty).map(|t| t.px.read()) else { continue };
             let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
             let (x0, x1) = (r.x0.max(left), r.x1.min(left + side));
             for y in r.y0.max(top)..r.y1.min(top + side) {
                 let from = (((y - top) * side + x0 - left) * 4) as usize;
                 let to = (y - r.y0) as usize * wide + (x0 - r.x0) as usize * 4;
                 let len = (x1 - x0) as usize * 4;
-                if let (Some(a), Some(b)) = (out.get_mut(to..to + len), tile.px.get(from..from + len)) {
+                if let (Some(a), Some(b)) = (out.get_mut(to..to + len), tile.get(from..from + len)) {
                     a.copy_from_slice(b);
                 }
             }
@@ -542,9 +569,9 @@ impl Raster {
         let side = i64::from(TILE);
         for ty in 0..self.rows {
             for tx in 0..self.cols {
-                let Some(tile) = self.tile(tx, ty) else { continue };
+                let Some(tile) = self.tile(tx, ty).map(|t| t.px.read()) else { continue };
                 let (x0, y0) = (i64::from(tx) * side, i64::from(ty) * side);
-                for (y, row) in (y0..h).zip(tile.px.as_chunks::<ROW_BYTES>().0) {
+                for (y, row) in (y0..h).zip(tile.as_chunks::<ROW_BYTES>().0) {
                     let inside = ((w - x0).min(side) * 4) as usize;
                     made.lay(x0 + dx, y + dy, row.get(..inside).unwrap_or(row));
                 }
@@ -552,17 +579,17 @@ impl Raster {
         }
         for ((tx, ty), tile) in self.off_tiles() {
             let (x0, y0) = (i64::from(tx) * side, i64::from(ty) * side);
-            for (y, row) in (y0..).zip(tile.px.as_chunks::<ROW_BYTES>().0) {
+            for (y, row) in (y0..).zip(tile.px.read().as_chunks::<ROW_BYTES>().0) {
                 // (only what is past the edge: the rest of such a tile is the picture's)
                 let from = if (0..h).contains(&y) && x0 >= 0 { (w - x0).clamp(0, side) } else { 0 };
                 made.lay(x0 + from + dx, y + dy, row.get((from * 4) as usize..).unwrap_or(&[]));
             }
         }
         for ((tx, ty), px) in made.on {
-            out.set_tile(tx, ty, Some(Arc::new(Tile { px: px.into_boxed_slice(), version: next_version() })));
+            out.set_tile(tx, ty, Some(Arc::new(Tile { px: px.into(), version: next_version() })));
         }
         for ((tx, ty), px) in made.off {
-            out.set_off_tile(tx, ty, Tile { px: px.into_boxed_slice(), version: next_version() });
+            out.set_off_tile(tx, ty, Tile { px: px.into(), version: next_version() });
         }
         out
     }
@@ -572,7 +599,7 @@ impl Raster {
         let mut out = self.painted_bounds();
         let side = TILE as i32;
         for ((tx, ty), tile) in self.off_tiles() {
-            for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
+            for (i, p) in tile.px.read().as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = (tx * side + i as i32 % side, ty * side + i as i32 / side);
                 if p[3] > 0 && !self.holds(x, y) {
                     out = out.union(IRect::new(x, y, x + 1, y + 1));
@@ -588,7 +615,13 @@ impl Raster {
         for ty in 0..self.rows {
             for tx in 0..self.cols {
                 let Some(tile) = self.tile(tx, ty) else { continue };
-                for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
+                // (a tile inside what is found adds nothing to it)
+                let (left, top, side) = ((tx * TILE) as i32, (ty * TILE) as i32, TILE as i32);
+                let whole = IRect::new(left, top, left + side, top + side);
+                if out.union(whole) == out {
+                    continue;
+                }
+                for (i, p) in tile.px.read().as_chunks::<4>().0.iter().enumerate() {
                     if p[3] > 0 {
                         let (x, y) = (
                             (tx * TILE) as i32 + (i as u32 % TILE) as i32,
@@ -769,7 +802,7 @@ mod tests {
         assert_eq!((r.bytes_not_in(&next), next.bytes_not_in(&r)), (3 * TILE_BYTES as u64, 0));
         // what lies off its edges counts too, once a copy has it no more
         let mut off = r.clone();
-        off.set_off_tile(-1, 0, Tile { px: vec![255; TILE_BYTES].into_boxed_slice(), version: 1 });
+        off.set_off_tile(-1, 0, Tile { px: vec![255; TILE_BYTES].into(), version: 1 });
         assert_eq!((off.bytes_not_in(&r), off.bytes_not_in(&off.clone())), (TILE_BYTES as u64, 0));
         // one tile at every place
         let one = r.tile(0, 0).cloned();

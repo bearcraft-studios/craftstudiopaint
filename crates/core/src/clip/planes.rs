@@ -7,7 +7,7 @@
 use craftstudiopaint_engine::fills::Expression;
 use craftstudiopaint_engine::raster::Raster;
 
-use super::{ALPHA_BLOCK, BLOCK, block_row, blocks_of};
+use super::{ALPHA_BLOCK, BLOCK, block_row, block_tiles, blocks_of, blocks_size, lay_blocks};
 
 /// A gray block unpacked: its opacity plane, then its gray plane.
 pub(super) const GRAY_BLOCK: usize = ALPHA_BLOCK * 2;
@@ -32,13 +32,14 @@ fn shown(e: Expression, [r, g, b, a]: [u8; 4]) -> (u8, u8) {
 /// is painted.
 pub(super) fn gray_blocks(r: &Raster, e: Expression) -> Vec<Option<Vec<u8>>> {
     blocks_of(r, |bx, by| {
+        let tiles = block_tiles(r, bx, by);
         let mut data = vec![0u8; GRAY_BLOCK];
         if let Some(g) = data.get_mut(ALPHA_BLOCK..) {
             g.fill(255);
         }
         let mut any = false;
         for y in 0..BLOCK {
-            for (x0, row) in block_row(r, bx, by, y) {
+            for (x0, row) in block_row(r, &tiles, bx, by, y) {
                 for (x, &px) in (x0..).zip(row) {
                     if px.get(3) == Some(&0) {
                         continue;
@@ -66,10 +67,11 @@ pub(super) fn gray_blocks(r: &Raster, e: Expression) -> Vec<Option<Vec<u8>>> {
 /// bit where it shows white.
 pub(super) fn mono_blocks(r: &Raster, e: Expression) -> Vec<Option<Vec<u8>>> {
     blocks_of(r, |bx, by| {
+        let tiles = block_tiles(r, bx, by);
         let mut data = vec![0u8; MONO_BLOCK];
         let mut any = false;
         for y in 0..BLOCK {
-            for (x0, row) in block_row(r, bx, by, y) {
+            for (x0, row) in block_row(r, &tiles, bx, by, y) {
                 for (x, &px) in (x0..).zip(row) {
                     if px.get(3) == Some(&0) {
                         continue;
@@ -98,50 +100,27 @@ pub(super) fn mono_blocks(r: &Raster, e: Expression) -> Vec<Option<Vec<u8>>> {
 
 /// Lays a gray picture's blocks (`bw` blocks a row) on `r` from (`x0`, `y0`), as gray pixels.
 pub(super) fn put_gray(r: &mut Raster, blocks: &[Option<Vec<u8>>], bw: u32, x0: i64, y0: i64) {
-    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
-    for (k, b) in blocks.iter().enumerate() {
-        let Some(data) = b else { continue };
-        let (bx, by) = (k as u32 % bw, k as u32 / bw);
-        for y in 0..BLOCK {
-            for x in 0..BLOCK {
-                let i = (y * BLOCK + x) as usize;
-                let Some(&a) = data.get(i) else { continue };
-                if a == 0 {
-                    continue;
-                }
-                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
-                if cx < 0 || cy < 0 || cx >= w || cy >= h {
-                    continue;
-                }
-                let g = data.get(ALPHA_BLOCK + i).copied().unwrap_or(0);
+    lay_blocks(r, blocks, bw, blocks_size(blocks, bw), (x0, y0), |data, from, to| {
+        let alphas = data.get(from..ALPHA_BLOCK).unwrap_or_default();
+        let grays = data.get(ALPHA_BLOCK + from..).unwrap_or_default().iter().chain(std::iter::repeat(&0));
+        for ((o, &a), &g) in to.iter_mut().zip(alphas).zip(grays) {
+            if a > 0 {
                 let pre = ((u16::from(g) * u16::from(a) + 127) / 255) as u8;
-                r.set_pixel(cx as u32, cy as u32, [pre, pre, pre, a]);
+                *o = [pre, pre, pre, a];
             }
         }
-    }
+    });
 }
 
 /// Lays a black-and-white picture's blocks (`bw` blocks a row) on `r` from (`x0`, `y0`).
 pub(super) fn put_mono(r: &mut Raster, blocks: &[Option<Vec<u8>>], bw: u32, x0: i64, y0: i64) {
-    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
-    for (k, b) in blocks.iter().enumerate() {
-        let Some(data) = b else { continue };
-        let (bx, by) = (k as u32 % bw, k as u32 / bw);
-        for y in 0..BLOCK {
-            for x in 0..BLOCK {
-                let byte = (y * BLOCK / 8 + x / 8) as usize;
-                let bit = 0x80u8 >> (x % 8);
-                if data.get(byte).is_none_or(|v| v & bit == 0) {
-                    continue;
-                }
-                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
-                if cx < 0 || cy < 0 || cx >= w || cy >= h {
-                    continue;
-                }
-                let white = data.get(MONO_PLANE + byte).is_some_and(|v| v & bit != 0);
-                let v = if white { 255 } else { 0 };
-                r.set_pixel(cx as u32, cy as u32, [v, v, v, 255]);
+    lay_blocks(r, blocks, bw, blocks_size(blocks, bw), (x0, y0), |data, from, to| {
+        for (i, o) in (from..).zip(to) {
+            let bit = 0x80u8 >> (i % 8);
+            if data.get(i / 8).is_some_and(|v| v & bit != 0) {
+                let v = if data.get(MONO_PLANE + i / 8).is_some_and(|v| v & bit != 0) { 255 } else { 0 };
+                *o = [v, v, v, 255];
             }
         }
-    }
+    });
 }

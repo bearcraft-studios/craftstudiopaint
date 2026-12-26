@@ -393,6 +393,36 @@ fn pages_holding_more_than_this_app_reads_ask_before_they_become_one() {
     assert!(asked(&r).is_none() && work(&r).pages.len() == 4);
 }
 
+/// A page whose picture is damaged in the memory: told, and the page stays open with what isn't saved of it.
+#[test]
+fn pages_that_dont_come_out_whole_are_neither_joined_nor_cut_and_stay_open() {
+    let (mut r, _, _) = opened(4);
+    let id = r.ui.story.shown_work().unwrap();
+    open(&mut r, 1);
+    r.e.add_layer();
+    let state = |r: &Rig| (r.ui.tabs_open(), r.e.document().layers.len(), r.e.edits());
+    let pages = |r: &Rig| r.ui.story.work(id).unwrap().work.pages.iter().map(|p| p.spread).collect::<Vec<_>>();
+    let told = |r: &mut Rig| {
+        assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == crate::DAMAGED_TEXT), "{:?}", r.ui.dialog);
+        r.ui.dialog = None;
+    };
+    let was = state(&r);
+    crate::tests::LOST.set(1);
+    r.ui.combine_pages(&mut r.e, id, 1, false, true);
+    crate::tests::LOST.set(0);
+    told(&mut r);
+    assert_eq!((state(&r), pages(&r)), (was, vec![false; 4]));
+    r.ui.combine_pages(&mut r.e, id, 1, false, true);
+    assert_eq!(pages(&r), [false, true, false]);
+    crate::tests::LOST.set(1);
+    r.ui.split_page(&mut r.e, id, 1, true);
+    crate::tests::LOST.set(0);
+    told(&mut r);
+    assert_eq!(pages(&r), [false, true, false]);
+    r.ui.split_page(&mut r.e, id, 1, true);
+    assert_eq!(pages(&r), [false; 4]);
+}
+
 #[test]
 fn a_page_brought_in_from_a_clip_file_is_that_file() {
     let s = crate::Session::for_app(LayoutKind::Desktop, true);

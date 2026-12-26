@@ -137,8 +137,7 @@ pub const PALETTE_OPACITY: f32 = 0.5;
 fn solid_raster(width: u32, height: u32) -> Raster {
     let mut r = Raster::new(width, height);
     let tile = std::sync::Arc::new(craftstudiopaint_engine::raster::Tile {
-        px: vec![255; (craftstudiopaint_engine::raster::TILE * craftstudiopaint_engine::raster::TILE * 4) as usize]
-            .into_boxed_slice(),
+        px: craftstudiopaint_engine::raster::Px::flat([255; 4]),
         version: craftstudiopaint_engine::raster::next_version(),
     });
     let (cols, rows) = r.grid();
@@ -1861,6 +1860,38 @@ impl Editor {
             self.history.drop_oldest((self.history.done() / 4).max(1));
             self.changed();
         }
+    }
+
+    /// Hands every picture the editor keeps to `f`: the document's, those of the undo steps and of the
+    /// clipboard, and what the canvas shows; `f` is told which one is being worked on (the chosen layer's
+    /// pixels, or its mask).
+    pub(crate) fn each_picture(&mut self, f: &mut impl FnMut(&mut Raster, bool)) {
+        let (id, on_mask) = (self.layer, self.on_mask);
+        if let Some(l) = self.document.layer_mut(id) {
+            f(&mut l.pixels, !on_mask);
+            if let Some(m) = &mut l.mask {
+                f(&mut m.hidden, on_mask);
+            }
+        }
+        let f = &mut |r: &mut Raster| f(r, false);
+        self.document.each_picture(f);
+        self.history.each_snapshot(|s| s.document.each_picture(f));
+        if let Some(s) = &mut self.line_tone_before {
+            s.document.each_picture(f);
+        }
+        if let Some(l) = &mut self.clipboard {
+            l.each_picture(f);
+        }
+        self.composite.each_picture(f);
+    }
+
+    /// The tiles packed for this editor's pictures taken in the place of those they had (see
+    /// [`crate::resting`]).
+    pub(crate) fn settle_tiles(&mut self, rest: &mut craftstudiopaint_engine::raster::Rest) {
+        self.each_picture(&mut |r, _| {
+            r.settle(rest);
+        });
+        self.history.recount();
     }
 
     /// The bytes the undo steps hold beside the document (the pictures no newer one shares).

@@ -18,7 +18,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES};
+use craftstudiopaint_engine::raster::{Raster, Reading, TILE, TILE_BYTES};
 
 pub use wgpu;
 
@@ -781,12 +781,15 @@ impl Renderer {
             let (left, top) = (x / shrink, y / shrink);
             let (w, h) = (w.div_ceil(shrink), h.div_ceil(shrink));
             let px = |tx: u32, ty: u32| {
-                let data = pixels.tile(tx, ty).map_or(&ZEROS[..], |t| &t.px[..]);
+                let read = pixels.tile(tx, ty).map(|t| t.px.read());
                 if shrink > 1 {
                     let own = (TILE.min(size.0 - tx * TILE), TILE.min(size.1 - ty * TILE));
-                    Cow::Owned(shrunk_tile(data, own, shrink))
-                } else {
-                    Cow::Borrowed(data)
+                    return Cow::Owned(shrunk_tile(read.as_deref().unwrap_or(&ZEROS[..]), own, shrink));
+                }
+                match read {
+                    None => Cow::Borrowed(&ZEROS[..]),
+                    Some(Reading::Open(px)) => Cow::Borrowed(px),
+                    Some(Reading::Unpacked(px)) => Cow::Owned(px.into_vec()),
                 }
             };
             let one;

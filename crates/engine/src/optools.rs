@@ -1218,7 +1218,7 @@ pub fn paint_gradient(
         if keep_alpha && under.is_none() {
             return None;
         }
-        let mut px = under.map_or_else(|| vec![0u8; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
+        let mut px = under.map_or_else(|| vec![0u8; TILE_BYTES].into(), |t| t.px.clone());
         let (left, top) = ((tx * TILE) as i32, (ty * TILE) as i32);
         let mut here = IRect::EMPTY;
         for (i, px) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {

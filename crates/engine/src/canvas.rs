@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::document::{Document, Layer, LayerId, LayerKind};
 use crate::geom::{IRect, Vec2};
-use crate::raster::{Raster, TILE, TILE_BYTES};
+use crate::raster::{Raster, Reading, TILE, TILE_BYTES};
 use crate::text::{CIRCLE_MAX, CIRCLE_MIN, TextBox};
 use crate::transform::{Interp, Placement};
 
@@ -97,9 +97,9 @@ pub fn turn_raster(r: &Raster, turn: Turn) -> Raster {
         let from = |a: u32, b: u32| (a.min(b) / TILE, a.max(b) / TILE);
         let ((c0, c1), (r0, r1)) = (from(a.0, b.0), from(a.1, b.1));
         // (up to four of the old ones)
-        let tiles: Vec<Option<&[u8]>> = (r0..=r1)
+        let tiles: Vec<Option<Reading>> = (r0..=r1)
             .flat_map(|r| (c0..=c1).map(move |c| (c, r)))
-            .map(|(c, r_)| r.tile(c, r_).map(|t| &*t.px))
+            .map(|(c, r_)| r.tile(c, r_).map(|t| t.px.read()))
             .collect();
         if tiles.iter().all(Option::is_none) {
             return None;
@@ -123,7 +123,7 @@ pub fn turn_raster(r: &Raster, turn: Turn) -> Raster {
     // what is kept off the edges goes round with it
     let side = TILE as i32;
     for ((tx, ty), tile) in r.off_tiles() {
-        for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
+        for (i, p) in tile.px.read().as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (tx * side + i as i32 % side, ty * side + i as i32 / side);
             let on = x >= 0 && y >= 0 && x < w as i32 && y < h as i32;
             if p[3] > 0 && !on {
@@ -144,7 +144,8 @@ pub fn resample_raster(r: &Raster, w: u32, h: u32, interp: Interp) -> Raster {
     let mut p = Placement::new([0.0, 0.0, ow, oh]);
     p.quad =
         Some([Vec2::new(0.0, 0.0), Vec2::new(w as f32, 0.0), Vec2::new(w as f32, h as f32), Vec2::new(0.0, h as f32)]);
-    crate::transform::place(r, &Raster::new(w, h), &p, interp)
+    // (the tiles it opens go with it, not with the layer)
+    crate::transform::place(&r.apart(), &Raster::new(w, h), &p, interp)
 }
 
 /// The 3D layers' views (on a canvas of `w` x `h`) moved with the canvas by `f` (see

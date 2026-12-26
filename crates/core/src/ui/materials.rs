@@ -1090,6 +1090,7 @@ pub(crate) fn keep_files(dir: &std::path::Path, ui: &Ui) -> std::io::Result<()> 
             let mut w = enc.write_header().map_err(std::io::Error::other)?;
             w.write_image_data(&rgba).map_err(std::io::Error::other)?;
         }
+        let bytes = crate::whole(bytes).map_err(std::io::Error::other)?;
         crate::settings::write_whole(&path, &bytes)?;
     }
     Ok(())

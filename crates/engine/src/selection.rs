@@ -125,7 +125,7 @@ impl Selection {
         for (tx, ty) in picture.tiles_in(picture.bounds()) {
             let Some(tile) = picture.tile(tx, ty) else { continue };
             let (x0, y0) = ((tx * TILE) as usize, (ty * TILE) as usize);
-            for (row, px) in tile.px.chunks((TILE * 4) as usize).enumerate() {
+            for (row, px) in tile.px.read().chunks((TILE * 4) as usize).enumerate() {
                 let from = (y0 + row) * wide;
                 let to = cover.get_mut(from + x0..from + (x0 + TILE as usize).min(wide));
                 for (c, p) in to.unwrap_or(&mut []).iter_mut().zip(px.as_chunks::<4>().0) {

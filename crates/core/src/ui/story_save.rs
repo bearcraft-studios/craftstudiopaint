@@ -437,6 +437,12 @@ impl Ui {
 
     /// What makes the bytes of a file asked for by `UiRequest::WriteInFolder`, all it needs taken.
     pub(crate) fn folder_making(&mut self, e: &Editor, name: &str) -> Result<super::Making, String> {
+        let making = self.folder_work(e, name)?;
+        Ok(Box::new(move || crate::whole(making()?)))
+    }
+
+    /// [`Ui::folder_making`] before the file is looked at.
+    fn folder_work(&mut self, e: &Editor, name: &str) -> Result<super::Making, String> {
         let none = "Nothing is waiting to be written there.";
         let k = self.story.waiting(name).ok_or(none)?;
         let job = self.story.jobs.get_mut(k).ok_or(none)?;

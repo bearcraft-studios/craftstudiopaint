@@ -169,6 +169,7 @@ impl PageFile {
                         log::error!("a page written over its file wouldn't come out whole: not written");
                         return Err(NOT_WHOLE_TEXT.to_owned());
                     }
+                    let bytes = crate::whole(bytes)?;
                     let bytes = Arc::new(bytes);
                     fresh = Some(Arc::clone(&bytes));
                     Ok(PageFile::taken(bytes, folder))

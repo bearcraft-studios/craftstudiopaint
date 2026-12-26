@@ -183,17 +183,25 @@ pub fn shown_part(hidden: &Raster, pixels: Option<&Raster>) -> IRect {
             out = out.union(tile);
             continue;
         }
+        let (ink, over) = (ink.map(|t| t.px.read()), over.map(|t| t.px.read()));
         for y in tile.y0..tile.y1 {
             for x in tile.x0..tile.x1 {
                 let a = (((y - top) * side + x - left) * 4 + 3) as usize;
-                let alpha = |t: &crate::raster::Tile| t.px.get(a).copied().unwrap_or(0);
-                if ink.is_none_or(|t| alpha(t) > 0) && over.is_none_or(|t| alpha(t) < 255) {
+                let alpha = |t: &crate::raster::Reading| t.get(a).copied().unwrap_or(0);
+                if ink.as_ref().is_none_or(|t| alpha(t) > 0) && over.as_ref().is_none_or(|t| alpha(t) < 255) {
                     out = out.union(IRect::new(x, y, x + 1, y + 1));
                 }
             }
         }
     }
     out
+}
+
+fn each_picture(layers: &mut [Layer], f: &mut impl FnMut(&mut Raster)) {
+    for l in layers {
+        l.each_picture(f);
+        each_picture(&mut l.children, f);
+    }
 }
 
 impl Mask {
@@ -308,6 +316,17 @@ pub const PALETTE_COLOURS: [(&str, u32); 6] = [
 ];
 
 impl Layer {
+    /// Hands the layer's own pictures to `f`, not those of the layers in it.
+    pub fn each_picture(&mut self, f: &mut impl FnMut(&mut Raster)) {
+        f(&mut self.pixels);
+        if let Some(m) = &mut self.mask {
+            f(&mut m.hidden);
+        }
+        if let Some(m) = &mut self.material {
+            f(&mut m.picture);
+        }
+    }
+
     /// The colour drawn onto the layer in `c`: once its expression is stored for good, that
     /// expression's own colour.
     pub fn drawing_colour(&self, c: Rgba) -> Rgba {
@@ -554,6 +573,11 @@ impl Document {
 }
 
 impl Document {
+    /// Hands every picture its layers hold to `f`: their pixels, their masks and image layers' own pictures.
+    pub fn each_picture(&mut self, f: &mut impl FnMut(&mut Raster)) {
+        each_picture(&mut self.layers, f);
+    }
+
     /// The palette colour laid over the canvas: the uppermost shown layer's set to show its colour
     /// there (the official help: only the uppermost one's shows).
     pub fn canvas_palette(&self) -> Option<u32> {

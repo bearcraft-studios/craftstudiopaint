@@ -74,6 +74,13 @@ impl<T> History<T> {
         total
     }
 
+    /// Has every step's bytes counted anew the next time: what the snapshots hold takes less now.
+    pub fn recount(&mut self) {
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            s.bytes = None;
+        }
+    }
+
     /// Drops the oldest steps until at least `bytes` of what they alone held (as last weighed) are let
     /// go, never the last one: the bytes let go.
     pub fn let_go(&mut self, bytes: u64) -> u64 {

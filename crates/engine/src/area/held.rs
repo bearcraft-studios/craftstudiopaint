@@ -656,7 +656,7 @@ impl Placed {
             }
             any |= o[3] > 0;
         }
-        any.then(|| Arc::new(Tile { px, version: next_version() }))
+        any.then(|| Arc::new(Tile { px: px.into(), version: next_version() }))
     }
 }
 

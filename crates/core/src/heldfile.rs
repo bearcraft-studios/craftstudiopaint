@@ -31,7 +31,7 @@ impl HeldTiles {
             return *n;
         }
         let mut hash = DefaultHasher::new();
-        t.px.hash(&mut hash);
+        t.px.read().hash(&mut hash);
         let alike = self.by_look.entry(hash.finish()).or_default();
         let n = match alike.iter().find(|n| self.tiles.get(**n).is_some_and(|o| o.px == t.px)) {
             Some(n) => *n,

@@ -40,7 +40,7 @@ use craftstudiopaint_engine::curve::Curve;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, Paper};
 use craftstudiopaint_engine::fills::Expression;
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::raster::{OFF_REACH, Raster, TILE, Tile};
+use craftstudiopaint_engine::raster::{OFF_REACH, Px, Raster, Reading, TILE, TILE_BYTES, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
 use crate::memory::Room;
@@ -470,10 +470,23 @@ fn blocks_of(r: &Raster, block: impl Fn(u32, u32) -> Option<Vec<u8>> + Sync) -> 
     crate::par::map(&at, |&(bx, by)| block(bx, by))
 }
 
-/// The row of pixels a block's row `y` reads from `r`'s tiles: each tile's part of it (none where
-/// the tile isn't stored) with the column its first pixel is at.
-fn block_row(r: &Raster, bx: u32, by: u32, y: u32) -> impl Iterator<Item = (u32, &[[u8; 4]])> {
+/// The tiles of `r` on its block at column `bx`, row `by`, row by row, looked at in passing.
+fn block_tiles(r: &Raster, bx: u32, by: u32) -> Vec<Option<Reading<'_>>> {
     const _: () = assert!(BLOCK.is_multiple_of(TILE));
+    const ACROSS: u32 = BLOCK / TILE;
+    let at = (0..ACROSS * ACROSS).map(|k| (bx * ACROSS + k % ACROSS, by * ACROSS + k / ACROSS));
+    at.map(|(tx, ty)| r.tile(tx, ty).map(|t| t.px.read())).collect()
+}
+
+/// The row of pixels a block's row `y` reads from `r`'s `tiles` there ([`block_tiles`]): each tile's part
+/// of it (none where the tile isn't stored) with the column its first pixel is at.
+fn block_row<'a>(
+    r: &Raster,
+    tiles: &'a [Option<Reading<'a>>],
+    bx: u32,
+    by: u32,
+    y: u32,
+) -> impl Iterator<Item = (u32, &'a [[u8; 4]])> {
     let cy = by * BLOCK + y;
     (0..BLOCK / TILE).filter_map(move |k| {
         let x = k * TILE;
@@ -481,9 +494,9 @@ fn block_row(r: &Raster, bx: u32, by: u32, y: u32) -> impl Iterator<Item = (u32,
         if cy >= r.height() || cx >= r.width() {
             return None;
         }
-        let tile = r.tile(cx / TILE, cy / TILE)?;
+        let tile = tiles.get((y / TILE * (BLOCK / TILE) + k) as usize)?.as_ref()?;
         let from = ((cy % TILE) * TILE * 4) as usize;
-        let row = tile.px.get(from..from + (TILE * 4) as usize)?.as_chunks::<4>().0;
+        let row = tile.get(from..from + (TILE * 4) as usize)?.as_chunks::<4>().0;
         Some((x, row.get(..(r.width() - cx).min(TILE) as usize)?))
     })
 }
@@ -492,10 +505,11 @@ fn block_row(r: &Raster, bx: u32, by: u32, y: u32) -> impl Iterator<Item = (u32,
 /// and a spare byte, straight; a block with nothing painted is none.
 fn colour_blocks(r: &Raster) -> Vec<Option<Vec<u8>>> {
     blocks_of(r, |bx, by| {
+        let tiles = block_tiles(r, bx, by);
         let mut data = vec![0u8; COLOUR_BLOCK];
         let mut any = false;
         for y in 0..BLOCK {
-            for (x0, row) in block_row(r, bx, by, y) {
+            for (x0, row) in block_row(r, &tiles, bx, by, y) {
                 for (x, &[pr, pg, pb, a]) in (x0..).zip(row) {
                     if a == 0 {
                         continue;
@@ -521,10 +535,11 @@ fn colour_blocks(r: &Raster) -> Vec<Option<Vec<u8>>> {
 /// unstored blocks show).
 fn mask_blocks(hidden: &Raster) -> Vec<Option<Vec<u8>>> {
     blocks_of(hidden, |bx, by| {
+        let tiles = block_tiles(hidden, bx, by);
         let mut data = vec![255u8; ALPHA_BLOCK];
         let mut any = false;
         for y in 0..BLOCK {
-            for (x0, row) in block_row(hidden, bx, by, y) {
+            for (x0, row) in block_row(hidden, &tiles, bx, by, y) {
                 for (x, p) in (x0..).zip(row) {
                     let hide = p[3];
                     if hide > 0 {
@@ -2195,7 +2210,8 @@ fn picture(off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, id: i64) -> Option<Pict
     Some(Picture { w, h, plane, blocks, init_shown, whole: whole && known })
 }
 
-/// The full-size picture of pyramid `mipmap`, if `room` has as much as it takes unpacked.
+/// The full-size picture of pyramid `mipmap`, if `room` has as much as its blocks take unpacked, which is only
+/// while its tiles are made of them.
 fn full_level(
     mip: &Rows,
     info: &Rows,
@@ -2205,8 +2221,7 @@ fn full_level(
     room: &Room,
 ) -> Option<Picture> {
     let id = full_offscreen(mip, info, mipmap)?;
-    let (stays, passing) = weight(off, chunks, id);
-    if !room.take(stays, passing) {
+    if !room.take(0, weight(off, chunks, id).1) {
         return None;
     }
     picture(off, chunks, id)
@@ -2218,23 +2233,27 @@ fn full_offscreen(mip: &Rows, info: &Rows, mipmap: i64) -> Option<i64> {
     Some(info.int(info.main(base)?, "Offscreen"))
 }
 
-/// The bytes offscreen `id` takes unpacked: its tiles', and its blocks' they are made from. Its records are
-/// only counted.
+/// The least offscreen `id`'s tiles take, packed as they are held, and the bytes of its blocks unpacked. Its
+/// records are only looked over.
 fn weight(off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, id: i64) -> (u64, u64) {
     let Some(row) = off.main(id) else { return (0, 0) };
     let attribute = off.get(row, "Attribute").and_then(Value::as_bytes).and_then(read_attribute);
     let payload = off.get(row, "BlockData").and_then(Value::as_bytes).and_then(|n| chunks.get(n));
     let (Some((.., plane, _, _)), Some(payload)) = (attribute, payload) else { return (0, 0) };
-    let (mut at, mut blocks) = (0usize, 0u64);
+    let (mut at, mut blocks, mut stored) = (0usize, 0u64, 0u64);
     // (a record's length, and whether pixels are stored with it: see `read_blocks`)
     while let Some(rec) = u32_at(payload, at).and_then(|len| payload.get(at..at + len as usize)) {
-        blocks += u64::from(u32_at(rec, 4 + 4 + 2 * 19 + 16).is_some_and(|has| has != 0));
+        if u32_at(rec, 4 + 4 + 2 * 19 + 16).is_some_and(|has| has != 0) {
+            blocks += 1;
+            stored += rec.len() as u64;
+        }
         at += rec.len().max(4);
     }
-    (blocks * u64::from(BLOCK) * u64::from(BLOCK) * 4, blocks * plane.block_len() as u64)
+    // (a picture of many colours takes about as much as it does in the file, line art less)
+    (stored / 2, blocks * plane.block_len() as u64)
 }
 
-/// The bytes the pictures of all of a file's painted layers take unpacked: known before the first is.
+/// The least the pictures of all of a file's painted layers take: known before the first is unpacked.
 fn painted_weight(t: &Rows, mip: &Rows, info: &Rows, off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>) -> u64 {
     let painted = |row: &&Vec<Value>| {
         t.int(row, "LayerFolder") & 1 == 0
@@ -2246,25 +2265,6 @@ fn painted_weight(t: &Rows, mip: &Rows, info: &Rows, off: &Rows, chunks: &HashMa
     let pictures =
         t.rows.iter().filter(painted).filter_map(|r| full_offscreen(mip, info, t.int(r, "LayerRenderMipmap")));
     pictures.fold(0u64, |sum, id| sum.saturating_add(weight(off, chunks, id).0))
-}
-
-/// Sets pixel (`x`, `y`) of raster `r`, inside it, to `px` as [`Raster::set_pixel`] does, keeping
-/// the tile in `held` (`None` at first; its column and row, and the tile) for the next pixel, so
-/// that its neighbours don't look it up and stamp it again.
-macro_rules! set_held {
-    ($r:expr, $held:expr, $x:expr, $y:expr, $px:expr) => {{
-        let (x, y): (u32, u32) = ($x, $y);
-        let at = (x / TILE, y / TILE);
-        if $held.as_ref().is_none_or(|(t, _)| *t != at) {
-            $held = $r.tile_mut(at.0, at.1).map(|t| (at, t));
-        }
-        if let Some((_, tile)) = $held.as_mut() {
-            let i = (((y % TILE) * TILE + x % TILE) * 4) as usize;
-            if let Some(p) = tile.px.get_mut(i..i + 4) {
-                p.copy_from_slice(&$px);
-            }
-        }
-    }};
 }
 
 /// Whether picture `p`, laid from (`x0`, `y0`), holds something past the edges of a canvas `w` × `h`:
@@ -2317,6 +2317,7 @@ fn keep_past(r: &mut Raster, p: &Picture, x0: i64, y0: i64, put: impl FnOnce(&mu
     let mut whole = Raster::new(p.w.max(1), p.h.max(1));
     put(&mut whole);
     r.keep_off_of(&whole.placed(r.width(), r.height(), dx, dy));
+    r.pack();
     true
 }
 
@@ -2353,75 +2354,103 @@ fn reaching(r: &Raster) -> Option<(Raster, i32, i32)> {
     Some((out, x0 * side, y0 * side))
 }
 
+/// Lays a picture's blocks (`bw` a row, the first `size` pixels of them the picture's) on `r` from (`x0`,
+/// `y0`), a tile of `r` at a time, several at once, each packed as it is made: `row` puts the pixels of a
+/// block from one of them on over those of a tile.
+fn lay_blocks(
+    r: &mut Raster,
+    blocks: &[Option<Vec<u8>>],
+    bw: u32,
+    size: (u32, u32),
+    (x0, y0): (i64, i64),
+    row: impl Fn(&[u8], usize, &mut [[u8; 4]]) + Sync,
+) {
+    let (side, block) = (i64::from(TILE), i64::from(BLOCK));
+    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
+    r.lay_packed(r.bounds(), |tx, ty, under| {
+        // the tile's corner on the picture, and the part of the picture on it
+        let (cx, cy) = (i64::from(tx) * side, i64::from(ty) * side);
+        let (left, top) = (cx.saturating_sub(x0), cy.saturating_sub(y0));
+        let (u0, u1) = (left.max(0), left.saturating_add(side.min(w - cx)).min(i64::from(size.0)));
+        let (v0, v1) = (top.max(0), top.saturating_add(side.min(h - cy)).min(i64::from(size.1)));
+        if u0 >= u1 || v0 >= v1 {
+            return None;
+        }
+        let mut px: Option<Box<[u8]>> = None;
+        for by in v0 / block..=(v1 - 1) / block {
+            for bx in u0 / block..=(u1 - 1) / block {
+                let Some(Some(data)) = blocks.get((by * i64::from(bw) + bx) as usize) else { continue };
+                let px = px.get_or_insert_with(|| match under {
+                    Some(t) => Box::from(&*t.px.read()),
+                    None => vec![0; TILE_BYTES].into(),
+                });
+                let (a, b) = (u0.max(bx * block), u1.min((bx + 1) * block));
+                for v in v0.max(by * block)..v1.min((by + 1) * block) {
+                    let from = ((v - by * block) * block + a - bx * block) as usize;
+                    let to = ((v - top) * side + a - left) as usize;
+                    if let Some(to) = px.as_chunks_mut::<4>().0.get_mut(to..to + (b - a) as usize) {
+                        row(data, from, to);
+                    }
+                }
+            }
+        }
+        px
+    });
+}
+
+/// The pixels a picture's blocks have room for.
+fn blocks_size(blocks: &[Option<Vec<u8>>], bw: u32) -> (u32, u32) {
+    let rows = u32::try_from(blocks.len()).unwrap_or(0).div_ceil(bw.max(1));
+    (bw.saturating_mul(BLOCK), rows.saturating_mul(BLOCK))
+}
+
 /// Lays a colour picture's pixels on `r` from (`x0`, `y0`).
 fn put_colour(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
     let bw = p.w.div_ceil(BLOCK).max(1);
-    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
-    for (k, b) in p.blocks.iter().enumerate() {
-        let Some(data) = b else { continue };
-        let (bx, by) = (k as u32 % bw, k as u32 / bw);
-        for y in 0..BLOCK {
-            let mut held: Option<((u32, u32), &mut Tile)> = None;
-            for x in 0..BLOCK {
-                let i = (y * BLOCK + x) as usize;
-                let Some(&a) = data.get(i) else { continue };
-                if a == 0 {
-                    continue;
-                }
-                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
-                if cx < 0 || cy < 0 || cx >= w || cy >= h {
-                    continue;
-                }
-                let at = ALPHA_BLOCK + i * 4;
-                let Some(&[b_, g, rr, _]) = data.get(at..at + 4) else { continue };
+    lay_blocks(r, &p.blocks, bw, blocks_size(&p.blocks, bw), (x0, y0), |data, from, to| {
+        let alphas = data.get(from..ALPHA_BLOCK).unwrap_or_default();
+        let colours = data.get(ALPHA_BLOCK + from * 4..).unwrap_or_default().as_chunks::<4>().0;
+        for ((o, &a), &[b, g, r, _]) in to.iter_mut().zip(alphas).zip(colours) {
+            if a > 0 {
                 let pre = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
-                set_held!(r, held, cx as u32, cy as u32, [pre(rr), pre(g), pre(b_), a]);
+                *o = [pre(r), pre(g), pre(b), a];
             }
         }
-    }
+    });
 }
 
 /// A mask's pixels as our masks keep them (what it hides).
 fn put_mask(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
     let bw = p.w.div_ceil(BLOCK).max(1);
-    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
     if !p.init_shown {
         // unstored blocks hide: everything hidden first, by one tile standing at every place (one more for
-        // each size at the right and lower edges): a tile each would take as much as a layer painted all over
+        // each size at the right and lower edges)
         let mut made: HashMap<(u32, u32), std::sync::Arc<Tile>> = HashMap::new();
         let (cols, rows) = r.grid();
         for ty in 0..rows {
             for tx in 0..cols {
                 let size = ((r.width() - tx * TILE).min(TILE), (r.height() - ty * TILE).min(TILE));
                 let tile = made.entry(size).or_insert_with(|| {
-                    let mut tile = Tile::transparent();
-                    tile.version = craftstudiopaint_engine::raster::next_version();
-                    for row in tile.px.as_chunks_mut::<{ (TILE * 4) as usize }>().0.iter_mut().take(size.1 as usize) {
+                    let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+                    for row in px.as_chunks_mut::<{ (TILE * 4) as usize }>().0.iter_mut().take(size.1 as usize) {
                         for p in row.as_chunks_mut::<4>().0.iter_mut().take(size.0 as usize) {
                             *p = [0, 0, 0, 255];
                         }
                     }
-                    std::sync::Arc::new(tile)
+                    let version = craftstudiopaint_engine::raster::next_version();
+                    std::sync::Arc::new(Tile { px: Px::packed(px), version })
                 });
                 r.set_tile(tx, ty, Some(std::sync::Arc::clone(tile)));
             }
         }
     }
-    for (k, b) in p.blocks.iter().enumerate() {
-        let Some(data) = b else { continue };
-        let (bx, by) = (k as u32 % bw, k as u32 / bw);
-        for y in 0..BLOCK {
-            let mut held: Option<((u32, u32), &mut Tile)> = None;
-            for x in 0..BLOCK {
-                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
-                if cx < 0 || cy < 0 || cx >= w || cy >= h || bx * BLOCK + x >= p.w || by * BLOCK + y >= p.h {
-                    continue;
-                }
-                let show = data.get((y * BLOCK + x) as usize).copied().unwrap_or(255);
-                set_held!(r, held, cx as u32, cy as u32, if show == 255 { [0; 4] } else { [0, 0, 0, 255 - show] });
-            }
+    lay_blocks(r, &p.blocks, bw, (p.w, p.h), (x0, y0), |data, from, to| {
+        // (what a block cut short lacks shows)
+        let shown = data.get(from..).unwrap_or_default().iter().chain(std::iter::repeat(&255));
+        for (o, show) in to.iter_mut().zip(shown) {
+            *o = [0, 0, 0, 255 - show];
         }
-    }
+    });
 }
 
 /// [`put_colour`] as it was, a pixel at a time: what it is checked against.
@@ -2881,6 +2910,7 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
                 // an image material: its own picture and its placing (its picture drawn from them)
                 let mut picture = Raster::new(p.w.max(1), p.h.max(1));
                 put_colour(&mut picture, &p, 0, 0);
+                ctx.room.take(picture.held_bytes(), 0);
                 let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
                 kinds::read_material(blob, picture, offset)
             })
@@ -2913,6 +2943,7 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
             {
                 ctx.past.insert(main);
             }
+            ctx.room.take(l.pixels.held_bytes(), 0);
         } else if t.int(row, "LayerRenderMipmap") != 0 {
             ctx.broken.insert(main);
         }
@@ -2942,6 +2973,7 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
             if past && !keep_past(&mut m.hidden, &p, mx, my, |r| put_mask(r, &p, 0, 0)) {
                 ctx.past.insert(main);
             }
+            ctx.room.take(m.hidden.held_bytes(), 0);
             m.enabled = t.int(row, "LayerVisibility") & 2 != 0;
             m.linked = t.int(row, "LayerSelect") & 256 != 0;
             l.mask = Some(m);
@@ -2990,6 +3022,9 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
         .collect();
     for id in drawn {
         doc.redraw(id);
+        if let Some(l) = doc.layer_mut(id) {
+            l.pixels.pack();
+        }
         room.take(doc.layer(id).map_or(0, |l| l.pixels.held_bytes()), 0);
         no_room()?;
     }
@@ -3346,10 +3381,12 @@ mod tests {
         r
     }
 
-    fn same_raster(a: &Raster, b: &Raster) -> bool {
-        let (cols, rows) = a.grid();
-        a.read_rect(a.bounds()) == b.read_rect(b.bounds())
-            && (0..rows).all(|ty| (0..cols).all(|tx| a.tile(tx, ty).is_some() == b.tile(tx, ty).is_some()))
+    /// `quick` holds `long`'s pixels, and a tile only where something is on it.
+    fn same_raster(quick: &Raster, long: &Raster) -> bool {
+        let (cols, rows) = quick.grid();
+        let painted = |tx, ty| long.tile(tx, ty).is_some_and(|t| !t.is_clear());
+        quick.read_rect(quick.bounds()) == long.read_rect(long.bounds())
+            && (0..rows).all(|ty| (0..cols).all(|tx| quick.tile(tx, ty).is_some() == painted(tx, ty)))
     }
 
     #[test]

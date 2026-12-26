@@ -57,6 +57,7 @@ pub mod penpressure;
 pub mod prefs;
 pub mod prefs_more;
 pub mod recovery;
+mod resting;
 pub mod saving;
 pub mod scene_json;
 pub mod settings;
@@ -201,6 +202,8 @@ pub(crate) struct State {
     kept_for_memory: Option<f64>,
     /// When half of the undo steps last went for want of memory.
     undo_halved: Option<f64>,
+    /// The packing of layers nobody works on.
+    resting: resting::Resting,
     /// The pens and mice that are down, and when the system called all that is down off, until one of them
     /// tells of itself again.
     pens: Vec<u64>,
@@ -257,6 +260,23 @@ pub struct PointerReport {
     /// down or lifted, it is read again when so.
     pub read: bool,
 }
+
+/// `made` (a file's bytes), unless a part of a picture kept packed couldn't be unpacked any more: what is made
+/// then misses it. Everything that writes a picture of an open document goes through here.
+pub(crate) fn whole(made: Vec<u8>) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    let lost = engine::raster::lost_tiles() + tests::LOST.get();
+    #[cfg(not(test))]
+    let lost = engine::raster::lost_tiles();
+    if lost == 0 {
+        return Ok(made);
+    }
+    log::error!("{lost} tiles couldn't be unpacked: no file is written");
+    Err(DAMAGED_TEXT.to_owned())
+}
+
+/// What is told when [`whole`] finds a part missing.
+pub(crate) const DAMAGED_TEXT: &str = "A part of the picture is damaged in the device's memory, so no file was written. Start the app again: the picture comes back as it was last kept.";
 
 /// What a file that trips its reader begins with, for the tests.
 #[cfg(test)]
@@ -661,10 +681,10 @@ impl Session {
         });
         let t = match taken {
             Ok(t) => t,
-            Err(Ok(made)) => return self.make(made),
+            Err(Ok(made)) => return whole(self.make(made)?).map_err(failed),
             Err(Err(e)) => return Err(e),
         };
-        let bytes = match kind {
+        let made = match kind {
             FileKind::Project => files::project_bytes(&t.document, t.chosen),
             FileKind::Clip => {
                 let bytes = clip::write_with(&t.document, t.chosen, t.quick_mask);
@@ -677,8 +697,13 @@ impl Session {
                 bytes
             }
             // the exports, with the settings last asked and the PNG compression level preferred
-            _ => return files::export_bytes(&t.document, kind, &t.options).map_err(failed),
+            _ => files::export_bytes(&t.document, kind, &t.options).map_err(failed)?,
         };
+        // (never a file that misses a part of the picture, over a good one least of all)
+        let bytes = whole(made).map_err(failed)?;
+        if !matches!(kind, FileKind::Project | FileKind::Clip) {
+            return Ok(bytes);
+        }
         let writing = ui::Writing::of(t.doc, t.edits, &t.document, kind, &bytes);
         self.with(|st| st.ui.writing(writing));
         Ok(bytes)
@@ -872,6 +897,7 @@ impl Session {
             applog::actions::remember(&format!("tool: {tool} \u{203a} {sub}"));
         }
         st.mind_undo();
+        resting::mind(&self.shared, &mut st);
         st.keep_if_changed(false);
         st.mind_recovery(self.shared.now(), false);
         self.shared.wake.notify_all();
@@ -1077,6 +1103,7 @@ impl Session {
             weighed: None,
             kept_for_memory: None,
             undo_halved: None,
+            resting: resting::Resting::default(),
             pens: Vec::new(),
             called_off: None,
             sub_tool_files: std::collections::HashMap::new(),
@@ -1390,6 +1417,7 @@ impl Session {
         self.with(|st| {
             st.ui.device_memory = (total > 0).then_some(total);
             st.weighed = None;
+            resting::set_most_open(st.ui.device_memory);
         });
     }
 
@@ -1406,7 +1434,10 @@ impl Session {
         }
         if low {
             let now = self.shared.now();
-            self.with(|st| st.memory_low(now));
+            self.with(|st| {
+                resting::mind_low(&self.shared, st);
+                st.memory_low(now);
+            });
         }
     }
 
@@ -1834,7 +1865,7 @@ impl Session {
             Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes),
             _ => Err(format!("{name} isn't a picture or a document that can be a page.")),
         });
-        let read = read.map(|(doc, chosen)| self.page_taken(clip::write(&doc, chosen)));
+        let read = read.and_then(|(doc, chosen)| Ok(self.page_taken(whole(clip::write(&doc, chosen))?)));
         self.with(|st| match read {
             Ok(file) => {
                 st.ui.import_page_file(file);
@@ -2681,6 +2712,34 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    thread_local! {
+        /// Tiles that couldn't be unpacked, made up for the files this thread makes.
+        pub(crate) static LOST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn no_file_is_handed_out_that_misses_a_part_of_the_picture() {
+        let s = Session::with_canvas(32, 32, 72);
+        let animation = |kind: animexport::AnimFormat| {
+            s.with_ui(|ui, e, _| ui.anim_export = Some(animexport::AnimExport::first(kind, e.document())));
+        };
+        let kinds = [FileKind::Project, FileKind::Clip, FileKind::Png, FileKind::Psd, FileKind::Pdf];
+        for lost in [0, 1] {
+            LOST.set(lost);
+            for kind in kinds {
+                let made = s.file_bytes(kind);
+                assert_eq!(made.is_err(), lost > 0, "{kind:?}");
+                assert!(made.map_or_else(|e| e.to_string().contains(DAMAGED_TEXT), |b| !b.is_empty()), "{kind:?}");
+            }
+            animation(animexport::AnimFormat::Gif);
+            assert_eq!(s.file_bytes(FileKind::Gif).is_err(), lost > 0);
+            s.with_ui(|ui, _, _| ui.anim_export = None);
+            LOST.set(0);
+        }
+        // (none ever was in these tests)
+        assert_eq!(engine::raster::lost_tiles(), 0);
     }
 
     #[test]

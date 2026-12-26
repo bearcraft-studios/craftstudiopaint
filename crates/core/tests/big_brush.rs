@@ -96,7 +96,7 @@ fn page(width: u32, height: u32) -> Document {
         for ty in 0..rows {
             for tx in 0..cols {
                 let px = made[((tx * 5 + ty * 3) % 16) as usize].clone().into_boxed_slice();
-                pixels.set_tile(tx, ty, Some(Arc::new(Tile { px, version: next_version() })));
+                pixels.set_tile(tx, ty, Some(Arc::new(Tile { px: px.into(), version: next_version() })));
             }
         }
     }

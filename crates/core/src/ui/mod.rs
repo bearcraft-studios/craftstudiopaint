@@ -1493,6 +1493,13 @@ impl Ui {
         self.tabs.len()
     }
 
+    /// Hands the editors of the open documents not shown to `f`.
+    pub(crate) fn each_parked_editor(&mut self, mut f: impl FnMut(&mut Editor)) {
+        for e in self.tabs.iter_mut().filter_map(|t| t.editor.as_deref_mut()) {
+            f(e);
+        }
+    }
+
     /// The bytes the undo steps of all open documents hold.
     pub(crate) fn undo_bytes(&mut self, e: &mut Editor) -> u64 {
         self.tabs.iter_mut().filter_map(|t| t.editor.as_mut()).map(|e| e.undo_bytes()).sum::<u64>() + e.undo_bytes()

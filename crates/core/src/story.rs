@@ -234,6 +234,8 @@ pub enum Refused {
     Nothing,
     /// A work with a cover keeps an even number of pages, four at least.
     Uneven,
+    /// A page's file couldn't be made whole (see [`crate::whole`]).
+    Damaged,
 }
 
 /// What a page of a work with a cover is.
@@ -691,8 +693,25 @@ impl Work {
     /// The pages of file `i`'s cell put into one spread (measured: one file, the second page's;
     /// the first's taken out): `first` and `second` their documents. The page read first stands on
     /// its side (the left when bound on the left). Empty layers are left out when `drop_empty`.
-    pub fn combine(&mut self, i: usize, first: &Document, second: &Document, drop_empty: bool) -> Result<(), Refused> {
-        let (a, b) = self.pair_of(i).ok_or(Refused::Nothing)?;
+    #[cfg(test)]
+    pub(crate) fn combine(
+        &mut self,
+        i: usize,
+        first: &Document,
+        second: &Document,
+        drop_empty: bool,
+    ) -> Result<(), Refused> {
+        let spread = self.combined_file(first, second, drop_empty)?;
+        self.put_combined(i, spread)
+    }
+
+    /// The spread's file, made before anything of the work changes.
+    pub(crate) fn combined_file(
+        &self,
+        first: &Document,
+        second: &Document,
+        drop_empty: bool,
+    ) -> Result<PageFile, Refused> {
         // (measured: a spread of two A4 pages at 600 dpi 9921 px wide, the 420 mm's own pixels)
         let single = self.setup.pixels(false).0;
         let width = if first.width == single && second.width == single {
@@ -702,12 +721,17 @@ impl Work {
         };
         let doc = combined(first, second, self.binding, drop_empty, width);
         let chosen = doc.layers.last().map_or(0, |l| l.id);
-        let bytes = PageFile::new(crate::clip::write(&doc, chosen));
+        Ok(PageFile::new(crate::whole(crate::clip::write(&doc, chosen)).map_err(|_| Refused::Damaged)?))
+    }
+
+    /// [`Work::combine`] with the spread's file made.
+    pub(crate) fn put_combined(&mut self, i: usize, spread: PageFile) -> Result<(), Refused> {
+        let (a, b) = self.pair_of(i).ok_or(Refused::Nothing)?;
         let file = self.pages.get(b).map(|p| p.file.clone()).ok_or(Refused::Nothing)?;
         // its row in the management file, then the other's (its notes go along)
         let nodes = [b, a].iter().filter_map(|k| self.pages.get(*k)).flat_map(|p| p.nodes.clone()).collect();
         if let Some(p) = self.pages.get_mut(b) {
-            *p = Page { nodes, ..Page::new(file, true, bytes) };
+            *p = Page { nodes, ..Page::new(file, true, spread) };
         }
         self.pages.remove(a);
         self.selected = [a.min(self.pages.len().saturating_sub(1))].into_iter().collect();
@@ -717,19 +741,34 @@ impl Work {
 
     /// Spread `i` cut into its two pages (`doc` its document): the page read first keeps the
     /// file, the other gets a new one (ours).
-    pub fn split(&mut self, i: usize, doc: &Document) -> Result<(), Refused> {
+    #[cfg(test)]
+    pub(crate) fn split(&mut self, i: usize, doc: &Document) -> Result<(), Refused> {
+        let pages = self.halved_files(doc)?;
+        self.put_halves(i, pages)
+    }
+
+    /// The two pages' files, made before anything of the work changes.
+    pub(crate) fn halved_files(&self, doc: &Document) -> Result<(PageFile, PageFile), Refused> {
+        let (first, second) = halves(doc, self.binding);
+        let write = |d: &Document| {
+            let made = crate::clip::write(d, d.layers.last().map_or(0, |l| l.id));
+            crate::whole(made).map(PageFile::new).map_err(|_| Refused::Damaged)
+        };
+        Ok((write(&first)?, write(&second)?))
+    }
+
+    /// [`Work::split`] with the pages' files made.
+    pub(crate) fn put_halves(&mut self, i: usize, (first, second): (PageFile, PageFile)) -> Result<(), Refused> {
         if !self.pages.get(i).is_some_and(|p| p.spread) {
             return Err(Refused::Nothing);
         }
-        let (first, second) = halves(doc, self.binding);
-        let write = |d: &Document| PageFile::new(crate::clip::write(d, d.layers.last().map_or(0, |l| l.id)));
         let file = self.pages.get(i).map(|p| p.file.clone()).unwrap_or_default();
         let f = self.next_file();
         if let Some(p) = self.pages.get_mut(i) {
             let nodes = std::mem::take(&mut p.nodes);
-            *p = Page { nodes, ..Page::new(file, false, write(&first)) };
+            *p = Page { nodes, ..Page::new(file, false, first) };
         }
-        self.pages.insert(i + 1, Page::new(page_file(f), false, write(&second)));
+        self.pages.insert(i + 1, Page::new(page_file(f), false, second));
         self.selected = [i].into_iter().collect();
         self.changed();
         Ok(())
