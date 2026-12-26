@@ -17,8 +17,9 @@ bytemuck = { workspace = true }
 pollster = { workspace = true }
 log = { workspace = true }
 
-# OpenGL ES where a device's Vulkan is missing or can't make a device
-[target.'cfg(target_os = "android")'.dependencies]
+# OpenGL (OpenGL ES on Android) where the other backends are missing or can't draw on the device's
+# own graphics chip
+[target.'cfg(any(windows, target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { workspace = true, features = ["gles"] }
 
 # Metal on Apple's systems

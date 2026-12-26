@@ -22,7 +22,10 @@ use craftstudiopaint_engine::raster::{Raster, Reading, TILE, TILE_BYTES};
 
 pub use wgpu;
 
+mod software;
 mod trust;
+
+pub use software::{NotMade, Software, is_software};
 
 /// The format of the layers' and the canvas's textures: premultiplied bytes, blended as they are.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -47,14 +50,23 @@ impl Gpu {
     /// A device with no window (tests, exports). `WGPU_BACKEND` (e.g. `gl`) names its backends by
     /// hand, so the GPU tests can run on each backend a device has.
     pub fn headless() -> Result<Gpu, String> {
-        Gpu::create(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None, None)
+        Ok(Gpu::create(Gpu::windowless(), None, None, Software::Taken)?)
     }
 
     /// [`Gpu::headless`] held to `limits` (or this device's own where those are less): as a lesser
     /// device would be, for the tests.
     pub fn headless_within(limits: wgpu::Limits) -> Result<Gpu, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Gpu::create(instance, None, Some(limits))
+        Ok(Gpu::create(Gpu::windowless(), None, Some(limits), Software::Taken)?)
+    }
+
+    /// What a device with no window is made from. OpenGL on a PC only by hand: a machine with no
+    /// other backend goes without.
+    fn windowless() -> wgpu::Instance {
+        let mut about = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if cfg!(not(target_os = "android")) && wgpu::Backends::from_env().is_none() {
+            about.backends.remove(wgpu::Backends::GL);
+        }
+        wgpu::Instance::new(about)
     }
 
     /// Whether the device is lost (its driver reset it, or ran out of memory): nothing it held is
@@ -65,14 +77,29 @@ impl Gpu {
 
     /// A device that can draw into `surface`, made from `instance`.
     pub fn for_surface(instance: wgpu::Instance, surface: &wgpu::Surface<'_>) -> Result<Gpu, String> {
-        Gpu::create(instance, Some(surface), None)
+        Ok(Gpu::create(instance, Some(surface), None, Software::Taken)?)
+    }
+
+    /// [`Gpu::for_surface`], with a software GPU taken or refused before a device is made on it.
+    pub fn for_surface_with(
+        instance: wgpu::Instance,
+        surface: &wgpu::Surface<'_>,
+        software: Software,
+    ) -> Result<Gpu, NotMade> {
+        Gpu::create(instance, Some(surface), None, software)
+    }
+
+    /// Whether it draws through OpenGL.
+    pub fn on_gl(&self) -> bool {
+        self.adapter.get_info().backend == wgpu::Backend::Gl
     }
 
     fn create(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
         within: Option<wgpu::Limits>,
-    ) -> Result<Gpu, String> {
+        software: Software,
+    ) -> Result<Gpu, NotMade> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
@@ -82,10 +109,11 @@ impl Gpu {
         .map_err(|e| format!("no GPU: {e}"))?;
         let info = adapter.get_info();
         log::info!("GPU: {} ({:?}), driver {} {}", info.name, info.backend, info.driver, info.driver_info);
+        software.allows(&info)?;
         if cfg!(target_os = "android")
             && let Some(why) = trust::known_bad(&info)
         {
-            return Err(format!("{}: {why}", info.name));
+            return Err(NotMade::Failed(format!("{}: {why}", info.name)));
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("craftstudiopaint"),

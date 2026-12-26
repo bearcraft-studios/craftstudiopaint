@@ -19,15 +19,24 @@
 //! A device lost, or one that shows nothing, before then gives way to the next backend in the same
 //! run.
 //!
+//! On a PC a backend that offers only a software GPU (the processor drawing) is set aside, and taken
+//! once no other draws: of a graphics chip with no Vulkan driver Direct3D 12 may show only Windows'
+//! own software GPU, while OpenGL draws on the chip. The record then says "software", and the next
+//! start looks again from the first backend. So that a driver that crashes isn't met at every such
+//! start, the record goes on to name the backends that stopped a start of this build, once for each
+//! time (`dx12 software 0.0.1 gl`): one comes after the software GPU in the start after, is tried
+//! once more in the one after that, and stays behind it from its second time on.
+//!
 //! `WGPU_BACKEND` names the backends by hand: then no record is read or kept.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use crate::gpu::wgpu;
+use crate::gpu::{NotMade, Software, wgpu};
 
 /// The record's file, in the log's folder.
 pub const RECORD_FILE: &str = "gpu-start.txt";
@@ -38,6 +47,8 @@ const TRYING: &str = "trying";
 const DREW: &str = "drew";
 /// The person left before the backend's first frame.
 const LEFT: &str = "left";
+/// A frame showed on the backend's software GPU, no other having drawn (a PC).
+const SOFTWARE: &str = "software";
 
 /// How long the canvas stands after its first frame before its backend is kept (Android; ours).
 pub(crate) const SETTLED: Duration = Duration::from_secs(5);
@@ -47,13 +58,13 @@ pub(crate) const NO_FRAME: Duration = Duration::from_secs(5);
 /// The backends this build can start on, in the order they are tried, each by the name the record
 /// keeps.
 pub const ORDER: &[(&str, wgpu::Backends)] = if cfg!(windows) {
-    &[("vulkan", wgpu::Backends::VULKAN), ("dx12", wgpu::Backends::DX12)]
+    &[("vulkan", wgpu::Backends::VULKAN), ("dx12", wgpu::Backends::DX12), ("gl", wgpu::Backends::GL)]
 } else if cfg!(target_vendor = "apple") {
     &[("metal", wgpu::Backends::METAL)]
 } else if cfg!(target_os = "android") {
     ANDROID
 } else {
-    &[("vulkan", wgpu::Backends::VULKAN)]
+    &[("vulkan", wgpu::Backends::VULKAN), ("gl", wgpu::Backends::GL)]
 };
 
 /// Android's: Vulkan, then OpenGL ES, never both on one instance (a window takes pictures from one of
@@ -65,32 +76,53 @@ fn record_build(build: &str) -> String {
     build.replace(' ', "-")
 }
 
-/// What a record says: the backend's name, how far it got, the build.
-fn read(record: &str) -> Option<(&str, &str, &str)> {
-    let mut words = record.split_whitespace();
-    Some((words.next()?, words.next()?, words.next()?))
+/// What a record says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Record<'a> {
+    /// The backend, how far it got, and the build.
+    name: &'a str,
+    stage: &'a str,
+    build: &'a str,
+    /// The backends that stopped a start of the build before it, once for each time.
+    stopped: Vec<&'a str>,
+}
+
+impl<'a> Record<'a> {
+    fn read(record: &'a str) -> Option<Record<'a>> {
+        let mut words = record.split_whitespace();
+        Some(Record { name: words.next()?, stage: words.next()?, build: words.next()?, stopped: words.collect() })
+    }
+
+    fn text(&self) -> String {
+        let mut text = format!("{} {} {}", self.name, self.stage, self.build);
+        for name in &self.stopped {
+            text.push(' ');
+            text.push_str(name);
+        }
+        text
+    }
+
+    /// Keeps it in `dir`, written whole.
+    fn keep(&self, dir: &Path) {
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| crate::settings::write_whole(&dir.join(RECORD_FILE), (self.text() + "\n").as_bytes()));
+        if let Err(e) = written {
+            log::warn!(target: "gpu", "the start's record in {} couldn't be kept: {e}", dir.display());
+        }
+    }
 }
 
 /// Where in `names` a start of `build` begins, from the record as the run before left it: the
 /// backend after one still "trying" (round to the first), the recorded one otherwise, and the
-/// first with no record, one that can't be read, another build's, or a backend not in `names`.
+/// first with no record, one that can't be read, another build's, a backend not in `names`, or a
+/// software GPU drawn on.
 pub(crate) fn begin_from(record: Option<&str>, names: &[&str], build: &str) -> usize {
-    let Some((name, stage, of)) = record.and_then(read) else { return 0 };
-    let Some(at) = names.iter().position(|n| *n == name) else { return 0 };
-    if of != build {
+    let Some(record) = record.and_then(Record::read) else { return 0 };
+    let Some(at) = names.iter().position(|n| *n == record.name) else { return 0 };
+    if record.build != build || record.stage == SOFTWARE {
         return 0;
     }
-    if stage == TRYING { (at + 1) % names.len() } else { at }
-}
-
-/// Keeps the record in `dir`, written whole.
-fn keep(dir: &Path, name: &str, stage: &str, build: &str) {
-    let written = std::fs::create_dir_all(dir).and_then(|()| {
-        crate::settings::write_whole(&dir.join(RECORD_FILE), format!("{name} {stage} {build}\n").as_bytes())
-    });
-    if let Err(e) = written {
-        log::warn!(target: "gpu", "the start's record in {} couldn't be kept: {e}", dir.display());
-    }
+    if record.stage == TRYING { (at + 1) % names.len() } else { at }
 }
 
 /// The backend being tried.
@@ -99,6 +131,10 @@ struct Tried {
     dir: Option<PathBuf>,
     name: &'static str,
     build: String,
+    /// The backends that stopped a start before it, where a software GPU was come upon.
+    stopped: Vec<String>,
+    /// It draws on a software GPU.
+    software: bool,
     /// The person left before its first frame.
     left: bool,
     /// It failed: leaving after that doesn't excuse it.
@@ -106,9 +142,15 @@ struct Tried {
 }
 
 impl Tried {
+    fn record<'a>(&'a self, stage: &'a str) -> Record<'a> {
+        // (one that drew on the chip leaves nothing to remember)
+        let stopped = if stage == DREW { Vec::new() } else { self.stopped.iter().map(String::as_str).collect() };
+        Record { name: self.name, stage, build: &self.build, stopped }
+    }
+
     fn keep(&self, stage: &str) {
         if let Some(dir) = &self.dir {
-            keep(dir, self.name, stage, &self.build);
+            self.record(stage).keep(dir);
         }
     }
 }
@@ -132,57 +174,107 @@ impl Start {
     /// begins from by the record in `dir`, or on the first after it in `order` that can be made;
     /// each try is recorded before it is made. With no `dir` nothing is read or kept. A backend
     /// this run tried before and that is still at risk (its device was lost, or showed nothing)
-    /// gives way to the next as one of the run before would. When none can be made: why the last
-    /// couldn't, and the record is gone (nothing crashed).
+    /// gives way to the next as one of the run before would. One `make` refuses for its software GPU
+    /// is asked again, to take it, once the others couldn't be made but for those that stopped a
+    /// start before. When none can be made: why the last couldn't, and the record is gone (nothing
+    /// crashed).
     pub(crate) fn start_in<T, B: Copy>(
         &self,
         dir: Option<&Path>,
         order: &[(&'static str, B)],
         build: &str,
-        mut make: impl FnMut(B) -> Result<T, String>,
+        mut make: impl FnMut(B, Software) -> Result<T, NotMade>,
     ) -> Result<T, String> {
         let names: Vec<&str> = order.iter().map(|(name, _)| *name).collect();
         // this run's own try, still at risk, says more than the record
-        let ours = self.tried.lock().as_ref().map(|t| {
-            let stage = if t.left && !t.failed { LEFT } else { TRYING };
-            format!("{} {stage} {}", t.name, t.build)
-        });
+        let ours = self.tried.lock().as_ref().map(|t| t.record(if t.left && !t.failed { LEFT } else { TRYING }).text());
         let again = ours.is_some();
-        let record = ours.or_else(|| dir.and_then(|d| std::fs::read_to_string(d.join(RECORD_FILE)).ok()));
-        let from = begin_from(record.as_deref(), &names, build);
-        let mut because = match record.as_deref().and_then(read) {
-            Some((before, stage, of)) if of == build && names.contains(&before) => match (stage, again) {
-                (TRYING, true) => format!("{before} started but the canvas didn't last on it"),
-                (TRYING, false) => format!("the run before stopped while {before} started"),
+        let kept = ours.or_else(|| dir.and_then(|d| std::fs::read_to_string(d.join(RECORD_FILE)).ok()));
+        let from = begin_from(kept.as_deref(), &names, build);
+        let any = kept.as_deref().and_then(Record::read);
+        let record = any.clone().filter(|r| r.build == build && names.contains(&r.name));
+        let why_first = match &record {
+            Some(r) => match (r.stage, again) {
+                (TRYING, true) => format!("{} started but the canvas didn't last on it", r.name),
+                (TRYING, false) => format!("the run before stopped while {} started", r.name),
                 (DREW, _) => "the canvas showed on it before".to_owned(),
+                (SOFTWARE, _) => format!("{} drew on a software GPU before: all are looked at again", r.name),
                 _ => "the person left before it showed a frame".to_owned(),
             },
-            Some(_) => "the first, as the record is another build's".to_owned(),
+            None if any.is_some() => "the first, as the record is another build's".to_owned(),
             None => "the first".to_owned(),
         };
-        if let (Some((before, TRYING, of)), Some(now)) = (record.as_deref().and_then(read), names.get(from))
-            && of == build
-            && names.contains(&before)
-        {
-            log::warn!(target: "gpu", "{because}: this start begins from {now}");
+        let stage = record.as_ref().map_or("", |r| r.stage);
+        if let (TRYING, Some(now)) = (stage, names.get(from)) {
+            log::warn!(target: "gpu", "{why_first}: this start begins from {now}");
         }
+        // the backends that stopped a start of this build
+        let mut stopped: Vec<String> = Vec::new();
+        if let Some(r) = &record {
+            stopped.extend(r.stopped.iter().chain((stage == TRYING).then_some(&r.name)).map(|n| (*n).to_owned()));
+        }
+        // whether a backend comes after a software GPU: one that stopped a start, but for one more
+        // try once the app has started since
+        let most = usize::from(stage == SOFTWARE);
+        let behind = |name: &str| stopped.iter().filter(|n| *n == name).count() > most;
+        let mut left: Vec<(&'static str, B)> = order.iter().cycle().skip(from).take(order.len()).copied().collect();
+        // whether a software GPU was come upon, before or in this start
+        let mut software_seen = record.as_ref().is_some_and(|r| r.stage == SOFTWARE || !r.stopped.is_empty());
+        if software_seen {
+            left.sort_by_key(|(name, _)| behind(name));
+        }
+        let mut left = VecDeque::from(left);
+        let mut aside: VecDeque<(&'static str, B, String)> = VecDeque::new();
+        // what came of those tried in this start, for the log
+        let mut before: Vec<String> = Vec::new();
         let mut why = String::from("this build has no graphics backend");
-        for step in 0..order.len() {
-            let Some(&(name, backend)) = order.get((from + step) % order.len()) else { continue };
-            let tried =
-                Tried { dir: dir.map(Path::to_owned), name, build: build.to_owned(), left: false, failed: false };
+        loop {
+            let taken = if left.front().is_none_or(|(name, _)| behind(name)) { aside.pop_front() } else { None };
+            let (name, backend, gpu) = match taken {
+                Some((name, backend, gpu)) => (name, backend, Some(gpu)),
+                None => match left.pop_front() {
+                    Some((name, backend)) => (name, backend, None),
+                    None => break,
+                },
+            };
+            let tried = Tried {
+                dir: dir.map(Path::to_owned),
+                name,
+                build: build.to_owned(),
+                stopped: if software_seen { stopped.clone() } else { Vec::new() },
+                software: gpu.is_some(),
+                left: false,
+                failed: false,
+            };
             tried.keep(TRYING);
             *self.tried.lock() = Some(tried);
             self.at_risk.store(true, Ordering::Release);
-            match make(backend) {
+            match make(backend, if gpu.is_some() { Software::Taken } else { Software::Refused }) {
                 Ok(made) => {
-                    log::info!(target: "gpu", "drawing on {name} ({because})");
+                    if let Some(gpu) = gpu {
+                        before.extend(left.iter().map(|(name, _)| format!("{name} stopped a start before")));
+                        let others = if before.is_empty() { "there is no other".to_owned() } else { before.join(", ") };
+                        log::warn!(
+                            target: "gpu",
+                            "drawing on a software GPU, {gpu}, through {name}, as no other backend draws ({others}): \
+                             slow; the next start looks again"
+                        );
+                    } else {
+                        let because = if before.is_empty() { why_first } else { before.join(", ") };
+                        log::info!(target: "gpu", "drawing on {name} ({because})");
+                    }
                     return Ok(made);
                 }
+                Err(NotMade::OnlySoftware(only)) if gpu.is_none() => {
+                    log::warn!(target: "gpu", "{name} offers only a software GPU, {only}: the others are tried first");
+                    before.push(format!("{name} offers only a software GPU"));
+                    aside.push_back((name, backend, only));
+                    software_seen = true;
+                }
                 Err(e) => {
-                    log::warn!(target: "gpu", "{name} couldn't start: {e}");
-                    because = format!("{name} couldn't start");
-                    why = e;
+                    why = e.into();
+                    log::warn!(target: "gpu", "{name} couldn't start: {why}");
+                    before.push(format!("{name} couldn't start"));
                 }
             }
         }
@@ -199,8 +291,13 @@ impl Start {
             return;
         }
         if let Some(t) = self.tried.lock().take() {
-            t.keep(DREW);
-            log::info!(target: "gpu", "the canvas shows on {}: the next start begins from it", t.name);
+            if t.software {
+                t.keep(SOFTWARE);
+                log::info!(target: "gpu", "the canvas shows on {}'s software GPU", t.name);
+            } else {
+                t.keep(DREW);
+                log::info!(target: "gpu", "the canvas shows on {}: the next start begins from it", t.name);
+            }
         }
     }
 
@@ -294,8 +391,8 @@ fn by_the_driver(reason: i32, status: i32) -> bool {
 /// isn't the one that left it.
 fn excuse(dir: &Path, ended_ms: i64, reason: i32, status: i32) {
     let path = dir.join(RECORD_FILE);
-    let Ok(record) = std::fs::read_to_string(&path) else { return };
-    let Some((name, TRYING, build)) = read(&record) else { return };
+    let Ok(kept) = std::fs::read_to_string(&path) else { return };
+    let Some(record) = Record::read(&kept).filter(|r| r.stage == TRYING) else { return };
     let written = std::fs::metadata(&path)
         .and_then(|m| m.modified())
         .ok()
@@ -304,8 +401,8 @@ fn excuse(dir: &Path, ended_ms: i64, reason: i32, status: i32) {
     if written.is_none_or(|w| ended_ms < w) || by_the_driver(reason, status) {
         return;
     }
-    log::info!(target: "gpu", "the run before ended while {name} started, not by its driver (reason {reason})");
-    keep(dir, name, LEFT, build);
+    log::info!(target: "gpu", "the run before ended while {} started, not by its driver (reason {reason})", record.name);
+    Record { stage: LEFT, ..record }.keep(dir);
 }
 
 /// How the app's last run ended, as the system keeps it (Android 11 on: its time in milliseconds
@@ -320,12 +417,13 @@ pub fn run_before_ended(ended_ms: i64, reason: i32, status: i32) {
 }
 
 /// Makes what draws (`make`, on the backends it is given) on the backend this start begins from,
-/// or on the first after it in [`ORDER`] that can be made; why the last couldn't when none can.
+/// or on the first after it in [`ORDER`] that can be made; why the last couldn't when none can. One
+/// that `make` refuses for its software GPU, as it is told to, is told to take it once no other draws.
 /// The record is kept in the log's folder (none named: none kept, and the first backend first).
-pub fn start<T>(mut make: impl FnMut(wgpu::Backends) -> Result<T, String>) -> Result<T, String> {
+pub fn start<T>(mut make: impl FnMut(wgpu::Backends, Software) -> Result<T, NotMade>) -> Result<T, String> {
     if let Some(by_hand) = wgpu::Backends::from_env() {
         log::info!(target: "gpu", "the backends are named by hand (WGPU_BACKEND): no record of the start is kept");
-        return make(by_hand);
+        return Ok(make(by_hand, Software::Taken)?);
     }
     START.start_in(crate::applog::log_folder().as_deref(), ORDER, &record_build(&crate::build_name()), make)
 }
@@ -367,9 +465,9 @@ mod tests {
     /// and the one made.
     fn start(run: &Start, dir: Option<&Path>, build: &str, failing: &[u8]) -> (Vec<u8>, Result<u8, String>) {
         let mut tried = Vec::new();
-        let made = run.start_in(dir, TWO, build, |b| {
+        let made = run.start_in(dir, TWO, build, |b, _| {
             tried.push(b);
-            if failing.contains(&b) { Err(format!("backend {b} has no device")) } else { Ok(b) }
+            if failing.contains(&b) { Err(format!("backend {b} has no device").into()) } else { Ok(b) }
         });
         (tried, made)
     }
@@ -558,7 +656,7 @@ mod tests {
         assert_eq!(ANDROID.iter().map(|(n, _)| *n).collect::<Vec<_>>(), ["vulkan", "gl"]);
         assert!(ANDROID.iter().all(|(_, b)| b.bits().count_ones() == 1), "one backend an instance");
         let dir = temp("android");
-        let on = |run: &Start| run.start_in(Some(&dir), ANDROID, "1", Ok).unwrap();
+        let on = |run: &Start| run.start_in(Some(&dir), ANDROID, "1", |b, _| Ok(b)).unwrap();
         // Vulkan takes the app down at its first start: OpenGL ES from the second on
         assert_eq!(on(&Start::new()), wgpu::Backends::VULKAN);
         for _ in 0..3 {
@@ -573,6 +671,192 @@ mod tests {
             excuse(&dir, i64::MAX, 5, 11);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a backend does on a made-up PC.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Does {
+        /// Gives no device (no driver).
+        Fails,
+        /// Offers only a software GPU.
+        Software,
+        /// Draws on the PC's own chip.
+        Draws,
+        /// Takes the app down as it starts.
+        Crashes,
+    }
+    use Does::{Crashes, Draws, Fails, Software as Soft};
+
+    /// A made-up PC with a build's backends.
+    struct Pc {
+        does: Vec<Does>,
+        dir: PathBuf,
+    }
+
+    impl Pc {
+        fn new(name: &str, does: &[Does]) -> Pc {
+            Pc { does: does.to_vec(), dir: temp(name) }
+        }
+
+        /// The app started once by the person and closed after a frame: each backend asked for a
+        /// device, and the one drawn on, with whether that is a software GPU (none: the app went down,
+        /// or had no device).
+        fn start(&self, build: &str) -> (Vec<&'static str>, Option<(&'static str, bool)>) {
+            const NAMES: [&str; 3] = ["vulkan", "dx12", "gl"];
+            let order: Vec<_> =
+                NAMES.iter().zip(&self.does).enumerate().map(|(i, (name, does))| (*name, (i, *does))).collect();
+            let run = Start::new();
+            let mut asked = Vec::new();
+            // a crash ends the run where it is, with nothing more kept
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run.start_in(Some(&self.dir), &order, build, |(i, does), software| {
+                    asked.push(NAMES[i]);
+                    match (does, software) {
+                        (Fails, _) => Err(NotMade::Failed("no driver".to_owned())),
+                        (Soft, Software::Refused) => Err(NotMade::OnlySoftware("a software GPU".to_owned())),
+                        (Soft, Software::Taken) => Ok((NAMES[i], true)),
+                        (Draws, _) => Ok((NAMES[i], false)),
+                        (Crashes, _) => std::panic::resume_unwind(Box::new(())),
+                    }
+                })
+            }));
+            let drew = ran.ok().and_then(Result::ok);
+            if drew.is_some() {
+                run.drew();
+            }
+            (asked, drew)
+        }
+
+        /// What `starts` starts of one build after another drew on.
+        fn starts(&self, build: &str, starts: usize) -> Vec<Option<(&'static str, bool)>> {
+            (0..starts).map(|_| self.start(build).1).collect()
+        }
+
+        fn record(&self) -> String {
+            record(&self.dir).unwrap_or_default().trim_end().to_owned()
+        }
+    }
+
+    impl Drop for Pc {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const GL: Option<(&str, bool)> = Some(("gl", false));
+    const DX12_SOFTWARE: Option<(&str, bool)> = Some(("dx12", true));
+
+    #[test]
+    fn a_backend_with_only_a_software_gpu_gives_way_to_one_that_draws_on_the_chip() {
+        // an old Intel chip on Windows: no Vulkan, Windows' own software GPU on Direct3D 12
+        let pc = Pc::new("soft-gl", &[Fails, Soft, Draws]);
+        assert_eq!(pc.start("1"), (vec!["vulkan", "dx12", "gl"], GL));
+        assert_eq!(pc.record(), "gl drew 1");
+        // the starts after it go straight there
+        assert_eq!(pc.start("1"), (vec!["gl"], GL));
+        // the software one first (Mesa's Vulkan with no driver of the chip's), then by an earlier start
+        let pc = Pc::new("soft-first", &[Soft, Draws]);
+        assert_eq!(pc.start("1"), (vec!["vulkan", "dx12"], Some(("dx12", false))));
+        assert_eq!(pc.start("1"), (vec!["dx12"], Some(("dx12", false))));
+    }
+
+    #[test]
+    fn a_start_once_on_a_software_gpu_gets_out_of_it() {
+        // what a build before kept, however its last run ended
+        for kept in ["dx12 drew 0.9", "dx12 trying 0.9", "dx12 left 0.9"] {
+            let pc = Pc::new("out-of-it", &[Fails, Soft, Draws]);
+            std::fs::create_dir_all(&pc.dir).unwrap();
+            std::fs::write(pc.dir.join(RECORD_FILE), kept).unwrap();
+            assert_eq!(pc.starts("1", 2), [GL, GL], "{kept}");
+        }
+        // the same build, once a driver is there
+        let mut pc = Pc::new("driver", &[Fails, Soft, Fails]);
+        assert_eq!(pc.starts("1", 2), [DX12_SOFTWARE, DX12_SOFTWARE]);
+        assert_eq!(pc.record(), "dx12 software 1");
+        pc.does = vec![Draws, Draws, Draws];
+        assert_eq!(pc.start("1"), (vec!["vulkan"], Some(("vulkan", false))));
+        // a driver gone since: the kept backend shows a software GPU, and the others come first
+        pc.does = vec![Soft, Draws, Draws];
+        assert_eq!(pc.start("1"), (vec!["vulkan", "dx12"], Some(("dx12", false))));
+    }
+
+    #[test]
+    fn a_software_gpu_is_drawn_on_only_when_nothing_else_draws() {
+        // a virtual machine: the software GPU, asked again after the others
+        let pc = Pc::new("vm", &[Fails, Soft, Fails]);
+        for _ in 0..3 {
+            assert_eq!(pc.start("1"), (vec!["vulkan", "dx12", "gl", "dx12"], DX12_SOFTWARE));
+        }
+        // of several the first one's
+        let pc = Pc::new("all-soft", &[Soft, Soft, Soft]);
+        assert_eq!(pc.start("1").1, Some(("vulkan", true)));
+        // a build with one backend, and one with none that can be made
+        let pc = Pc::new("one", &[Soft]);
+        assert_eq!(pc.start("1").1, Some(("vulkan", true)));
+        let pc = Pc::new("none", &[Fails, Fails, Fails]);
+        assert_eq!(pc.start("1"), (vec!["vulkan", "dx12", "gl"], None));
+        assert_eq!(pc.record(), "");
+    }
+
+    #[test]
+    fn a_driver_that_crashes_isn_t_met_again_and_again_on_the_way_to_a_software_gpu() {
+        const S: Option<(&str, bool)> = DX12_SOFTWARE;
+        let pc = Pc::new("gl-crashes", &[Fails, Soft, Crashes]);
+        // OpenGL stops the start; the next is on the software GPU; the one after tries OpenGL once more
+        assert_eq!(pc.start("1").1, None);
+        assert_eq!(pc.start("1").1, S);
+        assert_eq!(pc.record(), "dx12 software 1 gl");
+        assert_eq!(pc.start("1").1, None);
+        assert_eq!(pc.starts("1", 5), [S; 5]);
+        assert_eq!(pc.record(), "dx12 software 1 gl gl");
+        // another build tries it again
+        assert_eq!(pc.starts("2", 2), [None, S]);
+        // both others crash: each twice at most
+        let pc = Pc::new("both-crash", &[Crashes, Soft, Crashes]);
+        let drew = pc.starts("1", 12);
+        assert_eq!(drew.iter().filter(|d| d.is_none()).count(), 4, "{drew:?}");
+        assert_eq!(drew[6..], [S; 6], "{drew:?}");
+        // only a crash the first time (the PC went off): OpenGL draws from its second try on
+        let mut pc = Pc::new("one-off", &[Fails, Soft, Crashes]);
+        assert_eq!(pc.start("1").1, None);
+        pc.does = vec![Fails, Soft, Draws];
+        assert_eq!(pc.starts("1", 3), [S, GL, GL]);
+        assert_eq!(pc.record(), "gl drew 1");
+    }
+
+    #[test]
+    fn a_pc_whose_first_backends_draw_on_its_chip_starts_as_before() {
+        for does in [[Draws, Draws, Draws], [Draws, Soft, Crashes]] {
+            let pc = Pc::new("as-before", &does);
+            for _ in 0..3 {
+                assert_eq!(pc.start("1"), (vec!["vulkan"], Some(("vulkan", false))));
+                assert_eq!(pc.record(), "vulkan drew 1");
+            }
+        }
+        // no Vulkan, or one that crashes: Direct3D 12 on the chip, OpenGL never asked
+        let pc = Pc::new("dx12", &[Fails, Draws, Draws]);
+        assert_eq!(pc.start("1"), (vec!["vulkan", "dx12"], Some(("dx12", false))));
+        assert_eq!(pc.start("1"), (vec!["dx12"], Some(("dx12", false))));
+        let pc = Pc::new("vulkan-crashes", &[Crashes, Draws, Draws]);
+        assert_eq!(pc.starts("1", 3), [None, Some(("dx12", false)), Some(("dx12", false))]);
+        assert_eq!(pc.record(), "dx12 drew 1");
+    }
+
+    #[test]
+    fn opengl_is_a_pc_s_last_backend() {
+        let names: Vec<_> = ORDER.iter().map(|(name, _)| *name).collect();
+        let as_expected: &[&str] = if cfg!(windows) {
+            &["vulkan", "dx12", "gl"]
+        } else if cfg!(target_vendor = "apple") {
+            &["metal"]
+        } else {
+            &["vulkan", "gl"]
+        };
+        assert_eq!(names, as_expected);
+        // and each is in this build
+        for (name, backends) in ORDER {
+            assert!(wgpu::Instance::enabled_backend_features().contains(*backends), "{name} isn't built in");
+        }
     }
 
     #[test]

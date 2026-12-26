@@ -498,7 +498,7 @@ jobs:
           } >>"$GITHUB_OUTPUT"
           {
             (cd dist && for f in *.AppImage *.deb *.tar.gz; do echo "**$f** ($(du -h "$f" | cut -f1))"; echo; done)
-            echo "Needs Vulkan."
+            echo "Needs Vulkan or OpenGL 3.3."
           } >>"$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7

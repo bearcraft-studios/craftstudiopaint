@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use craftstudiopaint_core::Session;
 use craftstudiopaint_core::applog::stall;
-use craftstudiopaint_core::gpu::{Gpu, Renderer};
+use craftstudiopaint_core::gpu::{Gpu, NotMade, Renderer, Software};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
@@ -35,24 +35,35 @@ pub struct Screen {
 
 impl Screen {
     /// The window's screen, on the graphics backend this start begins from or the first after it
-    /// that can be made (`craftstudiopaint_core::gpu_start`).
+    /// that can be made, on a software GPU only when none draws on the computer's own chip
+    /// (`craftstudiopaint_core::gpu_start`).
     pub fn new(window: Arc<Window>, display: &OwnedDisplayHandle) -> Result<Screen, String> {
-        craftstudiopaint_core::gpu_start::start(|backends| Screen::on(Arc::clone(&window), display, backends))
+        craftstudiopaint_core::gpu_start::start(|backends, software| {
+            Screen::on(Arc::clone(&window), display, backends, software)
+        })
     }
 
-    /// The window's screen on one of `backends`.
-    fn on(window: Arc<Window>, display: &OwnedDisplayHandle, backends: wgpu::Backends) -> Result<Screen, String> {
+    /// The window's screen on one of `backends`, its GPU perhaps a `software` one.
+    fn on(
+        window: Arc<Window>,
+        display: &OwnedDisplayHandle,
+        backends: wgpu::Backends,
+        software: Software,
+    ) -> Result<Screen, NotMade> {
         let mut instance = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
         instance.backends = backends;
         let instance = wgpu::Instance::new(instance);
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
-        let gpu = Gpu::for_surface(instance, &surface)?;
+        let gpu = Gpu::for_surface_with(instance, &surface, software)?;
         let (adapter, device) = (&gpu.adapter, &gpu.device);
         let size = window.inner_size();
         let config = configure(adapter, device, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);
         let renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
-        let canvas = Renderer::new(device, format);
+        let mut canvas = Renderer::new(device, format);
+        if gpu.on_gl() {
+            draws_on_gl(&mut canvas, &gpu, config.is_some() || size.width == 0 || size.height == 0)?;
+        }
         let ctx = egui::Context::default();
         keys_to_the_canvas(&ctx);
         let egui = egui_winit::State::new(
@@ -199,6 +210,22 @@ impl Screen {
     }
 }
 
+/// Fails where OpenGL takes the window's surface but not its set up, or draws nothing and says
+/// nothing (old drivers do): what is left after it draws at least.
+fn draws_on_gl(canvas: &mut Renderer, gpu: &Gpu, set_up: bool) -> Result<(), String> {
+    if !set_up {
+        return Err("the window's surface couldn't be set up".to_owned());
+    }
+    match canvas.shows_a_canvas(gpu) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("a test canvas doesn't show on it".to_owned()),
+        Err(e) => {
+            log::warn!("whether the canvas shows couldn't be checked: {e}");
+            Ok(())
+        }
+    }
+}
+
 /// The frames a surface refuses in a row before its device is taken as lost.
 const REFUSED_MOST: u32 = 10;
 
@@ -300,5 +327,27 @@ mod tests {
         let ctx = egui::Context::default();
         let (zoom, _) = press(&ctx, egui::Key::Plus, false);
         assert!(zoom > 1.0, "zoom {zoom}");
+    }
+
+    /// The program starts without the system's OpenGL, which takes 60 ms to load and which most
+    /// starts never come to. Looked at in a process of its own, as another test may load it.
+    #[test]
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn opengl_isn_t_loaded_before_a_start_comes_to_it() {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        const ALONE: &str = "CRAFTSTUDIOPAINT_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            // SAFETY: asks by a constant name whether a library is loaded; nothing is kept of it
+            assert!(unsafe { GetModuleHandleW(windows::core::w!("opengl32.dll")) }.is_err());
+            return;
+        }
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "screen::tests::opengl_isn_t_loaded_before_a_start_comes_to_it"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
     }
 }

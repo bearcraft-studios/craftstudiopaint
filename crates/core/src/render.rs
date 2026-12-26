@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use craftstudiopaint_gpu::{Gpu, Losses, Renderer, wgpu};
+use craftstudiopaint_gpu::{Gpu, Losses, NotMade, Renderer, wgpu};
 
 use crate::Shared;
 #[cfg(target_os = "ios")]
@@ -105,7 +105,7 @@ enum End {
 }
 
 /// The window's surface and a device to draw on it, on one of `backends`.
-fn device_on(window: &Window, backends: wgpu::Backends) -> Result<(wgpu::Surface<'static>, Gpu), String> {
+fn device_on(window: &Window, backends: wgpu::Backends) -> Result<(wgpu::Surface<'static>, Gpu), NotMade> {
     let mut about = wgpu::InstanceDescriptor::new_without_display_handle();
     about.backends = backends;
     let instance = wgpu::Instance::new(about);
@@ -117,7 +117,7 @@ fn device_on(window: &Window, backends: wgpu::Backends) -> Result<(wgpu::Surface
 /// Draws into `window` until told to stop or until the GPU's device is lost, shows nothing or can't
 /// be made, on the backend [`gpu_start`] begins from.
 fn draw_until_lost(shared: &Arc<Shared>, window: &Window, losses: &Losses) -> End {
-    let (surface, gpu) = match gpu_start::start(|backends| device_on(window, backends)) {
+    let (surface, gpu) = match gpu_start::start(|backends, _| device_on(window, backends)) {
         Ok(made) => made,
         Err(e) => {
             log::error!("no GPU device for the canvas: {e}");

@@ -140,6 +140,10 @@ Craft Studio Paint is one Rust core with thin native shells.
 - The renderer sends only the tiles whose version changed to the GPU, into a canvas texture with
   smaller copies for zooming out, and draws it through the view (`crates/gpu`). Painting and
   compositing stay on the CPU (testable bit for bit).
+- **Graphics backends** (`crates/core/src/gpu_start.rs`): Vulkan first, then Direct3D 12 (Windows),
+  then OpenGL (Windows, Linux and Android). One that crashed the start before gives way to the next,
+  and on a PC so does one that offers only a software GPU: that is drawn on when nothing else draws,
+  and each start after it looks again. The log says which was taken and why.
 - On Android the core draws into the `SurfaceView`'s window on a render thread of its own
   (`crates/core/src/render.rs`, `window.rs`), which also keeps a continuously spraying stroke
   going while the pen is held still; on the desktop the egui app draws the canvas with its own

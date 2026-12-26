@@ -21,7 +21,7 @@ description: |-
   frames and balloons, with the same engine and interface as on Android tablets.
 
 # The binary links glibc and libgcc_s itself. The windowing (X11 or Wayland, xkbcommon) and the GPU
-# (Vulkan) are loaded while it runs, so the package tools can't find them: listed here.
+# (Vulkan, or OpenGL through EGL) are loaded while it runs, so the package tools can't find them: listed here.
 depends:
   - libc6 (>= 2.35)
   - libgcc-s1
@@ -36,6 +36,9 @@ depends:
   - libvulkan1
 recommends:
   - mesa-vulkan-drivers
+  # OpenGL, for a graphics chip with no Vulkan driver
+  - libegl1
+  - libgl1-mesa-dri
   # the file pickers (Open, Save, Export)
   - xdg-desktop-portal
 

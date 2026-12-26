@@ -32,6 +32,11 @@ fn main() {
             .chain(std::iter::repeat("0"))
             .take(4)
             .fold(0u64, |packed, part| (packed << 16) | part.parse::<u64>().unwrap_or(0).min(0xFFFF));
+        // the system's OpenGL is loaded once a start comes to it, not at every start (60 ms)
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
+            println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        }
         let mut resource = winresource::WindowsResource::new();
         resource
             .set_icon(ICON)
