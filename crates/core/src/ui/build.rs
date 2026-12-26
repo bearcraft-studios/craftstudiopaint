@@ -2776,6 +2776,8 @@ const ADDABLE: &[CommandButton] = &[
     button("exportMovie", Icon::ExportMovie, Action::Anim(AnimAction::ExportFile(FileKind::Avi))),
     button("showTimeline", Icon::TlEditTimeline, Action::Anim(AnimAction::TimelinePalette)),
     button("batchExport", Icon::BatchExport, Action::BatchExport),
+    button("recordTimelapse", Icon::RecordTimelapse, Action::LapseRecord),
+    button("exportTimelapse", Icon::ExportTimelapse, Action::LapseExport),
     button("quit", Icon::Quit, Action::Quit),
     button("about", Icon::About, Action::About),
     button("shareLog", Icon::ShareLog, Action::ShareLog),
@@ -3265,6 +3267,7 @@ pub(super) fn button_lit(ui: &Ui, e: &Editor, t: &Touches, a: Action) -> bool {
         Action::Align(a) => super::align::on(e, a),
         // (ours)
         Action::PopPalette(p) => ui.pop_bar && ui.work.pop == Some(p),
+        Action::LapseRecord => e.lapse().recording(),
         // Window's and View's switches lit while their menu lines are ticked (ours)
         Action::CommandBar
         | Action::Advanced
@@ -3342,6 +3345,7 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
         }
         // measured: greyed while the document has nothing to save
         Action::Save => ui.unsaved(e),
+        Action::LapseExport => e.lapse().frames() > 0,
         // the drawing tools' own (as their menu lines, and greyed in Quick Access: measured)
         Action::Cmd(Command::BrushSizeUp | Command::BrushSizeDown)
         | Action::DuplicateSubTool

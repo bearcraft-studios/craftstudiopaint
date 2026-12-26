@@ -3626,6 +3626,24 @@ def export_movie():
     return pic([frame(3.5, 7.0, 15.5, 17.5, T), poly([(16.6, 10.6), (21.0, 7.6), (21.0, 16.9), (16.6, 13.9)])])
 
 
+# ---- File > Timelapse's lines on the command bar ----
+
+def clock_face():
+    """A clock, its lower right left to the mark that says what it is for."""
+    c = (10.9, 10.9)
+    return [ring(c, 7.4, T), cap((10.9, 6.6), (10.9, 11.1), 0.55), cap((10.9, 11.1), (14.0, 12.7), 0.55)]
+
+
+def record_timelapse():
+    """The clock with a recorder's round dot."""
+    return pic([clock_face(), cut([dot((17.6, 17.6), 5.0)]), dot((17.6, 17.6), 3.6)])
+
+
+def export_timelapse():
+    """The clock with an arrow out of it."""
+    return pic([clock_face(), cut([box(10.4, 13.2, 23.0, 22.6)]), rod((11.6, 17.7), (18.0, 17.7), 1.4), tri((17.4, 14.4), (21.5, 17.7), (17.4, 21.0))])
+
+
 # ---- Align/Distribute: its commands, what to go by, its two ticks, its tab ----
 
 def swapped(prims):
@@ -4104,6 +4122,8 @@ ICONS = [
     ('TabLayerComps', tab_layer_comps), ('TabLayerSearch', tab_layer_search),
     ('CompAddedLayers', comp_added_layers), ('CompSave', comp_save), ('CompAdd', comp_add),
     ('SearchInclude', search_include), ('SearchExclude', search_exclude),
+    # File > Timelapse
+    ('RecordTimelapse', record_timelapse), ('ExportTimelapse', export_timelapse),
 ]
 
 

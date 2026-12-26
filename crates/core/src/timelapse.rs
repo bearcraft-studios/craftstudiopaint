@@ -440,9 +440,9 @@ impl Shared {
         }
     }
 
-    /// The film with the frames still on their way, waited for a moment.
-    fn settled(&self) -> Film {
-        let until = Instant::now() + SETTLE;
+    /// The film with the frames still on their way, waited for `most` long.
+    fn settled(&self, most: Duration) -> Film {
+        let until = Instant::now() + most;
         let mut line = self.line.lock();
         while (line.busy || !line.waiting.is_empty()) && !self.changed.wait_until(&mut line, until).timed_out() {}
         drop(line);
@@ -565,10 +565,10 @@ impl Lapse {
         self.shared.film.lock().frames.last().map(|f| (u32::from(f.width), u32::from(f.height)))
     }
 
-    /// Waits for the frames on their way.
+    /// Waits for the frames on their way, however long a busy computer takes.
     #[cfg(test)]
     pub(crate) fn settle(&self) {
-        drop(self.shared.settled());
+        drop(self.shared.settled(Duration::from_secs(120)));
     }
 
     /// What the frames take.
@@ -585,7 +585,7 @@ impl Reel {
     /// Its video, `secs` seconds long (none: all of it), its longer side `side` pixels, in the shape
     /// `aspect` (none: the canvas's); none without frames.
     pub(crate) fn film(&self, secs: Option<u32>, side: u32, aspect: Option<(u32, u32)>) -> Option<TimelapseFilm> {
-        TimelapseFilm::of(self.0.settled(), secs, side, aspect)
+        TimelapseFilm::of(self.0.settled(SETTLE), secs, side, aspect)
     }
 }
 
@@ -601,7 +601,7 @@ impl Drop for Lapse {
 /// The recording that goes with `doc` to its file, in parts; none when it has none.
 pub(crate) fn file_parts(doc: &Document) -> Option<Vec<Vec<u8>>> {
     let shared = doc.lapse.as_ref()?.0.clone().downcast::<Shared>().ok()?;
-    let film = shared.settled();
+    let film = shared.settled(SETTLE);
     if film.mode == LapseMode::Off && film.frames.is_empty() {
         return None;
     }

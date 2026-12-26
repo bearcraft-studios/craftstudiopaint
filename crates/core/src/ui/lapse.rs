@@ -123,7 +123,7 @@ pub fn off_text(frames: usize) -> String {
 }
 /// Its buttons: words, what each does, whether it is the default.
 pub const OFF_BUTTONS: [(&str, Action, bool); 2] =
-    [("Cancel", Action::DialogCancel, false), ("Delete and turn off", Action::DialogOk, true)];
+    [("Cancel", Action::DialogCancel, false), ("Turn off", Action::DialogOk, true)];
 
 /// A list's box with its words and mark.
 fn list(out: &mut Out, r: R, text: &str, id: u8, th: &Theme) {

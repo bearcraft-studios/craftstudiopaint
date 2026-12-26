@@ -19,8 +19,10 @@ fn looked(r: &mut Rig) {
 }
 
 fn stroke(r: &mut Rig, k: f32) {
+    // (across the middle: a narrow window leaves much of the canvas's space beside the page)
     let c = r.ui.canvas_rect();
-    r.drag((c.x + 100.0, c.y + 60.0 + k * 30.0), (c.x + 260.0, c.y + 90.0 + k * 30.0));
+    let (x, y) = (c.x + c.w / 2.0, c.y + c.h / 2.0 + k * 30.0);
+    r.drag((x - 80.0, y - 30.0), (x + 80.0, y));
     looked(r);
 }
 
@@ -32,10 +34,17 @@ fn lines(r: &Rig) -> [(bool, bool); 2] {
     [of("Record timelapse"), of("Export timelapse")]
 }
 
+/// The command bar's two buttons: whether Record timelapse is lit, and Export timelapse can be pressed.
+fn buttons(r: &Rig) -> (bool, bool) {
+    let lit = build::button_lit(&r.ui, &r.e, &r.t, Action::LapseRecord);
+    (lit, build::command_enabled(&r.ui, &r.e, Action::LapseExport))
+}
+
 #[test]
 fn the_menu_records_and_asks_before_a_recording_goes() {
     for mut r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1280.0, 800.0)] {
         assert_eq!(lines(&r), [(true, false), (false, false)], "off, nothing to export");
+        assert_eq!(buttons(&r), (false, false));
         // nothing recorded yet: the export says so (Simple Mode's menu has it always)
         act(&mut r, Action::LapseExport);
         assert!(matches!(r.ui.dialog, Some(Dialog::Message(_))));
@@ -48,9 +57,14 @@ fn the_menu_records_and_asks_before_a_recording_goes() {
         stroke(&mut r, 1.0);
         assert_eq!(r.e.lapse().frames(), 3);
         assert_eq!(lines(&r), [(true, true), (true, false)]);
+        assert_eq!(buttons(&r), (true, true));
         // off: asked; Cancel keeps it, the other button lets it go
         act(&mut r, Action::LapseRecord);
         assert_eq!(r.ui.dialog, Some(Dialog::LapseOff(3)));
+        for (words, action, _) in lapse::OFF_BUTTONS {
+            let (b, w) = (r.rect(Hit::Act(action)), build::text_width(words, dialog::TABLET_TEXT));
+            assert!(w + 4.0 < b.w, "{words}: {w} wide in a button of {}", b.w);
+        }
         r.click(Hit::Act(Action::DialogCancel));
         assert_eq!((r.e.lapse().mode(), r.e.lapse().frames()), (LapseMode::Quality, 3));
         act(&mut r, Action::LapseRecord);
@@ -77,7 +91,7 @@ fn news_list_starts_the_recording_and_canvas_properties_changes_it() {
         assert!(!r.ui.unsaved(&r.e), "a new canvas");
         looked(&mut r);
         stroke(&mut r, 0.0);
-        assert!(r.e.lapse().frames() >= 2);
+        assert_eq!(r.e.lapse().frames(), 2, "the canvas as it began, and the stroke");
         // the next New starts with it
         act(&mut r, Action::New);
         assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.timelapse == 2));

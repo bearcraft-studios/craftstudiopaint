@@ -135,7 +135,7 @@ was measured on that square, then scaled to the grid (`pic()` in the script). Wh
 | Grid, Grid settings / Ruler bar / Selection border / Launchers | three lines each way / two solid rulers, their marks cut in / a dashed frame in a frame / a dashed frame over a bar of buttons, a cog at its lower right |
 | Snap: guides / rulers / special rulers / grid / canvas edge | a guide's lines with an eye / a pencil drawing along a set square / along a half circle / along a grid / two edges with a magnet |
 | About | a ring round a heavy i |
-| Not measured, drawn to the same rules | Export as PDF, Batch export, Quit, Share log, Text layer, Edit mask, Lines and tones, the layouts (a monitor, a tablet), Reset layout, Command bar, Hide title bar, Always show tab, Tool sliders, Scroll bar; Advanced tool settings (Lucide: `wrench`, mirrored); Pick screen color (a screen, Tabler: `droplet-plus`'s drop in it) |
+| Not measured, drawn to the same rules | Export as PDF, Batch export, Quit, Share log, Text layer, Edit mask, Lines and tones, the layouts (a monitor, a tablet), Reset layout, Command bar, Hide title bar, Always show tab, Tool sliders, Scroll bar; Advanced tool settings (Lucide: `wrench`, mirrored); Pick screen color (a screen, Tabler: `droplet-plus`'s drop in it); Record timelapse (a clock, a recorder's round dot at its lower right), Export timelapse (the same clock, an arrow out of it) |
 
 ## Expression colours (the New dialog, in layers)
 

@@ -12305,8 +12305,9 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // eight more: Window > Workspace's; one more: View > Object Launcher(3); twenty-three more: Window >
     // Auto Action and Align/Distribute, and the 21 of Edit > Align/Distribute; two more: File > Shortcut
     // Settings and Pen Pressure Settings; nine more: File > Import's four pictures, Create new from photo
-    // library, Export to photo library and Quick Share, Window > Search Layer and Layer Comps)
-    assert_eq!(addable.len(), 286);
+    // library, Export to photo library and Quick Share, Window > Search Layer and Layer Comps; two more: File >
+    // Timelapse's)
+    assert_eq!(addable.len(), 288);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

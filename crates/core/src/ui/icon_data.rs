@@ -523,11 +523,13 @@ pub enum Icon {
     CompAdd,
     SearchInclude,
     SearchExclude,
+    RecordTimelapse,
+    ExportTimelapse,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 513] = [
+    pub const ALL: [Icon; 515] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -1041,6 +1043,8 @@ impl Icon {
         Icon::CompAdd,
         Icon::SearchInclude,
         Icon::SearchExclude,
+        Icon::RecordTimelapse,
+        Icon::ExportTimelapse,
     ];
 }
 
@@ -12775,6 +12779,21 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Prim { kind: Kind::Disc, cut: true, r: 4.600, v: &[17.800, 17.000] },
         Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[15.700, 14.900, 19.900, 19.100] },
         Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[19.900, 14.900, 15.700, 19.100] },
+        ],
+        Icon::RecordTimelapse => &[
+        Prim { kind: Kind::Ring, cut: false, r: 0.494, v: &[10.914, 10.914, 7.309] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.543, v: &[10.914, 6.667, 10.914, 11.111] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.543, v: &[10.914, 11.111, 13.975, 12.691] },
+        Prim { kind: Kind::Disc, cut: true, r: 4.938, v: &[17.531, 17.531] },
+        Prim { kind: Kind::Disc, cut: false, r: 3.556, v: &[17.531, 17.531] },
+        ],
+        Icon::ExportTimelapse => &[
+        Prim { kind: Kind::Ring, cut: false, r: 0.494, v: &[10.914, 10.914, 7.309] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.543, v: &[10.914, 6.667, 10.914, 11.111] },
+        Prim { kind: Kind::Cap, cut: false, r: 0.543, v: &[10.914, 11.111, 13.975, 12.691] },
+        Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[10.420, 13.185, 22.864, 13.185, 22.864, 22.469, 10.420, 22.469] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[11.605, 16.938, 17.926, 16.938, 17.926, 18.321, 11.605, 18.321] },
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[17.333, 14.370, 21.383, 17.630, 17.333, 20.889] },
         ],
     }
 }

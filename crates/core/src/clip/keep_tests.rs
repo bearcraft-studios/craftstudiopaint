@@ -1101,7 +1101,9 @@ fn another_apps_3d_layer_shows_its_picture_and_goes_back_whole() {
 
 #[test]
 fn the_canvass_timelapse_goes_in_a_table_of_ours_and_the_formats_own_stay_as_they_were() {
-    let (source, doc, chosen) = opened();
+    let (source, mut doc, chosen) = opened();
+    // (its fill covers the paper, whose colour is to show here)
+    doc.layers.iter_mut().for_each(|l| l.visible = false);
     let of = |bytes: &[u8], name: &str| {
         let (tables, chunks) = keep::tests_parse(bytes);
         (tables.into_iter().filter(|(n, _)| n == name).map(|(_, t)| t.rows).collect::<Vec<_>>(), chunks)
@@ -1114,6 +1116,7 @@ fn the_canvass_timelapse_goes_in_a_table_of_ours_and_the_formats_own_stay_as_the
         e.mind_lapse();
         e.lapse().settle();
     }
+    assert_eq!(e.lapse().frames(), 3);
     let kept = e.document_to_keep();
     let saved = write(&kept, chosen);
     assert!(sound(&kept, &saved));
