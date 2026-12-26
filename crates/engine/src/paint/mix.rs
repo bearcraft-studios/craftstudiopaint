@@ -386,19 +386,20 @@ impl Averages {
         Averages { q, per: SIDE / q, cols, tiles: (0..cols * rows).map(|_| OnceLock::new()).collect() }
     }
 
-    /// Tile `tx`, `ty`'s squares, row by row (none where it is clear).
-    fn tile(&self, of: &Raster, tx: u32, ty: u32) -> &[Px] {
+    /// Tile `tx`, `ty`'s squares, row by row (none where it is clear). A packed tile stays so: this is all that
+    /// is asked of it.
+    pub fn tile(&self, of: &Raster, tx: u32, ty: u32) -> &[Px] {
         if tx >= self.cols {
             return &[];
         }
         let Some(kept) = self.tiles.get((ty * self.cols + tx) as usize) else { return &[] };
         kept.get_or_init(|| {
-            let Some(tile) = of.tile(tx, ty) else { return Vec::new() };
+            let Some(tile) = of.tile(tx, ty).map(|t| t.px.read()) else { return Vec::new() };
             // (the pixels past the canvas's edges are no part of it)
             let on = |edge: u32, t: u32| (edge.saturating_sub(t * TILE) as usize).min(SIDE);
             let (wide, high) = (on(of.width(), tx), on(of.height(), ty));
             let mut out = vec![[0.0; 4]; self.per * self.per];
-            for (y, row) in tile.pixels().chunks(SIDE).enumerate().take(high) {
+            for (y, row) in tile.as_chunks::<4>().0.chunks(SIDE).enumerate().take(high) {
                 let to = out.get_mut(y / self.q * self.per..).unwrap_or(&mut []);
                 for (o, part) in to.iter_mut().zip(row.get(..wide).unwrap_or(&[]).chunks(self.q)) {
                     for px in part {
@@ -936,7 +937,8 @@ pub(super) fn average_of_all(of: &Raster, shape: &Shape<'static>, dab: &Dab) -> 
         }
         let n = on.width() as usize;
         let from = on.x0.rem_euclid(side) as usize;
-        let tile = of.tile(tx as u32, ty as u32).map(|t| t.pixels());
+        let tile = of.tile(tx as u32, ty as u32).map(|t| t.px.look());
+        let tile = tile.as_ref().map(|t| t.as_chunks::<4>().0);
         let row = |y: i32| {
             let from = y.rem_euclid(side) as usize * SIDE + from;
             tile.and_then(|t| t.get(from..from + n))

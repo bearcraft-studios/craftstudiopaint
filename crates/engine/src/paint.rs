@@ -1599,6 +1599,42 @@ mod tests {
         assert!(grey[..3].iter().all(|c| c.abs_diff(191) <= 1), "{grey:?}");
     }
 
+    /// What a wide brush reads of a layer held packed is what it reads of it open, and leaves it packed.
+    #[test]
+    fn a_packed_layer_is_picked_up_as_an_open_one_and_stays_packed() {
+        let mut open = Raster::new(700, 500);
+        for (x, y) in (0..500u32).flat_map(|y| (0..700u32).map(move |x| (x, y))).filter(|(x, _)| x / TILE != 3) {
+            open.set_pixel(x, y, [(x % TILE) as u8, (y % TILE) as u8, 9, 255 - (x % TILE) as u8]);
+        }
+        let mut packed = open.clone();
+        packed.pack();
+        let (cols, rows) = open.grid();
+        let at: Vec<(u32, u32)> = (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).collect();
+        let still = |r: &Raster| at.iter().filter(|at| r.tile(at.0, at.1).is_some_and(|t| !t.px.is_open())).count();
+        assert_eq!((still(&open), still(&packed)), (0, (cols as usize - 1) * rows as usize));
+        for q in [2, 4, 8] {
+            let (a, b) = (mix::Averages::new(&open, q), mix::Averages::new(&packed, q));
+            assert!(at.iter().all(|&(tx, ty)| a.tile(&open, tx, ty) == b.tile(&packed, tx, ty)), "{q}");
+        }
+        let mut s = pen(100.0, AntiAliasing::Middle);
+        s.ink.mixing = ColourMixing::Smear;
+        let p = StrokePaint::new(&open, &s, red(), 1);
+        let d = Dab { paint_amount: 0.0, ..dab(350.0, 250.0, 300.0) };
+        let shape = Look::picking(p.look.shape(&d), 1);
+        let seen = [&open, &packed].map(|r| mix::average_of_all(r, &shape, &d));
+        assert!(seen[0] == seen[1] && seen[0][3] > 0.5, "{seen:?}");
+        assert_eq!(still(&packed), (cols as usize - 1) * rows as usize);
+        // and painted on it comes out the same
+        let painted = [open, packed].map(|layer| {
+            let mut to = layer.clone();
+            let next = Dab { paint_amount: 0.0, ..dab(380.0, 260.0, 300.0) };
+            StrokePaint::new(&layer, &s, red(), 1).paint(&[d, next], &mut to);
+            assert!(to != layer);
+            to
+        });
+        assert!(painted[0] == painted[1]);
+    }
+
     #[test]
     fn dabs_hold_little_memory_while_they_wait() {
         // a brush held by the reference layers' lines, a long line of it laid at one go: each dab keeps which
