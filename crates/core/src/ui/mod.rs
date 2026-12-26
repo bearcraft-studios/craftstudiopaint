@@ -2665,6 +2665,12 @@ impl Ui {
         *read != now
     }
 
+    /// Whether something is asked of the app ([`crate::Session::take_requests`]).
+    #[cfg_attr(not(feature = "paint"), allow(dead_code))]
+    pub(crate) fn asks(&self) -> bool {
+        !self.requests.is_empty() || self.open_sub_view_picture
+    }
+
     /// The requests made since the last call.
     pub fn take_requests(&mut self) -> Vec<UiRequest> {
         std::mem::take(&mut self.requests)

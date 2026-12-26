@@ -129,7 +129,7 @@ impl Over {
 pub(crate) struct Shown {
     frame: Option<Arc<UiFrame>>,
     /// Counts the frames shown (0: none yet).
-    version: u64,
+    pub(crate) version: u64,
 }
 
 impl Shown {
@@ -147,6 +147,20 @@ pub struct ShownInterface {
     /// The system's bar at the foot of the screen shows under the interface (the phone layout's);
     /// else the interface has that room.
     pub navigation_bar: bool,
+    /// None of this is said yet: a frame of the canvas is being painted. The app asks again with the
+    /// screen's next frame and leaves all as it is until then.
+    pub later: bool,
+    /// [`crate::Session::ui_revision`] as it was made.
+    pub revision: u64,
+    /// The interface asks something of the app: [`crate::Session::take_requests`].
+    pub asks: bool,
+    /// [`crate::Session::ui_wake_after`] as it was made.
+    pub wake_after: f64,
+}
+
+impl ShownInterface {
+    pub(crate) const LATER: ShownInterface =
+        ShownInterface { field: None, navigation_bar: false, later: true, revision: 0, asks: false, wake_after: -1.0 };
 }
 
 /// A frame taken from the session, to be laid out once the session is let go of.

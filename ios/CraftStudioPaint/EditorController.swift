@@ -113,6 +113,12 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
         stale = false
         let began = CACurrentMediaTime()
         let shown = model.session.showInterface()
+        // a frame of the canvas is being painted: asked again with the screen's next, not waited for
+        if shown.later {
+            refreshSoon()
+            return
+        }
+        model.read(at: shown.revision)
         let read = CACurrentMediaTime()
         if shown.navigationBar != navigationBar {
             navigationBar = shown.navigationBar
@@ -120,10 +126,12 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
             view.setNeedsLayout()
         }
         show(shown.field)
-        for request in model.session.takeRequests() {
-            files.take(request)
+        if shown.asks {
+            for request in model.session.takeRequests() {
+                files.take(request)
+            }
         }
-        waitForChange()
+        waitForChange(known: shown.wakeAfter)
         let done = CACurrentMediaTime()
         let all = UInt64(max(0, (done - began) * 1000))
         if all >= logSlowFrameMs() {
@@ -132,11 +140,12 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
         }
     }
 
-    /// What shows may change on its own (a tip coming up): it is read again then.
-    func waitForChange() {
+    /// What shows may change on its own (a tip coming up): it is read again then (`known`: when, as the core
+    /// said it already).
+    func waitForChange(known: Double? = nil) {
         wake?.cancel()
         wake = nil
-        let after = model.session.uiWakeAfter()
+        let after = known ?? model.session.uiWakeAfter()
         guard after >= 0 else { return }
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.model.changedIfInterface() }

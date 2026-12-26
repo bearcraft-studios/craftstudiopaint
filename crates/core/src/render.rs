@@ -57,6 +57,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: Window) {
             log::error!("drawing the canvas panicked");
             End::Lost
         });
+        shared.takes_no_more();
         if end == End::Stopped {
             // the window went before the backend was kept: not its fault
             gpu_start::left();
@@ -115,7 +116,7 @@ fn device_on(window: &Window, backends: wgpu::Backends) -> Result<(wgpu::Surface
 
 /// Draws into `window` until told to stop or until the GPU's device is lost, shows nothing or can't
 /// be made, on the backend [`gpu_start`] begins from.
-fn draw_until_lost(shared: &Shared, window: &Window, losses: &Losses) -> End {
+fn draw_until_lost(shared: &Arc<Shared>, window: &Window, losses: &Losses) -> End {
     let (surface, gpu) = match gpu_start::start(|backends| device_on(window, backends)) {
         Ok(made) => made,
         Err(e) => {
@@ -147,6 +148,8 @@ fn draw_until_lost(shared: &Shared, window: &Window, losses: &Losses) -> End {
         }
         let (size, reconfigure) = {
             let mut st = shared.state.lock();
+            // what the interface's thread left while the last frame was painted, and what it leaves on purpose
+            shared.take_up(&mut st);
             while !st.stop && !st.reconfigure && st.drawn == crate::canvas_key(&st) && !interface.due(&st, shared.now())
             {
                 if st.editor.wants_ticks() {
@@ -165,6 +168,7 @@ fn draw_until_lost(shared: &Shared, window: &Window, losses: &Losses) -> End {
                 } else {
                     shared.wake.wait(&mut st);
                 }
+                shared.take_up(&mut st);
             }
             if st.stop {
                 return End::Stopped;
@@ -238,15 +242,18 @@ fn draw_until_lost(shared: &Shared, window: &Window, losses: &Losses) -> End {
                 continue;
             }
             let began = shared.now();
-            st.editor.flush();
+            shared.paints(&st);
+            let more = st.editor.flush_frame();
             st.mind_lapse();
-            st.drawn = crate::canvas_key(&st);
+            // (a stroke with dabs left has the next frame at once)
+            st.drawn = if more { 0 } else { crate::canvas_key(&st) };
             shared.frame_gathered(&mut st, began);
             r.set_budget(losses.budget(crate::memory::canvas_on_gpu(st.ui.device_memory)));
             let surround = st.ui.theme().colours().surround;
             let commands = crate::draw(&st.editor, surround, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
             shared.frame_drawn(r.last_work());
             interface.gather(&mut st, began, size);
+            shared.painted();
             commands
         };
         let over = interface.draw(&gpu, &view);

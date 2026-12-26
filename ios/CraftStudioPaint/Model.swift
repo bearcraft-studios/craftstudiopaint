@@ -124,8 +124,12 @@ final class Model {
 
     /// The session may show something else: the interface is read again with the screen's next frame.
     func changed() {
-        seen = session.uiRevision()
         editor?.refreshSoon()
+    }
+
+    /// The interface was read, as it was at `revision`.
+    func read(at revision: UInt64) {
+        seen = revision
     }
 
     /// Reads the interface again only when its own state moved (a slider dragged), not with every
@@ -143,7 +147,7 @@ final class Model {
         } else if !moving {
             // a press that left the interface as it was may still start or end a wait (a finger held
             // still becoming a long press)
-            editor?.waitForChange()
+            editor?.waitForChange(known: report.wakeAfter)
         }
     }
 

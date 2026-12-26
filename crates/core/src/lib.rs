@@ -37,6 +37,7 @@ pub mod imports;
 pub mod ios;
 #[cfg(test)]
 mod kept_tests;
+mod late;
 pub mod layers;
 pub mod licences;
 mod local_time;
@@ -96,6 +97,7 @@ compile_error!("the iPad's app is built with the feature `paint` (see ios/build-
 use std::sync::Arc;
 use std::time::Instant;
 
+use applog::stall::At;
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::document::{DEFAULT_DPI, DEFAULT_SIZE, Document};
 use craftstudiopaint_gpu::{Renderer, wgpu};
@@ -251,7 +253,7 @@ impl PointerSample {
 }
 
 /// What a report of the pointers leaves an app to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct PointerReport {
     /// [`Session::ui_revision`] after it: while pointers move, the interface is read again when it
     /// changed.
@@ -259,6 +261,8 @@ pub struct PointerReport {
     /// Whether the interface may show something else than when it was last read: once a pointer came
     /// down or lifted, it is read again when so.
     pub read: bool,
+    /// [`Session::ui_wake_after`] after it (nothing to ask for where `read`: reading it says so again).
+    pub wake_after: f64,
 }
 
 /// `made` (a file's bytes), unless a part of a picture kept packed couldn't be unpacked any more: what is made
@@ -331,6 +335,24 @@ impl State {
         }
     }
 
+    /// Counts a call of an app's that may change anything.
+    #[cfg(test)]
+    fn counted(&mut self) {
+        self.counts.locks += 1;
+        self.counts.looked_after += 1;
+    }
+
+    /// See [`Session::ui_wake_after`].
+    fn wakes_after(&self, now: f64) -> f64 {
+        let held = self.touches.hold_in(now);
+        let called_off = self.called_off.map(|t| (t + CALLED_OFF - now).max(0.01));
+        [self.ui.wake_after(&self.editor, now), held, called_off, self.recovery_wake(now)]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
+            .unwrap_or(-1.0)
+    }
+
     /// What an app has to read again after the pointers told so far.
     fn reported(&mut self, now: f64) -> PointerReport {
         self.ui.set_clock(now);
@@ -338,6 +360,7 @@ impl State {
         PointerReport {
             revision: self.ui.shown_revision(&self.editor, &self.touches),
             read: self.ui.unread(&self.editor, &self.touches),
+            wake_after: self.wakes_after(now),
         }
     }
 
@@ -495,8 +518,12 @@ pub(crate) struct Shared {
     frame: Mutex<Option<applog::slow_frames::Gathered>>,
     /// The slow canvas frames told so far (taken after `state`).
     slow: Mutex<applog::slow_frames::SlowFrames>,
-    /// The interface's slow frames told so far (taken without `state`).
+    /// The interface's slow frames told so far.
     slow_ui: Mutex<applog::slow_frames::SlowFrames>,
+    /// What the interface's thread left to the render thread (taken after `state`, or without it).
+    late: Mutex<late::Late>,
+    /// What the interface's thread is at in here, for a stall's line.
+    place: Arc<applog::stall::Place>,
     /// The memory as last told (taken after `state`).
     memory_told: Mutex<applog::memory_told::MemoryTold>,
 }
@@ -871,47 +898,63 @@ impl Session {
 
     /// Only looks something up: nothing is looked after and nobody woken.
     fn look<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
-        let mut st = self.shared.state.lock();
+        let _at = self.shared.place.at(At::Call);
+        let mut st = self.shared.lock();
         #[cfg(test)]
         {
             st.counts.locks += 1;
         }
+        self.shared.take_due(&mut st);
         f(&mut st)
     }
 
     /// As [`Session::with`], for what changes the interface only in ways [`Ui::unread`] sees.
     fn with_canvas_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
-        let mut st = self.shared.state.lock();
+        let _at = self.shared.place.at(At::Call);
+        let mut st = self.shared.lock();
         #[cfg(test)]
-        {
-            st.counts.locks += 1;
-            st.counts.looked_after += 1;
-        }
+        st.counted();
+        self.shared.take_late(&mut st);
+        self.shared.made_no_more();
+        self.shared.looked_after(&mut st, f)
+    }
+}
+
+impl Shared {
+    /// Runs `f` on the state held, then looks after what it may have changed and wakes the canvas.
+    fn looked_after<T>(self: &Arc<Self>, st: &mut State, f: impl FnOnce(&mut State) -> T) -> T {
         let tool = tool_in_hand(&st.editor);
-        let out = f(&mut st);
+        let out = f(st);
         if !st.ui.material_jobs.is_empty() {
-            ui::tool_materials::run_jobs(&mut st);
+            ui::tool_materials::run_jobs(st);
         }
         if tool_in_hand(&st.editor) != tool {
             let (tool, sub) = applog::private::in_hand(st.editor.tools());
             applog::actions::remember(&format!("tool: {tool} \u{203a} {sub}"));
         }
         st.mind_undo();
-        resting::mind(&self.shared, &mut st);
+        resting::mind(self, st);
         st.keep_if_changed(false);
-        st.mind_recovery(self.shared.now(), false);
-        self.shared.wake.notify_all();
+        st.mind_recovery(self.now(), false);
+        self.wake.notify_all();
         out
     }
 
-    /// See [`Session::pointer_report`], the samples as events made at `now` at the latest.
-    pub(crate) fn report(&self, events: impl Iterator<Item = PointerEvent>, now: f64) -> PointerReport {
-        self.with_canvas_state(|st| {
-            for ev in events {
-                self.take_pointer(st, ev, now);
-            }
-            st.reported(now)
-        })
+    /// The interface as it shows now, asked for at `began`; read from here on.
+    fn frame_read(&self, st: &mut State, began: f64) -> UiFrame {
+        let now = self.now();
+        st.ui.set_clock(now);
+        st.fingers_held(now);
+        self.flush_for_interface(st);
+        let frame = st.ui.frame(&st.editor, &st.touches);
+        st.ui.mark_read(&st.editor, &st.touches);
+        // a slow one is told: the interface is built whole each time, mostly on the thread the touches come on
+        let done = self.now();
+        let ms = (done - began) * 1000.0;
+        if let Some(seen) = self.slow_ui.lock().due(ms, done) {
+            applog::tell("frame", &applog::slow_frames::slow_interface_line(seen, ms, frame.shapes.len()));
+        }
+        frame
     }
 
     /// One pointer event taken in: the interface's, or the canvas's (see [`Session::pointer`]).
@@ -941,10 +984,12 @@ impl Session {
             }
             out
         };
-        self.shared.watch_stroke(st, &event, was, arrived);
+        self.watch_stroke(st, &event, was, arrived);
         out
     }
+}
 
+impl Session {
     /// Where the window's own maximise button took presses in the last frame (screen pixels: x, y,
     /// width, height); none where it doesn't show (the system's title bar, the bar hidden, a
     /// dialog over it). The desktop app tells the system, whose snap layouts come up over it.
@@ -1070,6 +1115,7 @@ impl Session {
     pub fn for_app(kind: LayoutKind, desktop: bool) -> Arc<Self> {
         let s = Session::with_canvas(DEFAULT_SIZE.0, DEFAULT_SIZE.1, DEFAULT_DPI);
         s.with(|st| st.ui = Ui::new(kind, desktop));
+        applog::stall::watch_place(&s.shared.place);
         s
     }
 
@@ -1119,6 +1165,8 @@ impl Session {
                 frame: Mutex::default(),
                 slow: Mutex::default(),
                 slow_ui: Mutex::default(),
+                late: Mutex::default(),
+                place: Arc::default(),
                 memory_told: Mutex::default(),
             }),
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1194,8 +1242,9 @@ impl Session {
     /// every pointer of a report is in, read [`Session::ui_revision`] or [`Session::ui_frame`]: the
     /// canvas follows two fingers then.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
+        let _at = self.shared.place.at(At::Pointers);
         let arrived = self.shared.now();
-        self.with_canvas_state(|st| self.take_pointer(st, event, arrived))
+        self.with_canvas_state(|st| self.shared.take_pointer(st, event, arrived))
     }
 
     /// One report of the system's pointers, its samples in order (those gathered since the last
@@ -1338,22 +1387,9 @@ impl Session {
 
     /// The interface as it shows now: its shapes, the canvas window's place, the field typed in.
     pub fn ui_frame(&self) -> UiFrame {
-        let now = self.shared.now();
-        let frame = self.with(|st| {
-            st.ui.set_clock(now);
-            st.fingers_held(now);
-            st.editor.flush();
-            let frame = st.ui.frame(&st.editor, &st.touches);
-            st.ui.mark_read(&st.editor, &st.touches);
-            frame
-        });
-        // a slow one is told: the interface is built whole each time, on the thread the touches come on
-        let done = self.shared.now();
-        let ms = (done - now) * 1000.0;
-        if let Some(seen) = self.shared.slow_ui.lock().due(ms, done) {
-            applog::tell("frame", &applog::slow_frames::slow_interface_line(seen, ms, frame.shapes.len()));
-        }
-        frame
+        let _at = self.shared.place.at(At::Interface);
+        let began = self.shared.now();
+        self.with(|st| self.shared.frame_read(st, began))
     }
 
     /// The selection's border as it shows now (it marches on by itself, the rest of the frame standing);
@@ -1385,15 +1421,7 @@ impl Session {
     /// border isn't told here: see `ui_border`.
     pub fn ui_wake_after(&self) -> f64 {
         let now = self.shared.now();
-        self.look(|st| {
-            let held = st.touches.hold_in(now);
-            let called_off = st.called_off.map(|t| (t + CALLED_OFF - now).max(0.01));
-            [st.ui.wake_after(&st.editor, now), held, called_off, st.recovery_wake(now)]
-                .into_iter()
-                .flatten()
-                .reduce(f64::min)
-                .unwrap_or(-1.0)
-        })
+        self.look(|st| st.wakes_after(now))
     }
 
     /// Whether the device has a touch screen (the desktop app asks the system at start): the
@@ -2497,20 +2525,6 @@ impl Session {
                 self.with(|st| st.stop = false);
             }
         }
-    }
-}
-
-#[cfg(feature = "paint")]
-#[uniffi::export]
-impl Session {
-    /// Has the interface as it is now painted over the canvas in the window drawn into (the iPad's
-    /// app, which leaves its painting to the core), and says what of it is the app's own to show.
-    pub fn show_interface(&self) -> paint::over::ShownInterface {
-        let frame = self.ui_frame();
-        let shown = paint::over::ShownInterface { field: frame.field.clone(), navigation_bar: frame.navigation_bar };
-        self.look(|st| st.shown.show(Arc::new(frame)));
-        self.shared.wake.notify_all();
-        shown
     }
 }
 

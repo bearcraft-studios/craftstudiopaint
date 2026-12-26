@@ -12,14 +12,17 @@
 //! of the layer, mixing the brush's colour with what they pick up there; the blending mode doesn't
 //! apply to them, and their opacity only holds how far the paint goes.
 //!
-//! **What a frame costs.** Dabs wait until the layer is next shown ([`StrokePaint::flush`]). Then the
+//! **What a frame costs.** Dabs wait until the layer is next shown ([`StrokePaint::flush`]): nothing at all is
+//! worked out for them before, so that the pen's samples cost whoever takes them in next to nothing. Then the
 //! threads share out the tiles they reach, and each tile takes its own dabs, the stroke's tail over a
-//! copy of its numbers, and is worked out, all while it is at hand. A dab wider than the window lies on
+//! copy of its numbers, and is worked out, all while it is at hand. A brush that can't keep up with the pen
+//! is laid a part each frame ([`StrokePaint::flush_within`]). A dab wider than the window lies on
 //! hundreds of tiles, so what costs nothing to know is known first: which tiles a dab covers whole or not
 //! at all ([`crate::tip`]), and which hold all the paint it could lay ([`planes::Mark`]). A tile whose
 //! pixels stay as they were is left as it was, for the canvas and the graphics card too.
 
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::area::{Fence, Side};
 use crate::blend::{self, Px};
@@ -50,14 +53,14 @@ use stamp::Stamp;
 /// whole process's: a stroke's log line takes the difference across it).
 static STAMPS_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn stamped(took: std::time::Duration) {
+fn stamped(took: Duration) {
     let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
     STAMPS_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The time spent stamping strokes' dabs so far this run, in all.
-pub fn stamps_time() -> std::time::Duration {
-    std::time::Duration::from_nanos(STAMPS_NS.load(std::sync::atomic::Ordering::Relaxed))
+pub fn stamps_time() -> Duration {
+    Duration::from_nanos(STAMPS_NS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Work on at least this many pixels goes over all threads (a 256 px dab; below that, starting the
@@ -67,6 +70,9 @@ const SPREAD_PX: u64 = 256 * 256;
 /// The most memory the dabs that wait hold, but for the last of them (a wide one of the running colour has the
 /// blurred picture under it, and one held by the reference layers' lines the pixels it may paint).
 const WAITING_MOST: usize = 64 << 20;
+/// The same for a frame that has only so long: it looks at the time whenever it laid that much, about a dab or
+/// two of a wide running colour.
+const PART_MOST: usize = 8 << 20;
 
 /// The coverage `held` at a pixel after a dab laying `v` there at `opacity`: it builds up towards the
 /// dab's opacity and stays where it already is past it, so that a stronger dab's faint rim lifts a
@@ -206,7 +212,9 @@ pub struct StrokePaint {
     planes: Planes,
     /// The same at one pixel in many, for what a wide colour-mixing dab picks up.
     thin: Option<Planes>,
-    /// Dabs not yet laid into those, and the memory they hold.
+    /// Dabs that came since the layer was last worked out, and those left then.
+    coming: Vec<Dab>,
+    /// Dabs taken up and not yet laid into the numbers, and the memory they hold.
     waiting: Vec<Stamp>,
     held_up: usize,
     /// What a colour-mixing brush carries.
@@ -362,6 +370,7 @@ impl StrokePaint {
             planes: Planes::new(before, Grid::WHOLE),
             look,
             thin: None,
+            coming: Vec::new(),
             waiting: Vec::new(),
             held_up: 0,
             carried: Carried::default(),
@@ -451,22 +460,44 @@ impl StrokePaint {
     /// Paints `dabs` and works `target` (the layer) out again where they changed it; returns
     /// those pixels.
     pub fn paint(&mut self, dabs: &[Dab], target: &mut Raster) -> IRect {
-        self.add(dabs, target);
+        self.add(dabs);
         self.flush(target)
     }
 
-    /// Takes `dabs` into the stroke only (the layer, `target`, is read by the smear); returns the
-    /// pixels they reach. [`StrokePaint::flush`] works the layer out again, once for however many
-    /// dabs came since (a frame's worth, say).
-    pub fn add(&mut self, dabs: &[Dab], target: &Raster) -> IRect {
-        let t = std::time::Instant::now();
-        let changed = self.take_all(dabs, target);
-        self.pending = self.pending.union(changed);
-        stamped(t.elapsed());
-        changed
+    /// Has `dabs` wait until [`StrokePaint::flush`] works the layer out again, once for however many came since
+    /// (a frame's worth, say). They are only noted: what they pick up and lay is the flush's to work out (the
+    /// layer stays as it is until then). Whether any of them reaches the canvas.
+    pub fn add(&mut self, dabs: &[Dab]) -> bool {
+        self.coming.extend_from_slice(dabs);
+        dabs.iter().any(|d| self.reached(d).is_some())
     }
 
-    /// Has `dabs` wait to be laid, those before them laid whenever they hold too much memory together;
+    /// How many dabs are still to be laid.
+    pub fn waits(&self) -> usize {
+        self.coming.len()
+    }
+
+    /// Takes up the dabs that wait, in their order: as many as `most` gives the time for, one at least.
+    fn take_up(&mut self, most: Duration, target: &Raster) {
+        let t = Instant::now();
+        let mut dabs = std::mem::take(&mut self.coming);
+        let part = if most == Duration::MAX { WAITING_MOST } else { PART_MOST };
+        let mut taken = 0;
+        for dab in &dabs {
+            let area = self.take(dab, target);
+            self.pending = self.pending.union(area);
+            taken += 1;
+            if self.held_up >= part {
+                self.settle();
+            }
+            if t.elapsed() >= most {
+                break;
+            }
+        }
+        self.coming = dabs.split_off(taken);
+    }
+
+    /// Takes up `dabs` (the tail's), those before them laid whenever they hold too much memory together;
     /// returns the pixels they reach.
     fn take_all(&mut self, dabs: &[Dab], target: &Raster) -> IRect {
         dabs.iter().fold(IRect::EMPTY, |all, dab| {
@@ -478,7 +509,7 @@ impl StrokePaint {
         })
     }
 
-    /// Has `dab` wait to be laid (what it picks up, it picks up now); returns the pixels it reaches.
+    /// Takes `dab` up to be laid with others (what it picks up, it picks up now); returns the pixels it reaches.
     fn take(&mut self, dab: &Dab, target: &Raster) -> IRect {
         let Some(stamp) = self.stamp(dab, target) else { return IRect::EMPTY };
         // (the second brush's dabs on a colour-mixing brush only mask the main ones after them)
@@ -499,16 +530,19 @@ impl StrokePaint {
         area
     }
 
-    /// `dab` ready to be laid; none for one that reaches no pixel.
-    fn stamp(&mut self, dab: &Dab, target: &Raster) -> Option<Stamp> {
+    /// `dab`'s shape and the pixels it reaches, none when there are none.
+    fn reached(&self, dab: &Dab) -> Option<(Shape<'static>, IRect)> {
         if !(dab.x.is_finite() && dab.y.is_finite() && dab.radius.is_finite() && dab.radius > 0.0 && dab.flow > 0.0) {
             return None;
         }
         let shape = self.look.shape(dab);
         let area = IRect::around(Vec2::new(dab.x, dab.y), shape.reach()).intersect(self.look.before.bounds());
-        if area.is_empty() {
-            return None;
-        }
+        (!area.is_empty()).then_some((shape, area))
+    }
+
+    /// `dab` ready to be laid; none for one that reaches no pixel.
+    fn stamp(&mut self, dab: &Dab, target: &Raster) -> Option<Stamp> {
+        let (shape, area) = self.reached(dab)?;
         let side = self.side(dab, &shape);
         let mixes = self.look.has.work;
         let paint = if mixes && !dab.dual { self.paint_of(dab, area) } else { Paint::None };
@@ -614,7 +648,17 @@ impl StrokePaint {
     /// Works `target` out again as [`StrokePaint::flush`] does, with `tail` (the stroke's end so far, not
     /// kept: the next flush takes it away) laid over it; returns the pixels that may have changed.
     pub fn flush_with_tail(&mut self, tail: &[Dab], target: &mut Raster) -> IRect {
-        let t = std::time::Instant::now();
+        self.flush_within(tail, Duration::MAX, target)
+    }
+
+    /// [`StrokePaint::flush_with_tail`] for a frame that is to be shown soon: once it laid dabs for `most` it
+    /// leaves the others to the next ([`StrokePaint::waits`]), one laid at least, and the tail, which comes after
+    /// them, with them. (Only a brush that works long at each dab is cut short so: the others' dabs are laid all
+    /// at once, tile by tile, which costs less than in parts.)
+    pub fn flush_within(&mut self, tail: &[Dab], most: Duration, target: &mut Raster) -> IRect {
+        let t = Instant::now();
+        self.take_up(most, target);
+        let tail = if self.coming.is_empty() { tail } else { &[] };
         let fresh = std::mem::replace(&mut self.pending, IRect::EMPTY);
         let was = self.shown;
         let scan = fresh.union(was);
@@ -788,6 +832,7 @@ impl StrokePaint {
     /// pixels that may have changed.
     pub fn redo(&mut self, dabs: &[Dab], target: &mut Raster) -> IRect {
         let old = self.touched.union(std::mem::replace(&mut self.pending, IRect::EMPTY)).union(self.shown);
+        self.coming.clear();
         self.waiting.clear();
         self.held_up = 0;
         for held in &mut self.planes.tiles {
@@ -815,7 +860,7 @@ impl StrokePaint {
         if !(w.on && w.after_stroke) || self.touched.is_empty() {
             return flushed;
         }
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         let region = grow(self.touched, self.look.edge_margin()).intersect(self.look.before.bounds());
         let painted: Vec<usize> =
             self.planes.tiles.iter().enumerate().filter(|(_, h)| !h.is_bare()).map(|(i, _)| i).collect();
@@ -1154,7 +1199,7 @@ mod tests {
         let mut once = own.clone();
         let mut most = 0;
         for (kept, tail) in frames {
-            p.add(kept, &target);
+            p.add(kept);
             kept.iter().for_each(|d| own.add(d, &target));
             let region = p.flush_with_tail(tail, &mut target);
             let mut shown = own.layer(live);
@@ -1488,7 +1533,7 @@ mod tests {
         let own: Vec<Px> = (0..w * h).map(|i| [0, 1, 2, 3].map(|c| ((i * 7 + c * 50) % 256) as f32 / 255.0)).collect();
         let of = |f: &dyn Fn()| {
             let run = |_| {
-                let t = std::time::Instant::now();
+                let t = Instant::now();
                 f();
                 t.elapsed().as_secs_f64() * 1e9 / (w * h) as f64
             };
@@ -1536,7 +1581,7 @@ mod tests {
                 let px = |r: IRect| u64::from(r.width()) * u64::from(r.height());
                 under += kept.iter().chain(tail).map(|d| px(area(d))).sum::<u64>();
                 laid += px(kept.iter().chain(tail).fold(IRect::EMPTY, |all, d| all.union(area(d))));
-                p.add(kept, &target);
+                p.add(kept);
                 p.flush_with_tail(tail, &mut target);
             }
             let work = p.work();
@@ -1673,7 +1718,7 @@ mod tests {
             .collect();
         let mut target = layer.clone();
         let mut p = StrokePaint::new(&layer, &s, red(), 1);
-        p.add(&dabs[..10], &target);
+        p.add(&dabs[..10]);
         p.flush_with_tail(&dabs[10..], &mut target);
         let running = p.work().waited;
         eprintln!(
@@ -1694,6 +1739,47 @@ mod tests {
     }
 
     #[test]
+    fn dabs_are_only_noted_until_the_layer_is_next_shown() {
+        let mut layer = Raster::new(1300, 900);
+        let flat = pen(100.0, AntiAliasing::None);
+        StrokePaint::new(&layer, &flat, Rgba::BLACK, 1).paint(&[dab(650.0, 450.0, 900.0)], &mut layer);
+        let mut s = pen(100.0, AntiAliasing::Middle);
+        s.ink.mixing = ColourMixing::RunningColour;
+        s.ink.colour_stretch = 40.0;
+        let at = |k: usize| Dab {
+            paint_amount: 0.5,
+            paint_density: 0.6,
+            blur: 20.0,
+            ..dab(420.0 + k as f32 * 30.0, 450.0, 350.0)
+        };
+        let dabs: Vec<Dab> = (0..12).map(at).collect();
+        // a wide running colour, the blurred picture under each dab 7 MB: more of them than may hold it at once
+        // wait, and nothing is worked out for them
+        let mut once = layer.clone();
+        let mut p = StrokePaint::new(&layer, &s, red(), 1);
+        assert!(p.add(&dabs));
+        assert_eq!((p.work(), p.waits()), (Work::default(), 12));
+        p.flush(&mut once);
+        assert!(p.work().stamped > 0 && p.waits() == 0);
+        assert!(!p.add(&[dab(-400.0, 100.0, 50.0)]));
+        // a frame with no time at all lays one of them; the tail waits with the others
+        let mut parts = layer.clone();
+        let mut p = StrokePaint::new(&layer, &s, red(), 1);
+        let (kept, tail) = dabs.split_at(10);
+        p.add(kept);
+        for left in (0..10).rev() {
+            p.flush_within(tail, Duration::ZERO, &mut parts);
+            assert_eq!(p.waits(), left);
+            // (only the tail's last dab reaches this far)
+            assert_eq!(parts.pixel(1080, 450) != layer.pixel(1080, 450), left == 0, "{left}");
+        }
+        // and in the end it is the stroke laid at one go
+        p.add(tail);
+        p.finish(&mut parts);
+        assert_eq!(apart(&parts, &once), 0);
+    }
+
+    #[test]
     fn work_that_falls_over_takes_none_of_the_picture_with_it() {
         let mut layer = Raster::new(1300, 900);
         let flat = pen(100.0, AntiAliasing::None);
@@ -1705,7 +1791,7 @@ mod tests {
             let mut shown = layer.clone();
             let mut p = StrokePaint::new(&layer, &s, red(), 1);
             p.look.falls = Some((6 * cols + 9) as usize);
-            p.add(&[dab(600.0, 400.0, 350.0)], &shown);
+            p.add(&[dab(600.0, 400.0, 350.0)]);
             let stamp = shown.stamp();
             let fell = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.flush(&mut shown)));
             assert!(fell.is_err(), "{name}");
@@ -1743,7 +1829,7 @@ mod tests {
                 let (kept, tail): (Vec<Dab>, Vec<Dab>) =
                     (kept.iter().map(paints).collect(), tail.iter().map(paints).collect());
                 under += (kept.len() + tail.len()) as f64 * 1200.0 * 1200.0;
-                p.add(&kept, &target);
+                p.add(&kept);
                 p.flush_with_tail(&tail, &mut target);
             }
             let share = p.work().looked as f64 / under;
@@ -1759,12 +1845,12 @@ mod tests {
         let s = pen(100.0, AntiAliasing::Middle);
         let mut p = StrokePaint::new(&layer, &s, red(), 1);
         let tail = [dab(560.0, 350.0, 200.0)];
-        p.add(&[dab(300.0, 350.0, 200.0)], &layer);
+        p.add(&[dab(300.0, 350.0, 200.0)]);
         p.flush_with_tail(&tail, &mut layer);
         let stamp = layer.stamp();
         p.flush_with_tail(&tail, &mut layer);
         assert_eq!(layer.stamp(), stamp);
-        p.add(&[dab(300.0, 350.0, 100.0)], &layer);
+        p.add(&[dab(300.0, 350.0, 100.0)]);
         let before = p.work();
         p.flush_with_tail(&tail, &mut layer);
         assert_eq!(layer.stamp(), stamp);
@@ -1917,11 +2003,11 @@ mod tests {
                 p.hold(fence);
                 for frame in dabs.chunks(6) {
                     let (kept, tail) = frame.split_at(4);
-                    p.add(kept, &layer);
+                    p.add(kept);
                     p.flush_with_tail(tail, &mut layer);
                     // (the tail as shown keeps to it too)
                     assert!(p.fence().is_none() || most(&layer).is_none_or(|x| x < 100), "{name}: {:?}", most(&layer));
-                    p.add(tail, &layer);
+                    p.add(tail);
                 }
                 p.finish(&mut layer);
                 // laid again from the start: as at one go
@@ -2275,7 +2361,7 @@ mod tests {
             let mut layer = under.clone();
             let mut p = StrokePaint::new(&under, s, red(), 3);
             for k in (0..36).step_by(4) {
-                p.add(&dabs[k..k + 4], &layer);
+                p.add(&dabs[k..k + 4]);
                 p.flush_with_tail(&dabs[k + 4..(k + 6).min(36)], &mut layer);
             }
             p.finish(&mut layer);

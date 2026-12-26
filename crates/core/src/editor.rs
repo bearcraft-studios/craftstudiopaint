@@ -3,6 +3,7 @@
 //! view), as plain Rust both apps and the tests drive.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
@@ -181,6 +182,8 @@ struct Stroke {
     on_mask: bool,
     /// What the layer is (a vector layer keeps the stroke, or has it erase its lines).
     kind: LayerKind,
+    /// The last frame left some of its dabs to the next: its brush is slower than the pen.
+    behind: bool,
     /// The editor before the stroke.
     before: Snapshot,
     /// The ruler (or a special ruler's line through its start) it follows, and the symmetry ruler
@@ -198,6 +201,10 @@ struct Stroke {
     /// The figure it lays (its curve kind and control points), none for a pen's stroke.
     figure: Option<figures::FigureLine>,
 }
+
+/// How long a frame lays a stroke's waiting dabs before it leaves the rest to the next: a brush slower than
+/// the pen shows its paint all along so, further and further behind, and not in a few great strides.
+const FRAME_LAYS: Duration = Duration::from_millis(30);
 
 /// A layer property changed by a run of edits that make one undo step together (a slider
 /// dragged).
@@ -1942,7 +1949,7 @@ impl Editor {
     pub fn set_prefs(&mut self, p: crate::prefs::Prefs) {
         // fewer undo levels drop the oldest steps
         self.history.set_limit(p.undo_levels as usize);
-        self.history.set_gap(std::time::Duration::from_millis(u64::from(p.more.undo_gap_ms)));
+        self.history.set_gap(Duration::from_millis(u64::from(p.more.undo_gap_ms)));
         let shown = (p.mask_colour, p.mask_opacity) != (self.prefs.mask_colour, self.prefs.mask_opacity);
         // the checker's colours show on the canvas and in the thumbnails: drawn again
         let checker = p.checker != self.prefs.checker;
@@ -2164,6 +2171,7 @@ impl Editor {
             layer,
             on_mask,
             kind,
+            behind: false,
             before,
             snap,
             copies,
@@ -2267,12 +2275,26 @@ impl Editor {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let Some(pixels) = find_target(&self.document, stroke.layer, stroke.on_mask) else { return };
-        let dabs = rulers::with_copies(stroke.copies.as_ref(), dabs);
-        // into the stroke's buffers now; into the layer when it is next shown (see `flush`)
-        if !stroke.paint.add(&dabs, pixels).is_empty() {
+        // (they are laid when the layer is next shown: see `flush`)
+        if stroke.paint.add(&rulers::with_copies(stroke.copies.as_ref(), dabs)) {
             self.changed();
         }
+    }
+
+    /// How many of the stroke's dabs the next frame is to lay.
+    #[cfg(test)]
+    pub(crate) fn dabs_waiting(&self) -> usize {
+        self.stroke.as_ref().map_or(0, |s| s.paint.waits())
+    }
+
+    /// Whether the last frame left some of the stroke's dabs to the next: its brush is slower than the pen.
+    pub(crate) fn stroke_is_behind(&self) -> bool {
+        self.stroke.as_ref().is_some_and(|s| s.behind)
+    }
+
+    /// Whether a stroke or a liquify drag is under way: a frame has its paint to lay, and its end has more.
+    pub(crate) fn paint_waits(&self) -> bool {
+        self.stroke.is_some() || self.liquifying()
     }
 
     /// Works the layer under a stroke out again from the dabs laid since the last time, then the
@@ -2282,13 +2304,27 @@ impl Editor {
     /// The stroke's tail (the part its stabilization is still waiting on, tapering to the pen) is
     /// shown too, from a copy of the stroke, and taken away again at the next flush.
     pub fn flush(&mut self) {
+        self.flush_within(Duration::MAX);
+    }
+
+    /// [`Editor::flush`] for a frame on the screen, which a slow brush doesn't hold up for longer than need be:
+    /// true when some of the stroke's dabs are left for the next.
+    #[cfg_attr(not(any(test, target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub(crate) fn flush_frame(&mut self) -> bool {
+        self.flush_within(FRAME_LAYS);
+        self.stroke_is_behind()
+    }
+
+    /// [`Editor::flush`], no more of the stroke's dabs laid than `most` gives the time for (one at least).
+    pub(crate) fn flush_within(&mut self, most: Duration) {
         self.lay_waiting();
         if let Some(mut stroke) = self.stroke.take() {
             if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
                 // last frame's tail goes, this frame's is laid over the stroke
                 let tail = stroke.engine.tail();
                 let tail = if tail.is_empty() { tail } else { rulers::with_copies(stroke.copies.as_ref(), &tail) };
-                stroke.paint.flush_with_tail(&tail, pixels);
+                stroke.paint.flush_within(&tail, most, pixels);
+                stroke.behind = stroke.paint.waits() > 0;
             }
             self.stroke = Some(stroke);
         }
@@ -2623,6 +2659,34 @@ mod tests {
         assert!((e.settings().size_px() / 10.0 - 1.0).abs() <= 0.03);
         assert_eq!((e.colour(), e.sub_colour()), (Rgba::BLACK, Rgba::WHITE));
         assert!(!e.can_undo() && !e.can_redo());
+    }
+
+    #[test]
+    fn a_brush_slower_than_the_pen_is_laid_a_part_each_frame() {
+        let mut whole = editor();
+        plain(&mut whole);
+        line(&mut whole, 66.0);
+        let mut e = editor();
+        plain(&mut e);
+        e.stroke_begin(Vec2::new(50.0, 66.0), pen(1.0));
+        for i in 1..=50 {
+            e.stroke_to(Vec2::new(50.0 + 2.0 * i as f32, 66.0), PenState::new(1.0, f64::from(i) * 0.005));
+        }
+        let all = e.dabs_waiting();
+        assert!(all > 10, "{all}");
+        // no time at all is one dab's: the layer shows it, and the rest waits
+        for left in (all - 4..all).rev() {
+            e.flush_within(Duration::ZERO);
+            assert_eq!(e.dabs_waiting(), left);
+            assert!(pixel(&e, 36, 50)[3] > 128 && pixel(&e, 130, 50)[3] == 0);
+            assert!(e.stroke_is_behind());
+        }
+        // a frame of a quick one lays them all, and so does the end
+        while e.flush_frame() {}
+        assert!(e.dabs_waiting() == 0 && !e.stroke_is_behind());
+        e.stroke_end();
+        let layer = |e: &Editor| e.document().layer(e.layer()).unwrap().pixels.clone();
+        assert!(layer(&e) == layer(&whole));
     }
 
     #[test]

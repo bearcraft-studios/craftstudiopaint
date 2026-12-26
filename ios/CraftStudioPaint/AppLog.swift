@@ -184,8 +184,8 @@ enum DeviceWatch {
             let (front, last) = (inFront, answered)
             lock.unlock()
             if front, let told = stalls.look(nowMs: clock(), answeredMs: last) {
-                // (this system tells no other thread's place)
-                stalls.tell(told: told, place: "not told")
+                // (this system tells no other thread's place: the core says what it knows of it)
+                stalls.tell(told: told, place: "")
             }
         }
     }

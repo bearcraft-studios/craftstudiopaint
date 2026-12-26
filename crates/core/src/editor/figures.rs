@@ -301,6 +301,7 @@ impl Editor {
             layer,
             on_mask,
             kind,
+            behind: false,
             before,
             snap: None,
             copies,

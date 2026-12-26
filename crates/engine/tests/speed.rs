@@ -41,7 +41,7 @@ fn stroke(set: &ToolSet, tool: &str, sub: &str) -> (f64, usize) {
         let p = 0.3 + 0.7 * (i as f32 / 750.0 * std::f32::consts::PI).sin();
         let d = e.add(Sample::new(x, y, p, f64::from(i) * 2.0 / 1500.0));
         dabs += d.len();
-        paint.add(&d, &layer);
+        paint.add(&d);
         // the layer worked out once a frame: 8 samples of a pen sending 750 a second, 11 ms
         if i % 8 == 7 {
             paint.flush(&mut layer);
@@ -163,7 +163,7 @@ fn frames(s: &BrushSettings, fence: Option<Arc<Fence>>) -> (f64, f64) {
                 + ((k / 120) % 2) as f32 * 240.0
                 + (k % 120) as f32 * if (k / 120) % 2 == 0 { 2.0 } else { -2.0 };
             let d = e.add(Sample::new(1000.0 + k as f32 * 1.5, y, 0.9, f64::from(k) / 720.0));
-            paint.add(&d, &layer);
+            paint.add(&d);
         }
         paint.flush(&mut layer);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
