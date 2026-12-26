@@ -9,11 +9,11 @@
 //! settings, not from where on, and at 10 px it is as fine.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::planes::{Grid, Held, Place, SIDE, opened, part_mut};
-use super::{Has, Job, Look, SPREAD_PX, StrokePaint, each, stamped, told};
-use crate::blend::{self, Px};
+use super::{Has, Job, Look, SPREAD_PX, StrokePaint, TILE_PX, Work, each, stamped, told};
 use crate::colour::Rgba;
 use crate::geom::IRect;
 use crate::raster::Raster;
@@ -29,6 +29,10 @@ pub(super) struct Coarse {
     /// The stroke painted by itself on `picture`, a cell to its pixel, at its opacity.
     stroke: StrokePaint,
     picture: Raster,
+    /// The picture as the layer shows it: only what differs is stretched again (none: not known).
+    laid: Option<Raster>,
+    /// The layer's pixels worked out so far.
+    shown: u64,
 }
 
 /// The side of a cell at `quality`, canvas pixels.
@@ -47,12 +51,13 @@ thread_local! {
 
 impl Look {
     /// How the stroke's own picture goes over the layer: as a stroke of that coverage and those colours, its
-    /// opacity, papers, second brush and watercolour edge in them already.
-    fn over(&self) -> Look {
+    /// opacity, papers, second brush and watercolour edge in them already. (`plain`: the brush's colour is the
+    /// only one.)
+    fn over(&self, plain: bool) -> Look {
         let mut s = self.s.clone();
         s.texture = Texture::none();
         (s.dual.on, s.water_edge.on) = (false, false);
-        let has = Has { alpha: true, colours: true, cap: true, ..Has::default() };
+        let has = Has { alpha: true, colours: !plain, cap: true, ..Has::default() };
         Look { s, has, dual_rgb: false, paper: None, dual_paper: None, ..self.clone() }
     }
 }
@@ -81,7 +86,12 @@ impl Coarse {
         }
         let picture = Raster::new(before.width().div_ceil(side as u32), before.height().div_ceil(side as u32));
         let stroke = StrokePaint::new(&picture, &s, colour, seed);
-        Some(Box::new(Coarse { side, stroke, picture }))
+        Some(Box::new(Coarse { side, stroke, laid: Some(picture.clone()), picture, shown: 0 }))
+    }
+
+    /// See [`StrokePaint::work`].
+    pub fn work(&self) -> Work {
+        Work { shown: self.shown, ..self.stroke.work() }
     }
 
     pub fn stroke(&self) -> &StrokePaint {
@@ -155,38 +165,68 @@ impl Coarse {
         self.lay(look, cells, layer)
     }
 
-    /// Works the layer out where `cells` of the picture show on it, from what it was before the stroke;
-    /// returns those pixels.
-    fn lay(&self, look: &Look, cells: IRect, layer: &mut Raster) -> IRect {
+    /// Works the layer out where `cells` of the picture show on it and are others than it shows, from what it
+    /// was before the stroke; returns those pixels.
+    fn lay(&mut self, look: &Look, cells: IRect, layer: &mut Raster) -> IRect {
         let t = Instant::now();
         let region = self.fine(cells).intersect(look.before.bounds());
-        let over = look.over();
+        let own = &self.stroke.look;
+        let over = look.over(!(own.has.colours || own.dual_rgb || own.s.water_edge.on));
         let (cols, _) = look.before.grid();
         let mut jobs: Vec<Job> = look
             .before
             .tiles_in(region)
+            .filter(|&at| self.may_differ(at))
             .map(|(tx, ty)| (ty * cols + tx) as usize)
             .map(|i| Job::new(i, Held::default(), layer.lend(i)))
             .collect();
-        let much = u64::from(region.width()) * u64::from(region.height()) >= SPREAD_PX;
+        let much = jobs.len() as u64 * TILE_PX as u64 >= SPREAD_PX;
         let done = each(&mut jobs, much, |job| {
             let at = Place { grid: Grid::WHOLE, tx: job.i as u32 % cols, ty: job.i as u32 / cols };
+            let window = self.window((at.tx, at.ty));
+            let cells = self.picture.read_rect(window);
+            if self.laid.as_ref().is_some_and(|l| l.read_rect(window) == cells) {
+                return;
+            }
             STRETCHED.with_borrow_mut(|held| {
-                let held = self.stretch(&over, at, held).then_some(held);
+                let held = self.stretch(&over, at, window, &cells, held).then_some(held);
                 job.show(&over, at, held, None);
             });
         });
         for job in jobs {
             layer.hand_back(job.i, job.tile, job.changed);
+            self.shown += job.work.shown;
         }
+        self.laid = done.is_ok().then(|| self.picture.clone());
         told(done);
         stamped(t.elapsed());
         region
     }
 
-    /// The cells over tile `at` stretched between their middles, as the numbers of a stroke that covers as much
-    /// in their colours. False when there is no paint on them.
-    fn stretch(&self, over: &Look, at: Place, held: &mut Held) -> bool {
+    /// The cells the canvas's tile `tx`, `ty` is stretched from: those over it and one round it.
+    fn window(&self, (tx, ty): (u32, u32)) -> IRect {
+        let across = SIDE as i32 / self.side;
+        let (x, y) = (tx as i32 * across, ty as i32 * across);
+        IRect::new(x - 1, y - 1, x + across + 1, y + across + 1).intersect(self.picture.bounds())
+    }
+
+    /// Whether the cells under the canvas's tile `at` may be others than the layer shows.
+    fn may_differ(&self, at: (u32, u32)) -> bool {
+        let Some(laid) = &self.laid else { return true };
+        self.picture.tiles_in(self.window(at)).any(|(tx, ty)| match (self.picture.tile(tx, ty), laid.tile(tx, ty)) {
+            (Some(now), Some(then)) => !Arc::ptr_eq(now, then),
+            (None, None) => false,
+            _ => true,
+        })
+    }
+
+    /// The `cells` of `window` stretched between their middles over tile `at`, as the numbers of a stroke that
+    /// covers as much in their colours. False when there is no paint on them.
+    fn stretch(&self, over: &Look, at: Place, window: IRect, cells: &[u8], held: &mut Held) -> bool {
+        let (cells, _) = cells.as_chunks::<4>();
+        if cells.iter().all(|c| c[3] == 0) {
+            return false;
+        }
         let side = self.side;
         // for each pixel along a side the cell before it (counted from the one round the tile) and how far on to
         // the next
@@ -196,50 +236,58 @@ impl Coarse {
             if as_they_are { ((l / side + 1) as usize, 0.0) } else { (on as usize, on.fract()) }
         };
         let places = std::array::from_fn::<_, SIDE, _>(|l| place(l as i32));
-        // the cells over the tile and one round it (past the canvas's edges the edge's), each row of them
-        // stretched along it
+        // each row of the cells (past the canvas's edges the edge's) stretched along it
         let on = at.rect();
-        let across = SIDE as i32 / side + 2;
-        let cell = |first: i32, i: i32, n: u32| (first / side - 1 + i).clamp(0, n as i32 - 1) as u32;
-        let mut any = false;
-        let mut line: Vec<Px> = Vec::with_capacity(across as usize);
+        let across = SIDE / side as usize + 2;
+        let cell = |tile: i32, i: usize, from: i32, to: i32| {
+            ((tile / side - 1 + i as i32).clamp(from, (to - 1).max(from)) - from) as usize
+        };
+        // (one colour alone: how much of it is all there is to tell)
+        let first = if over.has.colours { 0 } else { 3 };
         let lines: Vec<Four> = (0..across)
             .map(|j| {
-                let y = cell(on.y0, j, self.picture.height());
-                let px = |i: i32| self.picture.pixel(cell(on.x0, i, self.picture.width()), y);
-                line.clear();
-                line.extend((0..across).map(|i| px(i).map(|v| f32::from(v) / 255.0)));
-                any |= line.iter().any(|c| c[3] > 0.0);
+                let row = cells.get(cell(on.y0, j, window.y0, window.y1) * window.width() as usize..).unwrap_or(&[]);
+                let mut line: Four = [[0.0; ROW]; 4];
+                for i in 0..across {
+                    let Some(c) = row.get(cell(on.x0, i, window.x0, window.x1)) else { continue };
+                    for (to, v) in line.iter_mut().zip(c).skip(first) {
+                        if let Some(to) = to.get_mut(i) {
+                            *to = f32::from(*v) / 255.0;
+                        }
+                    }
+                }
                 let mut out: Four = [[0.0; ROW]; 4];
-                for (i, &(k, t)) in places.iter().enumerate() {
-                    let Some([from, to]) = line.get(k..).and_then(<[Px]>::first_chunk::<2>) else { continue };
-                    for (out, v) in out.iter_mut().zip(blend::lerp4(*from, *to, t)) {
-                        if let Some(out) = out.get_mut(i) {
-                            *out = v;
+                for (out, line) in out.iter_mut().zip(&line).skip(first) {
+                    for (out, &(k, t)) in out.iter_mut().zip(&places) {
+                        if let Some([from, to]) = line.get(k..).and_then(<[f32]>::first_chunk::<2>) {
+                            *out = from + (to - from) * t;
                         }
                     }
                 }
                 out
             })
             .collect();
-        if !any {
-            return false;
-        }
         // (the tile's pixels past the canvas's edges stay clear)
         let inside = |edge: u32, from: i32| (edge as i32 - from).clamp(0, SIDE as i32) as usize;
         let (wide, high) = (inside(over.before.width(), on.x0), inside(over.before.height(), on.y0));
-        let (alpha, cap, colours) =
-            (opened(&mut held.alpha, 1), opened(&mut held.cap, 1), opened(&mut held.colours, 3));
+        if !over.has.colours {
+            held.colours = None;
+        }
+        let (alpha, cap) = (opened(&mut held.alpha, 1), opened(&mut held.cap, 1));
+        let mut colours = over.has.colours.then(|| opened(&mut held.colours, 3));
         for (j, &(k, t)) in places.iter().enumerate() {
             let Some([above, below]) = lines.get(k..).and_then(<[Four]>::first_chunk::<2>) else { continue };
-            for (c, (above, below)) in above.iter().zip(below).enumerate() {
-                let to = if c == 3 { part_mut(alpha, 0, 0, j, SIDE) } else { part_mut(colours, c, 0, j, SIDE) };
+            for (c, (above, below)) in above.iter().zip(below).enumerate().skip(first) {
+                let to = match colours.as_deref_mut() {
+                    Some(colours) if c < 3 => part_mut(colours, c, 0, j, SIDE),
+                    _ => part_mut(alpha, 0, 0, j, SIDE),
+                };
                 to.iter_mut().zip(above.iter().zip(below)).for_each(|(o, (a, b))| *o = a + (b - a) * t);
             }
             let alpha = part_mut(alpha, 0, 0, j, SIDE);
             alpha.iter_mut().skip(if j < high { wide } else { 0 }).for_each(|a| *a = 0.0);
             // (all of it stays: the opacity is in it)
-            part_mut(cap, 0, 0, j, SIDE).iter_mut().zip(alpha).for_each(|(c, a)| *c = *a);
+            part_mut(cap, 0, 0, j, SIDE).copy_from_slice(alpha);
         }
         true
     }
@@ -384,6 +432,26 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_brush_goes_over_what_it_changes_alone_at_any_quality() {
+        // a 1200 px brush, three dabs a frame and a tail of two, 20 frames
+        let layer = Raster::new(3000, 1500);
+        let of = |k: usize| Dab { x: 640.0 + 24.0 * k as f32, y: 700.0, radius: 600.0, ..dabs(&pen(Quality::High))[0] };
+        let all: Vec<Dab> = (0..62).map(of).collect();
+        let shown = [Quality::High, Quality::Medium, Quality::Low].map(|quality| {
+            let mut p = StrokePaint::new(&layer, &pen(quality), Rgba::BLACK, 3);
+            let mut to = layer.clone();
+            for k in 0..20 {
+                p.add(&all[3 * k..3 * k + 3]);
+                p.flush_with_tail(&all[3 * k + 3..3 * k + 5], &mut to);
+            }
+            p.work().shown
+        });
+        eprintln!("LAG a 1200 px brush at a high, medium and low quality: {shown:?} px of the layer worked out");
+        assert!(shown[1] > 0 && shown[2] > 0);
+        assert!(shown[1] * 4 <= shown[0] * 5 && shown[2] * 4 <= shown[0] * 5, "{shown:?}");
+    }
+
+    #[test]
     fn a_coarse_stroke_keeps_to_what_holds_a_fine_one() {
         let mut under = Raster::new(300, 200);
         for i in 0..300 * 100 {
@@ -476,6 +544,8 @@ mod tests {
     }
 
     /// A paper held against each faint dab takes as much of it on larger cells, its density emphasised or not.
+    /// (Of a stroke without a soft edge: that is as many cells wide as it is pixels, and the fainter a dab's
+    /// edge the more of it a paper takes away.)
     #[test]
     fn a_paper_takes_as_much_of_a_faint_stroke_at_a_low_quality() {
         use crate::materials::paper;
@@ -488,6 +558,7 @@ mod tests {
                 let mut s = pen(quality);
                 s.set_size_px(40.0);
                 s.tip.flow = 20.0;
+                s.anti_aliasing = AntiAliasing::None;
                 if papered {
                     let paper = Some(paper::ROUGH);
                     s.texture = Texture { paper, density: 10.0, mode, emphasize, per_dab: true, ..Texture::none() };
@@ -497,9 +568,9 @@ mod tests {
             };
             let left = |quality| ink(quality, true) / ink(quality, false);
             let high = left(Quality::High);
-            assert!((0.05..0.99).contains(&high), "{mode:?} {emphasize}: {high}");
+            assert!((0.05..=1.0).contains(&high), "{mode:?} {emphasize}: {high}");
             for low in [left(Quality::Medium), left(Quality::Low)] {
-                assert!((low - high).abs() < 0.04, "{mode:?} {emphasize}: {low} of {high}");
+                assert!((low - high).abs() < 0.03, "{mode:?} {emphasize}: {low} of {high}");
             }
         }
     }

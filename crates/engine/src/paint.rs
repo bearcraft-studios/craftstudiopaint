@@ -413,7 +413,7 @@ impl StrokePaint {
 
     /// How much it worked at so far.
     pub fn work(&self) -> Work {
-        self.coarse.as_ref().map_or(self.work, |c| c.stroke().work())
+        self.coarse.as_ref().map_or(self.work, |c| c.work())
     }
 
     /// Keeps each pixel's opacity as it was before the stroke (the layer's transparent pixels

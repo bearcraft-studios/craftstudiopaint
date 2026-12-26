@@ -3064,6 +3064,13 @@ mod tests {
             assert_eq!(w[1].along.0, starts);
             assert!(w[1].along.1 > w[1].along.0 && w[1].halves.0 == w[0].halves.1);
         }
+        // as much of it in each as its size there makes the piece's length of
+        let (across, down) = crate::materials::tip_image(crate::materials::tip::WAVE).unwrap().fills().shares();
+        for p in &pieces {
+            let long = p.start.0.hypot(p.start.1);
+            let read = (p.along.1 - p.along.0) * p.halves.1 * 2.0 * down / across;
+            assert!((read - long).abs() < 0.06 * long + 0.01, "{read} of the picture in {long}: {p:?}");
+        }
     }
 
     #[test]
