@@ -286,7 +286,7 @@ impl Comp {
         if !lost.is_empty() {
             return Err(losses::remade_reason(&document, &lost));
         }
-        let bytes = clip::write(&document, chosen);
+        let bytes = crate::whole(clip::write(&document, chosen))?;
         if !clip::sound(&document, &bytes) {
             return Err(NOT_WHOLE_TEXT.to_owned());
         }

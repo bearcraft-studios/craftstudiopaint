@@ -302,6 +302,13 @@ fn a_page_a_comp_cant_be_applied_to_stays_as_it_is_and_is_told() {
     let f = page("Night").with_comp("Day");
     assert!(f.document().unwrap().0.layers[1].visible, "before its file is made too");
     assert!(upper(&f.bytes().unwrap()) && f.left().is_none());
+    // one whose picture is damaged in the memory
+    let f = page("Night").with_comp("Day");
+    crate::tests::LOST.set(1);
+    let bytes_then = f.bytes();
+    crate::tests::LOST.set(0);
+    assert!(!upper(&bytes_then.unwrap()));
+    assert_eq!(f.left(), Some(crate::DAMAGED_TEXT));
 
     let mut r = Rig::new(LayoutKind::Desktop);
     let id = work(&mut r);
