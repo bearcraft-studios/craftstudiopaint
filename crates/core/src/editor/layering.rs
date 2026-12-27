@@ -843,6 +843,13 @@ impl Editor {
 
     // ---- masks ----
 
+    /// Whether [`Editor::apply_mask`] can: an unlocked layer with a mask and a picture of its own to work it into.
+    pub fn can_apply_mask(&self) -> bool {
+        self.document.layer(self.layer).is_some_and(|l| {
+            l.mask.is_some() && !l.locked && !matches!(l.kind, LayerKind::Folder | LayerKind::Correction)
+        })
+    }
+
     /// The chosen layer's mask worked into it and taken away (Layer › Apply mask to layer).
     pub fn apply_mask(&mut self) -> bool {
         let id = self.layer;
@@ -1406,6 +1413,19 @@ mod tests {
         let back = doc.all().into_iter().find(|l| l.kind == LayerKind::Image).unwrap();
         assert_eq!(back.material.as_ref(), e.image_material());
         assert_eq!(back.pixels.pixel(6, 15)[3], 255);
+    }
+
+    #[test]
+    fn a_mask_is_worked_only_into_a_layer_with_a_picture() {
+        use craftstudiopaint_engine::adjust::Correction;
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        assert!(!e.can_apply_mask());
+        assert!(e.add_mask() && e.can_apply_mask() && e.apply_mask());
+        // a correction layer comes with a mask, a folder may have one
+        assert!(e.add_correction_layer(Correction::Reverse) && e.document().layer(e.layer()).unwrap().mask.is_some());
+        assert!(!e.can_apply_mask() && !e.apply_mask());
+        e.add_folder();
+        assert!(e.add_mask() && !e.can_apply_mask() && !e.apply_mask());
     }
 
     #[test]

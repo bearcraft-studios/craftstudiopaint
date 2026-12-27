@@ -912,7 +912,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                     sep(),
                     item("Create Layer Mask", "", Action::Layer(LayerAction::Mask), !has_mask && editable),
                     item("Delete Mask", "", Action::Layer(LayerAction::Mask), has_mask),
-                    item("Apply Mask to Layer", "", Action::Layer(LayerAction::ApplyMask), has_mask && editable),
+                    item("Apply Mask to Layer", "", Action::Layer(LayerAction::ApplyMask), e.can_apply_mask()),
                     sep(),
                     checked(
                         "Enable Mask",
