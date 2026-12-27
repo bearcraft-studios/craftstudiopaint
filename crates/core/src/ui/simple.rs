@@ -1381,12 +1381,12 @@ fn start_sheet(out: &mut Out, ui: &Ui, a: R) {
         out.hit(b, Hit::Act(Action::Open));
     }
     let (first, row) = SHEET_RECENT;
-    for (i, (stem, _)) in ui.recent.iter().enumerate() {
+    for (i, recent) in ui.recent.iter().enumerate() {
         let r = R::new(sheet.x + SHEET_TITLE.0, sheet.y + first + row * i as f32, SHEET.0 - SHEET_TITLE.0 * 2.0, row);
         if r.bottom() > sheet.bottom() - 8.0 {
             break;
         }
-        out.text(r, stem.clone(), 12.0, ICON, Align::Left);
+        out.text(r, recent.stem().to_owned(), 12.0, ICON, Align::Left);
         out.hit(r, Hit::Act(Action::OpenRecent(i as u8)));
     }
 }

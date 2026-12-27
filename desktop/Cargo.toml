@@ -38,11 +38,18 @@ wgpu = { workspace = true, features = ["metal"] }
 # the system's tablet events (AppKit, through the bindings winit and rfd already bring in)
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "NSApplication",
+    "NSEvent",
+    "NSResponder",
+] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
     "NSDictionary",
+    "NSEnumerator",
     "NSError",
     "NSObject",
     "NSString",

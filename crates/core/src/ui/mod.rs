@@ -48,6 +48,7 @@ pub mod menus;
 pub mod mobile;
 pub(crate) mod modifier_keys;
 pub mod new_presets;
+mod opening;
 pub mod output_curve;
 mod outside;
 mod palettes;
@@ -93,6 +94,8 @@ pub use icons::{Icon, icon_mask};
 pub use images::UiImage;
 pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Scaling, Side, Workspace};
 pub use layouts::{DeviceClass, DeviceFacts, LayoutChoice};
+pub(crate) use opening::empty as empty_file_said;
+pub use opening::{Recent, has_ending};
 pub(crate) use outside::Writing;
 pub use outside::{FileCheck, Seen};
 pub use theme::ThemeKind;
@@ -196,6 +199,11 @@ pub enum UiRequest {
         kind: FileKind,
         ask: bool,
         location: Option<String>,
+    },
+    /// Nothing will be written to `location`, picked by the user a moment ago (what was asked next was
+    /// called off): the empty file the system made there goes, if it is still empty.
+    PlaceUnused {
+        location: String,
     },
     /// Read the file at `location` (File › Recent) and hand it to `Session::open_file_at`.
     OpenLocation {
@@ -804,6 +812,18 @@ pub struct Ui {
     /// The document the last save asked for is of; the losses in a `.clip` its document's person was told
     /// of and took; the place picked for one being asked about (`save_over`).
     asked_doc: Option<u64>,
+    /// Whether the system's window picks its place now.
+    asking: bool,
+    /// The document whose place was being picked as the app was stopped, open again.
+    resumed: Option<u64>,
+    /// What was told of it.
+    recovered_told: Option<String>,
+    /// The place picked for a file while something is asked before it is written.
+    place_waiting: Option<String>,
+    /// The files the system lent only for now.
+    lent: std::collections::HashSet<String>,
+    /// The notices another was shown over, unread: the last one shows next.
+    notices: Vec<String>,
     clip_told: Option<(u64, Vec<crate::clip::losses::Loss>)>,
     clip_place: Option<(String, String)>,
     /// File › Revert under way: the file at this location, once read, takes the shown document's place.
@@ -827,7 +847,7 @@ pub struct Ui {
     pub(crate) tabs: Vec<DocTab>,
     pub(crate) active_tab: usize,
     /// Files opened or saved lately, newest first: name and location.
-    pub(crate) recent: Vec<(String, String)>,
+    pub(crate) recent: Vec<Recent>,
     /// The app reads and clears the system's clipboard (else Paste takes only our own copy).
     pub(crate) system_clipboard: bool,
     /// What the last picture handed to the system's clipboard hashes to (its PNG's bytes, or its
@@ -1136,6 +1156,12 @@ impl Ui {
             file_time: None,
             overwrite: false,
             asked_doc: None,
+            asking: false,
+            resumed: None,
+            recovered_told: None,
+            place_waiting: None,
+            lent: std::collections::HashSet::new(),
+            notices: Vec::new(),
             clip_told: None,
             clip_place: None,
             reverting: None,
@@ -2435,18 +2461,6 @@ impl Ui {
         self.bump();
     }
 
-    /// A file at `location` was opened or saved: first in File › Recent.
-    pub fn remember_file(&mut self, name: &str, location: &str) {
-        if location.is_empty() {
-            return;
-        }
-        self.recent.retain(|(_, l)| l != location);
-        let stem = std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name).to_owned();
-        self.recent.insert(0, (stem, location.to_owned()));
-        self.recent.truncate(RECENT_FILES);
-        self.bump();
-    }
-
     /// Before the document shown is closed or put aside: a dialog showing its change on the canvas
     /// called off (its preview isn't the picture), a text being typed and a transform kept, so that
     /// they count as changes to save.
@@ -2685,12 +2699,7 @@ impl Ui {
     /// Whether something is asked of the app ([`crate::Session::take_requests`]).
     #[cfg_attr(not(feature = "paint"), allow(dead_code))]
     pub(crate) fn asks(&self) -> bool {
-        !self.requests.is_empty() || self.open_sub_view_picture
-    }
-
-    /// The requests made since the last call.
-    pub fn take_requests(&mut self) -> Vec<UiRequest> {
-        std::mem::take(&mut self.requests)
+        !self.requests.is_empty() || self.open_sub_view_picture || self.place_let_go()
     }
 
     /// A picture a frame named.
@@ -2717,6 +2726,7 @@ impl Ui {
         self.pen_pressure_sync(t);
         self.line_tone_sync(e);
         self.export_preset_sync();
+        self.next_notice();
         // (a dialog opened or closed: the phone's unit follows at once)
         self.refresh_dialog_scale();
         taken
@@ -3379,6 +3389,7 @@ impl Ui {
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let taken = self.key_event(e, t, key, ctrl, shift, alt);
         self.auto_resume(e, t);
+        self.next_notice();
         self.refresh_dialog_scale();
         self.line_tone_sync(e);
         self.export_preset_sync();
@@ -4230,6 +4241,7 @@ impl Ui {
         self.auto_after(e, a, recorded);
         self.auto_resume(e, t);
         self.pen_pressure_sync(t);
+        self.next_notice();
         self.refresh_dialog_scale();
         self.line_tone_sync(e);
         self.export_preset_sync();
@@ -6447,6 +6459,8 @@ impl Ui {
     /// A file was saved as `name` (the app wrote it): the document is clean, and what waited on
     /// the save goes on.
     pub fn saved(&mut self, e: &mut Editor, name: &str, kind: FileKind, location: Option<String>) {
+        self.asking = false;
+        self.recovered_saved();
         self.overwrite = false;
         if kind.is_document() && self.duplicating.take().is_some() {
             // a duplicate: listed in File › Recent, the document's own file unchanged
@@ -6589,6 +6603,7 @@ impl Ui {
         if kind.is_document() {
             return;
         }
+        self.place_waits(location);
         // an animation's export: its own settings (measured: after the file is chosen)
         if let Some(format) = animation::anim_format(kind) {
             let settings = crate::animexport::AnimExport::first(format, e.document());
@@ -6628,6 +6643,7 @@ impl Ui {
     /// The save the prompt asked for was called off (its file or folder dialog cancelled): what waited
     /// stays undone.
     pub fn save_cancelled(&mut self) {
+        self.asking = false;
         self.saving_over = false;
         self.overwrite = false;
         self.clip_told = None;
@@ -6666,8 +6682,8 @@ impl Ui {
 
     /// File › Recent's file `i` opened.
     fn open_recent(&mut self, i: u8) {
-        if let Some((_, location)) = self.recent.get(usize::from(i)).cloned() {
-            self.requests.push(UiRequest::OpenLocation { location });
+        if let Some(r) = self.recent.get(usize::from(i)) {
+            self.requests.push(UiRequest::OpenLocation { location: r.location.clone() });
         }
     }
 
@@ -6698,7 +6714,7 @@ impl Ui {
 
     /// The document now open is named after `file`.
     pub fn set_name(&mut self, file: &str) {
-        let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file);
+        let stem = opening::stem(file);
         if !stem.is_empty() {
             self.name = stem.to_owned();
         }
@@ -6741,11 +6757,11 @@ impl Ui {
         location: Option<String>,
     ) {
         self.leave_dialog(e);
-        let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file).to_owned();
+        let stem = opening::stem(file);
         if let Some(l) = &location {
             self.remember_file(file, l);
         }
-        let name = if stem.is_empty() { "Illustration" } else { &stem };
+        let name = if stem.is_empty() { "Illustration" } else { stem };
         // (another document shown by now: it stays, the file opens beside it)
         let revert = self.reverting.take().is_some_and(|(l, id)| location.as_ref() == Some(&l) && id == self.doc_id);
         let old = self.active_tab;
@@ -6772,17 +6788,6 @@ impl Ui {
             self.active_tab = 0;
         }
         self.after_doc_change(e, false);
-    }
-
-    /// Something the user should know.
-    pub fn tell(&mut self, message: String) {
-        self.pending = None;
-        // (it is read first: a save that failed leaves the app open)
-        self.quit_waits = false;
-        self.reverting = None;
-        self.told_over = None;
-        self.dialog = Some(Dialog::Message(message));
-        self.bump();
     }
 
     /// Shows `message` over the open dialog, which comes back as it was when the notice closes.

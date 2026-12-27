@@ -29,6 +29,8 @@ use crate::{clip, files};
 const FOLDER: &str = "recovery";
 const LOCK: &str = "lock";
 const RECORD: &str = "json";
+/// Holds the number of a run's document whose place the system's window was picking.
+const ASKED: &str = "asked";
 /// Holds how many starts in a row opened what was left and didn't last ([`Recovery::settled`]).
 const OPENING: &str = "opening";
 /// After this many, the next one leaves it where it is.
@@ -61,6 +63,8 @@ pub struct Found {
     pub seen: Option<Seen>,
     /// The data keeps all its file holds: saving may go back over it.
     pub whole: bool,
+    /// The system's window was picking a place for it as the app was stopped.
+    pub asked: bool,
     pub document: Document,
     pub chosen: LayerId,
 }
@@ -101,6 +105,8 @@ pub struct Recovery {
 #[derive(Default)]
 pub struct Left {
     records: Vec<PathBuf>,
+    /// The record of the document whose place was being picked.
+    asked: Option<PathBuf>,
     /// How many documents weren't taken, the app having stopped each time they were opened: they stay
     /// where they are for the next start.
     pub passed_over: usize,
@@ -112,7 +118,7 @@ impl Left {
         let mut found = Vec::new();
         for r in self.records {
             match read(&r) {
-                Some(f) => found.push(f),
+                Some(f) => found.push(Found { asked: self.asked.as_ref() == Some(&r), ..f }),
                 // left where it is, and not tried again
                 None => {
                     log::warn!("recovery data that couldn't be read");
@@ -187,6 +193,7 @@ fn read(record: &Path) -> Option<Found> {
         location: text("location"),
         seen: v.get("seen").and_then(Seen::from_json),
         whole: v.get("whole").and_then(Value::as_bool).unwrap_or(false),
+        asked: false,
         document,
         chosen,
     })
@@ -215,8 +222,14 @@ impl Recovery {
             }
         }
         records.sort();
+        let mut asked = None;
         for (run, _) in open.iter().filter(|(_, open)| !**open) {
             let _ = std::fs::remove_file(folder.join(format!("{run}.{LOCK}")));
+            let mark = folder.join(format!("{run}.{ASKED}"));
+            if let Some(doc) = std::fs::read_to_string(&mark).ok().and_then(|n| n.trim().parse::<u64>().ok()) {
+                asked = Some(record_path(&folder, run, doc));
+            }
+            let _ = std::fs::remove_file(mark);
         }
         let marker = folder.join(OPENING);
         self.folder = Some(folder);
@@ -227,10 +240,10 @@ impl Recovery {
         if before >= MOST_OPENINGS {
             log::warn!("{} documents not opened: the app stopped {before} times as they were", records.len());
             let _ = std::fs::remove_file(&marker);
-            return Left { records: Vec::new(), passed_over: records.len() };
+            return Left { passed_over: records.len(), ..Left::default() };
         }
         self.opening = std::fs::write(&marker, (before + 1).to_string()).is_ok();
-        Left { records, passed_over: 0 }
+        Left { records, asked, passed_over: 0 }
     }
 
     /// The app lasted with what was left open again: the next start opens what it finds.
@@ -278,6 +291,23 @@ impl Recovery {
             }
         }
         self.lock.is_some()
+    }
+
+    /// Whether the system's window is picking a place for document `doc` now, as the app goes to the
+    /// background: the next start knows which it was, should the system stop the app there.
+    pub fn asking(&self, doc: Option<u64>) {
+        let Some(folder) = self.folder.as_ref().filter(|_| self.lock.is_some()) else { return };
+        let mark = folder.join(format!("{}.{ASKED}", self.run));
+        match doc {
+            Some(doc) => {
+                if let Err(e) = std::fs::write(mark, doc.to_string()) {
+                    log::warn!("what is being saved can't be kept: {e}");
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(mark);
+            }
+        }
     }
 
     /// Whether it keeps anything (the settings folder is known, the app isn't closing).
@@ -380,6 +410,7 @@ impl Recovery {
         self.wait();
         self.settled();
         self.let_go(|_| false);
+        self.asking(None);
         self.closed = true;
         if let Some(folder) = self.folder.as_ref().filter(|_| self.lock.take().is_some()) {
             let _ = std::fs::remove_file(folder.join(format!("{}.{LOCK}", self.run)));
@@ -517,6 +548,56 @@ mod tests {
         drop(s);
         assert!(kept(&dir).is_empty());
         assert_eq!(names(&session(&dir)).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_cut_short_while_its_place_was_picked_goes_on_at_the_next_start() {
+        let dir = folder("asked");
+        let (s, _) = left(&dir);
+        // (both are kept already: the mark is made all the same)
+        s.with_ui(|ui, e, t| ui.act(e, t, Action::SaveAs));
+        assert!(matches!(&s.take_requests()[..], [UiRequest::Save { ask: true, .. }]));
+        s.keep_settings();
+        s.finish_recovery();
+        assert_eq!(kept(&dir).len(), 5, "{:?}", kept(&dir));
+        drop(s);
+        let s = session(&dir);
+        let doc = s.resumed_save().expect("the document is known");
+        assert_eq!((doc, s.resumed_save()), (s.asked_document(), None));
+        s.with_ui(|ui, e, _| {
+            assert_eq!(ui.shown_document(), doc);
+            assert_eq!((ui.name.as_str(), e.document().size()), ("Sketch", (80, 60)));
+        });
+        assert_eq!(kept(&dir).len(), 4, "{:?}", kept(&dir));
+        drop(s);
+        // stopped with no place being picked: nothing goes on
+        let s = session(&dir);
+        assert_eq!(names(&s).len(), 3);
+        assert_eq!(s.resumed_save(), None);
+        s.with_ui(|ui, _, _| ui.dialog = None);
+        s.with_ui(|ui, e, t| ui.act(e, t, Action::QuitDiscard));
+        s.take_requests();
+        drop(s);
+
+        // the only document: once it is saved there is nothing to tell of it
+        let s = session(&dir);
+        s.with_ui(|ui, e, t| {
+            ui.add_doc(e, Document::new(80, 60, 72), "Sketch", false, None, FileKind::Project);
+            e.add_layer();
+            ui.act(e, t, Action::SaveAs);
+        });
+        s.take_requests();
+        s.keep_settings();
+        s.finish_recovery();
+        drop(s);
+        let s = session(&dir);
+        let told = |s: &Session| s.with_ui(|ui, _, _| matches!(&ui.dialog, Some(Dialog::Message(_))));
+        assert!(told(&s) && s.resumed_save().is_some());
+        s.file_bytes(FileKind::Project).unwrap();
+        s.saved_at("Sketch.craft".into(), "content://files/3".into(), FileKind::Project);
+        assert!(!told(&s) && !s.unsaved());
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

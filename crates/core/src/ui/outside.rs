@@ -160,7 +160,7 @@ impl Ui {
             t.format = kind;
             t.lost = w.lost;
             t.seen = Some(w.seen);
-            let stem = std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+            let stem = super::opening::stem(name);
             if !stem.is_empty() {
                 t.name = stem.to_owned();
             }

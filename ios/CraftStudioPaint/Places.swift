@@ -77,6 +77,10 @@ final class Places: @unchecked Sendable {
             let url = steps.reduce(root) { $0.appendingPathComponent($1.removingPercentEncoding ?? String($1)) }
             return (root, url)
         }
+        // one in the app's own folder is where that is now: its name changes with an update
+        if let now = placeAfterUpdate(location: location, home: NSHomeDirectory()), let url = URL(string: now), Places.stands(url) {
+            return (url, url)
+        }
         return URL(string: location).map { ($0, $0) }
     }
 

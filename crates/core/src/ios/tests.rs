@@ -409,3 +409,18 @@ fn tool_files_are_told_from_documents_by_their_names() {
         assert!(!is_tool_file(document.to_owned()), "{document}");
     }
 }
+
+#[test]
+fn a_file_in_the_apps_own_folder_is_found_after_an_update() {
+    let now = |place: &str| {
+        super::place_after_update(place.to_owned(), "/var/mobile/Containers/Data/Application/BBBB-22".to_owned())
+    };
+    assert_eq!(
+        now("file:///private/var/mobile/Containers/Data/Application/AAAA-11/Documents/my%20page.craft").as_deref(),
+        Some("file:///private/var/mobile/Containers/Data/Application/BBBB-22/Documents/my%20page.craft")
+    );
+    // where it is already, and files elsewhere
+    assert_eq!(now("file:///private/var/mobile/Containers/Data/Application/BBBB-22/Documents/a.craft"), None);
+    assert_eq!(now("file:///private/var/mobile/Library/Mobile%20Documents/a.craft"), None);
+    assert_eq!(now("file:///private/var/mobile/Containers/Shared/AppGroup/AAAA-11/a.craft"), None);
+}

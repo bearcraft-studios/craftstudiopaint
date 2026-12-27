@@ -544,9 +544,9 @@ fn start_page(out: &mut Out, ui: &mut Ui, a: R) {
     out.icon(R::new(b.x + 16.0, b.y, 18.0, b.h), Icon::Open, 16.0, ICON);
     out.text(R::new(b.x + 36.0, b.y, b.w - 48.0, b.h), "Import", 14.0, 0xFFFFFF, Align::Centre);
     press(out, b, Action::Open);
-    for (i, (stem, _)) in ui.recent.iter().enumerate() {
+    for (i, recent) in ui.recent.iter().enumerate() {
         let r = R::new(a.x + SIDE, y + 88.0 + RECENT * i as f32, room, RECENT);
-        out.text(r, stem.clone(), 14.0, ICON, Align::Left);
+        out.text(r, recent.stem().to_owned(), 14.0, ICON, Align::Left);
         press(out, r, Action::OpenRecent(i as u8));
     }
     out.unclip();

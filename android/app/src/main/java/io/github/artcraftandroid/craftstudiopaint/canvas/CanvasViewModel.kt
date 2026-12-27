@@ -13,6 +13,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.PointerSample
 import io.github.artcraftandroid.craftstudiopaint.core.Session
 import io.github.artcraftandroid.craftstudiopaint.core.systemFontFolders
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -41,6 +42,13 @@ class CanvasViewModel : ViewModel() {
     /** The document the last save asked for is of (null: none was, since the app started). */
     var saving: ULong? = null
 
+    /** Whether an export's place was asked for since the app started. */
+    var exporting = false
+
+    /** What an earlier run left unsaved being opened (done: it is open). */
+    var left: Job? = null
+        private set
+
     /** Whether the kept settings were read (once a session) and the system's fonts listed. */
     private var started = false
 
@@ -58,7 +66,7 @@ class CanvasViewModel : ViewModel() {
         session.setSystemClipboard(true)
         // the brushes brought in and what an earlier run left unsaved are read off the interface's thread:
         // hundreds of them, or a large document, take seconds
-        viewModelScope.launch(Dispatchers.Default) {
+        left = viewModelScope.launch(Dispatchers.Default) {
             session.useKeptTools()
             withContext(Dispatchers.Main) { changedIfInterface() }
             session.openLeft()

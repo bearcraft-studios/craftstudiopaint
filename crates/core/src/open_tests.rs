@@ -194,7 +194,7 @@ fn a_file_too_large_is_told_and_what_was_open_stays() {
     assert_eq!(s.with_editor(|e| (e.document().size(), e.document().layers.len())), ((400, 400), 3));
     assert!(!s.unsaved());
     assert!(!s.open_file_from("Gone.craft".into(), String::new(), path("Gone.craft")));
-    assert!(message(&s).unwrap().starts_with("Gone.craft couldn't be read"));
+    assert!(message(&s).unwrap().contains("Gone.craft\u{201D} couldn't be opened: it was moved"));
     // a dropped one the same way
     assert!(!tablet(GB).drop_file_from("Large.craft".into(), String::new(), path("Large.craft")));
     assert!(tablet(GB).drop_file_from("Small.craft".into(), String::new(), path("Small.craft")));

@@ -75,6 +75,9 @@ impl Ui {
         e.select_layer(f.chosen);
         self.saved = Some(u64::MAX);
         self.seen = if back { f.seen.clone() } else { None };
+        if f.asked {
+            self.save_resumes();
+        }
         self.doc_id
     }
 
@@ -101,6 +104,8 @@ impl Ui {
                 many.len()
             ),
         };
+        // (the only one, its save cut short: nothing to tell once that is done)
+        self.recovered_told = (names.len() == 1 && self.resumed.is_some()).then(|| line.clone());
         self.tell(line);
     }
 }

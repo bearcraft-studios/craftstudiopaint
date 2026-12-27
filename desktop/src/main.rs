@@ -7,6 +7,8 @@
 
 mod ending;
 mod files;
+#[cfg(target_os = "macos")]
+mod finder;
 mod memory;
 mod pen;
 mod screen;
@@ -39,7 +41,7 @@ fn main() {
     let cores = std::thread::available_parallelism().map_or(0, usize::from);
     let chip = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "chip not told".to_owned());
     applog::tell("device", &format!("{chip}, {cores} cores"));
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // the system's faces where it has those the app we match uses
     let faces = craftstudiopaint_core::use_system_interface_faces();
     log::info!(
@@ -62,6 +64,9 @@ fn main() {
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
+    // a Mac hands the files opened from the Finder to the app as it runs, not in its arguments
+    #[cfg(target_os = "macos")]
+    finder::watch();
     let mut app = App {
         wake: event_loop.create_proxy(),
         pointer_at: (0.0, 0.0),
@@ -232,8 +237,13 @@ impl ApplicationHandler for App {
         });
         self.ui.files.start(&session);
         // the files named on the command line (the system's Open with) open at the start
-        for path in named_files(std::env::args().skip(1)) {
+        let (named, missing) = named_files(std::env::args_os().skip(1));
+        for path in named {
             self.ui.files.open(&session, path);
+        }
+        for path in missing {
+            let place = path.to_string_lossy().into_owned();
+            session.open_failed(files::file_name(&path), place, String::new(), true);
         }
         ending::follow(&session);
         #[cfg(unix)]
@@ -261,6 +271,12 @@ impl ApplicationHandler for App {
     // a frame the interface asked for after a while (a tooltip coming up): the loop wakes for it
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.screen_if_due(event_loop);
+        #[cfg(target_os = "macos")]
+        if let Some(session) = &self.session {
+            for path in finder::take() {
+                self.ui.files.open(session, path);
+            }
+        }
         let Some(screen) = self.screen.as_mut() else { return };
         match screen.next_frame {
             Some(at) if at <= std::time::Instant::now() => {
@@ -453,14 +469,18 @@ fn window_ops(window: &Window, ui: &mut ui::UiState) {
     }
 }
 
-/// The files among the command line's words (the system's Open with names each file it opens).
-fn named_files(args: impl Iterator<Item = String>) -> Vec<std::path::PathBuf> {
-    args.map(std::path::PathBuf::from).filter(|p| p.is_file()).collect()
+/// The files among the command line's words (the system's Open with names each file it opens), and
+/// those named that aren't there (a word with an ending, no option).
+fn named_files(args: impl Iterator<Item = std::ffi::OsString>) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    let words = args.map(std::path::PathBuf::from).filter(|p| !p.is_dir());
+    let (files, others): (Vec<_>, Vec<_>) = words.partition(|p| p.is_file());
+    let named = |p: &std::path::PathBuf| p.extension().is_some() && !p.to_string_lossy().starts_with('-');
+    (files, others.into_iter().filter(named).collect())
 }
 
 /// Whether the app was started for a headless snapshot.
 fn args_say_snapshot() -> bool {
-    std::env::args().nth(1).is_some_and(|a| a == "--snapshot")
+    std::env::args_os().nth(1).is_some_and(|a| a == "--snapshot")
 }
 
 /// Where the settings are kept: the system's folder for an app's settings, in a folder named
@@ -521,9 +541,11 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a folder");
         let file = dir.join("Work.cmc");
         std::fs::write(&file, b"x").expect("a file");
-        let words = [file.to_string_lossy().into_owned(), dir.to_string_lossy().into_owned(), "--flag".into()];
-        assert_eq!(named_files(words.into_iter()), vec![file.clone()]);
-        assert!(named_files(std::iter::empty()).is_empty());
+        let gone = dir.join("Moved.craft");
+        let words = [file.as_os_str(), dir.as_os_str(), "--flag".as_ref(), "-a.b".as_ref(), gone.as_os_str()];
+        // (one that isn't there is told rather than left out)
+        assert_eq!(named_files(words.into_iter().map(Into::into)), (vec![file.clone()], vec![gone]));
+        assert_eq!(named_files(std::iter::empty()), (Vec::new(), Vec::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

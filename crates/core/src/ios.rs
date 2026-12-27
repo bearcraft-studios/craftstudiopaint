@@ -204,5 +204,22 @@ pub fn is_tool_file(name: String) -> bool {
     [".sut", ".sutg", ".abr", ".zip"].iter().any(|ending| name.ends_with(ending))
 }
 
+/// Where `location` (a file's address or path) in the app's own folder is now, that folder being `home`:
+/// the system gives the folder another name with each installation and many updates. None: it is
+/// elsewhere, or right as it is.
+#[uniffi::export]
+pub fn place_after_update(location: String, home: String) -> Option<String> {
+    const APPS: &str = "/Containers/Data/Application/";
+    // (what is before the folder's name, that name, and what follows it)
+    let split = |path: &str| {
+        let (before, rest) = path.split_once(APPS)?;
+        let (name, inside) = rest.split_once('/').unwrap_or((rest, ""));
+        Some((before.to_owned(), name.to_owned(), inside.to_owned()))
+    };
+    let (before, old, inside) = split(&location)?;
+    let (_, now, _) = split(&home)?;
+    (old != now && !old.is_empty() && !now.is_empty()).then(|| format!("{before}{APPS}{now}/{inside}"))
+}
+
 #[cfg(test)]
 mod tests;

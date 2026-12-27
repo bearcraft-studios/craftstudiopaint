@@ -301,7 +301,7 @@ pub struct FileInfo {
     /// How many documents are open (Close needs another one).
     pub docs: usize,
     /// Files opened or saved lately, newest first: name and location.
-    pub recent: Vec<(String, String)>,
+    pub recent: Vec<crate::ui::Recent>,
     /// The palettes shown (the Window menu ticks them).
     pub shown: Vec<crate::ui::layout::Palette>,
     /// The command bar shows; the advanced tool settings window is open (the Window menu ticks them).
@@ -344,15 +344,16 @@ pub struct FileInfo {
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
 /// "None" greyed when there are none).
-fn recent_items(recent: &[(String, String)]) -> Vec<Item> {
+fn recent_items(recent: &[crate::ui::Recent]) -> Vec<Item> {
     if recent.is_empty() {
         return vec![item("None", "", Action::Nothing, false)];
     }
     recent
         .iter()
         .enumerate()
-        .map(|(i, (name, location))| {
-            item(&format!("{} {name}  [{location}]", i + 1), "", Action::OpenRecent(i as u8), true)
+        .map(|(i, r)| {
+            let line = format!("{} {}  [{}]", i + 1, r.stem(), r.place());
+            item(&line, "", Action::OpenRecent(i as u8), true)
         })
         .collect()
 }

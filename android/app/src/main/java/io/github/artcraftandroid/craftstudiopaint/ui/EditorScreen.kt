@@ -194,9 +194,19 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
     var exportKind by remember { mutableStateOf(FileKind.PNG) }
     val chooseExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) {
-            vm.session.exportChosen(displayName(context, uri), uri.toString(), exportKind)
-            vm.changed()
+        when {
+            uri == null -> Unit
+            vm.exporting -> {
+                vm.session.exportChosen(displayName(context, uri), uri.toString(), exportKind)
+                vm.changed()
+            }
+            // the system stopped the app while the place was picked: what is open now may be another canvas
+            else -> inTurn(vm) {
+                val name = displayName(context, uri)
+                removeEmpty(context, uri)
+                vm.session.tell("$name wasn't exported: the system stopped the app while its place was picked. Export it again.")
+                vm.changed()
+            }
         }
     }
     val exportSubTools = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -269,6 +279,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                         "image/vnd.adobe.photoshop", "application/octet-stream",
                     ),
                 )
+                is UiRequest.PlaceUnused -> inTurn(vm) { removeEmpty(context, r.location.toUri()) }
                 is UiRequest.OpenLocation -> openInTurn(context, vm, r.location.toUri())
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
                 is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))
@@ -293,6 +304,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.ReadInFolder -> inTurn(vm) { readInFolder(context, vm, r.folder.toUri(), r.name) }
                 is UiRequest.ChooseExport -> {
                     exportKind = r.kind
+                    vm.exporting = true
                     chooseExport.launch(r.name)
                 }
                 is UiRequest.PasteClipboard -> inTurn(vm) { pasteClipboard(context, vm, r.newDocument, r.shown) }
@@ -319,6 +331,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                             FileKind.WEBP, FileKind.PSB, FileKind.PDF, FileKind.GIF, FileKind.APNG, FileKind.AVI,
                             FileKind.WEBP_ANIM -> {
                                 exportKind = r.kind
+                                vm.exporting = true
                                 chooseExport.launch(r.name)
                             }
                         }
@@ -655,16 +668,39 @@ private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
     val name = displayName(context, uri)
     withContext(Dispatchers.IO) { tellTime(context, vm, uri) }
     copiedOrTold(context, vm, uri, name) { path ->
-        // kept readable (and writable) for File > Recent and saving back
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
+        // kept readable (and writable) for File > Recent and saving back; one another app opened this app with
+        // is lent until the app ends: saved back to meanwhile, not in File > Recent
+        val lasting = lasts(context, uri)
+        withContext(Dispatchers.Default) {
+            vm.session.setLent(uri.toString(), !lasting)
+            vm.session.openFileFrom(name, uri.toString(), path)
         }
-        withContext(Dispatchers.Default) { vm.session.openFileFrom(name, uri.toString(), path) }
     }
     vm.changed()
+}
+
+/**
+ * Whether the file at [uri] may be read again after the app ended: the system is asked to keep it so (for
+ * writing too, or, where only reading was given, for that).
+ */
+private fun lasts(context: Context, uri: Uri): Boolean {
+    if (uri.scheme != "content") return true
+    val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+    for (flags in intArrayOf(read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION, read)) {
+        if (runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }.isSuccess) return true
+    }
+    return runCatching { context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission } }.getOrDefault(false)
+}
+
+/** Removes the file at [uri], just made by the system's window, if nothing was written into it. */
+private suspend fun removeEmpty(context: Context, uri: Uri) {
+    withContext(Dispatchers.IO) {
+        runCatching {
+            if (fileNow(context, uri)?.size == 0L) {
+                android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+            }
+        }
+    }
 }
 
 /** Whether the copies an earlier run left (it was stopped while one was read) are gone. */
@@ -673,10 +709,17 @@ private var copiesCleared = false
 /**
  * The file at [uri] as a file the core can read itself: copied in pieces into the app's cache, as one of a few
  * hundred MB doesn't fit the app's own memory. [use] gets the copy's path and what it gives is given back
- * (null: the file couldn't be read, or [room] says there isn't the storage for its copy); the copy goes then.
+ * (null: the file couldn't be read, [failed] told why, or [room] says there isn't the storage for its copy); the
+ * copy goes then.
  * Called one after another ([filing]).
  */
-private suspend fun <T : Any> copied(context: Context, uri: Uri, room: (Boolean) -> Unit = {}, use: suspend (String) -> T): T? {
+private suspend fun <T : Any> copied(
+    context: Context,
+    uri: Uri,
+    room: (Boolean) -> Unit = {},
+    failed: (Throwable) -> Unit = {},
+    use: suspend (String) -> T,
+): T? {
     val copy = withContext(Dispatchers.IO) {
         val folder = java.io.File(context.cacheDir, "opening")
         if (!copiesCleared) {
@@ -685,10 +728,10 @@ private suspend fun <T : Any> copied(context: Context, uri: Uri, room: (Boolean)
         }
         folder.mkdirs()
         room((fileNow(context, uri)?.size ?: 0) < folder.usableSpace)
-        val file = runCatching { java.io.File.createTempFile("file", null, folder) }.getOrNull() ?: return@withContext null
+        val file = runCatching { java.io.File.createTempFile("file", null, folder) }.onFailure(failed).getOrNull() ?: return@withContext null
         val whole = runCatching {
             context.contentResolver.openInputStream(uri)?.use { from -> file.outputStream().use { from.copyTo(it, 1 shl 16) } } != null
-        }.getOrDefault(false)
+        }.onFailure(failed).getOrDefault(false)
         if (whole) file else null.also { file.delete() }
     } ?: return null
     return try {
@@ -701,8 +744,12 @@ private suspend fun <T : Any> copied(context: Context, uri: Uri, room: (Boolean)
 /** [copied], the user told when the file ([name]) couldn't be read. */
 private suspend fun copiedOrTold(context: Context, vm: CanvasViewModel, uri: Uri, name: String, use: suspend (String) -> Any) {
     var room = true
-    if (copied(context, uri, { room = it }, use) == null) {
-        vm.session.tell(if (room) "$name couldn't be read." else "There isn't enough storage free to open $name.")
+    var why: Throwable? = null
+    if (copied(context, uri, { room = it }, { why = it }, use) == null) {
+        // moved, renamed or deleted since, or no longer this app's to read
+        val gone = why is java.io.FileNotFoundException || why is SecurityException
+        val reason = if (room) why?.message.orEmpty() else "there isn't enough storage free for it"
+        vm.session.openFailed(name, uri.toString(), reason, room && gone)
     }
 }
 
@@ -1190,12 +1237,18 @@ private fun save(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKin
     fileInTurn(vm, true, uri) { saveFile(context, vm, uri, asked, doc, known) }
 }
 
-private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, doc: ULong?, known: Boolean) {
+private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind, asking: ULong?, known: Boolean) {
     val name = displayName(context, uri)
-    // the document it was asked for is written, whichever is shown by now; it isn't known when the system
-    // stopped the app while the place was picked: what is open now may be another
+    // the document it was asked for is written, whichever is shown by now. When the system stopped the app
+    // while the place was picked, that is the one open again since, once it is; without one what is open
+    // now is another
+    val doc = asking ?: run {
+        vm.left?.join()
+        vm.session.resumedSave()
+    }
     if (doc == null) {
-        vm.session.tell("$name wasn't saved: the app was stopped meanwhile. Save it again.")
+        removeEmpty(context, uri)
+        vm.session.tell("$name wasn't saved: the system stopped the app while its place was picked. Save it again.")
         vm.changed()
         return
     }

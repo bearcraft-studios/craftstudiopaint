@@ -113,7 +113,7 @@ pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
 pub use ui::{
     DeviceFacts, FileCheck, FileKind, Icon, LayoutKind, Scaling, SelectionBorder, Shape, TextField, ThemeKind, Ui,
-    UiFrame, UiImage, UiRequest, WindowEdge, WindowOp,
+    UiFrame, UiImage, UiRequest, WindowEdge, WindowOp, has_ending,
 };
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
@@ -762,7 +762,11 @@ impl Session {
             self.tell(room.refused().unwrap_or_default().to_owned());
             return None;
         }
-        std::fs::read(path).map_err(|e| self.tell(format!("{name} couldn't be read: {e}"))).ok()
+        let failed = |e: std::io::Error| {
+            let gone = e.kind() == std::io::ErrorKind::NotFound;
+            self.open_failed(name.to_owned(), String::new(), e.to_string(), gone);
+        };
+        std::fs::read(path).map_err(failed).ok()
     }
 
     /// `open_file_at`, refused when it takes more than `room` has.
@@ -771,6 +775,12 @@ impl Session {
         let kind = applog::private::kind_of(&name);
         applog::actions::remember(&format!("opened {kind} of {} KB", bytes.len() >> 10));
         let began = Instant::now();
+        // (what a save cut short leaves where the system made its file first)
+        if bytes.is_empty() {
+            applog::tell("open", &format!("{kind} is empty"));
+            self.with(|st| st.ui.tell(ui::empty_file_said(&name)));
+            return false;
+        }
         // a work's management file: the work's pages read from its folder
         if story::is_cmc(&bytes) {
             self.with(|st| st.ui.open_work_file(&name, &location, &bytes));
@@ -1631,6 +1641,7 @@ impl Session {
             }
             st.keep_if_changed(true);
             st.mind_recovery(now, true);
+            st.recovery.asking(st.ui.place_asked_for());
         });
         settings::written();
         self.tell_stroke();
@@ -1818,6 +1829,28 @@ impl Session {
         let why = applog::private::without_name(&reason, &name);
         applog::tell("save", &format!("{} couldn't be written{gone_said}: {why}", applog::private::kind_of(&name)));
         self.with(|st| st.ui.save_failed(doc, &name, &location, &reason, gone));
+    }
+
+    /// The document whose place was being picked as the system stopped the app, when it is open again
+    /// (`open_left`): the file picked is written with it. Once.
+    pub fn resumed_save(&self) -> Option<u64> {
+        self.with(|st| st.ui.take_resumed())
+    }
+
+    /// File `name` at `location` (as asked for by `UiRequest::OpenLocation`, or picked) couldn't be read:
+    /// the user is told `reason`, or, when it is `gone` (not there any more, or no longer this app's to
+    /// read), what to do.
+    pub fn open_failed(&self, name: String, location: String, reason: String, gone: bool) {
+        let why = applog::private::without_name(&reason, &name);
+        let gone_said = if gone { " (it is gone)" } else { "" };
+        applog::tell("open", &format!("{} couldn't be opened{gone_said}: {why}", applog::private::kind_of(&name)));
+        self.with(|st| st.ui.open_failed(&name, &location, &reason, gone));
+    }
+
+    /// Whether the system `lent` the file at `location` only until the app ends: File › Recent leaves such
+    /// a file out. Told before it is opened.
+    pub fn set_lent(&self, location: String, lent: bool) {
+        self.with(|st| st.ui.set_lent(location, lent));
     }
 
     /// `changed_outside` of document `doc`'s own file, whichever is shown.

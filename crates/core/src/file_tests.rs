@@ -494,3 +494,92 @@ fn a_document_that_stops_the_app_as_it_opens_doesnt_keep_it_from_starting() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn recents(s: &Session) -> Vec<(String, String)> {
+    s.with_ui(|ui, _, _| ui.recent.iter().map(|r| (r.name.clone(), r.location.clone())).collect())
+}
+
+#[test]
+fn a_notice_shown_over_an_unread_one_gives_it_back() {
+    let s = Session::new();
+    for m in ["Page.craft wasn't saved.", "Something else.", "Something else."] {
+        s.tell(m.into());
+    }
+    assert_eq!(message(&s).as_deref(), Some("Something else."));
+    act(&s, Action::DialogOk);
+    assert_eq!(message(&s).as_deref(), Some("Page.craft wasn't saved."));
+    act(&s, Action::DialogOk);
+    assert_eq!(message(&s), None);
+}
+
+#[test]
+fn an_empty_file_says_so() {
+    let s = Session::new();
+    assert!(!s.open_file_at("Page.craft".into(), "content://files/7".into(), Vec::new()));
+    assert!(message(&s).is_some_and(|m| m.contains("Page.craft") && m.contains("is empty")), "{:?}", message(&s));
+    assert!(recents(&s).is_empty());
+}
+
+#[test]
+fn a_listed_file_that_is_gone_is_told_by_its_name_and_what_to_do() {
+    let s = Session::new();
+    let place = "content://files/document/22".to_owned();
+    s.open_file_at("My page.craft".into(), place.clone(), project(&painted()));
+    // (the system knows it no more: all the app has is its address)
+    s.open_failed("22".into(), place.clone(), "Permission Denial".into(), true);
+    let m = message(&s).unwrap();
+    assert!(m.contains("My page.craft") && m.contains("moved, renamed or deleted") && !m.contains("22"), "{m}");
+    act(&s, Action::DialogOk);
+    s.open_failed("22".into(), place, "no connection.".into(), false);
+    assert!(message(&s).unwrap().ends_with("My page.craft\u{201D} couldn't be opened: no connection."));
+}
+
+#[test]
+fn a_file_lent_for_now_isnt_listed_and_still_saves_back() {
+    let s = Session::new();
+    let place = "content://files/document/98".to_owned();
+    s.set_lent(place.clone(), true);
+    s.open_file_at("Lent.craft".into(), place.clone(), project(&painted()));
+    assert!(recents(&s).is_empty());
+    s.with_editor(|e| e.add_layer());
+    let asked = act(&s, Action::Save);
+    assert!(matches!(&asked[..], [UiRequest::Save { ask: false, location: Some(l), .. }] if *l == place), "{asked:?}");
+    s.file_bytes(FileKind::Project).unwrap();
+    s.saved_at("Lent.craft".into(), place.clone(), FileKind::Project);
+    assert!(recents(&s).is_empty());
+    // picked by the user since: it can be opened again
+    s.set_lent(place.clone(), false);
+    s.open_file_at("Lent.craft".into(), place.clone(), project(&painted()));
+    assert_eq!(recents(&s), [("Lent.craft".to_owned(), place)]);
+}
+
+#[test]
+fn a_place_picked_and_then_not_wanted_is_given_back() {
+    let s = Session::new();
+    let place = "content://files/document/5".to_owned();
+    let unused = [UiRequest::PlaceUnused { location: place.clone() }];
+    let settings = || {
+        s.export_chosen("Page.png".into(), place.clone(), FileKind::Png);
+        assert!(s.take_requests().is_empty(), "its settings are asked");
+    };
+    // an export's settings called off
+    settings();
+    s.with_ui(|ui, e, t| ui.act(e, t, Action::DialogCancel));
+    assert!(s.with_ui(|ui, _, _| ui.asks()), "the app is told there is something to do");
+    assert_eq!(s.take_requests(), unused);
+    assert!(s.take_requests().is_empty(), "once");
+    // gone through with: written, not taken away
+    settings();
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        asked.extend(act(&s, Action::DialogOk));
+    }
+    assert!(matches!(&asked[..], [UiRequest::Save { location: Some(l), .. }] if *l == place), "{asked:?}");
+    // the question about a .clip's losses called off
+    let s = Session::new();
+    ruled(&s, FileKind::Project);
+    act(&s, Action::SaveAs);
+    assert!(!s.place_chosen("Page.clip".into(), place.clone(), FileKind::Clip));
+    assert!(s.take_requests().is_empty(), "it is asked about");
+    assert_eq!(act(&s, Action::DialogCancel), unused);
+}

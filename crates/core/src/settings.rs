@@ -1178,7 +1178,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         m.insert("newCanvas".into(), new);
     }
     if !ui.recent.is_empty() {
-        m.insert("recent".into(), json!(ui.recent.iter().map(|(n, l)| json!([n, l])).collect::<Vec<_>>()));
+        m.insert("recent".into(), json!(ui.recent.iter().map(|r| json!([r.name, r.location])).collect::<Vec<_>>()));
     }
     m.insert(
         "lineTonePresets".into(),
@@ -1458,9 +1458,10 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
             .iter()
             .filter_map(|e| {
                 let pair = e.as_array()?;
-                Some((pair.first()?.as_str()?.to_owned(), pair.get(1)?.as_str()?.to_owned()))
+                let text = |i: usize| pair.get(i).and_then(Value::as_str).map(str::to_owned);
+                Some(crate::ui::Recent { name: text(0)?, location: text(1)? })
             })
-            .filter(|(_, l)| !l.is_empty())
+            .filter(|r| !r.location.is_empty())
             .take(crate::ui::RECENT_FILES)
             .collect();
     }

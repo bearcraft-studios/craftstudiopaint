@@ -228,7 +228,18 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub(crate) fn file_name(path: &Path) -> String {
-    path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// `path` as picked for a new file of `kind`, with that kind's ending where the name typed has none (not
+/// every system's dialog adds it, and Open lists files by it); as it is over a file that is there.
+fn with_ending(path: PathBuf, kind: FileKind) -> PathBuf {
+    let name = file_name(&path);
+    if name.is_empty() || craftstudiopaint_core::has_ending(&name) || path.exists() {
+        return path;
+    }
+    let ended = path.with_file_name(format!("{name}.{}", kind.extension()));
+    if ended.exists() { path } else { ended }
 }
 
 /// When the file was last changed, in milliseconds, as the core compares it.
@@ -357,10 +368,14 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                     .add_filter("JPEG", &["jpg", "jpeg"])
                     .add_filter("Photoshop Document", &["psd"])
                     .add_filter("Photoshop Big Document", &["psb"])
+                    // (one saved or sent on without its ending)
+                    .add_filter("All files", &["*"])
                     .pick_file();
                 let Some(path) = picked else { continue };
                 state.files.open(session, path);
             }
+            // (a dialog here makes no file: there is none to take back)
+            UiRequest::PlaceUnused { .. } => {}
             UiRequest::OpenLocation { location } => state.files.open(session, PathBuf::from(location)),
             UiRequest::ImportSubTool => {
                 // the measured filters: all, sub tools, tool groups, Photoshop brushes; several files
@@ -629,7 +644,7 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                             session.save_cancelled();
                             continue;
                         };
-                        p
+                        with_ending(p, kind)
                     }
                 };
                 // the document saved as either of its formats: the name chosen says which; back to its own
@@ -654,6 +669,20 @@ mod tests {
     use super::*;
     use craftstudiopaint_core::{LayoutKind, Shape};
     use std::time::Duration;
+
+    #[test]
+    fn a_name_typed_without_an_ending_is_given_one() {
+        let dir = std::env::temp_dir().join(format!("csp-ending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let named = |n: &str| file_name(&with_ending(dir.join(n), FileKind::Project));
+        assert_eq!((named("page"), named("page v1.2")), ("page.craft".to_owned(), "page v1.2.craft".to_owned()));
+        assert_eq!((named("page.clip"), named("page.craft")), ("page.clip".to_owned(), "page.craft".to_owned()));
+        // never onto a file that wasn't picked, nor away from the one that was
+        std::fs::write(dir.join("old.craft"), b"x").expect("a file");
+        std::fs::write(dir.join("bare"), b"x").expect("a file");
+        assert_eq!((named("old"), named("bare")), ("old".to_owned(), "bare".to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The interface over a session, its files' thread held until told.
     struct Held {
@@ -750,7 +779,7 @@ mod tests {
         // one that isn't there is told
         h.state.files.open(&h.session, h.dir.join("gone.png"));
         h.finish();
-        assert!(h.says("gone.png couldn't be read") && !h.says("Opening\u{2026}"));
+        assert!(h.says("gone.png\u{201D} couldn't be opened") && !h.says("Opening\u{2026}"));
     }
 
     #[test]

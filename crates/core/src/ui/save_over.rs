@@ -54,6 +54,7 @@ impl Ui {
     /// The shown document's save asked of the app: at `location`, or asked where.
     fn ask_save(&mut self, kind: FileKind, location: Option<String>) {
         self.asked_doc = Some(self.doc_id);
+        self.asking = location.is_none();
         self.requests.push(UiRequest::Save { name: self.file_name(kind), kind, ask: location.is_none(), location });
     }
 
@@ -81,6 +82,9 @@ impl Ui {
             return false;
         }
         let why = format!("{} Save it as .clip all the same?", what(doc, &lost));
+        if let Some((_, location)) = &place {
+            self.place_waits(location);
+        }
         self.clip_place = place;
         self.dialog = Some(Dialog::WorkAsk { why, then: super::story_save::Then::Clip });
         self.bump();
@@ -90,6 +94,7 @@ impl Ui {
     /// The app has a place for the document, to be written as `kind`: false when the person is asked
     /// first (a name typed with `.clip` says the format only now).
     pub fn place_chosen(&mut self, e: &mut Editor, name: &str, location: &str, kind: FileKind) -> bool {
+        self.asking = false;
         // (another canvas shown by now: it was asked about when it was)
         self.asked_doc.is_some_and(|d| d != self.doc_id)
             || !self.asks_clip(e, kind, Some((name.to_owned(), location.to_owned())))
@@ -138,6 +143,7 @@ impl Ui {
     /// Document `doc` couldn't be written as `name` at `location`: told `reason`. When its own file is
     /// `gone` its next save asks where.
     pub fn save_failed(&mut self, doc: u64, name: &str, location: &str, reason: &str, gone: bool) {
+        self.asking = false;
         self.duplicating = None;
         self.saving_over = false;
         self.overwrite = false;

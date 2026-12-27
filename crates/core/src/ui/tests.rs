@@ -999,7 +999,7 @@ fn quit_asks_to_save_a_changed_document_first_and_new_and_open_add_documents() {
     assert_eq!(r.ui.take_requests(), vec![UiRequest::Quit]);
     assert_eq!(r.ui.name, "Kept");
     // the file is remembered for File > Recent
-    assert_eq!(r.ui.recent, vec![("Kept".to_owned(), "C:/art/Kept.craft".to_owned())]);
+    assert_eq!(r.ui.recent, vec![Recent { name: "Kept.craft".to_owned(), location: "C:/art/Kept.craft".to_owned() }]);
     // a save called off leaves what waited undone; a known file is saved there without asking
     r.e.add_layer();
     r.ui.act(&mut r.e, &mut r.t, Action::Quit);
@@ -1142,7 +1142,7 @@ fn clip_documents_save_back_as_clip_and_duplicates_leave_the_file_alone() {
     r.ui.take_requests();
     r.ui.saved(&mut r.e, "Copy.clip", FileKind::Clip, Some("C:/art/Copy.clip".into()));
     assert_eq!((r.ui.format, r.ui.location.as_deref()), (FileKind::Project, Some("C:/art/Page.craft")));
-    assert_eq!(r.ui.recent.first().map(|(n, _)| n.as_str()), Some("Copy"));
+    assert_eq!(r.ui.recent.first().map(Recent::stem), Some("Copy"));
     // a .clip holding layers this app doesn't read whole: Save asks where
     let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
     r.ui.open_document(&mut r.e, doc, 1, "Vector.clip", false, FileKind::Clip, Some("C:/art/Vector.clip".into()));

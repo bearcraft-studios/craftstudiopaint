@@ -81,6 +81,8 @@ final class Files {
             sharePicture(name)
         case let .openLocation(location):
             open(location)
+        case let .placeUnused(location):
+            inTurn { $0.removeEmpty(location) }
         case .importSubTool:
             pick([.item], several: true, then: { files, all in files.inTurn { $0.importToolFiles(all) } })
         case .importPages:

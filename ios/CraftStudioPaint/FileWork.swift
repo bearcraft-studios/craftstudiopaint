@@ -50,8 +50,9 @@ final class FileWork: @unchecked Sendable {
         try result.get()
     }
 
-    /// Hands the file at `place` to `use` as one the core can read itself; false when it can't be read.
-    private func read(_ place: String, _ use: (String) -> Void) -> Bool {
+    /// Hands the file at `place` to `use` as one the core can read itself; false when it can't be read
+    /// (`failed` is told why).
+    private func read(_ place: String, failed: (Error) -> Void = { _ in }, _ use: (String) -> Void) -> Bool {
         do {
             try places.reach(place) { url in
                 try reading(url) { now in
@@ -62,13 +63,16 @@ final class FileWork: @unchecked Sendable {
             return true
         } catch {
             logProblem(what: "reading a file", text: plainWords(error))
+            failed(error)
             return false
         }
     }
 
     /// `read`, the user told when the file couldn't be read.
     private func readOrTell(_ place: String, name: String, _ use: (String) -> Void) {
-        if !read(place, use) { session.tell(reason: "\(name) couldn't be read.") }
+        var why: Error?
+        if read(place, failed: { why = $0 }, use) { return }
+        session.openFailed(name: name, location: place, reason: why.map(words) ?? "", gone: why.map(Self.unreadable) ?? false)
     }
 
     private enum Bytes {
@@ -405,6 +409,11 @@ final class FileWork: @unchecked Sendable {
         session.savedAt(name: name, location: place, kind: kind)
     }
 
+    /// Whether the file isn't there any more, or isn't the app's to read.
+    private static func unreadable(_ error: Error) -> Bool {
+        missing(error) || (error as? CocoaError)?.code == .fileReadNoPermission
+    }
+
     private static func missing(_ error: Error) -> Bool {
         guard let code = (error as? CocoaError)?.code else { return false }
         return code == .fileNoSuchFile || code == .fileReadNoSuchFile
@@ -453,6 +462,19 @@ final class FileWork: @unchecked Sendable {
             session.tell(reason: "\(last) couldn't be saved: \(words(error))")
         }
         session.writtenInFolder(name: name, ok: written)
+    }
+
+    /// The empty file put at `place` as it was picked, removed: nothing is written to it after all.
+    func removeEmpty(_ place: String) {
+        do {
+            try places.reach(place) { url in
+                let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+                guard size?.intValue == 0 else { return }
+                try writing(url, options: .forDeleting) { try FileManager.default.removeItem(at: $0) }
+            }
+        } catch {
+            logProblem(what: "removing an empty file", text: plainWords(error))
+        }
     }
 
     /// A work's page taken out: its file removed from the work's folder.
