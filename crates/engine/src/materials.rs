@@ -203,6 +203,9 @@ pub struct TipImage {
     tone: Option<Vec<u8>>,
     colours: Option<Vec<u8>>,
     fills: Fills,
+    /// Brought in: small dabs of it are read as [`TipImage::finer`] says. Our own pictures were drawn to lay
+    /// the measured lines read from their copies alone.
+    brought: bool,
 }
 
 /// The side of the squares a [`TipField`] knows the least and the most of, pixels.
@@ -250,6 +253,13 @@ impl TipField {
         &self.px
     }
 
+    /// The picture's own pixel at `u`, `v` (0..1 across it; 0 off it).
+    pub fn at(&self, u: f32, v: f32) -> f32 {
+        let last = (self.side + 1) as f32;
+        let place = |t: f32| (t * self.side as f32 + 1.0).clamp(0.0, last) as usize;
+        self.px.get(place(v) * (self.side + 2) + place(u)).copied().unwrap_or(0.0)
+    }
+
     /// The least and the most of the pixels from (`x0`, `y0`) to (`x1`, `y1`), both counted in, as
     /// [`TipField::px`] places them: no more than the least, no less than the most.
     pub fn extremes(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> (f32, f32) {
@@ -269,7 +279,7 @@ impl TipImage {
     }
 
     fn of(p: TipPicture) -> TipImage {
-        let mut t = TipImage::with_tone(p.paint, p.tone, p.fills);
+        let mut t = TipImage { brought: true, ..TipImage::with_tone(p.paint, p.tone, p.fills) };
         let n = t.side();
         t.colours = p.colours.filter(|v| v.len() == n * n * 3);
         t
@@ -360,7 +370,7 @@ impl TipImage {
             levels.push((h, down));
         }
         let fields = levels.iter().map(|_| OnceLock::new()).collect();
-        TipImage { levels, fields, tone: None, colours: None, fills: Fills::default() }
+        TipImage { levels, fields, tone: None, colours: None, fills: Fills::default(), brought: false }
     }
 
     /// The copy read for pixels that are about `footprint` of the picture's width each.
@@ -373,6 +383,18 @@ impl TipImage {
     /// The copy [`TipImage::sample`] reads for `footprint`, laid out for reading rows.
     pub(crate) fn field(&self, footprint: f32) -> Option<&TipField> {
         let k = self.level_of(footprint);
+        let (side, px) = self.levels.get(k)?;
+        self.fields.get(k).map(|f| f.get_or_init(|| TipField::new(*side, px)))
+    }
+
+    /// The whole picture (`whole`), or the smallest copy of it at least `across` pixels wide, laid out for
+    /// reading rows: none when even the whole one is narrower, and for one of our own pictures.
+    pub(crate) fn finer(&self, across: f32, whole: bool) -> Option<&TipField> {
+        if !self.brought {
+            return None;
+        }
+        let k = self.levels.iter().take_while(|(n, _)| *n as f32 >= across).count().checked_sub(1)?;
+        let k = if whole { 0 } else { k };
         let (side, px) = self.levels.get(k)?;
         self.fields.get(k).map(|f| f.get_or_init(|| TipField::new(*side, px)))
     }

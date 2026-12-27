@@ -6,7 +6,8 @@
 //! the rim the softer it is (see [`soft_falloff`]). A dab under two pixels wide is drawn two pixels wide, its
 //! coverage scaled by its size; without anti-aliasing it covers the pixels whose middles it covers,
 //! however small. A picture tip
-//! is read from its picture, scaled so the picture's side is the brush size. Either may be squashed
+//! is read from its picture, scaled so the picture's side is the brush size: a small one, weakly or
+//! middling anti-aliased, at four places within each pixel (see [`Shape::fine`]). Either may be squashed
 //! by the thickness (across or up and down, before turning) and turned by the angle.
 //!
 //! A dab is laid a row of pixels at a time ([`Laid`]): the same sums as pixel by pixel
@@ -140,6 +141,31 @@ impl Strip {
     }
 }
 
+/// The widest anti-aliasing whose small dabs are read at four places a pixel: the middle one's (the strong
+/// one's are soft, as fitted).
+const MOST_FINE: f32 = 2.6;
+/// The weak anti-aliasing's: the whole picture is read however small the dab.
+const MOST_WHOLE: f32 = 1.6;
+
+/// How far from a pixel's middle, across and down, the four places lie that a small dab's picture is read
+/// at.
+const FOUR: [(f32, f32); 4] = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)];
+
+impl<'a> Shape<'a> {
+    /// The copy of the picture a dab of half size `r` is read from at four places in each of its pixels (the
+    /// picture's own pixel at each, the four averaged): the whole picture with the weak anti-aliasing, the
+    /// smallest copy at least as wide as the dab with the middle one (read: so a small dab of a rough
+    /// picture stays rough, its dense specks dense, where a smaller copy is an even grey that a paper on
+    /// each dab takes away whole). None where the dab is as large as the picture or larger, and with
+    /// another anti-aliasing.
+    fn fine(&self, r: f32) -> Option<&'a TipField> {
+        if self.edge <= 0.0 || self.edge > MOST_FINE {
+            return None;
+        }
+        self.picture?.finer(2.0 * r, self.edge <= MOST_WHOLE)
+    }
+}
+
 impl Shape<'_> {
     /// The pixels it may reach, its centre at `at`.
     pub fn area(&self, at: Vec2) -> IRect {
@@ -198,6 +224,17 @@ impl Shape<'_> {
         let cover = match self.picture {
             None => circle(u, v, su, sv, r, self.hardness, self.edge),
             Some(p) => {
+                if let Some(f) = self.fine(r) {
+                    // (summed as a row of them is, so that both fall on the same pixels of the picture)
+                    let four = FOUR.map(|(x, y)| {
+                        let (mu, mv) = (dy * s + x * c + y * s, dy * c + y * c - x * s);
+                        let tu = 0.5 + (dx * c + mu) * su / (2.0 * r);
+                        let tv = 0.5 + (-dx * s + mv) * sv / (2.0 * r);
+                        let (tu, tv) = self.flipped(tu, tv);
+                        f.at(tu, tv)
+                    });
+                    return four.iter().sum::<f32>() * (area / 4.0);
+                }
                 let (tu, tv) = self.picture_place(u, v, r);
                 // anti-aliased, read from the copy as fine as the dab's pixels along its longer side
                 // (a squashed picture keeps its crisp rim: measured, the stipple's 30 x 9 px marks);
@@ -298,6 +335,8 @@ enum How<'a> {
         edge: f32,
     },
     Picture(&'a TipField),
+    /// A picture read at four places in each pixel ([`Shape::fine`]).
+    Fine(&'a TipField),
     /// A ribbon's piece: pixel by pixel.
     Strip,
 }
@@ -345,6 +384,9 @@ impl<'a> Shape<'a> {
             _ if !sound => How::Nothing,
             Some(_) if self.strip.is_some() => How::Strip,
             Some(p) => {
+                if let Some(f) = self.fine(r) {
+                    return Laid { shape: self, x, y, sin, cos, r, area, squash: (su, sv), how: How::Fine(f) };
+                }
                 let footprint = if self.edge > 0.0 { su.min(sv) / (2.0 * r) } else { 0.0 };
                 p.field(footprint).filter(|f| f.side() > 0).map_or(How::Nothing, How::Picture)
             }
@@ -417,6 +459,7 @@ impl Laid<'_> {
                 });
             }
             How::Picture(p) => self.picture_row(p, a, us, vs, out),
+            How::Fine(p) => self.fine_row(p, a, us, vs, out),
             How::Strip => {
                 for (i, o) in out.iter_mut().enumerate().take(a.n) {
                     let dx = (a.x0 + i as i32 * a.step) as f32 + 0.5 - self.x;
@@ -478,6 +521,36 @@ impl Laid<'_> {
         });
     }
 
+    /// A small picture's row: at four places in each pixel the picture's own pixel there, averaged.
+    fn fine_row(&self, p: &TipField, a: &Across, us: f32, vs: f32, out: &mut Row) {
+        let side = p.side() as f32;
+        let wide = p.side() + 2;
+        let across = 2.0 * self.r;
+        let (su, sv) = self.squash;
+        let (flip_x, flip_y) = (self.shape.flip_x, self.shape.flip_y);
+        let n = a.n;
+        let px = p.px();
+        let mut sum = [0.0f32; ROW];
+        let mut at = [0u32; ROW];
+        for (x, y) in FOUR {
+            let (mu, mv) = (us + x * self.cos + y * self.sin, vs + y * self.cos - x * self.sin);
+            at.iter_mut().zip(a.u.iter().zip(&a.v)).take(n).for_each(|(at, (u, v))| {
+                let (tu, tv) = (0.5 + (u + mu) * su / across, 0.5 + (v + mv) * sv / across);
+                let tu = if flip_x { 1.0 - tu } else { tu };
+                let tv = if flip_y { 1.0 - tv } else { tv };
+                // (counted from the clear pixel round the picture: off it, that one)
+                let xi = (tu * side + 1.0).clamp(0.0, side + 1.0) as u32;
+                let yi = (tv * side + 1.0).clamp(0.0, side + 1.0) as u32;
+                *at = yi * wide as u32 + xi;
+            });
+            for (sum, at) in sum.iter_mut().zip(&at).take(n) {
+                *sum += px.get(*at as usize).copied().unwrap_or(0.0);
+            }
+        }
+        let share = self.area / 4.0;
+        out.iter_mut().zip(&sum).take(n).for_each(|(o, sum)| *o = sum * share);
+    }
+
     /// What the dab covers of the pixels `x0`..`x1`, `y0`..`y1` (their middles), as far as is known
     /// without working it out.
     pub fn covers(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> Covers {
@@ -505,7 +578,7 @@ impl Laid<'_> {
                 let far = corners.iter().fold(0.0f32, |m, (u, v)| m.max(u.hypot(*v)));
                 if far < full - spare && self.area == 1.0 { Covers::All } else { Covers::Some }
             }
-            How::Picture(p) => {
+            How::Picture(p) | How::Fine(p) => {
                 let span = |at: [f32; 4], flip: bool| {
                     let at = at.map(|c| 0.5 + c / (2.0 * self.r)).map(|t| if flip { 1.0 - t } else { t });
                     at.iter().fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(*t), hi.max(*t)))
@@ -514,14 +587,16 @@ impl Laid<'_> {
                 let (ulo, uhi) = span([c0.0, c1.0, c2.0, c3.0], self.shape.flip_x);
                 let (vlo, vhi) = span([c0.1, c1.1, c2.1, c3.1], self.shape.flip_y);
                 let side = p.side() as f32;
-                let spare = spare / self.r;
+                // (the four places lie up to 0.36 of a pixel off its middle)
+                let off = if matches!(self.how, How::Fine(_)) { 0.18 * su.max(sv) } else { 0.0 };
+                let spare = (spare + off) / self.r;
                 if uhi < -spare || vhi < -spare || ulo > 1.0 + spare || vlo > 1.0 + spare {
                     return Covers::Nothing;
                 }
                 // the picture's pixels they are read from (one more each way to spare)
                 let from = |lo: f32| ((lo * side - 0.5).floor().max(0.0)) as usize;
                 let to = |hi: f32| ((hi * side - 0.5).floor() + 3.0).clamp(0.0, side + 1.0) as usize;
-                let (lo, hi) = p.extremes(from(ulo), from(vlo), to(uhi), to(vhi));
+                let (lo, hi) = p.extremes(from(ulo - spare), from(vlo - spare), to(uhi + spare), to(vhi + spare));
                 let within = ulo > spare && vlo > spare && uhi < 1.0 - spare && vhi < 1.0 - spare;
                 if hi <= 0.0 {
                     Covers::Nothing
@@ -794,6 +869,74 @@ mod tests {
         let aa = Shape { edge: 1.0, ..flat };
         assert!((aa.coverage(0.0, 4.5) - 0.5).abs() < 0.02, "{}", aa.coverage(0.0, 4.5));
         assert!(flat.reach() >= 11.0);
+    }
+
+    /// A rough picture brought in: blocks of 4 x 4 pixels, solid or clear, a little less than half of it
+    /// painted.
+    fn rough() -> &'static TipImage {
+        let mut r = crate::random::Random::new(11);
+        let blocks: Vec<u8> = (0..24 * 24).map(|_| if r.unit() < 0.45 { 255 } else { 0 }).collect();
+        let pixels = (0..96 * 96).map(|i| blocks[i / 96 / 4 * 24 + i % 96 / 4]).collect();
+        tip_image(crate::materials::add_tip(pixels, "Rough").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_small_dab_of_a_rough_picture_stays_rough() {
+        // a dab 3.2 px across, laid at a hundred places: its densest pixel is near solid as a rule, as the
+        // picture's specks are, where a small copy of the picture is its even grey (0.45)
+        let densest = |edge: f32| {
+            let s = Shape { picture: Some(rough()), ..circle_shape(1.6, 1.0, edge) };
+            let most = |i: i32| {
+                let (x, y) = ((i % 10) as f32 / 10.0, (i / 10) as f32 / 10.0);
+                let at = |(a, b): (i32, i32)| s.coverage(a as f32 + 0.5 - x, b as f32 + 0.5 - y);
+                (-3..4).flat_map(|b| (-3..4).map(move |a| (a, b))).map(at).fold(0.0, f32::max)
+            };
+            (0..100).map(most).sum::<f32>() / 100.0
+        };
+        assert!(densest(1.5) > 0.7, "{}", densest(1.5));
+        assert!(densest(2.5) > 0.45, "{}", densest(2.5));
+        // the paint it lays is the picture's share of the dab all the same
+        let s = Shape { picture: Some(rough()), ..circle_shape(1.6, 1.0, 1.5) };
+        let own = rough().pixels().iter().map(|p| f32::from(*p)).sum::<f32>() / 255.0 / (96.0 * 96.0);
+        let laid = |i: i32| {
+            let (x, y) = ((i % 10) as f32 / 10.0, (i / 10) as f32 / 10.0);
+            let at = |(a, b): (i32, i32)| s.coverage(a as f32 + 0.5 - x, b as f32 + 0.5 - y);
+            (-3..4).flat_map(|b| (-3..4).map(move |a| (a, b))).map(at).sum::<f32>()
+        };
+        let mean = (0..100).map(laid).sum::<f32>() / 100.0 / (3.2 * 3.2);
+        assert!((mean - own).abs() < 0.05, "{mean} of {own}");
+        // a dab wider than the picture is read as before, between its pixels
+        let large = Shape { picture: Some(rough()), ..circle_shape(200.0, 1.0, 1.5) };
+        assert!(large.fine(200.0).is_none() && s.fine(1.6).is_some());
+    }
+
+    #[test]
+    fn a_small_dabs_rows_are_its_pixels_to_the_bit() {
+        for (edge, angle, thickness, flip, r) in [
+            (1.5, 0.0, 1.0, false, 1.6),
+            (1.5, 0.7, 0.4, true, 5.3),
+            (2.5, 2.1, 1.8, true, 11.0),
+            (1.5, 4.0, 1.0, false, 0.4),
+        ] {
+            let s = Shape { picture: Some(rough()), angle, thickness, flip_x: flip, ..circle_shape(r, 1.0, edge) };
+            assert!(s.fine(r.max(1.0)).is_some());
+            let (x, y) = (21.37, 19.81);
+            let laid = s.laid(x, y);
+            let across = laid.across(0, 1, 48);
+            let (mut any, mut row) = (0, [0.0; ROW]);
+            for j in 0..40 {
+                laid.row(&across, j, &mut row);
+                for (i, v) in row.iter().enumerate().take(48) {
+                    let own = s.coverage(i as f32 + 0.5 - x, j as f32 + 0.5 - y);
+                    assert_eq!(v.to_bits(), own.to_bits(), "{edge} {angle} at {i}, {j}: {v} {own}");
+                    any += i32::from(own > 0.0);
+                    if own > 0.0 {
+                        assert_ne!(laid.covers(i as i32, j, i as i32 + 1, j + 1), Covers::Nothing);
+                    }
+                }
+            }
+            assert!(any > 0);
+        }
     }
 
     #[test]
