@@ -470,6 +470,15 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 let typing = ui.field.as_ref().map(|f| f.0);
                 super::batch::preview(&mut out, r, p, picture, ui.density, image, th, typing);
             }
+            // the foil window's picture tilts, made by the core
+            super::Dialog::Foil(_) => {
+                let r = d.rect_in(ui.area, ui.dialog_lift());
+                if let super::Dialog::Foil(f) = &mut d {
+                    ui.foil_picture(e, f, super::foil::places(super::foil::body(r)).view);
+                }
+                d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop);
+                ui.foil_edges(&mut out, r);
+            }
             // the colour settings dialog shows its pictures (the way of picking's), made by the core
             super::Dialog::ColourPick(c) => {
                 use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
@@ -654,7 +663,17 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             let row = item_top(&items, s as usize, &look) + panel.y + shift;
             let width = submenu_width(ui, m.menu, item);
             let (x, y) = submenu_place(ui, panel, row, width);
-            menu_panel(&mut out, ui, &item.sub, x, y, Some(s), width, None, th);
+            let (panel, shift) = menu_panel(&mut out, ui, &item.sub, x, y, Some((s, None)), width, None, th);
+            // a submenu's own submenu, the same way beside it
+            if let Some(k) = m.deep
+                && let Some(deep) = item.sub.get(k as usize)
+                && !deep.sub.is_empty()
+            {
+                let row = item_top(&item.sub, k as usize, &look) + panel.y + shift;
+                let width = submenu_width(ui, m.menu, deep);
+                let (x, y) = submenu_place(ui, panel, row, width);
+                menu_panel(&mut out, ui, &deep.sub, x, y, Some((s, Some(k))), width, None, th);
+            }
         }
     }
     if let Some((anchor, _)) = ui.text_list
@@ -1753,9 +1772,10 @@ pub(crate) const TABLET_SUB_CHEVRON_IN: f32 = 18.5 / 2.5;
 pub(crate) const THIN_CHEVRON_INK: f32 = 8.9 / 24.0;
 
 /// A menu's panel `width` across hanging from (x, y), kept inside the window; `parent` is the line
-/// of the menu it opens from (a submenu); `scroll`, for a menu taller than the window, the lines
-/// scrolled past (it then fills the window's height between its arrows' rows). Returns its
-/// rectangle and how far its lines sit from where an unscrolled panel's would.
+/// of the menu it opens from (a submenu), with that submenu's line for one opened from it; `scroll`,
+/// for a menu taller than the window, the lines scrolled past (it then fills the window's height
+/// between its arrows' rows). Returns its rectangle and how far its lines sit from where an
+/// unscrolled panel's would.
 #[allow(clippy::too_many_arguments)]
 fn menu_panel(
     out: &mut Out,
@@ -1763,7 +1783,7 @@ fn menu_panel(
     items: &[Item],
     x: f32,
     y: f32,
-    parent: Option<u8>,
+    parent: Option<(u8, Option<u8>)>,
     width: f32,
     scroll: Option<u8>,
     th: &Theme,
@@ -1821,7 +1841,12 @@ fn menu_panel(
         }
         out.clip(R::new(x, y + row, width, height - 2.0 * row));
     }
-    let open_sub = ui.menu.and_then(|m| m.sub);
+    // the line whose submenu is open beside this panel
+    let open_line = match parent {
+        None => ui.menu.and_then(|m| m.sub),
+        Some((_, None)) => ui.menu.and_then(|m| m.deep),
+        Some((_, Some(_))) => None,
+    };
     let (words_x, keys_x, words_y) = if ui.desktop { menu_words_shift() } else { (0.0, 0.0, 0.0) };
     for (i, it) in items.iter().enumerate() {
         let top = y + shift + item_top(items, i, &look);
@@ -1841,10 +1866,12 @@ fn menu_panel(
         }
         let r = R::new(x + 1.0, top, width - 2.0, item);
         let hit = match parent {
-            Some(p) => Hit::MenuItem(p, Some(i as u8)),
+            Some((p, Some(s))) => Hit::MenuDeep(p, s, i as u8),
+            Some((p, None)) => Hit::MenuItem(p, Some(i as u8)),
             None => Hit::MenuItem(i as u8, None),
         };
-        let lit = (ui.hover == Some(hit) || (parent.is_none() && open_sub == Some(i as u8))) && it.enabled;
+        let open = open_line == Some(i as u8) && (parent.is_none() || !it.sub.is_empty());
+        let lit = (ui.hover == Some(hit) || open) && it.enabled;
         if lit {
             let b = if ui.work.app {
                 // the tablet's on whole pixels, as measured (see `TABLET_MENU_LIT`)

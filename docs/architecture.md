@@ -130,6 +130,11 @@ Craft Studio Paint is one Rust core with thin native shells.
 - **Correction layers**: a layer holding a colour correction, worked on what is under it in its
   folder as the layers are composited, by its opacity and mask; its settings changed again in its
   dialog.
+- **Foil layers** (`foil.rs`): a fill layer whose mask is where metal foil would be stamped, flat colour on
+  the canvas and in exports. Its window (`crates/core/src/ui/foil.rs`) shows the picture as a card tilting
+  in a room of soft lights, the foil's edges raised or pressed in: worked out by the processor at the
+  window's size, no more often than the machine keeps up with, and still where the system asks for less
+  motion. Only the topmost layer works as one (`crates/core/src/editor/foil.rs`).
 - **Merging and the paper**: layers merged, transferred into the one below or flattened as they
   show (`document.rs`); merging the paper in takes it away (a document may have none, as an opened
   picture). A mask moves with its layer unless unlinked.

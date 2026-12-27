@@ -872,6 +872,9 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                             .map(|&p| item(p.name(), "", Action::AddPrimitive(p), true))
                             .collect(),
                     ),
+                    sep(),
+                    // (the reference's own name for it is a brand's)
+                    sub("Share", vec![item("Foil layer...", "", Action::FoilLayer, true)]),
                 ],
             ),
             sub(

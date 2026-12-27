@@ -88,6 +88,8 @@ pub(crate) fn sub_tool_picture(base: u64, sub: &SubTool) -> u64 {
 pub const EXPORT_PREVIEW: u64 = 13;
 /// The watermark settings page's preview: the output with the watermark laid on it.
 pub const WATERMARK_PREVIEW: u64 = 32;
+/// The foil window's tilting picture.
+pub const FOIL_PREVIEW: u64 = 35;
 /// The Sub View's picture as looked at, and its image list's thumbnails (plus the picture's place).
 pub const SUB_VIEW: u64 = 14;
 pub const SUB_VIEW_THUMB: u64 = 1 << 32;
@@ -131,6 +133,9 @@ pub struct Images {
     pub(super) held: bool,
     /// The export preview's picture as written.
     export: Option<std::sync::Arc<super::export_look::Written>>,
+    /// What the foil window's picture is drawn from, and how long the last one took, milliseconds.
+    foil: Option<super::foil::Shot>,
+    foil_took: f64,
     /// The settings the watermark page's preview is made with.
     watermark: Option<crate::files::ExportOptions>,
     /// The output under the watermark page's preview as last made (what it was made from, its
@@ -231,6 +236,28 @@ impl Images {
         self.export = written;
     }
 
+    /// What the foil window's picture is drawn from (none: the window isn't open).
+    pub(super) fn set_foil(&mut self, shot: Option<super::foil::Shot>) {
+        if shot.is_none() {
+            self.made.remove(&FOIL_PREVIEW);
+        }
+        self.foil = shot;
+    }
+
+    /// How long the foil window's last picture took to draw, milliseconds.
+    pub(super) fn foil_took(&self) -> f64 {
+        self.foil_took
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_foil_took(&mut self, ms: f64) {
+        self.foil_took = ms;
+    }
+
+    pub(super) fn forget_foil_took(&mut self) {
+        self.foil_took = 0.0;
+    }
+
     /// The settings the watermark page's preview is made with (none: the page isn't open).
     pub fn set_watermark(&mut self, options: Option<crate::files::ExportOptions>) {
         if options.is_none() {
@@ -292,6 +319,11 @@ impl Images {
             sub_tool_icon(id, want, e)?
         } else if id == EXPORT_PREVIEW {
             export_preview(self.export.as_ref()?, want.width, want.height)
+        } else if id == FOIL_PREVIEW {
+            let from = std::time::Instant::now();
+            let rgba = self.foil.as_ref()?.draw(want.width, want.height);
+            self.foil_took = from.elapsed().as_secs_f64() * 1000.0;
+            rgba
         } else if id == WATERMARK_PREVIEW {
             let o = self.watermark.clone()?;
             watermark_preview(e, &o, &mut self.watermark_base, want.width, want.height)

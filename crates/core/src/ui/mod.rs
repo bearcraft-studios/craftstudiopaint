@@ -28,6 +28,7 @@ pub(crate) mod export_presets;
 pub(crate) mod export_size;
 pub(crate) mod export_watermark;
 mod filing;
+pub mod foil;
 pub mod folio;
 pub mod hits;
 mod icon_data;
@@ -553,6 +554,8 @@ pub(crate) struct Popup {
 pub(crate) struct OpenMenu {
     menu: u8,
     sub: Option<u8>,
+    /// The submenu's line whose own submenu is open.
+    deep: Option<u8>,
     /// Where it hangs from (the title's or the button's rectangle).
     anchor: R,
     /// Lines scrolled past at the top of a menu taller than the window (its arrows scroll it).
@@ -561,7 +564,7 @@ pub(crate) struct OpenMenu {
 
 impl OpenMenu {
     fn new(menu: u8, anchor: R) -> Self {
-        OpenMenu { menu, sub: None, anchor, scroll: 0 }
+        OpenMenu { menu, sub: None, deep: None, anchor, scroll: 0 }
     }
 }
 
@@ -1012,6 +1015,8 @@ pub struct Ui {
     /// File › Export animation's settings last OK'd, and the image sequence's frames still to write.
     /// The export preview's picture, written off the interface's thread.
     export_look: export_look::ExportLook,
+    /// The foil window's picture as it tilts.
+    foil: foil::FoilView,
     /// When what shows was last read again for something worked out meanwhile (`working`).
     looked: f64,
     /// The timelapse video being made, and the export's choices as last made.
@@ -1109,6 +1114,7 @@ impl Ui {
             animated: false,
             lapse_state: (false, false),
             export_look: Default::default(),
+            foil: Default::default(),
             looked: 0.0,
             lapse_making: None,
             lapse_choices: Default::default(),
@@ -1327,6 +1333,7 @@ impl Ui {
             self.fade_clock(now);
             self.collect_export_look();
             self.collect_lapse();
+            self.foil_clock(now);
             self.refresh_tip();
             self.mind_log_offer();
         }
@@ -1515,6 +1522,7 @@ impl Ui {
         [
             work_out,
             self.lapse_wake(),
+            self.foil_wake(now),
             tip,
             held_menu,
             hold,
@@ -1802,6 +1810,9 @@ impl Ui {
     /// The phone dialog's fitting worked out again for the dialog shown now (a frame and every input
     /// do it first): the unit and the area follow; the canvas keeps its place (see [`Ui::viewport`]).
     pub(crate) fn refresh_dialog_scale(&mut self) {
+        if self.on_phone() && matches!(self.dialog, Some(Dialog::Foil(_))) {
+            self.foil_fit(self.whole_area_at(self.app_density * self.zoom()));
+        }
         let k = self.dialog_scale();
         if (k - self.dialog_k).abs() > 1e-6 {
             self.dialog_k = k;
@@ -2592,6 +2603,7 @@ impl Ui {
             revision: self.revision,
             resize_edge: match self.hover {
                 Some(Hit::WindowEdge(edge)) => Some(edge),
+                Some(Hit::Slider(SliderId::FoilEdge(k))) => Some(foil::edge_of(k)),
                 _ => None,
             },
             system_text,
@@ -3236,7 +3248,7 @@ impl Ui {
                     self.relayout(e, t);
                     let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
                     match (p.hit, now) {
-                        (_, Some(h @ Hit::MenuItem(..))) => self.activate(e, t, h),
+                        (_, Some(h @ (Hit::MenuItem(..) | Hit::MenuDeep(..)))) => self.activate(e, t, h),
                         (h, Some(n)) if h == n && !held && !matches!(h, Hit::MenuTitle(_)) => self.activate(e, t, h),
                         _ => {}
                     }
@@ -3401,7 +3413,11 @@ impl Ui {
                 self.bump();
             }
             Some((_, Hit::MenuItem(i, None))) if m.sub != Some(i) => {
-                self.menu = Some(OpenMenu { sub: Some(i), ..m });
+                self.menu = Some(OpenMenu { sub: Some(i), deep: None, ..m });
+                self.bump();
+            }
+            Some((_, Hit::MenuItem(i, Some(s)))) if m.sub == Some(i) && m.deep != Some(s) => {
+                self.menu = Some(OpenMenu { deep: Some(s), ..m });
                 self.bump();
             }
             _ => {}
@@ -4223,12 +4239,13 @@ impl Ui {
                 panels::press_button(e, item, if too { panels::scene_item::CHOOSE_TOO } else { i });
             }
             Hit::Move3d(k) => e.press_move_mode(usize::from(k)),
-            Hit::MenuItem(i, sub) => self.menu_item(e, t, i, sub),
+            Hit::MenuItem(i, sub) => self.menu_item(e, t, i, sub, None),
+            Hit::MenuDeep(i, sub, deep) => self.menu_item(e, t, i, Some(sub), Some(deep)),
             Hit::MenuScroll(down) => {
                 if let Some(m) = self.menu {
                     let most = build::menu_scroll_most(self, e, &m);
                     let scroll = if down { m.scroll.saturating_add(1) } else { m.scroll.saturating_sub(1) };
-                    self.menu = Some(OpenMenu { scroll: scroll.min(most), sub: None, ..m });
+                    self.menu = Some(OpenMenu { scroll: scroll.min(most), sub: None, deep: None, ..m });
                 }
             }
             Hit::Backdrop => {
@@ -4241,19 +4258,17 @@ impl Ui {
         self.bump();
     }
 
-    fn menu_item(&mut self, e: &mut Editor, t: &mut Touches, i: u8, sub: Option<u8>) {
+    /// Item `i` of the open menu, `sub` of its submenu, `deep` of that one's.
+    fn menu_item(&mut self, e: &mut Editor, t: &mut Touches, i: u8, sub: Option<u8>, deep: Option<u8>) {
         let Some(m) = self.menu else { return };
         let list = build::menu_items(self, e, m.menu);
-        let Some(item) = list.get(i as usize) else { return };
-        let item = match sub {
-            Some(s) => match item.sub.get(s as usize) {
-                Some(it) => it.clone(),
-                None => return,
-            },
-            None => item.clone(),
-        };
+        let mut item = list.get(i as usize);
+        for k in [sub, deep].into_iter().flatten() {
+            item = item.and_then(|it| it.sub.get(k as usize));
+        }
+        let Some(item) = item.cloned() else { return };
         if !item.sub.is_empty() {
-            self.menu = Some(OpenMenu { sub: Some(i), ..m });
+            self.menu = Some(OpenMenu { sub: Some(i), deep: sub, ..m });
             return;
         }
         if !item.enabled {
@@ -4688,6 +4703,8 @@ impl Ui {
             Action::PaperColour => self.open_paper_colour(e),
             Action::LapseRecord => self.toggle_lapse(e),
             Action::LapseExport => self.ask_lapse_export(e),
+            Action::FoilLayer => self.open_foil(e),
+            Action::FoilColour => self.foil_colour(),
             Action::TurnCanvas(i) => {
                 // measured: asked first when text layers would become raster layers
                 if e.turn_asks() {
@@ -5887,6 +5904,13 @@ impl Ui {
                     }
                     self.dialog = Some(back);
                 }
+                (ColourTarget::Foil, Some(back)) => {
+                    let mut back = *back;
+                    if let Dialog::Foil(d) = &mut back {
+                        d.colour = c.colour & 0xFF_FFFF;
+                    }
+                    self.dialog = Some(back);
+                }
                 (ColourTarget::NewPaper, Some(back)) => {
                     let mut back = *back;
                     if let Dialog::NewCanvas(n) = &mut back {
@@ -5921,6 +5945,7 @@ impl Ui {
                 self.record_as(e, LapseMode::from_index(n.timelapse));
             }
             Dialog::LapseExport(x) => self.lapse_export_ok(&x),
+            Dialog::Foil(d) => self.foil_ok(e, &d),
             // (it goes on: Cancel alone ends it)
             Dialog::LapseMaking(p) => self.dialog = Some(Dialog::LapseMaking(p)),
             Dialog::LapseOff(_) => e.record_lapse(LapseMode::Off),
@@ -7545,6 +7570,8 @@ impl Ui {
                     tx,
                 ));
             }
+            SliderId::FoilTurn => self.foil_turn(dx, dy, r),
+            SliderId::FoilEdge(k) => self.foil_resize(k, dx, dy),
             // 1 to 100
             SliderId::SimpleOpacity => e.set_opacity(((tx * 100.0).round() / 100.0).max(0.01)),
             SliderId::Opacity => e.set_opacity(((1.0 - ty) * 100.0).round() / 100.0),

@@ -258,6 +258,8 @@ pub struct Layer {
     pub expression_kept: bool,
     /// A fill layer's colour.
     pub fill: Rgba,
+    /// A foil layer's finish: a fill layer whose window shows it as metal (see [`crate::foil`]).
+    pub foil: Option<crate::foil::Finish>,
     /// A gradient layer's gradient; none while it is being dragged out: its own pixels show then.
     pub gradient: Option<Gradient>,
     /// A vector layer's strokes, bottom to top.
@@ -362,6 +364,7 @@ impl Layer {
             expression: Expression::default(),
             expression_kept: false,
             fill: Rgba::WHITE,
+            foil: None,
             gradient: None,
             strokes: Vec::new(),
             correction: None,
@@ -864,6 +867,19 @@ impl Document {
         l.fill = colour.clamped().with_alpha(1.0);
         l.mask = Some(Mask::clear(self.width, self.height));
         self.place_above(above, l)
+    }
+
+    /// Adds a foil layer on top of everything (it works only there): a fill layer of `colour` with
+    /// `finish`, masked by `hidden`; its id.
+    pub fn add_foil(&mut self, colour: Rgba, finish: crate::foil::Finish, hidden: Raster) -> LayerId {
+        let mut l = self.make(LayerKind::Fill);
+        l.name = crate::foil::NAME.to_owned();
+        l.fill = colour.clamped().with_alpha(1.0);
+        l.foil = Some(finish);
+        l.mask = Some(Mask { hidden, enabled: true, linked: true });
+        let id = l.id;
+        self.layers.push(l);
+        id
     }
 
     /// Adds a gradient layer from `main` to `sub` down the canvas above `above`, with a mask
@@ -1497,6 +1513,7 @@ impl Document {
         l.streams = None;
         l.material = None;
         l.gradient = None;
+        l.foil = None;
         l.tone = None;
         l.colour.on = false;
         l.border.on = false;
@@ -1565,6 +1582,7 @@ impl Document {
         l.strokes.clear();
         l.text = None;
         l.gradient = None;
+        l.foil = None;
         l.mask = None;
         true
     }

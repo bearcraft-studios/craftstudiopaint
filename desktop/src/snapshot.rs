@@ -705,6 +705,32 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::New);
             return;
         }
+        // a drawing's foil window: foil-<k> with the list's finish k, foil-<k>-lit turned to the light;
+        // foil-menu the menus down to it
+        s if s.starts_with("foil-") => {
+            use craftstudiopaint_core::ui::Hit;
+            let mut words = s.split('-').skip(1);
+            let k = words.next().and_then(|k| k.parse::<usize>().ok());
+            let turn = if words.next() == Some("lit") { (0.14, 0.05) } else { (-0.2, 0.1) };
+            session.with_ui(|ui, e, _| {
+                e.foil_sample();
+                if let Some(k) = k {
+                    ui.foil_scene(e, 0xD9_A441, k, turn);
+                }
+            });
+            if k.is_none() {
+                for hit in [Hit::MenuTitle(4), Hit::MenuItem(1, None), Hit::MenuItem(1, Some(10))] {
+                    let at = session.with_ui(|ui, e, t| {
+                        ui.frame(e, t);
+                        ui.hit_centre(hit)
+                    });
+                    if let Some((x, y)) = at {
+                        mouse(x, y, x, y);
+                    }
+                }
+            }
+            return;
+        }
         "lapse-export" | "lapse-making" | "lapse-off" => {
             let k = ["lapse-export", "lapse-making"].iter().position(|s| *s == scene).unwrap_or(2) as u8;
             session.with_ui(|ui, _, _| ui.lapse_scene(k));

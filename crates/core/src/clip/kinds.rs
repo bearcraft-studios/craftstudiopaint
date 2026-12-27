@@ -180,6 +180,9 @@ impl Writer {
                         .unwrap_or_else(|| super::fills::blob(l.fill)),
                 };
                 self.put_extra(id, "GradationFillInfo", "BLOB", Value::Blob(blob));
+                if let Some(v) = foil_value(l) {
+                    self.put_extra(id, FOIL_COLUMN, "INTEGER", v);
+                }
             }
             LayerKind::Image => {
                 if let Some(m) = &l.material {
@@ -335,6 +338,38 @@ pub(super) fn frame_folder(t: &Rows, row: &[Value]) -> bool {
 
 /// The layer column holding a 3D layer's space of ours.
 pub(super) const SCENE_COLUMN: &str = "CraftScene3D";
+
+/// The layer column holding a foil layer's finish (ours: how the other apps keep it isn't known).
+pub(super) const FOIL_COLUMN: &str = "CraftFoil";
+
+/// What a foil layer is called in a file: the other apps know one by its name, a fill layer on top of
+/// everything (read in their public help).
+const FOIL_NAME: &str = "_SH Shiny Layer";
+
+/// Layer `l`'s name as a file has it: a foil layer still called what we call one by [`FOIL_NAME`].
+pub(super) fn file_name(l: &Layer) -> &str {
+    if l.is_foil() && l.name == craftstudiopaint_engine::foil::NAME { FOIL_NAME } else { &l.name }
+}
+
+/// What [`FOIL_COLUMN`] holds for `l`: nothing where its name in the file says it all.
+pub(super) fn foil_value(l: &Layer) -> Option<Value> {
+    let finish = l.foil.filter(|_| l.is_foil())?;
+    let told = finish == craftstudiopaint_engine::foil::Finish::Flat && file_name(l) == FOIL_NAME;
+    (!told).then(|| Value::Int(finish.level()))
+}
+
+/// Makes fill layer `l`, read from row `row`, the foil layer the row says it is.
+pub(super) fn read_foil(t: &Rows, row: &[Value], l: &mut Layer) {
+    let ours = match t.get(row, FOIL_COLUMN) {
+        Some(Value::Int(level)) => Some(craftstudiopaint_engine::foil::Finish::from_level(*level)),
+        _ => None,
+    };
+    let named = l.name == FOIL_NAME;
+    l.foil = ours.or(named.then(Default::default));
+    if named {
+        l.name = craftstudiopaint_engine::foil::NAME.to_owned();
+    }
+}
 
 /// Layer row `row`'s space: ours read from its column; another app's 3D layer (its objects not
 /// known) kept as a foreign space shown by its picture; none for other layers.

@@ -265,7 +265,14 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
     /// of it.
     private func watchKeyboard() {
         let center = NotificationCenter.default
+        model.session.setReduceMotion(on: UIAccessibility.isReduceMotionEnabled)
         observers = [
+            center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.model.session.setReduceMotion(on: UIAccessibility.isReduceMotionEnabled)
+                    self?.model.changedIfInterface()
+                }
+            },
             center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
                 let covered = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
                 MainActor.assumeIsolated { self?.keyboard(covers: covered) }

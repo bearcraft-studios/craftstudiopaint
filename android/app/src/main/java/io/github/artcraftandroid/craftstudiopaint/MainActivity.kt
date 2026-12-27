@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -192,6 +193,9 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         mainWatch.start()
         frames.start()
+        // the system's "Remove animations"
+        val pace = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        vm.session.setReduceMotion(pace == 0f)
     }
 
     /** Leaving the app (or turning the screen off) keeps the settings as they stand. */

@@ -38,6 +38,7 @@ impl Editor {
         c.strokes.clear();
         c.text = None;
         c.gradient = None;
+        c.foil = None;
         c.mask = None;
         c.rulers.clear();
         c.frame = None;

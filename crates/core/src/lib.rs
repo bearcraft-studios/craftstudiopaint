@@ -1514,6 +1514,12 @@ impl Session {
         self.with(|st| st.ui.set_touch_screen(&mut st.editor, touch));
     }
 
+    /// Whether the system asks apps for less motion: the foil window's picture then stands still until
+    /// it is dragged.
+    pub fn set_reduce_motion(&self, on: bool) {
+        self.with(|st| st.ui.set_reduce_motion(on));
+    }
+
     /// The memory in use as the system reports it, percent of the system's: the whole system's and
     /// this app's. The Information palette shows them (blank until an app tells them).
     pub fn set_memory_use(&self, system: u8, application: u8) {

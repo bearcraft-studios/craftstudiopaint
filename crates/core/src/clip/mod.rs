@@ -865,7 +865,7 @@ impl Writer {
         let quick = selection && self.quick_mask == Some(l.id);
         let kind = if selection { kind | SELECTION_TYPE } else { kind };
         let kind = if quick { kind | QUICK_MASK_TYPE } else { kind };
-        let mut row = self.layer_row(id, &l.name, kind);
+        let mut row = self.layer_row(id, kinds::file_name(l), kind);
         if let Some((_, u)) = changed.filter(|c| !c.1.is_empty())
             && let Some(slot) = row.get_mut(col("LayerUuid"))
         {
@@ -2897,6 +2897,7 @@ pub(crate) fn read_within(file: &std::sync::Arc<Vec<u8>>, room: &Room) -> Result
             // a fill layer: its colour (its picture drawn from it)
             l.kind = LayerKind::Fill;
             l.fill = c;
+            kinds::read_foil(t, row, &mut l);
         } else if let Some(g) = t.get(row, "GradationFillInfo").and_then(Value::as_bytes).and_then(|b| {
             let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
             fills::gradient(b, offset)

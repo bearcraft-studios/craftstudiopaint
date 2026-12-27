@@ -49,8 +49,9 @@ const NAMING: [&str; 6] = [
 ];
 /// Layer columns saying what its kind holds (how their names start): a changed layer's are written
 /// from what it holds now.
-const CONTENTS: [&str; 22] = [
+const CONTENTS: [&str; 23] = [
     "CraftScene3D",
+    "CraftFoil",
     "TextLayer",
     "VectorNormal",
     "MixSubColor",
@@ -634,7 +635,12 @@ fn set_bits(row: &mut [Value], c: &str, mask: i64, bits: i64) {
 /// The simple settings of `l` that differ from what was `read`, put in its kept row.
 fn patch(l: &Layer, read: &Layer, row: &mut [Value], extra: &mut Vec<(String, String, Value)>) {
     if l.name != read.name {
-        set(row, "LayerName", Value::Text(l.name.clone()));
+        set(row, "LayerName", Value::Text(super::kinds::file_name(l).to_owned()));
+        // (renamed, its name no longer says it is a foil layer)
+        if let Some(v) = super::kinds::foil_value(l) {
+            extra.retain(|(n, _, _)| n != super::kinds::FOIL_COLUMN);
+            extra.push((super::kinds::FOIL_COLUMN.to_owned(), "INTEGER".to_owned(), v));
+        }
     }
     if l.visible != read.visible {
         set_bits(row, "LayerVisibility", 1, i64::from(l.visible));

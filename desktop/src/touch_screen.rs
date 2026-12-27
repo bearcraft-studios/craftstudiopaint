@@ -47,6 +47,27 @@ pub fn width() -> Option<(f32, f32)> {
     (px > 0 && mm > 0).then_some((px as f32, mm as f32))
 }
 
+/// Whether the system asks apps for less motion (its animation effects turned off).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn less_motion() -> bool {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, value: *mut i32, tell: u32) -> i32;
+    }
+    let mut on = 1;
+    // SAFETY: this action writes one BOOL to `value`, which outlives the call.
+    let known = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on, 0) } != 0;
+    known && on == 0
+}
+
+/// Elsewhere it isn't asked.
+#[cfg(not(windows))]
+pub fn less_motion() -> bool {
+    false
+}
+
 /// Whether touch `id` is a pen's (none when the system doesn't say). Windows gives fingers a pressure
 /// too, so that tells nothing there.
 #[cfg(windows)]

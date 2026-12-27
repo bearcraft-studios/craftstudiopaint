@@ -890,6 +890,8 @@ pub enum Dialog {
     LapseMaking(u8),
     /// Asked before the timelapse is turned off: this many frames go.
     LapseOff(usize),
+    /// Layer › New Layer › Share › Foil layer (see `ui::foil`).
+    Foil(super::foil::FoilDialog),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -911,6 +913,8 @@ pub enum ColourTarget {
     Onion(bool),
     /// A colour's button on the bar Command Bar Settings is about.
     BarButton,
+    /// The foil window's colour.
+    Foil,
     /// The New dialog's (or Canvas Properties') paper colour.
     NewPaper,
     /// The open canvas's paper.
@@ -2615,6 +2619,7 @@ impl Dialog {
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::FREQUENCY_LIST)) => d.frequencies(),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::PRESET_LIST)) => d.preset_list(),
             (Dialog::LapseExport(x), ChoiceId::AdjustList(k)) => x.list(k),
+            (Dialog::Foil(d), ChoiceId::AdjustList(super::foil::FINISH_LIST)) => d.list(),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => (
                 GAMUT_REFER.iter().map(|n| (*n).to_owned()).collect(),
                 craftstudiopaint_engine::optools::Refer::ALL.iter().position(|r| *r == g.refer),
@@ -2773,6 +2778,7 @@ impl Dialog {
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::FREQUENCY_LIST)) => d.choose_frequency(i),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::PRESET_LIST)) => d.choose_preset(i),
             (Dialog::LapseExport(x), ChoiceId::AdjustList(k)) => x.choose(k, i),
+            (Dialog::Foil(d), ChoiceId::AdjustList(super::foil::FINISH_LIST)) => d.choose(i),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => {
                 if let Some(r) = craftstudiopaint_engine::optools::Refer::ALL.get(i) {
                     g.refer = *r;
@@ -2861,6 +2867,7 @@ impl Dialog {
             Dialog::Shortcuts(_) => "Shortcut Settings",
             Dialog::AddDefault(_) => "Add from default",
             Dialog::LapseExport(_) | Dialog::LapseMaking(_) => "Export timelapse",
+            Dialog::Foil(_) => super::foil::TITLE,
             Dialog::DeleteGroupAsk(_)
             | Dialog::AutoDelete { .. }
             | Dialog::CompAsk { .. }
@@ -3055,6 +3062,7 @@ impl Dialog {
             Dialog::LapseExport(_) => super::lapse::SIZE,
             Dialog::LapseMaking(_) => super::lapse::MAKING_SIZE,
             Dialog::LapseOff(n) => ask_size(&super::lapse::off_text(*n)),
+            Dialog::Foil(d) => d.size,
         }
     }
 
@@ -3404,6 +3412,7 @@ impl Dialog {
             }
             Dialog::LapseExport(x) => super::lapse::draw(out, body, x, th),
             Dialog::LapseMaking(percent) => super::lapse::draw_making(out, body, *percent, th),
+            Dialog::Foil(d) => super::foil::draw(out, body, d, th),
             Dialog::FrameFolder(f) => {
                 // measured: the name's box, Draw border, Line width with "px", Anti-aliasing; OK
                 // and Cancel at the right

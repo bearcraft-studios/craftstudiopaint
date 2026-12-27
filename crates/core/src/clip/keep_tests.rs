@@ -1255,3 +1255,82 @@ fn a_file_without_comps_takes_new_ones_and_damaged_ones_dont_stop_it() {
     let (read, _, _) = read(&keep::tests_build(&tables, &chunks)).unwrap();
     assert_eq!((read.comps.list.len(), read.comp_shown()), (1, None));
 }
+
+// ---- foil layers ----
+
+/// The row of the layer called `name` in the file, its columns by name.
+fn row_of(bytes: &[u8], name: &str) -> HashMap<String, Value> {
+    let (tables, _) = keep::tests_parse(bytes);
+    let t = &tables.iter().find(|(n, _)| n == "Layer").unwrap().1;
+    let r = t.rows.iter().find(|r| r[at(t, "LayerName")] == words(name)).unwrap_or_else(|| panic!("no row {name}"));
+    t.columns.iter().map(|(n, _)| n.clone()).zip(r.iter().cloned()).collect()
+}
+
+fn with_foil(finish: craftstudiopaint_engine::foil::Finish) -> (Document, LayerId) {
+    let mut d = every_kind();
+    let mut hidden = Raster::new(300, 200);
+    hidden.set_pixel(7, 9, [0, 0, 0, 255]);
+    let id = d.add_foil(Rgba::from_rgb_hex(0xD9A441), finish, hidden);
+    (d, id)
+}
+
+#[test]
+fn a_foil_layer_is_told_by_its_name_and_its_finish_comes_back() {
+    use craftstudiopaint_engine::foil::{self, Finish};
+    for finish in Finish::ALL {
+        let (d, id) = with_foil(finish);
+        let bytes = write(&d, id);
+        let row = row_of(&bytes, "_SH Shiny Layer");
+        // (nothing of ours in it where the name says it all)
+        let level = row.get("CraftFoil").cloned().unwrap_or(Value::Null);
+        assert_eq!(level, if finish == Finish::Flat { Value::Null } else { int(finish.level()) });
+        let (back, ..) = read(&bytes).unwrap();
+        let l = back.layers.last().unwrap();
+        assert_eq!((l.foil, l.name.as_str(), l.kind), (Some(finish), foil::NAME, LayerKind::Fill));
+        assert_eq!((l.fill.rgb_hex(), &l.mask), (0xD9A441, &d.layer(id).unwrap().mask));
+        assert_eq!(back.all().iter().filter(|l| l.foil.is_some()).count(), 1, "the other fill is a plain one");
+    }
+}
+
+#[test]
+fn another_apps_foil_layer_is_one_here_and_goes_back_as_it_was() {
+    use craftstudiopaint_engine::foil::{self, Finish};
+    // a fill layer the other app calls so, with a column this app doesn't know
+    let mut d = every_kind();
+    let id = d.add_fill(None, Rgba::from_rgb_hex(0xDD6F1F));
+    d.layer_mut(id).unwrap().name = "_SH Shiny Layer".into();
+    let (mut tables, chunks) = keep::tests_parse(&foreign(&write(&d, id)));
+    let layers = tab(&mut tables, "Layer");
+    let shiny = |t: &keep::Table, r: &[Value]| r[at(t, "LayerName")] == words("_SH Shiny Layer");
+    put(layers, "ShinyNumber", "INTEGER", |t, r| shiny(t, r).then(|| int(42)));
+    let source = keep::tests_build(&tables, &chunks);
+    let (doc, chosen, _) = read(&source).unwrap();
+    let id = doc.layers.last().unwrap().id;
+    let l = doc.layer(id).unwrap();
+    assert_eq!((l.foil, l.name.as_str()), (Some(Finish::Flat), foil::NAME));
+    assert_eq!(losses(&doc), NONE);
+    assert_eq!(differences(&source, &write(&doc, chosen)), SAME, "saved back as it was");
+    // renamed: the name alone, and a word of ours that it is a foil layer still
+    let mut renamed = doc.clone();
+    renamed.layer_mut(id).unwrap().name = "Gold".into();
+    let saved = write(&renamed, chosen);
+    let row = row_of(&saved, "Gold");
+    assert_eq!((&row["CraftFoil"], &row["ShinyNumber"]), (&int(0), &int(42)));
+    assert_eq!(read(&saved).unwrap().0.layers.last().unwrap().foil, Some(Finish::Flat));
+    // another finish and colour: written anew, what isn't known kept, the name still telling it
+    let mut changed = doc.clone();
+    let l = changed.layer_mut(id).unwrap();
+    (l.foil, l.fill) = (Some(Finish::DebossedThick), Rgba::from_rgb_hex(0x3060C0));
+    let saved = write(&changed, chosen);
+    assert!(sound(&changed, &saved));
+    let row = row_of(&saved, "_SH Shiny Layer");
+    assert_eq!((&row["CraftFoil"], &row["ShinyNumber"]), (&int(-3), &int(42)));
+    let back = read(&saved).unwrap().0;
+    let l = back.layers.last().unwrap();
+    assert_eq!((l.foil, l.fill.rgb_hex()), (Some(Finish::DebossedThick), 0x3060C0));
+    // and flat again: nothing of the last finish stays behind
+    let mut flat = back.clone();
+    let id = l.id;
+    flat.layer_mut(id).unwrap().foil = Some(Finish::Flat);
+    assert_eq!(read(&write(&flat, id)).unwrap().0.layers.last().unwrap().foil, Some(Finish::Flat));
+}

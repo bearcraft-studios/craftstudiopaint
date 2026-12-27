@@ -656,6 +656,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>, brus
         },
         "expressionKept": l.expression_kept,
         "fill": rgba(l.fill),
+        "foil": l.foil.map(craftstudiopaint_engine::foil::Finish::level),
         "gradient": l.gradient.as_ref().map(|g| json!({
             "stops": g.stops.iter().map(|s| match &s.curve {
                 Some(c) => json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a,
@@ -1420,6 +1421,11 @@ fn layer_from(
     }
     l.expression_kept = v.get("expressionKept").and_then(Value::as_bool).unwrap_or(false);
     l.fill = colour(v.get("fill"), Rgba::WHITE);
+    l.foil = v
+        .get("foil")
+        .and_then(Value::as_i64)
+        .filter(|_| kind == LayerKind::Fill)
+        .map(craftstudiopaint_engine::foil::Finish::from_level);
     if let Some(g) = v.get("gradient").filter(|g| g.is_object()) {
         let pair = |k: &str| {
             let a = g.get(k).and_then(Value::as_array);

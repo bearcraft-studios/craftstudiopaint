@@ -27,6 +27,7 @@ mod export6;
 mod export7;
 mod export8;
 mod faces1;
+mod foil1;
 mod gestures1;
 mod keys1;
 mod lapse1;

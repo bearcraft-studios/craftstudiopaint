@@ -39,6 +39,7 @@ pub mod correct;
 mod drag_cost_tests;
 mod extras;
 pub mod figures;
+pub mod foil;
 pub mod frames;
 #[cfg(test)]
 mod gradient_drag_tests;
@@ -72,6 +73,7 @@ pub mod transforming;
 
 pub use adjusting::Change;
 pub use extras::ToolBack;
+pub use foil::FoilPlace;
 pub use ops::{Outline, Overlay, SELECTION_LAYER_COLOUR, Selected};
 
 /// The pen's state at a point of a stroke.

@@ -475,6 +475,9 @@ pub enum Action {
     /// File › Timelapse › Record timelapse (on or off) and Export timelapse.
     LapseRecord,
     LapseExport,
+    /// Layer › New Layer › Share › Foil layer: its window; the window's colour.
+    FoilLayer,
+    FoilColour,
     /// Edit › Rotate/Flip canvas: the turn's place in its list (asked first with text layers).
     TurnCanvas(u8),
     /// The canvas size dialog's Reset.
@@ -563,6 +566,9 @@ pub enum SliderId {
     SubAngle,
     /// The export preview's scroll bars (false across, true down).
     PreviewScroll(bool),
+    /// The foil window's picture, turned; its sides (1 left, 2 right, 4 top, 8 foot), dragged.
+    FoilTurn,
+    FoilEdge(u8),
     /// The export preview's zoom slider.
     PreviewZoom,
     /// The export preview's quality popup slider.
@@ -954,6 +960,8 @@ pub enum Hit {
     MenuTitle(u8),
     /// An item of the open menu: its index, and the index in its submenu (or none).
     MenuItem(u8, Option<u8>),
+    /// An item of a submenu's own submenu: the open menu's item, the submenu's, its own.
+    MenuDeep(u8, u8, u8),
     /// A menu taller than the window: its arrow at the foot (true) or the top scrolls it a line.
     MenuScroll(bool),
     /// Round an open menu or list: closes it.

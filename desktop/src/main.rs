@@ -206,6 +206,7 @@ impl ApplicationHandler for App {
         // the interface's sizes follow whether there is a touch screen (the core's rule), unless
         // the kept settings say otherwise
         session.set_touch_screen(touch_screen::present());
+        session.set_reduce_motion(touch_screen::less_motion());
         // Display resolution settings start from the screen's own resolution
         if let Some((px, mm)) = touch_screen::width() {
             session.set_screen(px, mm, window.scale_factor() as f32);
@@ -415,6 +416,15 @@ impl ApplicationHandler for App {
                         applog::log_app_closed();
                         event_loop.exit();
                     }
+                }
+            }
+            WindowEvent::Focused(true) => {
+                // (it may have been turned on or off in the system's settings meanwhile)
+                if let Some(session) = &self.session {
+                    session.set_reduce_motion(touch_screen::less_motion());
+                }
+                if response.repaint {
+                    screen.window.request_redraw();
                 }
             }
             // another window comes to the front: the app runs on

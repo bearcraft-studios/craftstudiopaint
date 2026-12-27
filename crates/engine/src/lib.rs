@@ -23,6 +23,7 @@ pub mod dynamics;
 pub mod fills;
 pub mod filters;
 pub mod flood;
+pub mod foil;
 pub mod fonts;
 pub mod frames;
 pub mod freeform;
