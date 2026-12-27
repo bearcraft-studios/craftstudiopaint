@@ -20,9 +20,12 @@
 //! at once on the machine's kept threads), and what that took ([`timing`]). While one layer is painted,
 //! what lies under it is kept for the tiles the stroke is on ([`Under`]).
 
+mod coarse;
 pub mod timing;
 
-use std::collections::HashMap;
+pub use coarse::Coarse;
+
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -67,6 +70,8 @@ pub struct Composite {
     look_always: bool,
     #[cfg(test)]
     lay_always: bool,
+    /// The tiles that show a change being dragged ([`Coarse`]), to be worked out from the document again.
+    drafted: BTreeSet<(u32, u32)>,
     /// The paper's tile, shared by every tile nothing is painted on.
     paper: Option<(u32, Arc<Tile>)>,
     /// What working the tiles out took since last asked.
@@ -93,6 +98,7 @@ impl Composite {
             look_always: false,
             #[cfg(test)]
             lay_always: false,
+            drafted: BTreeSet::new(),
             paper: None,
             times: Default::default(),
         }
@@ -123,13 +129,35 @@ impl Composite {
     /// Works out again the tiles whose layers changed since the last time; returns how many. What
     /// it took is kept (see [`Composite::take_times`]).
     pub fn update(&mut self, doc: &Document) -> usize {
+        self.update_all(doc, false)
+    }
+
+    /// [`Composite::update`] but for the tiles that show a change being dragged ([`Coarse::show`]).
+    pub fn update_but_drafts(&mut self, doc: &Document) -> usize {
+        self.update_all(doc, true)
+    }
+
+    /// Tiles that show a change being dragged, until the document's own are worked out again.
+    fn draft(&mut self, tiles: impl Iterator<Item = ((u32, u32), Option<Arc<Tile>>)>) {
+        let cols = self.picture.grid().0;
+        for ((tx, ty), tile) in tiles {
+            if let Some(k) = self.keys.get_mut((ty * cols + tx) as usize) {
+                *k = 0;
+            }
+            self.drafted.insert((tx, ty));
+            self.plain.set_tile(tx, ty, tile.clone());
+            self.picture.set_tile(tx, ty, tile);
+        }
+    }
+
+    fn update_all(&mut self, doc: &Document, but_drafts: bool) -> usize {
         if (self.picture.width(), self.picture.height()) != doc.size() {
             let times = self.take_times();
             *self = Composite::new(doc.width, doc.height);
             self.times = times;
         }
         let started = Instant::now();
-        let (done, effects) = timing::timed(|| self.work_out(doc));
+        let (done, effects) = timing::timed(|| self.work_out(doc, but_drafts));
         self.times.add(started.elapsed(), done, effects);
         done
     }
@@ -145,7 +173,7 @@ impl Composite {
     }
 
     /// The tiles whose layers changed worked out again; how many.
-    fn work_out(&mut self, doc: &Document) -> usize {
+    fn work_out(&mut self, doc: &Document, but_drafts: bool) -> usize {
         let seen = Seen::of(doc, properties_key(doc, &mut self.corrections));
         let props = seen.props;
         // only the tiles of the layers that changed are looked over, all of them when more than the
@@ -155,10 +183,19 @@ impl Composite {
         let moved = moved.filter(|_| !self.look_always);
         self.seen = Some(seen);
         let (cols, rows) = self.picture.grid();
-        let (at, painting) = match moved {
+        let (mut at, painting) = match moved {
             Some(m) => (m.tiles, m.layer),
             None => ((0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).collect(), None),
         };
+        if !self.drafted.is_empty() {
+            if but_drafts {
+                at.retain(|t| !self.drafted.contains(t));
+            } else {
+                at.extend(std::mem::take(&mut self.drafted));
+                at.sort_unstable_by_key(|&(tx, ty)| (ty, tx));
+                at.dedup();
+            }
+        }
         #[cfg(test)]
         {
             self.looked += at.len();
@@ -1053,7 +1090,8 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool, map: Option<A
                     Some(None) => vec![[0.0; 4]; TILE_PX],
                 }
             }
-            None => vec![[0.0; 4]; TILE_PX],
+            // (being dragged out: a draft of it, see `optools::draft_gradient`)
+            None => own_pixels(layer, tx, ty, map),
         },
         // worked on what is under it instead (see `correct`)
         LayerKind::Correction => vec![[0.0; 4]; TILE_PX],
@@ -1194,16 +1232,17 @@ fn own_fade(layer: &Layer) -> f32 {
 /// Whether a layer shows just its own pixels: nothing to work out between them and [`place`].
 fn pixels_alone(layer: &Layer) -> bool {
     plain(layer)
-        && matches!(
-            layer.kind,
-            LayerKind::Raster
-                | LayerKind::Vector
-                | LayerKind::Text
-                | LayerKind::Balloon
-                | LayerKind::Streams
-                | LayerKind::Image
-                | LayerKind::Model3D
-        )
+        && (layer.kind == LayerKind::Gradient && layer.gradient.is_none()
+            || matches!(
+                layer.kind,
+                LayerKind::Raster
+                    | LayerKind::Vector
+                    | LayerKind::Text
+                    | LayerKind::Balloon
+                    | LayerKind::Streams
+                    | LayerKind::Image
+                    | LayerKind::Model3D
+            ))
 }
 
 /// Each byte as a share of 1 (`v / 255`), worked out once.
@@ -1692,6 +1731,18 @@ mod tests {
         let t = d.add_text(Some(tone), text);
         assert_eq!(d.layer(t).unwrap().name, "W");
         assert!((0..120).any(|y| (0..120).any(|x| bytes(&d, x, y)[0] < 50)));
+    }
+
+    #[test]
+    fn a_gradient_layer_being_dragged_out_shows_its_own_pixels() {
+        let mut d = Document::new(130, 70, 72);
+        let one = d.layers[0].id;
+        let id = d.add_gradient(Some(one), Rgba::BLACK, Rgba::WHITE);
+        let l = d.layer_mut(id).expect("the layer");
+        l.gradient = None;
+        l.pixels.set_pixel(100, 20, [200, 10, 20, 255]);
+        let r = compose_layers(&d.layers, 130, 70, 72);
+        assert_eq!((r.pixel(100, 20), r.pixel(3, 3)), ([200, 10, 20, 255], [0; 4]));
     }
 
     #[test]

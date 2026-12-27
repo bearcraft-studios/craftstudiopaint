@@ -4,13 +4,15 @@
 //! (the numbers sub tool files keep), our defaults (set from the measured ones), and laying a
 //! gradient onto a layer.
 
-use crate::blend;
+use std::sync::Arc;
+
+use crate::blend::{self, Px};
 use crate::colour::Rgba;
 use crate::curve::Curve;
 use crate::fills::{GRADIENT_CORRECTION, GRADIENT_MIX, Gradient, GradientEdge, GradientShape, GradientStop};
 use crate::flood::{FillSettings, ScaleMode};
 use crate::geom::IRect;
-use crate::raster::{Raster, TILE, TILE_BYTES};
+use crate::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
 use crate::selection::{SelectMode, Selection};
 use crate::subtool::{AntiAliasing, BlendMode, BrushSettings};
 
@@ -1235,14 +1237,7 @@ pub fn paint_gradient(
             if a <= 0.0 {
                 continue;
             }
-            let was = px.map(|v| f32::from(v) / 255.0);
-            let rgb = blend::straight(p);
-            let mut out = blend::lay(mode, was, rgb, a, p[3] * opacity, 0.0);
-            if keep_alpha {
-                let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
-                out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
-            }
-            let bytes = out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            let bytes = laid(px.map(|v| f32::from(v) / 255.0), p, a, opacity, mode, keep_alpha);
             if bytes != *px {
                 *px = bytes;
                 here = here.union(IRect::new(x, y, x + 1, y + 1));
@@ -1262,6 +1257,128 @@ pub fn paint_gradient(
     changed
 }
 
+/// How a gradient is laid: its opacity (0..1) and mode, each pixel keeping its own opacity with
+/// `keep_alpha`, and only inside `selection` when there is one.
+#[derive(Clone, Copy, Debug)]
+pub struct Laying<'a> {
+    pub opacity: f32,
+    pub mode: BlendMode,
+    pub keep_alpha: bool,
+    pub selection: Option<&'a Selection>,
+}
+
+/// What [`paint_gradient`] makes of `was`, put into `shown` while the gradient is dragged: only in the tiles
+/// of `area`, the part on the screen, and each `shrink` pixels across and down alike (the power of two within
+/// it), as that screen doesn't tell them apart. What is under is taken as the same screen shows it: each
+/// block's mean. The tiles that come out as `shown` has them stay the ones they are, so that nobody has to
+/// look at them again. With `shrink` 1 every pixel in `area` is the final one. The pictures may be `scale`
+/// times smaller than the canvas the gradient and the selection are on.
+pub fn draft_gradient(
+    shown: &mut Raster,
+    was: &Raster,
+    g: &Gradient,
+    by: Laying,
+    area: IRect,
+    shrink: u32,
+    scale: u32,
+) {
+    let opacity = if by.opacity.is_finite() { by.opacity.clamp(0.0, 1.0) } else { 0.0 };
+    let ramp = g.ramp_of(g.tool_places());
+    let step = 1u32 << shrink.clamp(1, TILE).ilog2();
+    let (w, h) = (was.width(), was.height());
+    let area = area.intersect(was.bounds());
+    let inside = by.selection.map(Selection::bounds);
+    let at: Vec<(u32, u32)> = shown.tiles_in(area).collect();
+    let made = crate::par::map(&at, |&(tx, ty)| {
+        let under = was.tile(tx, ty);
+        let (left, top) = (tx * TILE, ty * TILE);
+        let edge = |v: u32| (v * scale) as i32;
+        let here = IRect::new(edge(left), edge(top), edge(left + TILE), edge(top + TILE));
+        if (by.keep_alpha && under.is_none()) || inside.is_some_and(|r| r.intersect(here).is_empty()) {
+            return None;
+        }
+        let flat = under.map_or(Some([0; 4]), |t| t.px.colour());
+        let look = under.filter(|_| flat.is_none()).map(|t| t.px.look());
+        let below = look.as_ref().map(|l| l.as_chunks::<4>().0);
+        let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+        let out = px.as_chunks_mut::<4>().0;
+        match (flat, below) {
+            (Some(c), _) if c != [0; 4] => out.fill(c),
+            (None, Some(b)) => out.iter_mut().zip(b).for_each(|(o, b)| *o = *b),
+            _ => {}
+        }
+        // (a tile over the canvas's edge: what is past it stays clear)
+        let (across, down) = ((w - left).min(TILE), (h - top).min(TILE));
+        for y in (0..down).step_by(step as usize) {
+            for x in (0..across).step_by(step as usize) {
+                let (x1, y1) = ((x + step).min(across), (y + step).min(down));
+                let count = ((x1 - x) * (y1 - y)) as f32;
+                let sel = by.selection.map_or(1.0, |s| {
+                    let across = edge(left + x)..edge(left + x1);
+                    let rows = (edge(top + y)..edge(top + y1)).flat_map(|v| across.clone().map(move |u| (u, v)));
+                    rows.map(|(u, v)| s.amount(u, v)).sum::<f32>() / (count * (scale * scale) as f32)
+                });
+                if sel <= 0.0 {
+                    continue;
+                }
+                let middle = |v: u32| (v as f32 + step as f32 / 2.0) * scale as f32;
+                let p = g.at_point(&ramp, middle(left + x), middle(top + y));
+                let a = p[3] * opacity * sel;
+                if a <= 0.0 {
+                    continue;
+                }
+                let rows = |v: u32| ((v * TILE + x) as usize)..((v * TILE + x1) as usize);
+                let mean = match flat {
+                    Some(c) => c.map(|v| f32::from(v) / 255.0),
+                    None => {
+                        let mut sum = [0u32; 4];
+                        for p in (y..y1).filter_map(|v| out.get(rows(v))).flatten() {
+                            sum.iter_mut().zip(p).for_each(|(s, v)| *s += u32::from(*v));
+                        }
+                        sum.map(|s| s as f32 / count / 255.0)
+                    }
+                };
+                let made = laid(mean, p, a, opacity, by.mode, by.keep_alpha);
+                for v in y..y1 {
+                    if let Some(row) = out.get_mut(rows(v)) {
+                        row.fill(made);
+                    }
+                }
+            }
+        }
+        Some(px)
+    });
+    for ((tx, ty), px) in at.into_iter().zip(made) {
+        let same = |t: Option<&Arc<Tile>>, px: &[u8]| match t {
+            None => px.iter().all(|v| *v == 0),
+            Some(t) => match t.px.colour() {
+                Some(c) => px.as_chunks::<4>().0.iter().all(|p| *p == c),
+                None => *t.px.look() == *px,
+            },
+        };
+        match px {
+            Some(px) if same(shown.tile(tx, ty), &px) => {}
+            Some(px) if !same(was.tile(tx, ty), &px) => {
+                shown.set_tile(tx, ty, Some(Arc::new(Tile { px: px.into(), version: next_version() })));
+            }
+            // (nothing of it here: what was there)
+            _ => shown.set_tile(tx, ty, was.tile(tx, ty).cloned()),
+        }
+    }
+}
+
+/// Pixel `was` with a gradient's colour `p` laid on it by `mode`: `a` of it here, where the tool's whole
+/// opacity is `opacity`.
+#[inline]
+fn laid(was: Px, p: Px, a: f32, opacity: f32, mode: BlendMode, keep_alpha: bool) -> [u8; 4] {
+    let mut out = blend::lay(mode, was, blend::straight(p), a, p[3] * opacity, 0.0);
+    if keep_alpha {
+        let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
+        out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
+    }
+    out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
 /// The angle (degrees) a drag from `a` to `b` snaps to with steps of `step`: `b` moved onto it.
 pub fn snap_angle(a: (f32, f32), b: (f32, f32), step: f32) -> (f32, f32) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -1277,6 +1394,115 @@ pub fn snap_angle(a: (f32, f32), b: (f32, f32), step: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layer with a flat part, a clear one, soft paint and a hard-edged pattern.
+    fn drawn(w: u32, h: u32) -> Raster {
+        Raster::by_tile(w, h, |tx, ty| {
+            if (tx + ty) % 4 == 3 {
+                return None;
+            }
+            let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+            for (i, p) in (0..TILE * TILE).zip(px.as_chunks_mut::<4>().0) {
+                let (x, y) = (tx * TILE + i % TILE, ty * TILE + i / TILE);
+                if x < w && y < h {
+                    *p = match (tx + ty) % 4 {
+                        0 => [40, 90, 160, 255],
+                        1 => {
+                            let a = (x * 3 + y * 5) % 256;
+                            [(a / 2) as u8, (a / 3) as u8, a as u8, a as u8]
+                        }
+                        _ if (x / 3 + y / 5) % 2 == 0 => [0, 0, 0, 255],
+                        _ => [0; 4],
+                    };
+                }
+            }
+            Some(px)
+        })
+    }
+
+    #[test]
+    fn a_dragged_gradient_shows_at_the_screens_size_what_is_laid_in_the_end() {
+        let was = drawn(500, 400);
+        let whole = was.bounds();
+        let half = Selection::ellipse(
+            500,
+            400,
+            crate::geom::Vec2::new(60.0, 50.0),
+            crate::geom::Vec2::new(430.0, 390.0),
+            true,
+        );
+        let Some(OpSettings::Gradient(tool)) = Some(gradient(GradientColours::MainToSub)) else { return };
+        let (red, blue) = (Rgba::new(0.9, 0.1, 0.1, 1.0), Rgba::new(0.1, 0.2, 0.9, 0.3));
+        let line = |to: (f32, f32)| tool.gradient(red, blue, (100.0, 80.0), to);
+        let round = tool.ellipse(red, blue, (250.0, 200.0), (180.0, 90.0), 0.4);
+        for (k, g) in [line((400.0, 300.0)), line((130.0, 90.0)), round].into_iter().enumerate() {
+            for (opacity, mode, keep_alpha, selection) in [
+                (1.0, BlendMode::Normal, false, None),
+                (0.7, BlendMode::Multiply, false, Some(&half)),
+                (0.8, BlendMode::Normal, true, None),
+                (1.0, BlendMode::Erase, false, Some(&half)),
+            ] {
+                let case = format!("{k} {mode:?} {keep_alpha}");
+                let by = Laying { opacity, mode, keep_alpha, selection };
+                let mut full = was.clone();
+                paint_gradient(&mut full, &g, opacity, mode, keep_alpha, selection);
+                // seen pixel for pixel, it is what is laid, whatever it showed before
+                let mut shown = was.clone();
+                draft_gradient(&mut shown, &was, &line((20.0, 390.0)), by, whole, 4, 1);
+                draft_gradient(&mut shown, &was, &g, by, whole, 1, 1);
+                assert!(shown == full, "{case}");
+                // seen four times smaller: each four pixels across and down as near as their mean
+                draft_gradient(&mut shown, &was, &g, by, whole, 5, 1);
+                let mean = |r: &Raster, x: u32, y: u32| {
+                    let mut sum = [0f32; 4];
+                    for (dx, dy) in (0..16).map(|i| (i % 4, i / 4)) {
+                        let p = r.pixel(x + dx, y + dy);
+                        sum.iter_mut().zip(p).for_each(|(s, v)| *s += f32::from(v) / 16.0);
+                    }
+                    sum
+                };
+                let (mut worst, mut sum, mut n) = (0f32, 0f32, 0f32);
+                for (x, y) in (0..100 * 124).map(|i| (i % 124 * 4, i / 124 * 4)) {
+                    let off = mean(&shown, x, y)
+                        .iter()
+                        .zip(mean(&full, x, y))
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0, f32::max);
+                    (worst, sum, n) = (worst.max(off), sum + off, n + 1.0);
+                }
+                // (a pixel keeping its opacity isn't a straight sum: a hard-edged pattern's mean is a little off)
+                assert!(
+                    sum / n < if keep_alpha { 5.0 } else { 1.5 },
+                    "{case}: {} on the whole, {worst} at the most",
+                    sum / n
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_gradient_is_worked_out_only_where_it_is_seen_and_changed() {
+        let was = drawn(640, 640);
+        let Some(OpSettings::Gradient(tool)) = Some(gradient(GradientColours::MainToSub)) else { return };
+        let g = tool.gradient(Rgba::BLACK, Rgba::WHITE, (0.0, 0.0), (0.0, 640.0));
+        let by = Laying { opacity: 1.0, mode: BlendMode::Normal, keep_alpha: false, selection: None };
+        let mut shown = was.clone();
+        draft_gradient(&mut shown, &was, &g, by, IRect::new(100, 100, 200, 260), 2, 1);
+        // (columns 1 to 3, rows 1 to 4)
+        let changed: Vec<_> = shown.changed_since(was.stamp()).into_iter().flatten().collect();
+        assert_eq!(changed.len(), 3 * 4, "{changed:?}");
+        assert!(changed.iter().all(|(tx, ty)| (1..=3).contains(tx) && (1..=4).contains(ty)));
+        // the same again: nobody has anything to look at
+        let stamp = shown.stamp();
+        draft_gradient(&mut shown, &was, &g, by, IRect::new(100, 100, 200, 260), 2, 1);
+        assert_eq!(shown.stamp(), stamp);
+        // nothing of it on the layer any more: its own tiles again
+        let none = Laying { opacity: 0.0, ..by };
+        draft_gradient(&mut shown, &was, &g, none, was.bounds(), 2, 1);
+        assert!(shown == was);
+        let same = |(tx, ty): (u32, u32)| shown.tile(tx, ty).map(Arc::as_ptr) == was.tile(tx, ty).map(Arc::as_ptr);
+        assert!(was.tiles_in(was.bounds()).all(same));
+    }
 
     #[test]
     fn a_gradient_tool_mixes_perceptually_and_turns_its_curves_with_a_flip() {

@@ -258,7 +258,7 @@ pub struct Layer {
     pub expression_kept: bool,
     /// A fill layer's colour.
     pub fill: Rgba,
-    /// A gradient layer's gradient.
+    /// A gradient layer's gradient; none while it is being dragged out: its own pixels show then.
     pub gradient: Option<Gradient>,
     /// A vector layer's strokes, bottom to top.
     pub strokes: Vec<Arc<VectorStroke>>,

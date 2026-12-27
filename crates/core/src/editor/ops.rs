@@ -8,21 +8,22 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::area::{Cover, Fence};
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::compose::{ByTile, Composite, Seen};
+use craftstudiopaint_engine::compose::{ByTile, Coarse, Composite, Seen};
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind};
 use craftstudiopaint_engine::fills::Gradient;
 use craftstudiopaint_engine::flood;
 use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::optools::{
-    self, FillKind, FillTool, GradientForm, GradientTool, OpSettings, Refer, ReferExclude, SelectShape, SelectTool,
-    TextColour, TextTool,
+    self, FillKind, FillTool, GradientForm, GradientTool, Laying, OpSettings, Refer, ReferExclude, SelectShape,
+    SelectTool, TextColour, TextTool,
 };
 use craftstudiopaint_engine::raster::{Raster, TILE};
 use craftstudiopaint_engine::selection::{BorderPlace, SelectMode, Selection, ellipse_points};
-use craftstudiopaint_engine::subtool::{AntiAliasing, AntiOverflow};
+use craftstudiopaint_engine::subtool::{AntiAliasing, AntiOverflow, BlendMode};
 use craftstudiopaint_engine::text::TextBox;
 
 use super::acting::Act;
+use super::previewing::Seen as OnScreen;
 use super::{Editor, Snapshot};
 
 /// Edit › Outline Selection's values, kept from one use to the next.
@@ -144,12 +145,12 @@ pub(super) enum Job {
     },
 }
 
-/// What a gradient being dragged shows on the canvas until it is laid: the raster layer it paints
-/// with that layer's pixels before it, or the gradient layer made to show it.
+/// What a gradient being dragged shows on the canvas until it is laid, a draft for the part of the canvas
+/// seen: the raster layer it paints with that layer's pixels before it, or the gradient layer made to show it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Shown {
-    Painted(LayerId, Raster),
-    Layer(LayerId),
+    Painted(LayerId, Raster, OnScreen),
+    Layer(LayerId, OnScreen),
 }
 
 /// A drag shorter than this (screen units) makes a text where it was pressed, not a box.
@@ -1713,31 +1714,87 @@ impl Editor {
     /// The canvas back as it was before a gradient being dragged showed on it.
     fn unshow(&mut self, shown: Option<Shown>) {
         match shown {
-            Some(Shown::Painted(id, original)) => {
+            Some(Shown::Painted(id, original, _)) => {
                 if let Some(l) = self.document.layer_mut(id) {
                     l.pixels = original;
                 }
             }
-            Some(Shown::Layer(id)) => {
+            Some(Shown::Layer(id, _)) => {
                 self.document.remove(id);
             }
             None => {}
         }
     }
 
-    /// The gradient follows the pointer: painted on its layer at the next frame; as a layer of its
-    /// own (nothing to paint) at once, the layer list showing it.
+    /// What the gradient being dragged shows.
+    fn gradient_shown(&self) -> Option<&Shown> {
+        match self.job.as_ref() {
+            Some(Job::Gradient { shown, .. } | Job::GradientTurn { shown, .. }) => shown.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether a gradient is being dragged out, or an ellipse of one turned.
+    pub(super) fn gradient_dragging(&self) -> bool {
+        matches!(self.job, Some(Job::Gradient { .. } | Job::GradientTurn { .. }))
+    }
+
+    /// Whether the draft shown of the gradient being dragged was made for another view of the canvas.
+    pub(super) fn gradient_is_old(&self) -> bool {
+        self.gradient_shown().is_some_and(|s| {
+            let (Shown::Painted(.., seen) | Shown::Layer(_, seen)) = s;
+            *seen != self.adjust_seen()
+        })
+    }
+
+    /// `d`, a copy of the document, without the gradient being dragged.
+    pub(super) fn without_dragged_gradient(&self, d: &mut Document) {
+        match self.gradient_shown() {
+            Some(Shown::Painted(id, original, _)) => {
+                if let Some(l) = d.layer_mut(*id) {
+                    l.pixels.clone_from(original);
+                }
+            }
+            Some(Shown::Layer(id, _)) => {
+                d.remove(*id);
+            }
+            None => {}
+        }
+    }
+
+    /// The gradient follows the pointer: drawn at the next frame. The layer made for it shows in the layer
+    /// list at once.
     fn gradient_follows(&mut self) {
-        if matches!(self.tools.op(), Some(OpSettings::Gradient(g)) if g.new_layer) {
+        if self.gradient_shown().is_none() && matches!(self.tools.op(), Some(OpSettings::Gradient(g)) if g.new_layer) {
             self.gradient_show();
         } else {
             self.waiting.gradient = true;
         }
     }
 
+    /// The smaller copy of the canvas to drag a gradient on layer `id` on, that layer holding `original` (none:
+    /// nothing) in the document meanwhile; none where the canvas is seen about as large as it is, or has no such copy.
+    fn coarse_for(&mut self, id: LayerId, original: Option<&Raster>) -> Option<Box<Coarse>> {
+        let had = self.coarse.take();
+        // (one whose pixels are up to half as large again as the screen's)
+        let shrink = (1.5 / self.zoom().max(1e-3)).clamp(1.0, 16.0);
+        let by = 1u32 << (shrink as u32).ilog2();
+        if by < 2 {
+            return None;
+        }
+        if let Some(l) = self.document.layer_mut(id) {
+            match original {
+                Some(o) if o.stamp() != l.pixels.stamp() => l.pixels.clone_from(o),
+                None if !l.pixels.is_clear() => l.pixels = Raster::new(l.pixels.width(), l.pixels.height()),
+                _ => {}
+            }
+        }
+        had.filter(|c| c.is_of(&self.document, id, by)).or_else(|| Coarse::of(&self.document, id, by).map(Box::new))
+    }
+
     /// The gradient being dragged (or an ellipse being turned) shown on the canvas as it would be
-    /// laid now: painted on a copy of the chosen raster layer, or on a gradient layer of its own
-    /// above it; nothing until the drag is a pixel long. Not a step of its own.
+    /// laid now, no finer than the screen shows it: painted on the chosen raster layer, or on a gradient
+    /// layer of its own above it; nothing until the drag is a pixel long. Not a step of its own.
     pub(super) fn gradient_show(&mut self) {
         let Some(OpSettings::Gradient(g)) = self.tools.op().cloned() else { return };
         let (main, sub) = (self.colour, self.sub_colour);
@@ -1765,15 +1822,21 @@ impl Editor {
             Some(Job::Gradient { shown, .. }) | Some(Job::GradientTurn { shown, .. }) => shown.take(),
             _ => None,
         };
-        let Some(grad) = grad else { return self.unshow(shown) };
-        let sel = self.selection.as_ref().map(|s| s.selection.clone());
+        let Some(grad) = grad else {
+            self.coarse = None;
+            return self.unshow(shown);
+        };
+        let seen = self.adjust_seen();
+        let sel = self.selection.as_ref().map(|s| &s.selection);
         let shown = if g.new_layer {
             let id = match shown {
-                Some(Shown::Layer(id)) if self.document.layer(id).is_some() => id,
+                Some(Shown::Layer(id, _)) if self.document.layer(id).is_some() => id,
                 other => {
+                    let sel = sel.cloned();
                     self.unshow(other);
                     let id = self.document.add_gradient(Some(self.layer), main, sub);
                     if let Some(l) = self.document.layer_mut(id) {
+                        l.gradient = None;
                         l.opacity = (g.opacity / 100.0).clamp(0.0, 1.0);
                         l.blend = LayerBlend::Mode(g.blend);
                         if let (Some(m), Some(s)) = (l.mask.as_mut(), sel.as_ref()) {
@@ -1783,14 +1846,19 @@ impl Editor {
                     id
                 }
             };
-            if let Some(l) = self.document.layer_mut(id) {
-                l.gradient = Some(grad);
+            let by = Laying { opacity: 1.0, mode: BlendMode::Normal, keep_alpha: false, selection: None };
+            if let Some(mut c) = self.coarse_for(id, None) {
+                c.gradient(&grad, by, seen.area);
+                self.coarse = Some(c);
+            } else if let Some(l) = self.document.layer_mut(id) {
+                let clear = Raster::new(l.pixels.width(), l.pixels.height());
+                optools::draft_gradient(&mut l.pixels, &clear, &grad, by, seen.area, seen.shrink, 1);
             }
-            Shown::Layer(id)
+            Shown::Layer(id, seen)
         } else {
             let Some(id) = self.paintable_raster() else { return self.unshow(shown) };
             let original = match shown {
-                Some(Shown::Painted(was, original)) if was == id => original,
+                Some(Shown::Painted(was, original, _)) if was == id => original,
                 other => {
                     self.unshow(other);
                     match self.document.layer(id) {
@@ -1799,12 +1867,17 @@ impl Editor {
                     }
                 }
             };
-            if let Some(l) = self.document.layer_mut(id) {
-                let keep = l.lock_alpha;
-                l.pixels = original.clone();
-                optools::paint_gradient(&mut l.pixels, &grad, g.opacity / 100.0, g.blend, keep, sel.as_ref());
+            let coarse = self.coarse_for(id, Some(&original));
+            let sel = self.selection.as_ref().map(|s| &s.selection);
+            let keep_alpha = self.document.layer(id).is_some_and(|l| l.lock_alpha);
+            let by = Laying { opacity: g.opacity / 100.0, mode: g.blend, keep_alpha, selection: sel };
+            if let Some(mut c) = coarse {
+                c.gradient(&grad, by, seen.area);
+                self.coarse = Some(c);
+            } else if let Some(l) = self.document.layer_mut(id) {
+                optools::draft_gradient(&mut l.pixels, &original, &grad, by, seen.area, seen.shrink, 1);
             }
-            Shown::Painted(id, original)
+            Shown::Painted(id, original, seen)
         };
         if let Some(Job::Gradient { shown: slot, .. }) | Some(Job::GradientTurn { shown: slot, .. }) = self.job.as_mut()
         {

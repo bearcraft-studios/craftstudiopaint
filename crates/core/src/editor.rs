@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::compose::Composite;
+use craftstudiopaint_engine::compose::{Coarse, Composite};
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, PAPER};
 use craftstudiopaint_engine::fills;
 use craftstudiopaint_engine::geom::{Affine, Vec2};
@@ -35,9 +35,13 @@ pub mod comic;
 pub mod comic_edit;
 mod comps;
 pub mod correct;
+#[cfg(test)]
+mod drag_cost_tests;
 mod extras;
 pub mod figures;
 pub mod frames;
+#[cfg(test)]
+mod gradient_drag_tests;
 pub mod grid;
 #[cfg(test)]
 mod held_tests;
@@ -338,6 +342,8 @@ pub struct Editor {
     width_redraw_drag: Option<correct::WidthRedrawDrag>,
     /// The document worked out for showing.
     composite: Composite,
+    /// The smaller copy of the canvas a gradient is being dragged on.
+    coarse: Option<Box<Coarse>>,
     /// The reference layers' lines the last stroke stopped at, for the next one while they stay the same.
     fence: Option<ops::Fenced>,
     /// The press under way, and the one before it.
@@ -510,6 +516,7 @@ impl Editor {
             redraw_width: correct::RedrawWidth::DEFAULT,
             width_redraw_drag: None,
             composite,
+            coarse: None,
             fence: None,
             press: pressing::Press::default(),
             last_edit: None,
@@ -2292,10 +2299,14 @@ impl Editor {
         self.stroke.as_ref().is_some_and(|s| s.behind)
     }
 
-    /// Whether a stroke or a drag that changes a layer's picture (liquify's, the object tool's, a transform's)
-    /// is under way: a frame has something to lay, and its end may have more.
+    /// Whether a stroke or a drag that changes a layer's picture (liquify's, the object tool's, a transform's,
+    /// a gradient's) is under way: a frame has something to lay, and its end may have more.
     pub(crate) fn paint_waits(&self) -> bool {
-        self.stroke.is_some() || self.liquifying() || self.object_dragging() || self.transform_held()
+        self.stroke.is_some()
+            || self.liquifying()
+            || self.object_dragging()
+            || self.transform_held()
+            || self.gradient_dragging()
     }
 
     /// Works the layer under a stroke out again from the dabs laid since the last time, then the
@@ -2331,10 +2342,17 @@ impl Editor {
         }
         // the onion skins round the cel shown are the screen's alone: laid for this picture only
         let skins = self.document.lay_skins(self.layer);
-        // (many big layers going along together are shown from what stands in for them)
-        let stand = self.transform.as_ref().and_then(transforming::Transforming::shown);
-        let stand = stand.or_else(|| self.object_drag.as_ref().and_then(object::ObjectDrag::shown));
-        self.composite.update(stand.unwrap_or(&self.document));
+        // (a gradient dragged shows on a smaller copy of the canvas while one can stand for it)
+        self.coarse = self.coarse.take().filter(|_| self.gradient_dragging());
+        if let Some(c) = &mut self.coarse {
+            self.composite.update_but_drafts(&self.document);
+            c.show(&mut self.composite);
+        } else {
+            // (many big layers going along together are shown from what stands in for them)
+            let stand = self.transform.as_ref().and_then(transforming::Transforming::shown);
+            let stand = stand.or_else(|| self.object_drag.as_ref().and_then(object::ObjectDrag::shown));
+            self.composite.update(stand.unwrap_or(&self.document));
+        }
         if !self.paint_waits() {
             // (kept for a stroke's or a drag's next frames: the last one was let go of, or was neither's)
             self.composite.rest();
@@ -2355,7 +2373,7 @@ impl Editor {
         if waiting.transform || self.transform_draft_is_old() {
             self.lay_transform(false);
         }
-        if waiting.gradient {
+        if waiting.gradient || self.gradient_is_old() {
             self.gradient_show();
         }
         if let Some(by) = waiting.moved.or_else(|| self.moved_draft_is_old()) {
@@ -2388,8 +2406,11 @@ impl Editor {
     /// on it: the picture as just worked out (see [`Editor::flush`]) is handed to the thread making
     /// frames, its tiles shared.
     pub(crate) fn mind_lapse(&mut self) {
-        let under_way =
-            self.stroke.is_some() || self.comic_dragging() || self.transform.is_some() || self.playback.is_some();
+        let under_way = self.stroke.is_some()
+            || self.comic_dragging()
+            || self.gradient_dragging()
+            || self.transform.is_some()
+            || self.playback.is_some();
         if !under_way && self.lapse.due(self.edits) {
             self.lapse.take(self.edits, self.composite.plain());
         }

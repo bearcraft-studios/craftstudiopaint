@@ -552,6 +552,55 @@ mod tests {
     }
 
     #[test]
+    fn a_gradient_dragged_is_the_frames_to_draw_and_its_lift_the_render_threads() {
+        use craftstudiopaint_engine::optools::OpSettings;
+        for new_layer in [false, true] {
+            let s = app(12.0);
+            s.with_ui(|_, e, t| {
+                t.mode = crate::touch::ToolMode::Draw;
+                assert!(e.select_tool_named("Gradient"));
+                if let Some(OpSettings::Gradient(g)) = e.tools_mut().op_mut() {
+                    g.new_layer = new_layer;
+                }
+            });
+            frame(&s, |_| ());
+            let (steps, layers) = s.with_editor(|e| (e.history_done(), e.document().all().len()));
+            let m = s.view_map();
+            let event = |phase, k: usize| {
+                let (x, y) = ((60.0 + 40.0 * k as f32) * m[0] + m[4], (50.0 + 30.0 * k as f32) * m[3] + m[5]);
+                PointerEvent::new(7, phase, PointerKind::Pen, x, y, 0.7, 0.0, 100.0 + k as f64 / 240.0)
+            };
+            // what the canvas's layers hold
+            let stamps = |s: &Session| -> Vec<u64> {
+                let st = s.shared.state.lock();
+                st.editor.document().all().iter().map(|l| l.pixels.stamp()).collect()
+            };
+            report(&s, &[event(Phase::Down, 0), event(Phase::Move, 1)]);
+            let was = stamps(&s);
+            assert_eq!(was.len(), layers + usize::from(new_layer), "its layer is in the list at once");
+            for k in 2..=6 {
+                report(&s, &[event(Phase::Move, k)]);
+            }
+            // neither the moves nor the interface read meanwhile draw it
+            s.ui_frame();
+            assert!(s.shared.state.lock().editor.paint_waits());
+            assert_eq!(stamps(&s), was);
+            frame(&s, |_| ());
+            assert_ne!(stamps(&s), was);
+            // the lift, the whole of it laid then, is the render thread's
+            let shown = stamps(&s);
+            assert!(report(&s, &[event(Phase::Move, 7), event(Phase::Up, 8)]).read);
+            assert_eq!((stamps(&s), s.shared.late.lock().events.len()), (shown, 1));
+            assert_eq!(s.shared.state.lock().editor.history_done(), steps);
+            s.shared.take_up(&mut s.shared.state.lock());
+            assert!(!s.shared.state.lock().editor.paint_waits());
+            assert_eq!(s.with_editor(|e| e.history_done()), steps + 1);
+            let laid = s.with_editor(|e| e.document().layer(e.layer()).unwrap().gradient.is_some());
+            assert_eq!(laid, new_layer);
+        }
+    }
+
+    #[test]
     fn a_picture_dragged_is_the_frames_to_draw_and_its_lift_the_render_threads() {
         let s = app(12.0);
         let mut picture = craftstudiopaint_engine::raster::Raster::new(120, 90);

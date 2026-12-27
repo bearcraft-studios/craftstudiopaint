@@ -907,7 +907,7 @@ fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32, flags: u8, groun
             }
             let [r, g, b, a] = match layer.kind {
                 LayerKind::Fill => [layer.fill.r, layer.fill.g, layer.fill.b, 1.0],
-                LayerKind::Gradient => {
+                LayerKind::Gradient if layer.gradient.is_some() => {
                     let t = (y / ch.max(1) as f32).clamp(0.0, 1.0);
                     let g = layer.gradient.as_ref();
                     let first = g.and_then(|g| g.stops.first()).map_or(Rgba::BLACK, |s| s.colour);
