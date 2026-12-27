@@ -112,6 +112,23 @@ impl Effector {
         self.on & self.available & input != 0
     }
 
+    /// The curve `input` goes by: pressure's, tilt's or velocity's (random has none: pressure's).
+    pub fn curve(&self, input: u32) -> &Curve {
+        match input {
+            TILT => &self.tilt_curve,
+            VELOCITY => &self.velocity_curve,
+            _ => &self.pressure_curve,
+        }
+    }
+
+    pub fn curve_mut(&mut self, input: u32) -> &mut Curve {
+        match input {
+            TILT => &mut self.tilt_curve,
+            VELOCITY => &mut self.velocity_curve,
+            _ => &mut self.pressure_curve,
+        }
+    }
+
     /// The same, every number within its range.
     pub fn clamped(mut self) -> Effector {
         let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };

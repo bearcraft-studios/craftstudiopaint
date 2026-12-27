@@ -892,9 +892,12 @@ fn tools_json(e: &mut Editor, known: &mut Entries) -> Value {
             // the starting and ending targets, and every setting's dynamics
             "targets": s.start_end.targets.iter().map(|(t, on, min)| json!([t, on, min])).collect::<Vec<_>>(),
             "dynamics": crate::detail::all_items()
-                .filter_map(|id| crate::detail::effector(s, id).map(|f| json!([
-                    id, f.on, f.pressure_min, f.tilt_min, f.velocity_min, f.random_min, f.tilt_max,
-                ])))
+                .filter_map(|id| crate::detail::effector(s, id).map(|f| {
+                    let [p, t, v] = crate::detail::curves_kept(f);
+                    json!([
+                        id, f.on, f.pressure_min, f.tilt_min, f.velocity_min, f.random_min, f.tilt_max, p, t, v,
+                    ])
+                }))
                 .collect::<Vec<_>>(),
         });
         if let (Some(OpSettings::Text(t)), Some(m)) = (e.tools().op(), entry.as_object_mut()) {
@@ -1007,6 +1010,7 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>,
             let n = |i: usize| d.get(i).and_then(Value::as_f64).filter(|x| x.is_finite());
             let (Some(id), Some(on)) = (n(0).map(|x| x as u32), n(1).map(|x| x as u32)) else { continue };
             crate::detail::set_dynamics_kept(e, id, on, [n(2), n(3), n(4), n(5), n(6)].map(|x| x.map(|v| v as f32)));
+            crate::detail::set_curves_kept(e, id, [d.get(7), d.get(8), d.get(9)]);
         }
         if let Some(shown) = entry.get("shown").and_then(Value::as_array) {
             // (a shown list's 120 was always the reference's: only our old scale numbers move)
@@ -1650,6 +1654,9 @@ mod tests {
                 detail::DynNumber::Min(0x10),
                 35.0,
             );
+            let opacity = craftstudiopaint_engine::subtool::item::OPACITY;
+            detail::set_dynamics_curve(e, opacity, 0x10, &[(0.0, 0.1), (0.4, 0.7), (1.0, 0.9)]);
+            detail::set_dynamics_curve(e, opacity, 0x20, &[(0.0, 0.5), (1.0, 0.0)]);
             detail::set_target(e, craftstudiopaint_engine::subtool::target::SIZE, Some(true), Some(20.0));
             // a copy with an icon colour, moved to the top; the group's last default deleted
             e.tools_mut().duplicate_sub_tool("My pen", Some(0x3366CC));
@@ -1769,6 +1776,10 @@ mod tests {
                 assert!(st.shown.contains(&crate::detail::item::RIBBON));
                 assert!(st.ink.opacity_effector.uses(0x10));
                 assert!((st.ink.opacity_effector.pressure_min - 0.35).abs() < 1e-4);
+                let points = |input| st.ink.opacity_effector.curve(input).points();
+                assert_eq!(points(0x10), [(0.0, 0.1), (0.4, 0.7), (1.0, 0.9)]);
+                assert_eq!(points(0x20), [(0.0, 0.5), (1.0, 0.0)]);
+                assert_eq!(points(0x40), [(0.0, 1.0), (1.0, 0.0)]);
                 assert_eq!(st.start_end.target(craftstudiopaint_engine::subtool::target::SIZE), Some(0.2));
             }
         });

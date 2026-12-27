@@ -4,12 +4,15 @@
 //! The rows the tool settings palette already knew keep their item numbers (the ones the sub
 //! tools' shown lists hold); the rest have numbers of our own from 8000 up.
 
+use craftstudiopaint_engine::curve::Curve;
 use craftstudiopaint_engine::dynamics::{self, Effector};
 use craftstudiopaint_engine::optools::{OpSettings, SelectShape, item as op};
 use craftstudiopaint_engine::subtool::{
     BrushSettings, ColourMixing, DualMode, Flip, InOutKind, Length, Quality, Spray, StrokeSettings, Texture,
     TextureMode, ToolKind, item as shown, target,
 };
+
+use serde_json::{Value, json};
 
 use crate::editor::Editor;
 use crate::panels::{self, Control, PropertyRow};
@@ -1185,6 +1188,59 @@ pub fn set_dynamics_number(e: &mut Editor, id: u32, n: DynNumber, value: f32) ->
     true
 }
 
+/// Sets the curve setting `id`'s dynamics go by for `input` (pressure, tilt or velocity).
+pub fn set_dynamics_curve(e: &mut Editor, id: u32, input: u32, points: &[(f32, f32)]) -> bool {
+    if !drawing(e) || effector(e.settings(), id).is_none() {
+        return false;
+    }
+    let Some(f) = effector_mut(e.tools_mut().settings_mut(), id) else { return false };
+    *f.curve_mut(input) = Curve::new(points);
+    true
+}
+
+/// The inputs that go by a curve.
+pub const CURVED: [u32; 3] = [dynamics::PRESSURE, dynamics::TILT, dynamics::VELOCITY];
+
+/// A setting's dynamics curves as kept, in the order of [`CURVED`]: each its points, or 0 for the one a
+/// setting starts with.
+pub fn curves_kept(f: &Effector) -> [Value; 3] {
+    let start = Effector::off();
+    CURVED.map(|input| {
+        let c = f.curve(input);
+        if c == start.curve(input) {
+            return json!(0);
+        }
+        json!(c.points().iter().map(|p| [p.0, p.1]).collect::<Vec<_>>())
+    })
+}
+
+/// Setting `id`'s dynamics curves put back from what [`curves_kept`] kept (one that isn't there or can't
+/// be read stays as it is).
+pub fn set_curves_kept(e: &mut Editor, id: u32, kept: [Option<&Value>; 3]) {
+    let start = Effector::off();
+    for (input, v) in CURVED.into_iter().zip(kept) {
+        let Some(v) = v else { continue };
+        if v.as_u64() == Some(0) {
+            set_dynamics_curve(e, id, input, start.curve(input).points());
+            continue;
+        }
+        let number = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|x| x.is_finite()).map(|x| x as f32);
+        let points: Vec<(f32, f32)> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MOST_POINTS)
+            .filter_map(|p| Some((number(p.get(0))?, number(p.get(1))?)))
+            .collect();
+        if points.len() >= 2 {
+            set_dynamics_curve(e, id, input, &points);
+        }
+    }
+}
+
+/// The most points a kept curve is read with (a brush file's may have more than are added by hand).
+const MOST_POINTS: usize = 256;
+
 /// A setting's dynamics as kept: the inputs on (only those it may use) and the numbers (pressure,
 /// tilt, velocity and random minimums, tilt's maximum, as shares), each within its range.
 pub fn set_dynamics_kept(e: &mut Editor, id: u32, on: u32, numbers: [Option<f32>; 5]) -> bool {
@@ -1282,6 +1338,9 @@ pub fn copy_value(e: &mut Editor, id: u32, scope: usize) -> usize {
                 f.on,
                 [Some(f.pressure_min), Some(f.tilt_min), Some(f.velocity_min), Some(f.random_min), Some(f.tilt_max)],
             );
+            for input in CURVED {
+                set_dynamics_curve(e, id, input, f.curve(input).points());
+            }
         }
         n += usize::from(took);
     }
@@ -1572,6 +1631,32 @@ mod tests {
         assert!(!e.settings().ink.opacity_effector.is_on());
         assert!(!set_dynamics_number(&mut e, shown::ANTI_ALIASING, DynNumber::TiltMax, 200.0));
         assert!(!set_dynamics_number(&mut e, shown::SIZE, DynNumber::TiltMax, f32::NAN));
+    }
+
+    #[test]
+    fn a_settings_curves_are_kept_and_unreadable_ones_change_nothing() {
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        let id = shown::OPACITY;
+        let points = [(0.0, 0.2), (0.5, 0.9), (1.0, 1.0)];
+        assert!(set_dynamics_curve(&mut e, id, dynamics::VELOCITY, &points));
+        assert!(!set_dynamics_curve(&mut e, shown::ANTI_ALIASING, dynamics::VELOCITY, &points));
+        for input in [dynamics::PRESSURE, dynamics::TILT] {
+            let start = Effector::off();
+            assert!(set_dynamics_curve(&mut e, id, input, start.curve(input).points()));
+        }
+        let kept = curves_kept(&e.settings().ink.opacity_effector);
+        assert_eq!((&kept[0], &kept[1]), (&json!(0), &json!(0)));
+        // back to how it starts, then as kept
+        set_curves_kept(&mut e, id, [None, None, Some(&json!(0))]);
+        assert_eq!(e.settings().ink.opacity_effector.velocity_curve, Curve::falling());
+        let [p, t, v] = &kept;
+        set_curves_kept(&mut e, id, [Some(p), Some(t), Some(v)]);
+        assert_eq!(e.settings().ink.opacity_effector.velocity_curve.points(), points);
+        for bad in [json!([]), json!("x"), json!([[1]]), json!([[0, "a"], [1, null]]), json!(7), json!(null)] {
+            set_curves_kept(&mut e, id, [Some(&bad), Some(&bad), Some(&bad)]);
+            assert_eq!(e.settings().ink.opacity_effector.velocity_curve.points(), points, "{bad}");
+        }
     }
 
     #[test]

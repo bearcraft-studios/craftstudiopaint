@@ -7,6 +7,7 @@
 use super::Ui;
 use super::adjust::{button, checkbox};
 use super::build::text_width;
+use super::curve_edit;
 use super::draw::{Align, Out, R, Shape, fit_across};
 use super::hits::{Action, ChoiceId, Hit, ScrollId, SliderId, ToggleId};
 use super::icons::Icon;
@@ -513,15 +514,18 @@ pub fn draw_dynamics(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         if on {
             let pt = |t: f32| (g.x + g.w * t, g.bottom() - g.h * curve.eval(t).clamp(0.0, 1.0));
             let mut last = pt(0.0);
-            for i in 1..=40 {
-                let p = pt(i as f32 / 40.0);
+            for i in 1..=96 {
+                let p = pt(i as f32 / 96.0);
                 out.line(last.0, last.1, p.0, p.1, 0xFFFFFF, 1.0);
                 last = p;
             }
-            for (px, py) in curve.points() {
+            let id = SliderId::DynCurve(item, input);
+            for (i, (px, py)) in curve.points().iter().enumerate() {
                 let c = (g.x + g.w * px, g.bottom() - g.h * py);
-                out.rect(R::new(c.0 - 2.5, c.1 - 2.5, 5.0, 5.0), 0xA0A0FF);
+                let held = ui.curve_grab == Some(i) && ui.press.is_some_and(|p| p.hit == Hit::Slider(id));
+                out.rect(R::new(c.0 - 2.5, c.1 - 2.5, 5.0, 5.0), if held { 0xFF8080 } else { 0xA0A0FF });
             }
+            curve_edit::graph(out, g, id);
         }
     }
     if stacked {

@@ -232,6 +232,8 @@ pub const GLYPH_SCALE: f32 = 1.35;
 pub struct Out {
     pub shapes: Vec<Shape>,
     pub hits: Vec<(R, Hit)>,
+    /// The curves' graphs whole, whatever a clip leaves of them (`ui::curve_edit`).
+    pub graphs: Vec<(super::hits::SliderId, R)>,
     /// The texts among `shapes` set as the system's menus set theirs (see [`UiFrame::system_text`]).
     ///
     /// [`UiFrame::system_text`]: super::UiFrame::system_text

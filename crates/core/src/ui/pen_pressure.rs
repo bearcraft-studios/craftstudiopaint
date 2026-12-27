@@ -11,7 +11,8 @@
 //! words (our own), Enter pressing the blue button and Esc calling it off, Reset to default going on to
 //! the second step; the narrow window (a phone's) and the lower graph on a low screen are ours.
 
-use super::adjust::{button, drag_point};
+use super::adjust::{MIX_POINTS, button};
+use super::curve_edit::{Spot, follow, graph};
 use super::draw::{Align, Out, R};
 use super::hits::{Action, Hit, SliderId};
 use super::icons::Icon;
@@ -272,7 +273,7 @@ fn draw_graph(out: &mut Out, g: R, p: &PenPressure, th: &Theme) {
         let (x, y) = to(*q);
         out.rect(R::new(x - 3.0, y - 3.0, 6.0, 6.0), if p.grab == Some(i) { POINT_HELD } else { POINT });
     }
-    out.hit(g, Hit::Slider(SliderId::PenPressure));
+    graph(out, g, SliderId::PenPressure);
 }
 
 impl Ui {
@@ -328,12 +329,10 @@ impl Ui {
         }
     }
 
-    /// The graph pressed or dragged at (`x`, `y`), 0..1 across and up.
-    pub(crate) fn pen_pressure_slide(&mut self, x: f32, y: f32) {
-        if let Some(p) = self.pen_pressure.as_mut()
-            && let Some(i) = drag_point(&mut p.points, p.grab, x, y)
-        {
-            p.grab = Some(i);
+    /// The graph pressed or dragged.
+    pub(crate) fn pen_pressure_slide(&mut self, spot: &Spot) {
+        if let Some(p) = self.pen_pressure.as_mut() {
+            follow(&mut p.points, &mut p.grab, spot, MIX_POINTS);
         }
     }
 
@@ -346,7 +345,7 @@ impl Ui {
             return;
         };
         let trial = t.trial.get_or_insert_with(|| Trial::new(p.curve()));
-        if p.grab.is_some() && !p.checking {
+        if p.grab.is_some_and(|i| i < p.points.len()) && !p.checking {
             trial.by_hand = true;
         }
         trial.collecting = !p.checking;

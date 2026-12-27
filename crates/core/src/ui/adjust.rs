@@ -16,6 +16,7 @@ use craftstudiopaint_engine::filters::{Direction, Distortion, Filter};
 use craftstudiopaint_engine::gradmap::{self, GradientMap};
 use craftstudiopaint_engine::optools::{GradientNode, GradientTool, NodeColour};
 
+use super::curve_edit::follow;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
@@ -551,17 +552,24 @@ impl AdjustDialog {
         }
     }
 
-    /// The node worked on's mixing rate curve pressed or dragged at (`x`, `y`) of its graph
-    /// (0..1, up): a point near the first press taken, else one added there; the point then
-    /// follows, kept between its neighbours, the two ends at their sides.
-    fn mix_curve_drag(&mut self, x: f32, y: f32) {
-        let grab = self.grab;
-        let Some(slot) = self.curve_slot() else { return };
-        let Some(c) = slot.as_ref() else { return };
-        let mut pts = c.points().to_vec();
-        let Some(i) = drag_point(&mut pts, grab, x, y) else { return };
-        *slot = Some(EngineCurve::new(&pts));
-        self.grab = Some(i);
+    /// The graph of `id` pressed or dragged: the tone curve of the channel shown ([`CURVE`]) or the node
+    /// worked on's mixing rate curve ([`MIX_GRAPH`], when ticked).
+    pub(crate) fn curve_drag(&mut self, id: u8, spot: &super::curve_edit::Spot) {
+        let mut grab = self.grab;
+        if id == CURVE {
+            let Some(curve) = self.curves.get_mut(self.channel) else { return };
+            let mut pts: Vec<(f32, f32)> = curve.points.iter().map(|p| (p.0 / 255.0, p.1 / 255.0)).collect();
+            if follow(&mut pts, &mut grab, spot, Curve::MAX_POINTS) {
+                curve.points = pts.into_iter().map(|p| (p.0 * 255.0, p.1 * 255.0)).collect();
+            }
+        } else {
+            let Some(Some(curve)) = self.curve_slot() else { return };
+            let mut pts = curve.points().to_vec();
+            if follow(&mut pts, &mut grab, spot, MIX_POINTS) {
+                *curve = EngineCurve::new(&pts);
+            }
+        }
+        self.grab = grab;
     }
 
     /// The dialog opened again on a correction layer's settings (a double press on it).
@@ -1032,12 +1040,8 @@ impl AdjustDialog {
         self.set(i, self.value(i) + sign);
     }
 
-    /// Slider `id` dragged to `t` (0..1 along its track; for the tone curve, `t` and `u` the graph's
-    /// across and up, 0..1).
-    pub fn slide(&mut self, id: u8, t: f32, u: f32) {
-        if id == MIX_GRAPH {
-            return self.mix_curve_drag(t, u);
-        }
+    /// Slider `id` dragged to `t` (0..1 along its track).
+    pub fn slide(&mut self, id: u8, t: f32) {
         if id == MAP_BAR
             && let Some(tg) = self.tool.as_deref_mut()
         {
@@ -1060,23 +1064,6 @@ impl AdjustDialog {
             };
             self.node = i;
             self.set(0, t * 100.0);
-            return;
-        }
-        if id == CURVE {
-            let (x, y) = (t * 255.0, u * 255.0);
-            let Some(curve) = self.curves.get_mut(self.channel) else { return };
-            let i = match self.grab {
-                Some(i) => i,
-                None => {
-                    // a point near the press is taken, else one is added there (none on a full
-                    // curve: the press does nothing)
-                    let near = curve.points.iter().position(|p| (p.0 - x).abs() < 8.0 && (p.1 - y).abs() < 12.0);
-                    let Some(i) = near.or_else(|| curve.add(x, y)) else { return };
-                    self.grab = Some(i);
-                    i
-                }
-            };
-            curve.move_point(i, x, y);
             return;
         }
         if id >= WEDGE {
@@ -1459,10 +1446,7 @@ impl AdjustDialog {
             let colour = if self.grab == Some(i) { 0xFF8080 } else { 0x9C9CFF };
             out.rect(R::new(x - 3.0, y - 3.0, 6.0, 6.0), colour);
         }
-        out.hit(
-            R::new(graph.x - 4.0, graph.y - 4.0, graph.w + 8.0, graph.h + 8.0),
-            Hit::Slider(SliderId::Adjust(MIX_GRAPH)),
-        );
+        super::curve_edit::graph(out, graph, SliderId::Adjust(MIX_GRAPH));
     }
 
     fn draw_levels(&self, out: &mut Out, r: R, th: &Theme) {
@@ -1546,7 +1530,7 @@ impl AdjustDialog {
                 out.rect(R::new(x - 3.0, y - 3.0, 6.0, 6.0), colour);
             }
         }
-        out.hit(R::new(g.x - 4.0, g.y - 4.0, g.w + 8.0, g.h + 8.0), Hit::Slider(SliderId::Adjust(CURVE)));
+        super::curve_edit::graph(out, g, SliderId::Adjust(CURVE));
     }
 
     fn draw_balance(&self, out: &mut Out, r: R, th: &Theme, field: Option<FieldId>) {
@@ -1680,46 +1664,9 @@ pub(super) fn group(out: &mut Out, r: R, title: &str, th: &Theme) {
     out.text(R::new(r.x + 10.0, r.y - 8.0, w, 16.0), title, TEXT, th.text, Align::Left);
 }
 
-/// A curve's points `pts` (0..1, in order) pressed or dragged at (`x`, `y`): the point `grab` held,
-/// else one near the press (8 / 255 across, 12 / 255 up) taken, else one added there (at most
-/// [`MIX_POINTS`]); it then follows, kept between its neighbours, the two ends at their sides.
-/// The point's index, none when the press does nothing.
-pub(crate) fn drag_point(pts: &mut Vec<(f32, f32)>, grab: Option<usize>, x: f32, y: f32) -> Option<usize> {
-    let i = match grab {
-        Some(i) if i < pts.len() => i,
-        Some(_) => return None,
-        None => {
-            let near = pts.iter().position(|p| (p.0 - x).abs() < 8.0 / 255.0 && (p.1 - y).abs() < 12.0 / 255.0);
-            match near {
-                Some(i) => i,
-                None if pts.len() < MIX_POINTS => {
-                    let at = pts.iter().position(|p| p.0 > x).unwrap_or(pts.len());
-                    pts.insert(at, (x, y));
-                    at
-                }
-                None => return None,
-            }
-        }
-    };
-    let last = pts.len().saturating_sub(1);
-    let gap = 1.0 / 255.0;
-    let lo = if i == 0 { 0.0 } else { i.checked_sub(1).and_then(|j| pts.get(j)).map_or(0.0, |p| p.0 + gap) };
-    let hi = if i == last { 1.0 } else { pts.get(i + 1).map_or(1.0, |p| p.0 - gap) };
-    if let Some(p) = pts.get_mut(i) {
-        let x = if i == 0 {
-            0.0
-        } else if i == last {
-            1.0
-        } else {
-            x.clamp(lo, hi.max(lo))
-        };
-        *p = (x, y.clamp(0.0, 1.0));
-    }
-    Some(i)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::curve_edit::Spot;
     use super::*;
 
     #[test]
@@ -1741,18 +1688,23 @@ mod tests {
         d.toggle(ToggleId::AdjustCheck);
         assert_eq!(d.mix_curve(), Some(&craftstudiopaint_engine::fills::MIX_CURVE[..]));
         // a press away from the points adds one, which then follows the pointer
-        d.slide(MIX_GRAPH, 0.5, 0.2);
+        let near = |p: Option<(f32, f32)>, q: (f32, f32)| {
+            p.is_some_and(|p| (p.0 - q.0).abs() < 1e-4 && (p.1 - q.1).abs() < 1e-4)
+        };
+        let press = Spot::at(0.5, 0.2);
+        d.curve_drag(MIX_GRAPH, &press);
         assert_eq!(d.mix_curve().map(<[(f32, f32)]>::len), Some(5));
-        d.slide(MIX_GRAPH, 0.6, 0.3);
-        assert_eq!(d.mix_curve().and_then(|p| p.get(2).copied()), Some((0.6, 0.3)));
+        d.curve_drag(MIX_GRAPH, &press.to(0.6, 0.3));
+        assert!(near(d.mix_curve().and_then(|p| p.get(2).copied()), (0.6, 0.3)));
         // kept between its neighbours
-        d.slide(MIX_GRAPH, 0.9, 0.3);
+        d.curve_drag(MIX_GRAPH, &press.to(0.9, 0.3));
         assert!(d.mix_curve().and_then(|p| p.get(2)).is_some_and(|p| p.0 < 0.75));
         d.grab = None;
         // an end point moves up and down only
-        d.slide(MIX_GRAPH, 0.01, 0.02);
-        d.slide(MIX_GRAPH, 0.2, 0.4);
-        assert_eq!(d.mix_curve().and_then(|p| p.first().copied()), Some((0.0, 0.4)));
+        let press = Spot::at(0.01, 0.02);
+        d.curve_drag(MIX_GRAPH, &press);
+        d.curve_drag(MIX_GRAPH, &press.to(0.2, 0.4));
+        assert!(near(d.mix_curve().and_then(|p| p.first().copied()), (0.0, 0.4)));
         d.grab = None;
         // the tool's node takes it, and its gradient moves by it
         let curve = d.tool.as_ref().and_then(|t| t.g.nodes[0].curve.clone());
@@ -1783,18 +1735,18 @@ mod tests {
         assert_eq!(d.mix_curve(), Some(&craftstudiopaint_engine::fills::MIX_CURVE[..]));
         // the middle points pulled flat to the bottom: black holds most of the way
         let before = d.map.colour_at(0.5)[0];
-        d.slide(MIX_GRAPH, 0.25, 0.1);
-        d.slide(MIX_GRAPH, 0.25, 0.0);
+        d.curve_drag(MIX_GRAPH, &Spot::at(0.25, 0.1));
+        d.curve_drag(MIX_GRAPH, &Spot::at(0.25, 0.1).to(0.25, 0.0));
         d.grab = None;
-        d.slide(MIX_GRAPH, 0.75, 0.9);
-        d.slide(MIX_GRAPH, 0.75, 0.0);
+        d.curve_drag(MIX_GRAPH, &Spot::at(0.75, 0.9));
+        d.curve_drag(MIX_GRAPH, &Spot::at(0.75, 0.9).to(0.75, 0.0));
         d.grab = None;
         let after = d.map.colour_at(0.5)[0];
         assert!(after < before - 0.2, "{before} -> {after}");
         let Change::Correction(Correction::GradientMap(m)) = d.change() else { panic!("a gradient map") };
         assert_eq!(m.curve(0).map(|c| c.points().len()), Some(4));
         // a node added in the middle: no curve of its own, the first keeps its own
-        d.slide(MAP_BAR, 0.5, 0.0);
+        d.slide(MAP_BAR, 0.5);
         d.grab = None;
         assert_eq!((d.map.stops.len(), d.map.curves.len()), (3, 3));
         assert!(d.map.curves[0].is_some() && d.map.curves[1].is_none());
@@ -1824,7 +1776,7 @@ mod tests {
         assert!(d.preview);
         d.set(0, 250.0);
         assert_eq!(d.field(0), "100");
-        d.slide(1, 0.25, 0.0);
+        d.slide(1, 0.25);
         assert_eq!(d.value(1), -50.0);
         assert_eq!(
             d.change(),
@@ -2002,9 +1954,9 @@ mod tests {
         assert_eq!(d.choices(ChoiceId::AdjustList(0)).1, Some(1));
         assert_eq!(d.choices(ChoiceId::AdjustList(1)).1, Some(3));
         // a press on the bar between the nodes adds one there, dragged it moves
-        d.slide(MAP_BAR, 0.5, 0.0);
+        d.slide(MAP_BAR, 0.5);
         assert_eq!((d.map.stops.len(), d.node, d.field(0)), (3, 1, "50".to_owned()));
-        d.slide(MAP_BAR, 0.3, 0.0);
+        d.slide(MAP_BAR, 0.3);
         d.grab = None;
         assert_eq!(d.field(0), "30");
         // its colour: the main drawing colour
@@ -2047,20 +1999,22 @@ mod tests {
     #[test]
     fn level_wedges_and_curve_points_follow_the_pointer() {
         let mut d = AdjustDialog::new(AdjustKind::Levels, (0.0, 0.0), None);
-        d.slide(WEDGE, 0.2, 0.0);
-        d.slide(WEDGE + 2, 0.8, 0.0);
+        d.slide(WEDGE, 0.2);
+        d.slide(WEDGE + 2, 0.8);
         assert_eq!((d.levels[0].shadow, d.levels[0].highlight), (51.0, 204.0));
         // the middle wedge sits between the ends
-        d.slide(WEDGE + 1, 0.5, 0.0);
+        d.slide(WEDGE + 1, 0.5);
         assert!((d.levels[0].middle - 0.5).abs() < 1e-3);
         d.choose(ChoiceId::AdjustList(0), 2);
-        d.slide(WEDGE + 4, 0.5, 0.0);
+        d.slide(WEDGE + 4, 0.5);
         assert_eq!(d.levels[2].out_high, 127.5);
         let mut c = AdjustDialog::new(AdjustKind::ToneCurve, (0.0, 0.0), None);
-        c.slide(CURVE, 0.5, 0.75);
+        let press = Spot::at(0.5, 0.75);
+        c.curve_drag(CURVE, &press);
         assert_eq!(c.curves[0].points.len(), 3);
-        c.slide(CURVE, 0.6, 0.8);
-        assert_eq!(c.curves[0].points[1], (153.0, 204.0));
+        c.curve_drag(CURVE, &press.to(0.6, 0.8));
+        let p = c.curves[0].points[1];
+        assert!((p.0 - 153.0).abs() < 0.01 && (p.1 - 204.0).abs() < 0.01, "{p:?}");
         c.grab = None;
         c.reset();
         assert!(c.curves[0].is_identity());

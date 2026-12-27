@@ -611,11 +611,27 @@ pub enum SliderId {
     LayerProp(u8),
     /// A setting's dynamics number (its item, which number).
     Dyn(u32, crate::detail::DynNumber),
+    /// A setting's dynamics curve's graph (its item, the input it is for).
+    DynCurve(u32, u32),
     /// A starting and ending target's minimum.
     TargetMin(u32),
     /// The Approximate Color palette's value spread (across) and saturation spread (down).
     ApproxV,
     ApproxS,
+}
+
+impl SliderId {
+    /// Whether this is a curve's graph, its points edited as `ui::curve_edit` has it.
+    pub fn is_graph(self) -> bool {
+        use super::adjust::{CURVE, MIX_GRAPH};
+        matches!(
+            self,
+            SliderId::DynCurve(..)
+                | SliderId::OutputCurve
+                | SliderId::PenPressure
+                | SliderId::Adjust(CURVE | MIX_GRAPH)
+        )
+    }
 }
 
 /// A list that scrolls.

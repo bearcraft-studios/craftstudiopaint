@@ -14,6 +14,7 @@ mod brushes1;
 mod clip1;
 mod colours1;
 mod comps1;
+mod curves1;
 mod docks1;
 mod edits1;
 mod export1;

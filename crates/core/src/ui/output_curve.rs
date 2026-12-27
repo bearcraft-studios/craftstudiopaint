@@ -8,6 +8,7 @@
 
 use craftstudiopaint_engine::curve::Curve;
 
+use super::curve_edit::{Spot, follow, graph};
 use super::draw::{Align, Out, R};
 use super::hits::{Hit, SliderId};
 use super::layout::TEXT;
@@ -31,11 +32,9 @@ impl OutputCurve {
         OutputCurve { points: curve.points().to_vec(), grab: None }
     }
 
-    /// The graph pressed or dragged at (`x`, `y`), 0..1 across and up.
-    pub fn slide(&mut self, x: f32, y: f32) {
-        if let Some(i) = super::adjust::drag_point(&mut self.points, self.grab, x, y) {
-            self.grab = Some(i);
-        }
+    /// The graph pressed or dragged.
+    pub(crate) fn slide(&mut self, spot: &Spot) {
+        follow(&mut self.points, &mut self.grab, spot, super::adjust::MIX_POINTS);
     }
 
     /// The curve as set.
@@ -93,7 +92,7 @@ pub fn draw(out: &mut Out, r: R, c: &OutputCurve, th: &Theme) {
     out.text(names, "Darker line", TEXT, th.text, Align::Left);
     let names = R::new(g.x + g.w / 2.0, g.bottom() + 4.0, g.w / 2.0 + 25.0, 18.0);
     out.text(names, "Lighter line", TEXT, th.text, Align::Right);
-    out.hit(g, Hit::Slider(SliderId::OutputCurve));
+    graph(out, g, SliderId::OutputCurve);
 }
 
 #[cfg(test)]
@@ -104,13 +103,15 @@ mod tests {
     fn the_output_curve_takes_points_as_the_mixing_rate_curves_do() {
         let mut c = OutputCurve::new(&Curve::linear());
         // a press away from both ends adds a point that then follows
-        c.slide(0.5, 0.9);
-        c.slide(0.4, 0.95);
+        let press = Spot::at(0.5, 0.9);
+        c.slide(&press);
+        c.slide(&press.to(0.4, 0.95));
         assert_eq!(c.points, [(0.0, 0.0), (0.4, 0.95), (1.0, 1.0)]);
         c.grab = None;
         // an end moves up and down only
-        c.slide(0.01, 0.02);
-        c.slide(0.3, 0.2);
+        let press = Spot::at(0.01, 0.02);
+        c.slide(&press);
+        c.slide(&press.to(0.3, 0.2));
         assert_eq!(c.points.first(), Some(&(0.0, 0.2)));
         assert!(c.curve().eval(0.5) > 0.8);
     }

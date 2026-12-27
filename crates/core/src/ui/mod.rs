@@ -15,6 +15,7 @@ pub(crate) mod bar_tools;
 pub mod batch;
 mod build;
 pub mod canvas_menu;
+pub(crate) mod curve_edit;
 pub mod dialog;
 pub(crate) mod docking;
 pub mod draw;
@@ -678,6 +679,10 @@ pub struct Ui {
     /// How tall each list's content was when last drawn, and its view's height.
     pub(crate) extents: HashMap<ScrollId, (f32, f32)>,
     hits: Vec<(R, Hit)>,
+    /// The curves' graphs among them, whole.
+    graphs: Vec<(SliderId, R)>,
+    /// The point of a dynamics curve held.
+    pub(crate) curve_grab: Option<usize>,
     /// What the interface last read by an app showed (none: something may have changed since).
     read: Option<Shown>,
     /// What shows over the canvas as last looked at, and how often it had changed.
@@ -1039,6 +1044,8 @@ impl Ui {
             scroll: HashMap::new(),
             extents: HashMap::new(),
             hits: Vec::new(),
+            graphs: Vec::new(),
+            curve_grab: None,
             read: None,
             over: RefCell::default(),
             #[cfg(test)]
@@ -2522,6 +2529,7 @@ impl Ui {
         self.images.held = self.press.is_some() || t.size_drag().is_some();
         let out = self.build(e, t);
         self.hits = out.hits;
+        self.graphs = out.graphs;
         let (system_text, system_face) = (out.system_text, out.system_face);
         let c = self.canvas_rect();
         let mut field = self.text_field(e);
@@ -2583,7 +2591,9 @@ impl Ui {
     }
 
     fn relayout(&mut self, e: &Editor, t: &Touches) {
-        self.hits = self.build(e, t).hits;
+        let out = self.build(e, t);
+        self.hits = out.hits;
+        self.graphs = out.graphs;
     }
 
     fn build(&mut self, e: &Editor, t: &Touches) -> draw::Out {
@@ -2902,6 +2912,8 @@ impl Ui {
                 }
                 let waits = ev.kind == PointerKind::Touch
                     && matches!(hit, Hit::Slider(s) if !matches!(s, SliderId::List(_) | SliderId::LightWay))
+                    // (a curve's point goes up and down as well as across: held from the press)
+                    && !self.on_curve_point(e, hit, (x, y))
                     && under.and_then(|s| self.extents.get(&s)).is_some_and(|(content, view)| content > view);
                 self.press = Some(Press {
                     id: ev.id,
@@ -3208,6 +3220,10 @@ impl Ui {
                 if took {
                     if self.press.is_some_and(|p| matches!(p.hit, Hit::Move3d(_))) {
                         e.object_release_3d();
+                    }
+                    // (a point held isn't the next press's)
+                    if self.press.is_some_and(|p| matches!(p.hit, Hit::Slider(s) if s.is_graph())) {
+                        self.drag_done();
                     }
                     self.popup_press_done();
                     self.finger_tip_up(None);
@@ -7205,6 +7221,7 @@ impl Ui {
             Hit::Slider(SliderId::Watermark(k)) if k < export_watermark::OPACITY_BAR => {
                 self.watermark_drag(p.start, (x, y), (t.keys.shift, t.keys.alt), p.finger, self.now - p.at)
             }
+            Hit::Slider(s) if s.is_graph() => self.curve_drag(e, s, p, (x, y)),
             Hit::Slider(s) => self.slide(e, s, tx, ty, dx, dy, r),
             Hit::TextHandle(k) => {
                 // the handle follows the pointer on the canvas (screen pixels to canvas pixels)
@@ -7611,19 +7628,8 @@ impl Ui {
                 }
             }
             SliderId::PageSlider => self.slide_page_slider(ty),
-            SliderId::PenPressure => self.pen_pressure_slide(tx.clamp(0.0, 1.0), (1.0 - ty).clamp(0.0, 1.0)),
-            // the sub tool in hand takes the curve as it changes (read: the popup has no buttons)
-            SliderId::OutputCurve => {
-                if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
-                    c.slide(tx.clamp(0.0, 1.0), (1.0 - ty).clamp(0.0, 1.0));
-                    if let Some(craftstudiopaint_engine::optools::OpSettings::Fill(f)) = e.tools_mut().op_mut()
-                        && f.graph != c.curve()
-                    {
-                        f.graph = c.curve();
-                        e.mark_settings_changed();
-                    }
-                }
-            }
+            // the curves' points are dragged by `curve_drag`
+            SliderId::PenPressure | SliderId::OutputCurve | SliderId::DynCurve(..) => {}
             SliderId::DisplayDpi => {
                 if let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut() {
                     let (lo, hi) = crate::prefs::DISPLAY_DPI;
@@ -7639,18 +7645,18 @@ impl Ui {
                 let (area, lift) = (self.area, self.dialog_lift());
                 let (x, y) = (r.x + tx * r.w, r.y + ty * r.h);
                 if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
-                    let (t, u) = if (adjust::WEDGE..adjust::CURVE).contains(&id) {
+                    let t = if (adjust::WEDGE..adjust::CURVE).contains(&id) {
                         // the level wedges along the histogram's width
                         let hb = adjust::AdjustDialog::histogram_track(a.rect(area, lift));
-                        (if hb.w > 0.0 { (x - hb.x) / hb.w } else { 0.0 }, 0.0)
+                        if hb.w > 0.0 { (x - hb.x) / hb.w } else { 0.0 }
+                    } else if r.w > 8.0 {
+                        // the hit is the track widened by 4 units each side
+                        (x - r.x - 4.0) / (r.w - 8.0)
                     } else {
-                        // the hit is the track (or graph) widened by 4 units each side
-                        let along =
-                            |p: f32, o: f32, len: f32| if len > 8.0 { (p - o - 4.0) / (len - 8.0) } else { 0.0 };
-                        (along(x, r.x, r.w), 1.0 - along(y, r.y, r.h))
+                        0.0
                     };
                     let held = a.grab.is_some();
-                    a.slide(id, t.clamp(0.0, 1.0), u.clamp(0.0, 1.0));
+                    a.slide(id, t.clamp(0.0, 1.0));
                     // the gradient tool's node pulled well under the bar goes (as on its palette
                     // bar; the pointer's height followed past the hit)
                     if id == adjust::MAP_BAR {
@@ -7707,8 +7713,58 @@ impl Ui {
         }
     }
 
+    /// The graph of `s` as it stands on the screen.
+    fn graph_of(&self, s: SliderId) -> Option<R> {
+        self.graphs.iter().rev().find(|(id, _)| *id == s).map(|(_, g)| *g)
+    }
+
+    /// Whether a finger at `at` on `hit` is on a point of a setting's dynamics curve (the one graph in
+    /// a list that scrolls).
+    fn on_curve_point(&self, e: &Editor, hit: Hit, at: (f32, f32)) -> bool {
+        let Hit::Slider(s @ SliderId::DynCurve(item, input)) = hit else { return false };
+        let (Some(g), Some(f)) = (self.graph_of(s), crate::detail::effector(e.settings(), item)) else { return false };
+        let spot = curve_edit::Spot::new(g, at, at, true);
+        curve_edit::nearest(f.curve(input).points(), spot.down, spot.size, true).is_some()
+    }
+
+    /// The press `p` on the graph of `s`, now at `to`: the point it took follows (`curve_edit`).
+    fn curve_drag(&mut self, e: &mut Editor, s: SliderId, p: Press, to: (f32, f32)) {
+        let Some(g) = self.graph_of(s) else { return };
+        let spot = curve_edit::Spot::new(g, p.start, to, p.finger);
+        match s {
+            SliderId::DynCurve(item, input) => {
+                let Some(f) = crate::detail::effector(e.settings(), item) else { return };
+                let mut pts = f.curve(input).points().to_vec();
+                if curve_edit::follow(&mut pts, &mut self.curve_grab, &spot, curve_edit::DYNAMICS_POINTS) {
+                    crate::detail::set_dynamics_curve(e, item, input, &pts);
+                }
+            }
+            SliderId::PenPressure => self.pen_pressure_slide(&spot),
+            // the sub tool in hand takes the curve as it changes (read: the popup has no buttons)
+            SliderId::OutputCurve => {
+                if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
+                    c.slide(&spot);
+                    if let Some(craftstudiopaint_engine::optools::OpSettings::Fill(f)) = e.tools_mut().op_mut()
+                        && f.graph != c.curve()
+                    {
+                        f.graph = c.curve();
+                        e.mark_settings_changed();
+                    }
+                }
+            }
+            SliderId::Adjust(id) => {
+                if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                    a.curve_drag(id, &spot);
+                }
+                self.adjust_preview(e);
+            }
+            _ => {}
+        }
+    }
+
     fn drag_done(&mut self) {
         self.bar_grab = None;
+        self.curve_grab = None;
         if let Some(p) = self.pen_pressure.as_mut() {
             p.grab = None;
         }
