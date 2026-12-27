@@ -22,7 +22,11 @@ use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 use crate::timelapse::{Lapse, LapseMode};
+use acting::Act;
 
+pub mod acting;
+#[cfg(test)]
+mod acting_tests;
 pub mod adjusting;
 pub mod aligning;
 pub mod animating;
@@ -56,6 +60,7 @@ mod previewing;
 pub mod rulers;
 mod run;
 pub mod snapping;
+mod standing;
 pub mod transforming;
 
 pub use adjusting::Change;
@@ -384,6 +389,8 @@ pub struct Editor {
     snapping: snapping::SnapSwitches,
     /// The liquify tool's settings and its drag under way.
     liquify: craftstudiopaint_engine::liquify::Liquify,
+    /// The liquify tool is in hand (the size sliders are its own then).
+    liquify_in_hand: bool,
     liquify_drag: Option<liquifying::LiquifyDrag>,
     /// What the last drags did to their layers, oldest first (see [`liquifying`]).
     liquified: Vec<craftstudiopaint_engine::liquify::Warp>,
@@ -531,6 +538,7 @@ impl Editor {
             mesh_modes: [0; 5],
             snapping: Default::default(),
             liquify: Default::default(),
+            liquify_in_hand: false,
             liquify_drag: None,
             liquified: Vec::new(),
             ruler_drag: None,
@@ -636,6 +644,7 @@ impl Editor {
         std::mem::swap(&mut self.fit_margin, &mut other.fit_margin);
         std::mem::swap(&mut self.held, &mut other.held);
         std::mem::swap(&mut self.liquify, &mut other.liquify);
+        std::mem::swap(&mut self.liquify_in_hand, &mut other.liquify_in_hand);
         std::mem::swap(&mut self.mesh_modes, &mut other.mesh_modes);
         std::mem::swap(&mut self.snapping, &mut other.snapping);
         // (the Preferences are the app's: a page or a document opened after works by them too)
@@ -695,6 +704,13 @@ impl Editor {
     #[cfg(test)]
     pub(crate) fn set_selection_for_test(&mut self, s: craftstudiopaint_engine::selection::Selection) {
         self.selection = Selected::new(s);
+    }
+
+    /// The document, to set up what a test starts from.
+    #[cfg(test)]
+    pub(crate) fn document_for_test(&mut self) -> &mut craftstudiopaint_engine::document::Document {
+        self.changed();
+        &mut self.document
     }
 
     /// Changes whenever the document changes (not the view).
@@ -814,6 +830,7 @@ impl Editor {
         self.on_mask = false;
         self.others.clear();
         self.picked = None;
+        self.comic_unpick_others(id);
         self.changed();
         true
     }
@@ -978,8 +995,8 @@ impl Editor {
         })
     }
 
-    /// Clears the chosen layer's pixels (a vector layer's lines; on its mask, shows all again):
-    /// inside the selection when there is one, else the object tool's picked lines when it has
+    /// Clears the chosen layers' pixels, a chosen folder's (a vector layer's lines; on a mask, shows all
+    /// again): inside the selection when there is one, else the object tool's picked lines when it has
     /// some, else the whole layer.
     pub fn clear_layer(&mut self) -> bool {
         // a 3D layer's picked objects; without any its picture stays (it is drawn from its space)
@@ -992,81 +1009,32 @@ impl Editor {
         if self.picked.as_ref().is_some_and(|p| p.layer == self.layer && !p.lines.is_empty() && !self.on_mask) {
             return self.delete_picked_lines();
         }
-        let (id, on_mask) = (self.layer, self.on_mask);
         self.name_step("Delete");
         self.edit_document(None, |e| {
-            let Some(l) = e.document.layer_mut(id) else { return false };
-            if l.fixed() {
-                return false;
+            let mut changed = false;
+            for t in e.acted_on(Act::Clear) {
+                changed |= e.document.layer_mut(t.layer).is_some_and(|l| cleared(l, t.mask));
             }
-            if on_mask {
-                let Some(m) = l.mask.as_mut() else { return false };
-                if m.hidden.is_clear() {
-                    return false;
-                }
-                m.hidden.clear();
-                return true;
-            }
-            match l.kind {
-                LayerKind::Raster if !l.pixels.is_clear() => {
-                    l.pixels.clear();
-                    true
-                }
-                LayerKind::Vector if !l.strokes.is_empty() => {
-                    l.strokes.clear();
-                    l.pixels.clear();
-                    true
-                }
-                _ => false,
-            }
+            changed
         })
     }
 
-    /// Fills the chosen raster layer with `colour` (keeping each pixel's opacity when its
+    /// Fills the chosen raster layers with `colour` (keeping each pixel's opacity when its
     /// transparency is locked); on its mask, hides all.
     pub fn fill_layer(&mut self, colour: Rgba) -> bool {
         if self.selection.is_some() {
             return self.fill_selected(colour);
         }
-        let (id, on_mask) = (self.layer, self.on_mask);
         let c = colour.clamped().with_alpha(1.0).premultiplied_bytes();
         self.name_step("Fill");
         self.edit_document(None, |e| {
-            let Some(l) = e.document.layer_mut(id) else { return false };
-            if l.fixed() {
-                return false;
-            }
-            let (target, keep_alpha) = if on_mask {
-                match l.mask.as_mut() {
-                    Some(m) => (&mut m.hidden, false),
-                    None => return false,
-                }
-            } else if l.kind == LayerKind::Raster {
-                (&mut l.pixels, l.lock_alpha)
-            } else {
-                return false;
-            };
-            let px = if on_mask { [0, 0, 0, 255] } else { c };
-            let (cols, rows) = target.grid();
-            for ty in 0..rows {
-                for tx in 0..cols {
-                    if keep_alpha {
-                        let Some(tile) = target.tile_mut(tx, ty) else { continue };
-                        for p in tile.px.as_chunks_mut::<4>().0 {
-                            let a = u32::from(p[3]);
-                            let s = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
-                            *p = [s(c[0]), s(c[1]), s(c[2]), p[3]];
-                        }
-                    } else {
-                        let mut tile = craftstudiopaint_engine::raster::Tile::transparent();
-                        for p in tile.px.as_chunks_mut::<4>().0 {
-                            *p = px;
-                        }
-                        target.set_tile(tx, ty, Some(Arc::new(tile)));
-                    }
+            let targets = e.acted_on(Act::Fill);
+            for t in &targets {
+                if let Some(l) = e.document.layer_mut(t.layer) {
+                    filled(l, t.mask, c);
                 }
             }
-            true
+            !targets.is_empty()
         })
     }
 
@@ -1634,6 +1602,31 @@ impl Editor {
             Some(i) if i != self.tools.current() => self.tools_mut().select_tool(i),
             _ => false,
         }
+    }
+
+    /// The size the tool in hand works at, pixels: the liquify tool's own, else the brush's. What the size
+    /// sliders, the size keys and a drag for the size show and set.
+    pub fn tool_size(&self) -> f32 {
+        if self.liquify_in_hand { self.liquify.size } else { self.settings().size_px() }
+    }
+
+    /// Sets [`Editor::tool_size`] (kept within its limits).
+    pub fn set_tool_size(&mut self, px: f32) {
+        if !self.liquify_in_hand {
+            self.set_brush_size(px);
+        } else if px.is_finite() {
+            self.set_liquify(craftstudiopaint_engine::liquify::Liquify { size: px, ..self.liquify });
+            self.mark_settings_changed();
+        }
+    }
+
+    /// Whether the liquify tool is in hand.
+    pub fn liquify_in_hand(&self) -> bool {
+        self.liquify_in_hand
+    }
+
+    pub(crate) fn hold_liquify(&mut self, on: bool) {
+        self.liquify_in_hand = on;
     }
 
     /// The brush size in hand, pixels (kept within its limits).
@@ -2338,7 +2331,10 @@ impl Editor {
         }
         // the onion skins round the cel shown are the screen's alone: laid for this picture only
         let skins = self.document.lay_skins(self.layer);
-        self.composite.update(&self.document);
+        // (many big layers going along together are shown from what stands in for them)
+        let stand = self.transform.as_ref().and_then(transforming::Transforming::shown);
+        let stand = stand.or_else(|| self.object_drag.as_ref().and_then(object::ObjectDrag::shown));
+        self.composite.update(stand.unwrap_or(&self.document));
         if !self.paint_waits() {
             // (kept for a stroke's or a drag's next frames: the last one was let go of, or was neither's)
             self.composite.rest();
@@ -2356,13 +2352,13 @@ impl Editor {
     fn lay_waiting(&mut self) {
         self.lay_liquify();
         let waiting = std::mem::take(&mut self.waiting);
-        if waiting.transform {
+        if waiting.transform || self.transform_draft_is_old() {
             self.lay_transform(false);
         }
         if waiting.gradient {
             self.gradient_show();
         }
-        if let Some(by) = waiting.moved {
+        if let Some(by) = waiting.moved.or_else(|| self.moved_draft_is_old()) {
             self.lay_move(by);
         }
         if let Some(id) = waiting.drawn.or_else(|| self.draft_is_old()) {
@@ -2477,6 +2473,7 @@ impl Editor {
         }
         // (a picture dragged shows no more than a draft of itself)
         self.comic_object_release();
+        self.moved_let_go();
         if let Some(id) = self.waiting.drawn.take() {
             self.lay_drawn(id);
         }
@@ -2626,6 +2623,53 @@ impl Editor {
 fn find_target(d: &Document, id: LayerId, on_mask: bool) -> Option<&Raster> {
     let l = d.layer(id)?;
     if on_mask { l.mask.as_ref().map(|m| &m.hidden) } else { Some(&l.pixels) }
+}
+
+/// Layer `l` cleared (`mask`: its mask, which then hides nothing); whether there was anything.
+fn cleared(l: &mut Layer, mask: bool) -> bool {
+    if mask {
+        let Some(m) = l.mask.as_mut().filter(|m| !m.hidden.is_clear()) else { return false };
+        m.hidden.clear();
+        return true;
+    }
+    match l.kind {
+        LayerKind::Raster if !l.pixels.is_clear() => l.pixels.clear(),
+        LayerKind::Vector if !l.strokes.is_empty() => {
+            l.strokes.clear();
+            l.pixels.clear();
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Layer `l` filled with the premultiplied colour `c` (`mask`: its mask, which then hides all).
+fn filled(l: &mut Layer, mask: bool, c: [u8; 4]) {
+    let (target, keep_alpha, px) = if mask {
+        let Some(m) = l.mask.as_mut() else { return };
+        (&mut m.hidden, false, [0, 0, 0, 255])
+    } else {
+        (&mut l.pixels, l.lock_alpha, c)
+    };
+    let (cols, rows) = target.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            if keep_alpha {
+                let Some(tile) = target.tile_mut(tx, ty) else { continue };
+                for p in tile.px.as_chunks_mut::<4>().0 {
+                    let a = u32::from(p[3]);
+                    let s = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+                    *p = [s(c[0]), s(c[1]), s(c[2]), p[3]];
+                }
+            } else {
+                let mut tile = craftstudiopaint_engine::raster::Tile::transparent();
+                for p in tile.px.as_chunks_mut::<4>().0 {
+                    *p = px;
+                }
+                target.set_tile(tx, ty, Some(Arc::new(tile)));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

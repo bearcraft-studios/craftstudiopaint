@@ -322,6 +322,7 @@ impl Ui {
             self.mode_sub = h.mode_sub;
             t.mode = self.sub_mode(h.mode_sub);
             e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
+            e.hold_liquify(t.mode == ToolMode::Liquify);
         }
         self.bump();
         true

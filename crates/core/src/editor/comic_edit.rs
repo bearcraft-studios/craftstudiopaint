@@ -164,9 +164,15 @@ fn reference_points(s: &Streams) -> Vec<Vec2> {
 }
 
 impl Editor {
-    /// What the object tool has picked besides vector lines.
+    /// What the object tool has picked besides vector lines: something on the one layer chosen (with another
+    /// chosen since, or several, it takes no presses and shows no handles).
     pub fn comic_pick(&self) -> Option<ComicPick> {
-        self.comic_pick
+        self.comic_pick.filter(|p| p.layer() == self.layer && self.others.is_empty())
+    }
+
+    /// Layer `id` is chosen: what was picked on another goes.
+    pub(super) fn comic_unpick_others(&mut self, id: LayerId) {
+        self.comic_pick = self.comic_pick.filter(|p| p.layer() == id);
     }
 
     /// Forgets the picked balloon, lines or image.
@@ -232,7 +238,7 @@ impl Editor {
 
     /// The object tool's frame for the picked balloon, lines or image (screen pixels).
     pub(super) fn comic_frame(&self) -> Option<ObjectFrame> {
-        let pick = self.comic_pick?;
+        let pick = self.comic_pick()?;
         let inner = self.comic_box(pick)?;
         let m = self.to_screen();
         let at = |p: Vec2| m.apply(p);
@@ -303,7 +309,7 @@ impl Editor {
     /// a balloon or an image). None when it isn't one of them.
     pub(super) fn comic_object_press(&mut self, at: Vec2, p: Vec2) -> Option<bool> {
         let reach = self.handle_reach();
-        if let (Some(pick), Some(frame)) = (self.comic_pick, self.comic_frame()) {
+        if let (Some(pick), Some(frame)) = (self.comic_pick(), self.comic_frame()) {
             let near = |q: &Vec2| q.distance(at) <= reach;
             let grab = if let Some(k) = frame.points.iter().position(near) {
                 if let ComicPick::Balloon { layer, index, .. } = pick {

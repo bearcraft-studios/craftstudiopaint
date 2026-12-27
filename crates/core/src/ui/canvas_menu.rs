@@ -10,6 +10,7 @@ use super::hits::Action;
 use super::menus::Item;
 use crate::commands::Command;
 use crate::editor::Editor;
+use crate::editor::acting::Act;
 use crate::editor::comic_edit::ComicPick;
 use crate::touch::ToolMode;
 use craftstudiopaint_engine::document::LayerKind;
@@ -108,7 +109,7 @@ fn edit_lines(e: &Editor) -> Vec<Item> {
         line("Copy", 'c', false, Action::Copy, e.can_copy()),
         line("Paste", 'p', false, Action::Paste, e.can_paste()),
         line("Paste to shown position", 'w', false, Action::PasteShown, e.can_paste()),
-        line("Delete", 'e', false, Action::Clear, paintable || e.deletes_3d()),
+        line("Delete", 'e', false, Action::Clear, e.can_act(Act::Clear) || e.deletes_3d()),
     ]
 }
 
@@ -130,9 +131,7 @@ fn point_lines(e: &Editor, at: Option<Vec2>, split: bool) -> Vec<Item> {
 /// The lines of the canvas's menu for the editor as it stands, with tool mode `mode` in hand and
 /// the menu's press at screen point `at` (lit as the menu bar's are).
 pub fn items(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> Vec<Item> {
-    let layer = e.document().layer(e.layer());
-    let paintable = layer.is_some_and(|l| l.paintable());
-    let adjustable = e.can_adjust() && !e.transforming();
+    let placeable = e.can_act(Act::Transform) && !e.transforming();
     let undo = line("Undo", 'u', false, Action::Cmd(Command::Undo), e.can_undo());
     let redo = line("Redo", 'r', false, Action::Cmd(Command::Redo), e.can_redo());
     let ok = line("OK", 'f', false, Action::TransformOk, e.transforming());
@@ -148,10 +147,10 @@ pub fn items(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> Vec<Item> {
             let mut v = vec![undo, redo, sep()];
             v.extend(edit_lines(e));
             v.extend([
-                line("Fill", 'f', false, Action::Fill, paintable),
+                line("Fill", 'f', false, Action::Fill, e.can_act(Act::Fill)),
                 sep(),
-                line("Scale/Rotate", 's', true, Action::Transform(0), adjustable),
-                line("Free Transform", 'd', true, Action::Transform(3), adjustable),
+                line("Scale/Rotate", 's', true, Action::Transform(0), placeable),
+                line("Free Transform", 'd', true, Action::Transform(3), placeable),
                 sep(),
                 line("Select All", 'a', false, Action::SelectAll, true),
             ]);

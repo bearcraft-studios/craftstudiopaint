@@ -1,8 +1,9 @@
 //! Commands played in a row (an auto action): however many there are, they are one undo step. And what a
 //! recording takes from the canvas: how far a layer was moved.
 
-use craftstudiopaint_engine::document::LayerKind;
+use craftstudiopaint_engine::document::{Document, LayerKind};
 
+use super::acting::{Act, Target};
 use super::{Editor, Snapshot};
 
 /// How things were before the commands being played.
@@ -47,22 +48,35 @@ impl Editor {
         self.moves
     }
 
-    /// The chosen layer moved by `dx`, `dy` canvas pixels, as the object tool moves its drawing. False
-    /// when it can't be: locked, a folder, or moved by its keyframes.
+    /// The chosen layers moved by `dx`, `dy` canvas pixels (a folder with what it holds), as the object
+    /// tool moves their drawings. False when none can be: locked, or moved by its keyframes.
     pub(crate) fn move_layer_by(&mut self, dx: i32, dy: i32) -> bool {
-        let id = self.layer;
-        let Some(was) = self.document.layer(id).filter(|l| !l.locked && !l.keyed && !l.is_folder()).cloned() else {
+        if !self.can_act(Act::Move) {
             return false;
-        };
+        }
         self.name_step("Move");
         self.edit_document(None, |e| {
-            if was.kind == LayerKind::Raster {
-                e.document.shift_pixels(id, &was, dx, dy, e.on_mask)
-            } else {
-                e.document.shift_whole(id, dx, dy)
+            let was = e.document.clone();
+            for t in e.acted_on(Act::Move) {
+                e.shift_target(&was, t, dx, dy);
             }
+            true
         });
         true
+    }
+
+    /// `t` moved by `dx`, `dy` canvas pixels from where `was` had it, for good.
+    pub(super) fn shift_target(&mut self, was: &Document, t: Target, dx: i32, dy: i32) {
+        let Some(l) = was.layer(t.layer) else { return };
+        if l.kind == LayerKind::Raster {
+            self.document.shift_pixels(t.layer, l, dx, dy, !t.own);
+        } else if t.own {
+            self.document.shift_own(t.layer, l, dx, dy);
+        } else if let (Some(m), Some(from)) = (self.document.layer_mut(t.layer).and_then(|l| l.mask.as_mut()), &l.mask)
+        {
+            // a folder's own mask, or one worked on alone
+            m.hidden = from.hidden.shifted(dx, dy);
+        }
     }
 }
 

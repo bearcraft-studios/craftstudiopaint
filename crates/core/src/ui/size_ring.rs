@@ -13,7 +13,7 @@ const LIGHT: u32 = 0xF0F0F0;
 pub(super) fn draw(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches) {
     let Some(at) = t.size_drag().filter(|_| e.prefs().more.size_ring) else { return };
     let (d, line) = (ui.density, 1.0 / ui.density);
-    let r = e.settings().size_px() * e.zoom() / 2.0 / d;
+    let r = e.tool_size() * e.zoom() / 2.0 / d;
     let canvas = ui.layout_frame().canvas;
     out.clip(canvas);
     out.ring(at.x / d, at.y / d, r, DARK, line);

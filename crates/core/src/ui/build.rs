@@ -22,6 +22,7 @@ use super::{
 };
 use crate::commands::Command;
 use crate::editor::Editor;
+use crate::editor::acting::Act;
 use crate::editor::aligning::{AlignBase, Arrange, Edge};
 use crate::layers::LayerAction;
 use crate::touch::Touches;
@@ -3308,10 +3309,15 @@ pub(super) fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
     match a {
         Action::Cmd(Command::Undo) => e.can_undo(),
         Action::Cmd(Command::Redo) => e.can_redo(),
-        Action::Clear => paintable || e.deletes_3d(),
-        Action::Fill | Action::Transform(0) | Action::ClearOutside | Action::CutPaste => paintable,
+        // (what goes to all the layers chosen is greyed only when none of them can take it)
+        Action::Clear => e.can_act(Act::Clear) || e.deletes_3d(),
+        Action::Fill => e.can_act(Act::Fill),
+        Action::ClearOutside => e.can_act(Act::Clear),
+        Action::CutPaste => paintable,
+        Action::Transform(0) => e.can_act(Act::Transform),
         // the added ones as their menu lines
-        Action::Transform(1..=9) => paintable && !e.transforming(),
+        Action::Transform(10) => e.can_act(Act::Bend) && !e.transforming(),
+        Action::Transform(1..=9) => e.can_act(Act::Transform) && !e.transforming(),
         Action::TransformOk | Action::TransformCancel => e.transforming(),
         Action::PasteShown => e.can_paste(),
         Action::Layer(LayerAction::Rasterize) => e.can_rasterize(),

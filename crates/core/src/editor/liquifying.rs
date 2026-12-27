@@ -1,4 +1,5 @@
-//! The liquify tool on the canvas: a drag warps the chosen raster layer under its disc, dab by
+//! The liquify tool on the canvas: a drag warps the chosen raster layers (a folder's, and the masks
+//! linked to them) under its disc all alike, dab by
 //! dab (the press only marks where the stroke starts), kept as one undo step when it lifts. With
 //! the keys' "Flip liquify mode" (Alt as shipped) the drag works the opposite mode; with their
 //! "Straight line" (Shift as shipped) the drag lays a line from the press, worked along it when it
@@ -10,17 +11,20 @@
 //! (an undo goes back to its own): each pixel is read once from the picture as it was before the
 //! first of them, so drag after drag stays sharp.
 
-use craftstudiopaint_engine::document::{LayerId, LayerKind};
+use craftstudiopaint_engine::document::{Document, LayerId};
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::liquify::{Liquify, LiquifyMode, Warp};
+use craftstudiopaint_engine::raster::Raster;
+use craftstudiopaint_engine::subtool::MAX_SIZE;
 
+use super::acting::Act;
 use super::{Editor, Snapshot};
 
 /// The undo step's name (ours: the tool's).
 pub const STEP: &str = "Liquify";
 
-/// The tool's size range (px; ours, as a brush's).
-pub const SIZE_RANGE: (f32, f32) = (1.0, 1000.0);
+/// The tool's size range (px; ours, as a brush's: the same slider sets both).
+pub const SIZE_RANGE: (f32, f32) = (1.0, MAX_SIZE);
 
 /// The finished drags' warps kept for the next to go on from (an undo or two back too), and the bytes
 /// they may hold together; the last is kept whatever it holds, until something is drawn.
@@ -29,7 +33,8 @@ const KEPT_BYTES: u64 = 128 << 20;
 
 /// A liquify drag under way.
 pub(crate) struct LiquifyDrag {
-    layer: LayerId,
+    /// The pictures it warps: a layer's own, or (true) its mask.
+    on: Vec<(LayerId, bool)>,
     before: Snapshot,
     /// The last dab (canvas pixels).
     last: Vec2,
@@ -44,6 +49,17 @@ pub(crate) struct LiquifyDrag {
     line: Option<(Vec2, Vec2, f32)>,
 }
 
+/// Picture `at` of `doc`.
+fn picture(doc: &Document, at: (LayerId, bool)) -> Option<&Raster> {
+    let l = doc.layer(at.0)?;
+    if at.1 { l.mask.as_ref().map(|m| &m.hidden) } else { Some(&l.pixels) }
+}
+
+fn picture_mut(doc: &mut Document, at: (LayerId, bool)) -> Option<&mut Raster> {
+    let l = doc.layer_mut(at.0)?;
+    if at.1 { l.mask.as_mut().map(|m| &mut m.hidden) } else { Some(&mut l.pixels) }
+}
+
 impl LiquifyDrag {
     pub fn warp(&mut self) -> Option<&mut Warp> {
         self.warp.as_mut()
@@ -56,8 +72,8 @@ impl Editor {
         self.liquify
     }
 
-    /// New liquify settings, kept within their ranges (size 1 to 1000 px, strength and hardness 1
-    /// to 100).
+    /// New liquify settings, kept within their ranges (size 1 px to a brush's most, strength and
+    /// hardness 1 to 100).
     pub fn set_liquify(&mut self, l: Liquify) {
         let clamp = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo };
         self.liquify = Liquify {
@@ -98,8 +114,9 @@ impl Editor {
         self.set_liquify(l);
     }
 
-    /// A press of the liquify tool at screen point `at`: on a raster layer that can be drawn on,
-    /// the drag starts there (`flip`: the opposite mode for this drag; `straight`: a straight
+    /// A press of the liquify tool at screen point `at`: with a raster layer that can be drawn on among
+    /// those chosen, or in a folder chosen (see [`super::acting`]), the drag starts there (`flip`: the
+    /// opposite mode for this drag; `straight`: a straight
     /// line from here, worked when it lifts). False when nothing can be warped.
     pub fn liquify_press(&mut self, at: Vec2, flip: bool, straight: bool) -> bool {
         self.end_stroke();
@@ -107,9 +124,15 @@ impl Editor {
             self.liquify_release();
         }
         let Some(p) = self.screen_to_canvas(at) else { return false };
-        let ok =
-            self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && l.visible && !l.fixed());
-        if !ok || self.on_mask || self.transforming() {
+        if self.transforming() {
+            return false;
+        }
+        let pictures = self.acted_on(Act::Liquify).into_iter();
+        let on: Vec<(LayerId, bool)> = pictures
+            .flat_map(|t| [t.own.then_some((t.layer, false)), t.mask.then_some((t.layer, true))])
+            .flatten()
+            .collect();
+        if on.is_empty() {
             return false;
         }
         let mut settings = self.liquify;
@@ -118,16 +141,8 @@ impl Editor {
         }
         let before = self.snapshot();
         let line = straight.then_some((p, p, 1.0));
-        self.liquify_drag = Some(LiquifyDrag {
-            layer: self.layer,
-            before,
-            last: p,
-            settings,
-            changed: false,
-            waiting: Vec::new(),
-            warp: None,
-            line,
-        });
+        self.liquify_drag =
+            Some(LiquifyDrag { on, before, last: p, settings, changed: false, waiting: Vec::new(), warp: None, line });
         true
     }
 
@@ -168,21 +183,38 @@ impl Editor {
     pub(super) fn lay_liquify(&mut self) {
         let Some(d) = self.liquify_drag.as_mut().filter(|d| !d.waiting.is_empty()) else { return };
         let waiting = std::mem::take(&mut d.waiting);
-        let Some(layer) = self.document.layer_mut(d.layer) else { return };
-        // on from the ways that made the layer what it is, this drag's or an earlier one's; else from
-        // the layer's pixels
+        let pictures: Vec<&Raster> = d.on.iter().filter_map(|at| picture(&self.document, *at)).collect();
+        if pictures.is_empty() || pictures.len() != d.on.len() {
+            return;
+        }
+        // on from the ways that made the layers what they are, this drag's or an earlier one's; else from
+        // their pixels
         let mut warp = match d.warp.take() {
-            Some(w) if w.left(&layer.pixels) => w,
-            _ => match self.liquified.iter().rev().find(|w| w.left(&layer.pixels)) {
+            Some(w) if w.left_all(&pictures) => w,
+            _ => match self.liquified.iter().rev().find(|w| w.left_all(&pictures)) {
                 Some(w) => w.clone(),
-                None => Warp::of(&layer.pixels),
+                // (fewer of the layers an earlier drag took)
+                None => {
+                    let some = self.liquified.iter().rev().find_map(|w| w.for_some(&pictures));
+                    some.unwrap_or_else(|| Warp::of_all(&pictures))
+                }
             },
         };
         let selection = self.selection.as_ref().map(|s| &s.selection);
         for (from, at, pressure) in waiting {
             warp.dab(&d.settings, from, at, pressure, selection);
         }
-        d.changed |= warp.lay(&mut layer.pixels, d.settings.anti_alias);
+        // (taken out of the document meanwhile, to be changed all at once)
+        let mut taken: Vec<Raster> =
+            d.on.iter()
+                .filter_map(|at| Some(std::mem::replace(picture_mut(&mut self.document, *at)?, Raster::new(1, 1))))
+                .collect();
+        d.changed |= warp.lay_all(&mut taken.iter_mut().collect::<Vec<_>>(), d.settings.anti_alias);
+        for (at, r) in d.on.iter().zip(taken) {
+            if let Some(place) = picture_mut(&mut self.document, *at) {
+                *place = r;
+            }
+        }
         d.warp = Some(warp);
     }
 
@@ -391,7 +423,7 @@ mod tests {
         assert!(ink_x(&e, 100) < 150.0, "{}", ink_x(&e, 100));
         // the settings' ranges
         e.set_liquify(Liquify { size: 5000.0, strength: 0.0, hardness: 300.0, ..e.liquify() });
-        assert_eq!((e.liquify().size, e.liquify().strength, e.liquify().hardness), (1000.0, 1.0, 100.0));
+        assert_eq!((e.liquify().size, e.liquify().strength, e.liquify().hardness), (MAX_SIZE, 1.0, 100.0));
         // a locked layer can't be warped
         let id = e.layer();
         if let Some(l) = e.document.layer_mut(id) {

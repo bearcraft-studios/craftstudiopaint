@@ -575,6 +575,7 @@ impl Touches {
     /// Takes one event; returns what it did beyond drawing and moving the canvas.
     pub fn handle(&mut self, e: &mut Editor, ev: PointerEvent) -> Option<TouchOutcome> {
         let at = Vec2::new(ev.x, ev.y);
+        e.hold_liquify(self.mode == ToolMode::Liquify);
         // a refused stroke's pointer is followed until it lifts
         if let Some((id, _)) = self.refused
             && id == ev.id
@@ -1247,7 +1248,7 @@ impl Touches {
                 let tool = match (held, self.mode) {
                     (Process::Tool(t), _) => t,
                     (Process::BrushSize, _) => {
-                        let size = e.settings().size_px();
+                        let size = e.tool_size();
                         self.view_drag = Some(ViewDrag::Size { id: ev.id, from: at, size });
                         return;
                     }
@@ -1275,7 +1276,7 @@ impl Touches {
                 let zoom = e.zoom().max(1e-3);
                 let from_now = e.prefs().more.size_from_now;
                 let to = if from_now { size + (at.x - from.x) / zoom } else { 2.0 * at.distance(from) / zoom };
-                e.set_brush_size(to);
+                e.set_tool_size(to);
                 if ev.phase == Phase::Up {
                     self.view_drag = None;
                 }

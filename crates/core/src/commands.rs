@@ -49,15 +49,15 @@ pub fn run(e: &mut Editor, command: Command) -> bool {
         Command::Undo => return e.undo(),
         Command::Redo => return e.redo(),
         Command::BrushSizeDown => {
-            let now = e.settings().size_px();
+            let now = e.tool_size();
             let next = SIZE_STEPS.iter().rev().copied().find(|s| *s < now - 1e-3);
             let Some(next) = next else { return false };
-            e.set_brush_size(next);
+            e.set_tool_size(next);
         }
         Command::BrushSizeUp => {
-            let now = e.settings().size_px();
+            let now = e.tool_size();
             let Some(next) = SIZE_STEPS.iter().copied().find(|s| *s > now + 1e-3) else { return false };
-            e.set_brush_size(next);
+            e.set_tool_size(next);
         }
         Command::ZoomIn => e.zoom_in(None),
         Command::ZoomOut => e.zoom_out(None),

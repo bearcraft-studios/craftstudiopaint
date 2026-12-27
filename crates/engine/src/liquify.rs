@@ -252,37 +252,69 @@ impl Dab {
     }
 }
 
-/// A picture as it was, and how far from each of its pixels the paint it shows now was then: what one
-/// liquify stroke after another does to it, its pixels read once however many there were. The dabs
+/// One picture or several of the same size as they were (the layers one drag works on), and how far from
+/// each of their pixels the paint it shows now was then: what one liquify stroke after another does to
+/// them, its pixels read once however many there were. The dabs
 /// change the ways ([`Warp::dab`]); [`Warp::lay`] works the pixels out from them.
 ///
 /// A copy shares the tiles neither has changed since.
 #[derive(Clone, Debug)]
 pub struct Warp {
-    before: Raster,
+    before: Vec<Raster>,
+    /// The pictures' width and height.
+    size: (u32, u32),
     /// By tile, row by row; none where nothing moved.
     ways: Vec<Option<Arc<Vec<Shift>>>>,
     /// The tiles changed since the pixels were last worked out.
     stale: Vec<(u32, u32)>,
-    /// The picture's stamp as this last left it.
-    left: u64,
+    /// The pictures' stamps as this last left them.
+    left: Vec<u64>,
 }
 
 impl Warp {
     /// `picture` as it is, nothing moved.
     pub fn of(picture: &Raster) -> Warp {
-        let (cols, rows) = picture.grid();
+        Warp::of_all(&[picture])
+    }
+
+    /// `pictures` (all of one size) as they are, nothing moved.
+    pub fn of_all(pictures: &[&Raster]) -> Warp {
+        let (cols, rows) = pictures.first().map_or((0, 0), |p| p.grid());
         Warp {
-            before: picture.clone(),
+            before: pictures.iter().map(|p| (*p).clone()).collect(),
+            size: pictures.first().map_or((0, 0), |p| (p.width(), p.height())),
             ways: vec![None; cols as usize * rows as usize],
             stale: Vec::new(),
-            left: picture.stamp(),
+            left: pictures.iter().map(|p| p.stamp()).collect(),
         }
     }
 
     /// Whether `picture` is just as this left it: the next stroke can go on from here.
     pub fn left(&self, picture: &Raster) -> bool {
-        self.stale.is_empty() && self.left == picture.stamp()
+        self.left_all(&[picture])
+    }
+
+    /// Whether `pictures` are, in their order, just as this left them, and it worked on no others.
+    pub fn left_all(&self, pictures: &[&Raster]) -> bool {
+        self.stale.is_empty() && self.left.iter().copied().eq(pictures.iter().map(|p| p.stamp()))
+    }
+
+    /// This warp for `pictures` alone, all of them among those it left: the next stroke goes on from here
+    /// with fewer layers chosen. None when one of them isn't as it left it.
+    pub fn for_some(&self, pictures: &[&Raster]) -> Option<Warp> {
+        if !self.stale.is_empty() || pictures.is_empty() {
+            return None;
+        }
+        let which: Option<Vec<usize>> =
+            pictures.iter().map(|p| self.left.iter().position(|s| *s == p.stamp())).collect();
+        let before: Option<Vec<Raster>> = which?.into_iter().map(|i| self.before.get(i).cloned()).collect();
+        Some(Warp {
+            before: before?,
+            size: self.size,
+            ways: self.ways.clone(),
+            stale: Vec::new(),
+            left: pictures.iter().map(|p| p.stamp()).collect(),
+        })
     }
 
     /// The bytes it holds that `other` doesn't, besides the picture's.
@@ -294,13 +326,13 @@ impl Warp {
         own.count() as u64 * size_of::<Shift>() as u64 * TILE_PIXELS as u64
     }
 
-    /// Hands the picture it reads from to `f` (to be packed with the app's other pictures).
+    /// Hands the pictures it reads from to `f` (to be packed with the app's other pictures).
     pub fn each_picture(&mut self, f: &mut impl FnMut(&mut Raster)) {
-        f(&mut self.before);
+        self.before.iter_mut().for_each(f);
     }
 
     fn slot(&self, (tx, ty): (u32, u32)) -> usize {
-        ty as usize * self.before.grid().0 as usize + tx as usize
+        ty as usize * self.size.0.div_ceil(TILE) as usize + tx as usize
     }
 
     /// One dab at `at` (canvas px), the stroke's last dab at `from`, pressure `pressure` (0 to 1): what
@@ -309,8 +341,8 @@ impl Warp {
     pub fn dab(&mut self, l: &Liquify, from: Vec2, at: Vec2, pressure: f32, selection: Option<&Selection>) {
         let Some(dab) = Dab::new(l, from, at, pressure) else { return };
         let side = TILE as f32;
-        let tiles: Vec<(u32, u32)> = self
-            .before
+        let Some(any) = self.before.first() else { return };
+        let tiles: Vec<(u32, u32)> = any
             .tiles_in(dab.area())
             .filter(|&(tx, ty)| dab.reaches(Vec2::new((tx as f32 + 0.5) * side, (ty as f32 + 0.5) * side)))
             .collect();
@@ -330,7 +362,7 @@ impl Warp {
         let had = self.ways.get(self.slot((tx, ty))).and_then(Option::as_ref);
         let mut made = None;
         let (x0, y0) = ((tx * TILE) as i32, (ty * TILE) as i32);
-        let (w, h) = (self.before.width() as i32, self.before.height() as i32);
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
         for i in 0..TILE_PIXELS {
             let (x, y) = (x0 + (i as u32 % TILE) as i32, y0 + (i as u32 / TILE) as i32);
             if x >= w || y >= h {
@@ -355,8 +387,8 @@ impl Warp {
 
     /// Pixel `(x, y)`'s way; past the picture's edges the edge's.
     fn way_at(&self, x: i32, y: i32) -> Shift {
-        let x = x.clamp(0, self.before.width() as i32 - 1) as u32;
-        let y = y.clamp(0, self.before.height() as i32 - 1) as u32;
+        let x = x.clamp(0, (self.size.0 as i32 - 1).max(0)) as u32;
+        let y = y.clamp(0, (self.size.1 as i32 - 1).max(0)) as u32;
         let Some(Some(t)) = self.ways.get(self.slot((x / TILE, y / TILE))) else { return [0.0; 2] };
         t.get((y % TILE * TILE + x % TILE) as usize).copied().unwrap_or_default()
     }
@@ -390,7 +422,7 @@ impl Warp {
     /// The tile pixel `(x, y)` and its three next neighbours (right, below) lie in, and which of its
     /// pixels it is; none when they don't lie in one.
     fn inside_a_tile(&self, x: i32, y: i32) -> Option<((u32, u32), usize)> {
-        let (w, h) = (self.before.width(), self.before.height());
+        let (w, h) = self.size;
         let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
         let (px, py) = (x % TILE, y % TILE);
         (x < w - 1 && y < h - 1 && px != TILE - 1 && py != TILE - 1)
@@ -401,30 +433,63 @@ impl Warp {
     /// (`smooth`: read between the pixels, several times over where much came together) or each the
     /// nearest pixel as it was. True when that changed any.
     pub fn lay(&mut self, picture: &mut Raster, smooth: bool) -> bool {
+        self.lay_all(&mut [picture], smooth)
+    }
+
+    /// [`Warp::lay`] for the pictures it was made of, in their order.
+    pub fn lay_all(&mut self, pictures: &mut [&mut Raster], smooth: bool) -> bool {
         let mut stale = std::mem::take(&mut self.stale);
         stale.sort_unstable();
         stale.dedup();
-        let made = crate::par::map(&stale, |t| self.read_tile(*t, smooth));
+        let from: Vec<IRect> = stale.iter().map(|t| self.read_from(*t)).collect();
+        let at: Vec<(usize, (u32, u32), IRect)> =
+            (0..self.before.len()).flat_map(|i| stale.iter().zip(&from).map(move |(t, r)| (i, *t, *r))).collect();
+        // (none: clear)
+        let made = crate::par::map(&at, |(i, t, from)| {
+            let b = self.before.get(*i)?;
+            // nothing painted where this tile comes from
+            if b.tiles_in(*from).all(|(tx, ty)| b.tile(tx, ty).is_none()) {
+                return None;
+            }
+            Some(self.read_tile(b, *t, smooth)).filter(|px| px.iter().any(|v| *v != 0))
+        });
         let mut changed = false;
-        for ((tx, ty), px) in stale.into_iter().zip(made) {
-            let clear = px.iter().all(|v| *v == 0);
-            if picture.tile(tx, ty).map_or(clear, |was| *was.px.read() == *px) {
+        for ((i, (tx, ty), _), px) in at.into_iter().zip(made) {
+            let Some(picture) = pictures.get_mut(i) else { continue };
+            let same = match (picture.tile(tx, ty), &px) {
+                (Some(was), Some(px)) => *was.px.read() == **px,
+                (Some(was), None) => was.px.read().iter().all(|v| *v == 0),
+                (None, px) => px.is_none(),
+            };
+            if same {
                 continue;
             }
-            picture.set_tile(tx, ty, (!clear).then(|| Arc::new(Tile { px: Px::from(px), version: next_version() })));
+            picture.set_tile(tx, ty, px.map(|px| Arc::new(Tile { px: Px::from(px), version: next_version() })));
             changed = true;
         }
-        self.left = picture.stamp();
+        self.left = pictures.iter().map(|p| p.stamp()).collect();
         changed
     }
 
-    /// Tile `(tx, ty)`'s pixels.
-    fn read_tile(&self, (tx, ty): (u32, u32), smooth: bool) -> Box<[u8]> {
-        let was = self.before.tile(tx, ty);
+    /// Where the paint tile `(tx, ty)` shows may have been.
+    fn read_from(&self, (tx, ty): (u32, u32)) -> IRect {
+        let (x0, y0) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let far = |d: f32| (d.min(1e6).ceil() as i32) + 3;
+        let ways = self.ways.get(self.slot((tx, ty))).and_then(Option::as_ref);
+        let (dx, dy) = ways.map_or((0.0, 0.0), |t| {
+            t.iter().fold((0.0f32, 0.0f32), |(x, y), [dx, dy]| (x.max(dx.abs()), y.max(dy.abs())))
+        });
+        let (dx, dy, side) = (far(dx), far(dy), TILE as i32);
+        IRect::new(x0 - dx, y0 - dy, x0 + side + dx, y0 + side + dy)
+    }
+
+    /// Tile `(tx, ty)`'s pixels of the picture that was `before`.
+    fn read_tile(&self, before: &Raster, (tx, ty): (u32, u32), smooth: bool) -> Box<[u8]> {
+        let was = before.tile(tx, ty);
         let mut px: Box<[u8]> = was.map_or_else(|| Box::from([0; TILE_BYTES]), |t| Box::from(&*t.px.read()));
         let Some(Some(ways)) = self.ways.get(self.slot((tx, ty))) else { return px };
         let (x0, y0) = ((tx * TILE) as i32, (ty * TILE) as i32);
-        let (w, h) = (self.before.width() as i32, self.before.height() as i32);
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
         for (i, (&[dx, dy], out)) in ways.iter().zip(px.as_chunks_mut::<4>().0).enumerate() {
             let (x, y) = (x0 + (i as u32 % TILE) as i32, y0 + (i as u32 / TILE) as i32);
             if (dx == 0.0 && dy == 0.0) || x >= w || y >= h {
@@ -433,11 +498,11 @@ impl Warp {
             let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
             let read = if smooth {
                 match self.gathered(x, y, [dx, dy]) {
-                    1 => self.between(p + Vec2::new(dx, dy)),
-                    n => self.gather(p, n),
+                    1 => self.between(before, p + Vec2::new(dx, dy)),
+                    n => self.gather(before, p, n),
                 }
             } else {
-                self.nearest(p + Vec2::new(dx, dy))
+                self.nearest(before, p + Vec2::new(dx, dy))
             };
             *out = read.map(|c| c.round().clamp(0.0, 255.0) as u8);
         }
@@ -459,14 +524,14 @@ impl Warp {
     }
 
     /// The mean of `n` x `n` reads over the pixel at `p`.
-    fn gather(&self, p: Vec2, n: u32) -> [f32; 4] {
+    fn gather(&self, before: &Raster, p: Vec2, n: u32) -> [f32; 4] {
         let mut sum = [0.0; 4];
         for j in 0..n {
             for i in 0..n {
                 let at = |k: u32| (k as f32 + 0.5) / n as f32 - 0.5;
                 let q = p + Vec2::new(at(i), at(j));
                 let [dx, dy] = self.way_between(q);
-                for (s, v) in sum.iter_mut().zip(self.between(q + Vec2::new(dx, dy))) {
+                for (s, v) in sum.iter_mut().zip(self.between(before, q + Vec2::new(dx, dy))) {
                     *s += v;
                 }
             }
@@ -475,29 +540,27 @@ impl Warp {
     }
 
     /// The picture as it was, the pixel nearest `p` (clear outside it).
-    fn nearest(&self, p: Vec2) -> [f32; 4] {
-        self.was(p.x.floor() as i32, p.y.floor() as i32)
+    fn nearest(&self, before: &Raster, p: Vec2) -> [f32; 4] {
+        self.was(before, p.x.floor() as i32, p.y.floor() as i32)
     }
 
     /// Pixel `(x, y)` of the picture as it was, clear outside it.
-    fn was(&self, x: i32, y: i32) -> [f32; 4] {
+    fn was(&self, before: &Raster, x: i32, y: i32) -> [f32; 4] {
         match (u32::try_from(x), u32::try_from(y)) {
-            (Ok(x), Ok(y)) if x < self.before.width() && y < self.before.height() => {
-                self.before.pixel(x, y).map(f32::from)
-            }
+            (Ok(x), Ok(y)) if x < self.size.0 && y < self.size.1 => before.pixel(x, y).map(f32::from),
             _ => [0.0; 4],
         }
     }
 
     /// The picture as it was, read between the pixels' middles at `p` (premultiplied, so clear pixels carry
     /// no colour).
-    fn between(&self, p: Vec2) -> [f32; 4] {
+    fn between(&self, before: &Raster, p: Vec2) -> [f32; 4] {
         let (x, y) = (p.x - 0.5, p.y - 0.5);
         let (fx, fy) = (x - x.floor(), y - y.floor());
         let (ix, iy) = (x.floor() as i32, y.floor() as i32);
         let [a, b, c, d] = match self.inside_a_tile(ix, iy) {
             Some(((tx, ty), at)) => {
-                let Some(t) = self.before.tile(tx, ty) else { return [0.0; 4] };
+                let Some(t) = before.tile(tx, ty) else { return [0.0; 4] };
                 let row = |at: usize| match t.px.get(at * 4..at * 4 + 8) {
                     Some(&[r, g, b, a, s, h, c, o]) => ([r, g, b, a].map(f32::from), [s, h, c, o].map(f32::from)),
                     _ => ([0.0; 4], [0.0; 4]),
@@ -507,7 +570,7 @@ impl Warp {
             }
             None => {
                 let (jx, jy) = (ix.saturating_add(1), iy.saturating_add(1));
-                [self.was(ix, iy), self.was(jx, iy), self.was(ix, jy), self.was(jx, jy)]
+                [self.was(before, ix, iy), self.was(before, jx, iy), self.was(before, ix, jy), self.was(before, jx, jy)]
             }
         };
         mix(mix(a, b, fx), mix(c, d, fx), fy)
@@ -792,5 +855,37 @@ mod tests {
         // drawn on since: no longer
         r.set_pixel(3, 3, [9, 9, 9, 255]);
         assert!(!w.left(&r));
+    }
+
+    #[test]
+    fn several_pictures_go_the_same_ways_and_fewer_of_them_go_on() {
+        let l = Liquify { size: 60.0, ..Liquify::default() };
+        let path = [Vec2::new(80.0, 100.0), Vec2::new(120.0, 100.0)];
+        // a column, nothing at all, a dot
+        let mut dot = Raster::new(200, 200);
+        dot.set_pixel(100, 100, [200, 0, 0, 255]);
+        let was = [column(), Raster::new(200, 200), dot];
+        let alone: Vec<Raster> = was
+            .iter()
+            .map(|r| {
+                let (mut w, mut r) = (Warp::of(r), r.clone());
+                stroke(&mut w, &l, &path);
+                w.lay(&mut r, true);
+                r
+            })
+            .collect();
+        let mut now = was.clone();
+        let mut w = Warp::of_all(&[&was[0], &was[1], &was[2]]);
+        stroke(&mut w, &l, &path);
+        {
+            let [a, b, c] = &mut now;
+            assert!(w.lay_all(&mut [a, b, c], true));
+        }
+        assert!(now[0] == alone[0] && now[1] == alone[1] && now[2] == alone[2]);
+        assert!(now[0] != was[0] && now[2] != was[2] && now[1].is_clear());
+        // on from there with all, and with the dot alone; not with one it never had
+        assert!(w.left_all(&[&now[0], &now[1], &now[2]]) && !w.left_all(&[&now[2]]));
+        let some = w.for_some(&[&now[2]]).unwrap();
+        assert!(some.left(&now[2]) && w.for_some(&[&now[2], &was[0]]).is_none());
     }
 }

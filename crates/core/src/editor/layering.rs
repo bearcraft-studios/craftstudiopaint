@@ -75,11 +75,18 @@ impl Editor {
 
     // ---- moving and picking ----
 
-    /// Moves layer `id` beside `target` or into folder `target` (a row dragged in the layer
-    /// palette), as one step.
+    /// The layers a drag of layer `id`'s row takes along: all those chosen when it is one of them, else it
+    /// alone; the outermost, bottom first.
+    pub fn dragged_layers(&self, id: LayerId) -> Vec<LayerId> {
+        if self.is_selected(id) { self.document.outermost(&self.selected_layers()) } else { vec![id] }
+    }
+
+    /// Moves layer `id`, and with it the others chosen when it is one of them, beside `target` or into
+    /// folder `target` in their order (a row dragged in the layer palette), as one step.
     pub fn move_layer_to(&mut self, id: LayerId, target: LayerId, drop: Drop) -> bool {
+        let ids = self.dragged_layers(id);
         self.name_step("Move Layer");
-        self.edit_document(None, |e| e.document.move_to(id, target, drop))
+        self.edit_document(None, |e| e.document.move_all(&ids, target, drop))
     }
 
     /// The top shown layer with something drawn at canvas point `at` chosen (the select layer

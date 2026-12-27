@@ -739,24 +739,19 @@ fn shown_selection_layers(layers: &[Layer]) -> Vec<&Layer> {
 /// picture (what merging layers leaves): each by its mode, opacity, mask, clipping and effects,
 /// hidden ones left out. Tiles left clear stay unstored.
 pub fn compose_layers(layers: &[Layer], width: u32, height: u32, dpi: u32) -> Raster {
-    let mut out = Raster::new(width, height);
-    let (cols, rows) = out.grid();
-    for ty in 0..rows {
-        for tx in 0..cols {
-            let mut buf = vec![[0.0; 4]; TILE_PX];
-            compose_list(layers, &mut buf, tx, ty, dpi, true, None, None);
-            if buf.iter().all(|p| p[3] <= 0.0) {
-                continue;
-            }
-            if let Some(tile) = out.tile_mut(tx, ty) {
-                for (o, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
-                    *o = to_bytes(*p);
-                }
-            }
+    Raster::by_tile(width, height, |tx, ty| {
+        let mut buf = vec![[0.0; 4]; TILE_PX];
+        compose_list(layers, &mut buf, tx, ty, dpi, true, None, None);
+        if buf.iter().all(|p| p[3] <= 0.0) {
+            return None;
         }
-    }
-    out.drop_clear_tiles();
-    out
+        let mut px = vec![0u8; crate::raster::TILE_BYTES].into_boxed_slice();
+        for (o, p) in px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
+            *o = to_bytes(*p);
+        }
+        // (too faint for a whole step: as good as nothing)
+        px.iter().any(|v| *v != 0).then_some(px)
+    })
 }
 
 /// One layer's own picture as it shows by itself (`content`: a folder's layers worked out, a

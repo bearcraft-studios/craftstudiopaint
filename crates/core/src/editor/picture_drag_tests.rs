@@ -278,6 +278,120 @@ fn the_view_changed_in_the_middle_of_a_drag_shows_the_picture_as_fine() {
     drawn_in_full(&mut e, "let go");
 }
 
+/// Two photos larger than the canvas, both chosen.
+fn two_photos() -> (Editor, [LayerId; 2]) {
+    let mut e = with_photo((900, 700), (700, 500), (225.0, 175.0));
+    let one = e.layer();
+    let grown = |e: &mut Editor| {
+        let path = hold(e, Way::Scale);
+        dragged(e, path, 1, 1);
+        let c = e.image_material().unwrap().corners();
+        assert!(c[2].x > 900.0 && c[2].y > 700.0, "past the canvas's edges: {c:?}");
+    };
+    grown(&mut e);
+    assert!(e.import_picture("Second", photo(600, 500), false));
+    let two = e.layer();
+    let middle = e.to_screen().apply(e.image_material().unwrap().centre);
+    assert!(e.object_press(middle));
+    e.object_release();
+    grown(&mut e);
+    assert!(e.toggle_selected(one));
+    e.flush();
+    (e, [one, two])
+}
+
+fn in_full(e: &Editor, ids: [LayerId; 2]) -> bool {
+    ids.iter().all(|id| {
+        let l = e.document().layer(*id).unwrap();
+        l.pixels == l.material.as_ref().unwrap().render(900, 700)
+    })
+}
+
+#[test]
+fn several_pictures_dragged_together_are_drafts_until_they_are_let_go() {
+    let (mut e, ids) = two_photos();
+    let (before, steps) = (e.document().clone(), e.history_done());
+    assert!(e.object_frame().is_none(), "no handles of one of them");
+    let at = |e: &Editor, x: f32, y: f32| e.to_screen().apply(Vec2::new(x, y));
+    let (from, to) = (at(&e, 600.0, 500.0), at(&e, 300.0, 200.0));
+    assert!(e.object_press(from));
+    for turn in 1..=3 {
+        let was = ids.map(|id| stamp(&e, id));
+        for k in 1..=4 {
+            e.object_to(from.lerp(to, (turn * 4 + k - 4) as f32 / 12.0));
+        }
+        assert_eq!(ids.map(|id| stamp(&e, id)), was, "nothing drawn before the frame");
+        e.flush();
+        assert!(ids.iter().zip(was).all(|(id, w)| stamp(&e, *id) != w), "and drawn by it");
+    }
+    // what lay past the edge has come in already
+    let px = |e: &Editor, x, y| ids.map(|id| e.document().layer(id).unwrap().pixels.pixel(x, y)[3]);
+    assert_eq!(px(&e, 850, 650), [255, 255]);
+    // seen nearer: as fine as that; and a file kept just then has them as they were
+    e.actual_size();
+    let coarse = ids.map(|id| stamp(&e, id));
+    e.flush();
+    assert!(ids.iter().zip(coarse).all(|(id, w)| stamp(&e, *id) != w));
+    assert!(e.document_to_keep().layers == before.layers);
+    e.object_release();
+    assert_eq!((e.history_done(), in_full(&e, ids)), (steps + 1, true));
+    let moved = |e: &Editor, id| e.document().layer(id).unwrap().material.as_ref().unwrap().centre;
+    for id in ids {
+        let was = before.layer(id).unwrap().material.as_ref().unwrap().centre;
+        assert!(moved(&e, id).distance(was - Vec2::new(300.0, 300.0)) < 1.5);
+    }
+    assert!(e.undo() && *e.document() == before && e.redo() && in_full(&e, ids) && e.undo());
+    // a command in the middle lets them go first
+    e.fit();
+    assert!(e.object_press(from));
+    e.object_to(from.lerp(to, 0.5));
+    e.flush();
+    assert!(e.select_layer(ids[0]));
+    assert_eq!((e.history_done(), in_full(&e, ids)), (steps + 1, true));
+    assert!(e.undo() && *e.document() == before);
+}
+
+#[test]
+fn pictures_transformed_together_show_what_comes_in_past_the_edge() {
+    let (mut e, ids) = two_photos();
+    let (before, steps) = (e.document().clone(), e.history_done());
+    assert!(e.transform_begin((false, false)));
+    e.transform_set(|p, _, _| p.offset = Vec2::new(-300.0, -300.0));
+    e.flush();
+    let px = |e: &Editor, x, y| ids.map(|id| e.document().layer(id).unwrap().pixels.pixel(x, y)[3]);
+    assert_eq!(px(&e, 850, 650), [255, 255]);
+    assert!(e.transform_commit());
+    assert_eq!((e.history_done(), in_full(&e, ids), px(&e, 850, 650)), (steps + 1, true, [255, 255]));
+    assert!(e.undo() && *e.document() == before);
+}
+
+#[test]
+fn a_picture_picked_before_takes_no_presses_once_another_layer_is_chosen() {
+    let mut e = with_photo((900, 700), (400, 300), (450.0, 350.0));
+    let picture = e.layer();
+    let ground = e.document().layers[0].id;
+    let (corner, _) = hold(&e, Way::Scale);
+    let (turn, _) = hold(&e, Way::Turn);
+    let before = e.document().clone();
+    for way in ["chosen", "chosen beside it"] {
+        if way == "chosen" {
+            assert!(e.select_layer(ground));
+        } else {
+            assert!(e.select_layer(picture) && e.object_press(e.to_screen().apply(Vec2::new(450.0, 350.0))));
+            e.object_release();
+            assert!(e.object_frame().is_some() && e.toggle_selected(ground));
+        }
+        assert!(e.object_frame().is_none() && e.comic_pick().is_none(), "{way}: its handles are gone");
+        for at in [corner + Vec2::new(3.0, 3.0), turn] {
+            e.object_press(at);
+            e.object_to(at + Vec2::new(40.0, 30.0));
+            e.flush();
+            e.object_release();
+            assert!(e.document().layer(picture) == before.layer(picture), "{way}: not scaled nor turned");
+        }
+    }
+}
+
 /// On a page of 12 million pixels: with the picture worked out for each of the pointer's moves they took
 /// seconds together.
 #[test]

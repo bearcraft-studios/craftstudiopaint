@@ -1,17 +1,22 @@
 //! Edit › Transform › Scale/Rotate (and the flips, and the selection launcher's scale/rotate):
-//! the chosen layer's drawing (or the selected part of it) in a box with handles, scaled, turned
+//! the chosen layers' drawings, a chosen folder's (or the selected part of them), in one box with handles, scaled, turned
 //! and moved by dragging them or by the tool settings' numbers, shown as it goes, kept as one
 //! undo step (Enter or ✓) or put back (Esc or ✕), as measured. The free modes move the box's
 //! corners one by one (measured): free transform anywhere, distort along a side, skew a whole side
 //! along itself, perspective a side's two corners opposite ways.
 
-use craftstudiopaint_engine::document::{LayerId, LayerKind};
+use craftstudiopaint_engine::carry::{Linear, carry};
+use craftstudiopaint_engine::compose::compose_layers;
+use craftstudiopaint_engine::document::{Document, Layer, LayerId, LayerKind, shown_part};
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::puppet::{self, PuppetMesh};
-use craftstudiopaint_engine::raster::Raster;
+use craftstudiopaint_engine::raster::{Raster, TILE_BYTES};
 use craftstudiopaint_engine::transform::{self, Interp, Mesh, Placement};
 
+use super::acting::{Act, Target};
+use super::previewing::Seen;
 use super::snapping;
+use super::standing::{Stand, past_edges};
 use super::{Editor, Snapshot};
 use crate::ui::export_watermark;
 
@@ -248,9 +253,14 @@ pub const PIN_THERE_FINEST: &str = "There is already a pin here. Delete it to ad
 /// A transform under way.
 pub(crate) struct Transforming {
     before: Snapshot,
-    layer: LayerId,
-    taken: Raster,
-    rest: Raster,
+    /// The pictures it places, all by the one placement.
+    parts: Vec<Part>,
+    /// What the canvas shows in the document's place while several big layers go along.
+    stand: Option<Stand>,
+    /// The view a placed picture among them was last drawn for.
+    drafted: Option<Seen>,
+    /// All the parts' drawn pixels in one picture (Puppet warp's mesh covers it).
+    shape: Option<Raster>,
     pub(crate) placement: Placement,
     pub(crate) interp: Interp,
     pub(crate) keep_aspect: bool,
@@ -302,6 +312,61 @@ pub(crate) struct Transforming {
     moving: bool,
 }
 
+/// One picture a transform places.
+struct Part {
+    layer: LayerId,
+    what: What,
+    /// What is taken along, and what stays under it.
+    taken: Raster,
+    rest: Raster,
+}
+
+/// What a part is of its layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    /// Its painted pixels.
+    Painted,
+    /// The picture of what it keeps (lines, a text, a balloon, a placed picture, frames), which goes along
+    /// itself when the transform is kept.
+    Drawn,
+    /// A gradient's ends: no picture.
+    Gradient,
+    /// Its mask; `shown`: kept as what it shows instead of what it hides, so that what comes in from past
+    /// the canvas is hidden as the mask's surroundings are.
+    Mask { shown: bool },
+}
+
+/// How much a mask shows of each pixel from how much it hides, or the other way round.
+fn turned_over(mask: &Raster) -> Raster {
+    Raster::by_tile(mask.width(), mask.height(), |tx, ty| {
+        let was = mask.tile(tx, ty).map(|t| t.px.read());
+        let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[3] = 255 - was.as_ref().and_then(|w| w.get(i * 4 + 3)).copied().unwrap_or(0);
+        }
+        px.iter().any(|v| *v != 0).then_some(px)
+    })
+}
+
+/// `p` for the box `from` instead of its own: every point still goes where it did. None when a corner of
+/// it would go past the horizon.
+fn over(p: &Placement, from: [f32; 4]) -> Option<Placement> {
+    let mut out = Placement { from, ..*p };
+    if p.quad.is_some() {
+        let h = p.projective()?;
+        let [a, b, c, d] = out.box_corners().map(|q| h.apply(q));
+        let quad = [a?, b?, c?, d?];
+        out.quad = Some(quad);
+        // (folded over where the box itself isn't)
+        let way = |q: &[Vec2; 4]| (q[1] - q[0]).cross(q[2] - q[0]).signum();
+        let near = quad.iter().all(|q| q.is_finite() && q.x.abs() < 1e6 && q.y.abs() < 1e6);
+        return (near && Some(way(&quad)) == p.quad.as_ref().map(way)).then_some(out);
+    }
+    let c = out.centre();
+    out.offset = p.map().apply(c) - c;
+    Some(out)
+}
+
 /// Where a transform stood: its placement, its mesh and its reference point.
 #[derive(Clone, PartialEq)]
 struct Stage {
@@ -316,6 +381,122 @@ struct Stage {
 }
 
 impl Transforming {
+    /// `taken` where the transform stands, laid over `under`; `whole`: with what lands off the canvas. A
+    /// mask is placed whole, not only what of it lies in the box.
+    fn placed(&self, taken: &Raster, under: &Raster, mask: bool, whole: bool) -> Raster {
+        match (&self.puppet, &self.mesh) {
+            (Some(pp), _) => puppet::place_puppet_in(taken, under, &pp.mesh, &pp.now, &pp.order(), whole),
+            (None, Some(m)) => transform::place_mesh_in(taken, under, self.placement.from, m, self.interp, whole),
+            (None, None) => {
+                let canvas = [0.0, 0.0, taken.width() as f32, taken.height() as f32];
+                let p = mask.then(|| over(&self.placement, canvas)).flatten().unwrap_or(self.placement);
+                transform::place_in(taken, under, &p, self.interp, whole)
+            }
+        }
+    }
+
+    /// Where the transform takes canvas point `p`.
+    fn takes(&self, p: Vec2) -> Vec2 {
+        let Some(m) = &self.mesh else {
+            return self.placement.projective().and_then(|h| h.apply(p)).unwrap_or(p);
+        };
+        let [x0, y0, x1, y1] = self.placement.from;
+        let (w, h) = ((x1 - x0).max(1e-3), (y1 - y0).max(1e-3));
+        let (u, v) = ((p.x - x0) / w, (p.y - y0) / h);
+        let (iu, iv) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+        // (past the mesh's edge as the box as a whole goes)
+        let by = self.linear();
+        m.map(iu, iv) + by.right * ((u - iu) * w) + by.down * ((v - iv) * h)
+    }
+
+    /// What it does to sizes and turns.
+    fn linear(&self) -> Linear {
+        let to = if self.mesh.is_some() { self.corners() } else { self.placement.corners() };
+        Linear::of(self.placement.from, to)
+    }
+
+    /// Part `p` laid on its layer of `doc` as the transform stands, for the screen that shows `seen`; none:
+    /// for good, what a layer keeps carried along and its picture drawn from that.
+    fn lay(&self, p: &Part, doc: &mut Document, seen: Option<Seen>) {
+        let kept = seen.is_none();
+        let Some(was) = self.before.document.layer(p.layer) else { return };
+        let dpi = doc.dpi;
+        let frame = was.frame.is_some();
+        match p.what {
+            What::Gradient => {
+                if let Some(l) = doc.layer_mut(p.layer) {
+                    l.gradient.clone_from(&was.gradient);
+                    carry(l, &|q| self.takes(q), self.linear(), dpi);
+                }
+            }
+            What::Drawn if kept => {
+                let Some(l) = doc.layer_mut(p.layer) else { return };
+                let mut own = Layer { children: std::mem::take(&mut l.children), ..was.clone() };
+                own.mask.clone_from(&l.mask);
+                carry(&mut own, &|q| self.takes(q), self.linear(), dpi);
+                if self.keep_original {
+                    // (GUESS: a text, a placed picture, frames and focus lines are one of a kind: they go along)
+                    own.strokes.splice(0..0, was.strokes.iter().cloned());
+                    own.balloons.splice(0..0, was.balloons.iter().cloned());
+                }
+                *l = own;
+                if frame { doc.refresh_frame(p.layer) } else { doc.redraw(p.layer) }
+            }
+            // (drawn again from its frames)
+            What::Mask { .. } if kept && frame => {}
+            What::Mask { shown } => {
+                let under = if self.keep_original { &p.taken } else { &p.rest };
+                let now = self.placed(&p.taken, under, true, false);
+                if let Some(m) = doc.layer_mut(p.layer).and_then(|l| l.mask.as_mut()) {
+                    m.hidden = if shown { turned_over(&now) } else { now };
+                }
+            }
+            What::Painted | What::Drawn => {
+                // (what of a placed picture lies past the canvas's edge comes in: a draft of it)
+                if let Some(seen) = seen.filter(|_| past_edges(was))
+                    && let Some(l) = doc.layer_mut(p.layer)
+                {
+                    let mut own = was.clone();
+                    carry(&mut own, &|q| self.takes(q), self.linear(), dpi);
+                    if let Some(m) = &own.material {
+                        l.pixels = m.draft(&l.pixels, seen.area, seen.shrink);
+                    }
+                    return;
+                }
+                // Keep original image: laid over the layer as it was, not over what the drawing left (what
+                // is one of a kind goes along instead)
+                let doubles = p.what == What::Painted || !was.strokes.is_empty() || !was.balloons.is_empty();
+                let under = if self.keep_original && doubles { &was.pixels } else { &p.rest };
+                let now = self.placed(&p.taken, under, false, kept);
+                if let Some(l) = doc.layer_mut(p.layer) {
+                    l.pixels = now;
+                }
+            }
+        }
+    }
+
+    /// The layers of `doc` it worked on as they were before.
+    fn put_back(&self, doc: &mut Document) {
+        for p in &self.parts {
+            let (Some(was), Some(l)) = (self.before.document.layer(p.layer), doc.layer_mut(p.layer)) else { continue };
+            match p.what {
+                What::Painted | What::Drawn => l.pixels = was.pixels.clone(),
+                What::Gradient => l.gradient.clone_from(&was.gradient),
+                What::Mask { .. } => l.mask.clone_from(&was.mask),
+            }
+        }
+    }
+
+    /// What the canvas shows in the document's place, while anything does.
+    pub(super) fn shown(&self) -> Option<&Document> {
+        self.stand.as_ref().filter(|_| !self.keep_original).map(Stand::shown)
+    }
+
+    /// The layers it works on.
+    fn layers(&self) -> Vec<LayerId> {
+        self.parts.iter().map(|p| p.layer).collect()
+    }
+
     fn stage(&self) -> Stage {
         Stage {
             placement: self.placement,
@@ -409,22 +590,87 @@ const HANDLES: [(f32, f32); 8] =
     [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)];
 
 impl Editor {
-    /// Starts a transform of the chosen layer (the selected part when something is selected),
-    /// mirrored across or down when asked; false when there is nothing to transform.
+    /// Starts a transform of the chosen layers, a folder with what it holds (the selected part when
+    /// something is selected), mirrored across or down when asked; false when there is nothing to
+    /// transform.
     pub fn transform_begin(&mut self, mirror: (bool, bool)) -> bool {
+        self.transform_begin_as(mirror, Act::Transform)
+    }
+
+    /// The pictures of `targets` a transform takes along, the box round them and
+    /// their outline.
+    #[allow(clippy::type_complexity)]
+    fn transform_parts(&self, targets: &[Target]) -> Option<(Vec<Part>, [f32; 4], Vec<Vec2>)> {
+        let sel = self.selection.as_ref().map(|s| s.selection.clone());
+        let mut parts = Vec::new();
+        let mut boxes: Vec<[f32; 4]> = Vec::new();
+        let mut drawn = Vec::new();
+        for t in targets {
+            let Some(l) = self.document.layer(t.layer) else { continue };
+            let (w, h) = (l.pixels.width(), l.pixels.height());
+            let layer = l.id;
+            if t.own && l.kind == LayerKind::Gradient {
+                parts.push(Part { layer, what: What::Gradient, taken: Raster::new(w, h), rest: Raster::new(w, h) });
+            } else if t.own {
+                let (taken, rest, bounds) = transform::split(&l.pixels, sel.as_ref());
+                let what = if l.kind == LayerKind::Raster { What::Painted } else { What::Drawn };
+                // (frames without a line of their own go by what they hold open)
+                let bounds = bounds.or_else(|| {
+                    let b = shown_part(&l.mask.as_ref().filter(|_| l.frame.is_some())?.hidden, None);
+                    (!b.is_empty()).then_some([b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32])
+                });
+                if let Some(b) = bounds {
+                    boxes.push(b);
+                    if l.shows() || targets.len() == 1 {
+                        drawn.extend(outline(&taken, b));
+                    }
+                    parts.push(Part { layer, what, taken, rest });
+                } else {
+                    continue;
+                }
+            }
+            if let Some(m) = l.mask.as_ref().filter(|_| t.mask) {
+                // a mask of its own (being worked on, or a fill's): the part it shows is what goes along
+                let alone = !t.own || l.covers_all();
+                if alone && !l.is_folder() || targets.len() == 1 && !t.own {
+                    if m.hidden.is_clear() {
+                        continue;
+                    }
+                    let b = shown_part(&m.hidden, None);
+                    if !b.is_empty() {
+                        let b = [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
+                        boxes.push(b);
+                        drawn.extend([
+                            Vec2::new(b[0], b[1]),
+                            Vec2::new(b[2], b[1]),
+                            Vec2::new(b[2], b[3]),
+                            Vec2::new(b[0], b[3]),
+                        ]);
+                    }
+                }
+                // hidden round its edges: hidden past them too
+                let ends = [(0, 0), (w.max(1) - 1, 0), (0, h.max(1) - 1), (w.max(1) - 1, h.max(1) - 1)];
+                let shown = ends.iter().filter(|(x, y)| m.hidden.pixel(*x, *y)[3] > 127).count() > 2;
+                let taken = if shown { turned_over(&m.hidden) } else { m.hidden.clone() };
+                parts.push(Part { layer, what: What::Mask { shown }, taken, rest: Raster::new(w, h) });
+            }
+        }
+        // (the hidden ones' too: what lies outside the box isn't placed)
+        let from = boxes.into_iter().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+        Some((parts, from, drawn))
+    }
+
+    fn transform_begin_as(&mut self, mirror: (bool, bool), act: Act) -> bool {
         if self.transform.is_some() {
             return true;
         }
-        let ok = self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && !l.fixed());
-        if !ok || self.on_mask {
+        if !self.can_act(act) {
             return false;
         }
         self.end_work();
         self.job = None;
-        let sel = self.selection.as_ref().map(|s| s.selection.clone());
-        let Some(pixels) = self.document.layer(self.layer).map(|l| l.pixels.clone()) else { return false };
-        let (taken, rest, bounds) = transform::split(&pixels, sel.as_ref());
-        let Some(from) = bounds else { return false };
+        let targets = self.acted_on(act);
+        let Some((parts, from, drawn)) = self.transform_parts(&targets) else { return false };
         let mut placement = Placement::new(from);
         if mirror.0 {
             placement.scale.0 = -1.0;
@@ -432,13 +678,14 @@ impl Editor {
         if mirror.1 {
             placement.scale.1 = -1.0;
         }
-        let drawn = outline(&taken, from);
         let before = self.snapshot();
+        let stand = if self.selection.is_none() { Stand::of(&self.document, &targets) } else { None };
         self.transform = Some(Transforming {
             before,
-            layer: self.layer,
-            taken,
-            rest,
+            parts,
+            stand,
+            drafted: None,
+            shape: None,
             placement,
             interp: Interp::default(),
             keep_aspect: true,
@@ -495,11 +742,26 @@ impl Editor {
     /// Starts Puppet warp on the chosen layer: a mesh over its drawing at Standard density, widened
     /// by the expansion, no pins yet.
     pub fn transform_begin_puppet(&mut self) -> bool {
-        if self.transform.is_some() || !self.transform_begin((false, false)) {
+        if self.transform.is_some() || !self.transform_begin_as((false, false), Act::Bend) {
             return false;
         }
+        let (w, h, dpi) = (self.document.width, self.document.height, self.document.dpi);
         if let Some(t) = self.transform.as_mut() {
-            let mesh = PuppetMesh::over(&t.taken, t.placement.from, 1, PUPPET_EXPAND);
+            let painted: Vec<&Raster> = t.parts.iter().filter(|p| p.what == What::Painted).map(|p| &p.taken).collect();
+            let shape = match painted.as_slice() {
+                [only] => (*only).clone(),
+                [] => t.parts.first().map_or_else(|| Raster::new(w, h), |p| p.taken.clone()),
+                several => {
+                    let one = |(i, r): (usize, &&Raster)| {
+                        let mut l = Layer::new(i as LayerId, String::new(), LayerKind::Raster, w, h);
+                        l.pixels = (*r).clone();
+                        l
+                    };
+                    compose_layers(&several.iter().enumerate().map(one).collect::<Vec<_>>(), w, h, dpi)
+                }
+            };
+            let mesh = PuppetMesh::over(&shape, t.placement.from, 1, PUPPET_EXPAND);
+            t.shape = Some(shape);
             let now = mesh.rest.clone();
             t.puppet = Some(Puppet {
                 mesh,
@@ -534,7 +796,7 @@ impl Editor {
     ) {
         let Some(t) = self.transform.as_mut() else { return };
         let was = t.stage();
-        let (taken, from) = (&t.taken, t.placement.from);
+        let (Some(taken), from) = (&t.shape, t.placement.from) else { return };
         let Some(pp) = t.puppet.as_mut() else { return };
         let density = density.map_or(pp.density, |d| d.min(puppet::DENSITY_AREA.len() - 1));
         let expand = expand
@@ -778,23 +1040,32 @@ impl Editor {
         self.changed();
     }
 
-    /// The transform laid on its layer; `whole`: with what lands off the canvas, to be kept.
-    pub(super) fn lay_transform(&mut self, whole: bool) {
-        let Some(t) = &self.transform else { return };
-        // Keep original image: laid over the layer as it was, not over what the drawing left
-        let under = match t.before.document.layer(t.layer) {
-            Some(l) if t.keep_original => &l.pixels,
-            _ => &t.rest,
-        };
-        let pixels = match (&t.puppet, &t.mesh) {
-            (Some(pp), _) => puppet::place_puppet_in(&t.taken, under, &pp.mesh, &pp.now, &pp.order(), whole),
-            (None, Some(m)) => transform::place_mesh_in(&t.taken, under, t.placement.from, m, t.interp, whole),
-            (None, None) => transform::place_in(&t.taken, under, &t.placement, t.interp, whole),
-        };
-        let id = t.layer;
-        if let Some(l) = self.document.layer_mut(id) {
-            l.pixels = pixels;
+    /// Whether a placed picture shows as a draft made for another view of the canvas.
+    pub(super) fn transform_draft_is_old(&self) -> bool {
+        self.transform.as_ref().and_then(|t| t.drafted).is_some_and(|seen| seen != self.adjust_seen())
+    }
+
+    /// The transform laid on its layers; `kept`: for good, with what lands off the canvas. Shown only, and
+    /// with many big layers, it is laid on what stands in for the document instead.
+    pub(super) fn lay_transform(&mut self, kept: bool) {
+        let seen = (!kept).then(|| self.adjust_seen());
+        let Some(mut t) = self.transform.take() else { return };
+        match t.stand.take() {
+            Some(mut stand) if !kept && !t.keep_original => {
+                let blank = Raster::new(self.document.width, self.document.height);
+                stand.lay(&|r, mask| t.placed(r, &blank, mask, false));
+                t.stand = Some(stand);
+            }
+            stand => {
+                t.stand = stand;
+                for p in &t.parts {
+                    t.lay(p, &mut self.document, seen);
+                }
+                let drafts = |p: &Part| t.before.document.layer(p.layer).is_some_and(past_edges);
+                t.drafted = seen.filter(|_| t.parts.iter().any(drafts));
+            }
         }
+        self.transform = Some(t);
     }
 
     /// Changes the transform's placement and settings (`f`), shown at once.
@@ -920,11 +1191,8 @@ impl Editor {
         }
         let Some(t) = self.transform.take() else { return false };
         if unchanged {
-            // nothing changed: the layer as it was
-            let was = t.before.document.layer(t.layer).map(|b| b.pixels.clone());
-            if let (Some(was), Some(l)) = (was, self.document.layer_mut(t.layer)) {
-                l.pixels = was;
-            }
+            // nothing changed: the layers as they were
+            t.put_back(&mut self.document);
             self.changed();
             return false;
         }
@@ -954,28 +1222,25 @@ impl Editor {
         true
     }
 
-    /// Puts the layer back as it was.
+    /// Puts the layers back as they were.
     pub fn transform_cancel(&mut self) -> bool {
         let Some(t) = self.transform.take() else { return false };
-        let id = t.layer;
-        if let (Some(was), Some(l)) =
-            (t.before.document.layer(id).map(|l| l.pixels.clone()), self.document.layer_mut(id))
-        {
-            l.pixels = was;
-        }
+        t.put_back(&mut self.document);
         self.changed();
         true
     }
 
     /// The document as a file or the recovery data keeps it. A transform under way or a filter being set
-    /// isn't in it: its layer is kept as it was before, as calling it off leaves it (what it shows is the
+    /// isn't in it: its layers are kept as they were before, as calling it off leaves it (what it shows is the
     /// document's only once it is confirmed, which counts as a change to save). Nor is what the object tool
     /// drags just then, whose picture may be a draft.
     pub(crate) fn document_to_keep(&self) -> craftstudiopaint_engine::document::Document {
         let mut d = self.document.clone();
-        let moved = self.transform.as_ref();
-        let moved = moved.and_then(|t| t.before.document.layer(t.layer).map(|l| (t.layer, &l.pixels)));
-        for (id, was) in moved.into_iter().chain(self.adjusted()) {
+        if let Some(t) = &self.transform {
+            t.put_back(&mut d);
+        }
+        self.moved_put_back(&mut d);
+        for (id, was) in self.adjusted() {
             if let Some(l) = d.layer_mut(id) {
                 l.pixels = was.clone();
             }
@@ -1275,12 +1540,12 @@ impl Editor {
         // what the box or a handle snaps to, unless Ctrl lets it go (read)
         let snap = match self.transform.as_ref() {
             Some(t) if self.snapping_now() && t.mesh.is_none() && t.puppet.is_none() => {
-                Some((t.snap_cache.clone().unwrap_or_else(|| self.snap_targets(t.layer)), self.snap_reach()))
+                Some((t.snap_cache.clone().unwrap_or_else(|| self.snap_targets(&t.layers())), self.snap_reach()))
             }
             _ => None,
         };
         // the angle a turn snaps to (a parallel ruler's), unless Ctrl lets it go (read)
-        let turn_ref = self.transform.as_ref().and_then(|t| self.turn_reference(t.layer));
+        let turn_ref = self.transform.as_ref().and_then(|_| self.turn_reference(self.layer));
         let objects = self.snapping.objects;
         let view = self.to_screen();
         let Some(t) = self.transform.as_mut() else { return };

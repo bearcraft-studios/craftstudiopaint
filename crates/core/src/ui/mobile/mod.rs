@@ -578,7 +578,7 @@ fn side_bubbles(out: &mut Out, ui: &mut Ui, e: &Editor, f: &Frame, th: &Theme, l
 /// The tool in hand has a brush size and an opacity (only a tool that draws; a selection by hand, a fill, a
 /// line's figure: plain grey bubbles, measured).
 fn takes_size(ui: &Ui, e: &Editor) -> bool {
-    palettes::slot_mode(ui.slot) == ToolMode::Draw && palettes::paints(e)
+    e.liquify_in_hand() || (palettes::slot_mode(ui.slot) == ToolMode::Draw && palettes::paints(e))
 }
 
 /// The brush size's and the opacity's bubbles and sliders.
@@ -606,7 +606,7 @@ fn bubble(out: &mut Out, ui: &mut Ui, e: &Editor, k: u8, (cx, y): (f32, f32), dr
         return;
     }
     let (top, bottom) = if k == 0 {
-        let size = e.settings().size_px();
+        let size = e.tool_size();
         out.disc(cx, y, BUBBLE, lk.bubble);
         (if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") }, "px")
     } else {
@@ -631,7 +631,7 @@ fn opacity_track(out: &mut Out, ui: &mut Ui, e: &Editor, track: R) {
 fn slider_track(out: &mut Out, ui: &mut Ui, e: &Editor, k: u8, hit: R, track: R, th: &Theme) {
     let cx = track.x + track.w / 2.0;
     let (t, id) = if k == 0 {
-        let size = e.settings().size_px();
+        let size = e.tool_size();
         let t = crate::panels::slider_position(
             craftstudiopaint_engine::subtool::MIN_SIZE,
             craftstudiopaint_engine::subtool::MAX_SIZE,
@@ -885,7 +885,7 @@ impl Ui {
     pub(crate) fn phone_step(&mut self, e: &mut Editor, k: u8, i: u8) {
         let by = [10.0, 1.0, -1.0, -10.0].get(usize::from(i)).copied().unwrap_or(0.0);
         if k == 0 {
-            e.set_brush_size(((e.settings().size_px() * 10.0 + by).round() / 10.0).max(0.1));
+            e.set_tool_size(((e.tool_size() * 10.0 + by).round() / 10.0).max(0.1));
         } else {
             e.set_opacity(((e.settings().ink.opacity + by).round() / 100.0).clamp(0.01, 1.0));
         }

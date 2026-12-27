@@ -734,7 +734,7 @@ fn half_square(out: &mut Out, r: R, c: f32, upper: bool, rgb: u32) {
 
 /// The two sliders, each on its track and with its value box; `reach` is how tall a press finds them.
 fn sliders(out: &mut Out, e: &Editor, at: [(R, R); 2], reach: f32, px: f32, light: bool) {
-    let size = e.settings().size_px();
+    let size = e.tool_size();
     let opacity = e.settings().ink.opacity / 100.0;
     for ((t, b), (id, at, text)) in at.into_iter().zip([
         (SliderId::SimpleSize, size_position(size), format!("{size:.1}")),

@@ -1994,7 +1994,7 @@ mod tests {
         // a kept size past the range comes back within it
         let mut e = Editor::new(craftstudiopaint_engine::document::Document::new(10, 10, 72));
         e.set_liquify_json(&json!({ "size": 9000.0, "mode": 99 }));
-        assert_eq!((e.liquify().size, e.liquify().mode), (1000.0, LiquifyMode::Push));
+        assert_eq!((e.liquify().size, e.liquify().mode), (2000.0, LiquifyMode::Push));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

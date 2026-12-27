@@ -488,11 +488,11 @@ impl Editor {
         Some(bounds(&corners))
     }
 
-    /// What a transform of layer `own` snaps to as View › Snap says: the canvas's box; the boxes
+    /// What a transform of layers `own` snaps to as View › Snap says: the canvas's box; the boxes
     /// of the objects on the other layers shown (with their folders) and of the parallel and radial
     /// curve special rulers on the layers shown that overlap the view (read; see `object_boxes`); the grid's lines (its divisions too, as strokes snap: GUESS) while it
     /// shows; a free mode's box's corners are added by the drag.
-    pub(crate) fn snap_targets(&self, own: LayerId) -> Targets {
+    pub(crate) fn snap_targets(&self, own: &[LayerId]) -> Targets {
         let mut t = Targets::default();
         let doc = &self.document;
         if self.snapping.canvas {
@@ -514,7 +514,7 @@ impl Editor {
                 });
                 t.boxes.extend(curves.filter(|b| b.iter().all(|v| v.is_finite())).filter(in_view));
             }
-            for l in shown.into_iter().filter(|l| l.id != own) {
+            for l in shown.into_iter().filter(|l| !own.contains(&l.id)) {
                 t.boxes.extend(object_boxes(l, doc.dpi).into_iter().filter(in_view));
             }
         }
@@ -538,17 +538,14 @@ impl Editor {
         }
         // the rulers strokes on the layer follow (read: those that apply to the layer worked on;
         // GUESS: ours act on their own layer alone)
-        if self.snap_rulers
-            && let Some(l) = doc.layer(own)
-        {
-            t.rulers.extend(l.rulers.iter().filter(|r| r.snaps()).cloned());
+        let rulers = || own.iter().filter_map(|id| doc.layer(*id)).flat_map(|l| l.rulers.iter());
+        if self.snap_rulers {
+            t.rulers.extend(rulers().filter(|r| r.snaps()).cloned());
         }
         // the perspective rulers a free mode's corner takes lines from (read: those that apply to
         // the layer, Snap to special rulers on; GUESS: as the rulers, the layer's own)
-        if self.snap_special
-            && let Some(l) = doc.layer(own)
-        {
-            t.perspective.extend(l.rulers.iter().filter(|r| matches!(r, Ruler::Perspective { .. })).cloned());
+        if self.snap_special {
+            t.perspective.extend(rulers().filter(|r| matches!(r, Ruler::Perspective { .. })).cloned());
         }
         t
     }
@@ -684,16 +681,16 @@ mod tests {
         layer.kind = LayerKind::Image;
         layer.material = Some(craftstudiopaint_engine::image_layer::ImageMaterial::new(pic, 320.0, 40.0));
         e.document.layers.push(layer);
-        assert_eq!(e.snap_targets(id).boxes, [[320.0, 40.0, 380.0, 90.0]]);
+        assert_eq!(e.snap_targets(&[id]).boxes, [[320.0, 40.0, 380.0, 90.0]]);
         let g = drag(&mut e, (150.0, 130.0), (167.0, 130.0), 1.0);
         assert_eq!(placed(&e), [120.0, 100.0, 320.0, 200.0]);
         assert!(same(&g, &[line(&e, (320.0, 40.0), (320.0, 200.0))]), "{g:?}");
         // hidden, or Snap to objects off: not snapped to
         e.set_snap_objects(false);
-        assert!(e.snap_targets(id).boxes.is_empty());
+        assert!(e.snap_targets(&[id]).boxes.is_empty());
         e.set_snap_objects(true);
         e.document.layer_mut(9999).unwrap().visible = false;
-        assert!(e.snap_targets(id).boxes.is_empty());
+        assert!(e.snap_targets(&[id]).boxes.is_empty());
         // a handle: the top right corner dragged to (350, 104), the aspect free, takes no other
         // corner's line in Scale/Rotate (read)
         let mut e = boxed();
@@ -762,12 +759,12 @@ mod tests {
         rulers.push(Ruler::ParallelCurve { points: curve.clone(), curve: 0 });
         rulers.push(Ruler::RadialCurve { centre: Vec2::new(200.0, 150.0), points: curve, curve: 0 });
         rulers.push(Ruler::Parallel { a: Vec2::ZERO, b: Vec2::new(10.0, 10.0) });
-        assert_eq!(e.snap_targets(id).boxes, [[20.0, 30.0, 90.0, 50.0]; 2]);
+        assert_eq!(e.snap_targets(&[id]).boxes, [[20.0, 30.0, 90.0, 50.0]; 2]);
         // a moved box's left side 3 px from the curves' right: there
         drag(&mut e, (150.0, 130.0), (143.0, 130.0), 1.0);
         assert_eq!(placed(&e), [90.0, 100.0, 290.0, 200.0]);
         e.set_snap_objects(false);
-        assert!(e.snap_targets(id).boxes.is_empty());
+        assert!(e.snap_targets(&[id]).boxes.is_empty());
     }
 
     #[test]
@@ -942,9 +939,9 @@ mod tests {
         balloons.balloons.push(balloon);
         e.document.layers.push(balloons.clone());
         let round = [250.0, 200.0, 330.0, 285.0];
-        assert_eq!(e.snap_targets(raster).boxes, vec![line, tb, round]);
+        assert_eq!(e.snap_targets(&[raster]).boxes, vec![line, tb, round]);
         // the layer being transformed, the raster layer's drawing: none
-        assert_eq!(e.snap_targets(vector).boxes, vec![tb, round]);
+        assert_eq!(e.snap_targets(&[vector]).boxes, vec![tb, round]);
         // in a hidden folder, or hidden: none
         e.document.layers.pop();
         let mut folder = balloons.clone();
@@ -955,19 +952,19 @@ mod tests {
         folder.children = vec![balloons];
         e.document.layers.push(folder);
         e.document.layer_mut(text).unwrap().visible = false;
-        assert_eq!(e.snap_targets(raster).boxes, vec![line]);
+        assert_eq!(e.snap_targets(&[raster]).boxes, vec![line]);
         e.document.layer_mut(text).unwrap().visible = true;
         e.document.layer_mut(9002).unwrap().visible = true;
-        assert_eq!(e.snap_targets(raster).boxes, vec![line, tb, round]);
+        assert_eq!(e.snap_targets(&[raster]).boxes, vec![line, tb, round]);
         // Snap to objects off: none
         e.set_snap_objects(false);
-        assert!(e.snap_targets(raster).boxes.is_empty());
+        assert!(e.snap_targets(&[raster]).boxes.is_empty());
         // out of the view (zoomed in on the top left): not taken
         e.set_snap_objects(true);
         e.zoom_to(e.zoom() * 8.0, e.to_screen().apply(Vec2::ZERO));
         let v = e.view_box().unwrap();
         assert!(v[2] < 60.0 && v[3] < 40.0, "{v:?}");
-        let boxes = e.snap_targets(raster).boxes;
+        let boxes = e.snap_targets(&[raster]).boxes;
         assert!(boxes.contains(&line) && !boxes.contains(&round), "{boxes:?}");
     }
 

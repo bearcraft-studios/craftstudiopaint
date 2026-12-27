@@ -2322,7 +2322,7 @@ fn brush_sizes(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let rows = SIZE_STEPS.len().div_ceil(cols);
     let offset = scroll_list(out, ui, ScrollId::BrushSizes, r, rows as f32 * cell_h, th);
     let w = (r.w - if rows as f32 * cell_h > r.h { 8.0 } else { 0.0 }) / cols as f32;
-    let now = e.settings().size_px();
+    let now = e.tool_size();
     for (i, size) in SIZE_STEPS.iter().enumerate() {
         let (c, row) = (i % cols, i / cols);
         let cell = R::new(r.x + c as f32 * w, r.y + row as f32 * cell_h - offset, w, cell_h);
@@ -3455,7 +3455,7 @@ fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.text(line(look.unit_dy), bottom, size, th.readout_text, Align::Centre);
     };
     // the brush size: its readout and a slider (the top the biggest)
-    let size = e.settings().size_px();
+    let size = e.tool_size();
     let y0 = r.y + look.top + disc_r;
     let label = if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") };
     out.disc(cx, y0, disc_r, th.readout);
@@ -4307,8 +4307,12 @@ pub(super) fn layer_list(
             Drop::Above => out.rect(R::new(t.x, t.y - 2.0, t.w, 2.0), LAYER_DROP),
             Drop::Below => out.rect(R::new(t.x, t.bottom(), t.w, 2.0), LAYER_DROP),
         }
-        if let Some(r) = p.rows.iter().find(|r| r.id == id) {
-            let ghost = R::new(view.x, py - row_h / 2.0, w, row_h - cols.line);
+        // (each layer that goes along, as they stand in the list; the dragged one at the pointer)
+        let along = e.dragged_layers(id);
+        let rows: Vec<_> = p.rows.iter().filter(|r| along.contains(&r.id)).collect();
+        let own = rows.iter().position(|r| r.id == id).unwrap_or(0);
+        for (k, r) in rows.iter().enumerate() {
+            let ghost = R::new(view.x, py + (k as f32 - own as f32 - 0.5) * row_h, w, row_h - cols.line);
             out.rect_a(ghost, 0x80606A80, 0.0);
             out.text(
                 R::new(ghost.x + 84.0, ghost.y + 16.0, ghost.w - 88.0, 16.0),

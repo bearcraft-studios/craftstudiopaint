@@ -7,12 +7,15 @@
 
 use std::sync::Arc;
 
-use craftstudiopaint_engine::document::{Layer, LayerId, LayerKind};
+use craftstudiopaint_engine::document::{Document, Layer, LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::vector::{self, VectorStroke};
 
+use super::acting::{Act, Target};
 use super::layering::Picked;
+use super::previewing::Seen;
+use super::standing::{Stand, past_edges};
 use super::{Editor, Snapshot};
 
 /// How far (interface units) a press may land from a line, a point or a handle and still take it.
@@ -33,6 +36,17 @@ pub(super) enum ObjDrag {
     Turn { centre: Vec2, from_angle: f32 },
     /// A raster layer's pixels moved, from the layer as it was.
     Pixels { layer: LayerId, from: Vec2, was: Box<craftstudiopaint_engine::document::Layer> },
+    /// Several layers moved together, or a folder with what it holds: from where, the screen point
+    /// pressed, how far so far, what stands in for the document when they are many and big, and the view a
+    /// placed picture among them was last drawn for.
+    Layers {
+        from: Vec2,
+        pressed: Vec2,
+        targets: Vec<Target>,
+        by: (i32, i32),
+        stand: Option<Box<Stand>>,
+        drafted: Option<Seen>,
+    },
     /// A perspective ruler's handle dragged, from the ruler as it was (its place among the
     /// layer's rulers).
     Perspective { ruler: usize, grab: PerspectiveGrab, from: Vec2, was: Ruler },
@@ -89,6 +103,16 @@ pub(super) struct ObjectDrag {
     pub(super) before: Snapshot,
 }
 
+impl ObjectDrag {
+    /// What the canvas shows in the document's place, while anything does.
+    pub(super) fn shown(&self) -> Option<&Document> {
+        match &self.kind {
+            ObjDrag::Layers { stand, .. } => stand.as_deref().map(Stand::shown),
+            _ => None,
+        }
+    }
+}
+
 /// The handles' places round a box, as shares of its width and height from its middle (−1..1),
 /// clockwise from the top left (as the transform's).
 const HANDLES: [(f32, f32); 8] =
@@ -139,7 +163,7 @@ impl Editor {
 
     /// The object tool's box and points on the screen (none when nothing is picked).
     pub fn object_frame(&self) -> Option<ObjectFrame> {
-        if self.comic_pick.is_some() {
+        if self.comic_pick().is_some() {
             return self.comic_frame();
         }
         let lines = self.picked_lines();
@@ -351,6 +375,34 @@ impl Editor {
     /// (picked, or added to or taken from those picked by the selection mode or Shift), else
     /// (unless `lines_only`) the layer drawn there.
     fn object_press_with(&mut self, at: Vec2, lines_only: bool) -> bool {
+        self.object_press_on(at, lines_only, !lines_only)
+    }
+
+    /// The chosen layers, or the chosen folder, taken along from canvas point `p` (screen point `at`)
+    /// when one of them is drawn there.
+    fn layers_press(&mut self, at: Vec2, p: Vec2) -> bool {
+        // (a frame folder alone: its frames are what the tool works)
+        if !self.acts_on_several() || (self.others.is_empty() && self.chosen_frame().is_some()) {
+            return false;
+        }
+        let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+        let free = |id: &LayerId| self.document.layer(*id).is_some_and(|l| l.shows() && !l.fixed());
+        let mut chosen = self.document.outermost(&self.selected_layers()).into_iter().filter(free);
+        if !chosen.any(|id| self.document.drawn_in(id, x, y)) {
+            return false;
+        }
+        let targets = self.acted_on(Act::Move);
+        if targets.is_empty() {
+            return false;
+        }
+        self.unpick();
+        let stand = Stand::of(&self.document, &targets).map(Box::new);
+        let kind = ObjDrag::Layers { from: p, pressed: at, targets, by: (0, 0), stand, drafted: None };
+        self.object_start(kind, Vec::new())
+    }
+
+    /// [`Editor::object_press_with`]; `several`: the chosen layers go along together.
+    fn object_press_on(&mut self, at: Vec2, lines_only: bool, several: bool) -> bool {
         self.end_stroke();
         self.lay_waiting();
         self.object_drag = None;
@@ -401,6 +453,9 @@ impl Editor {
         }
         // Shift adds the line pressed (measured), as the selection mode's add does
         let mode = if self.held.0 { 1 } else { self.object_select };
+        if mode == 0 && several && self.layers_press(at, p) {
+            return true;
+        }
         if mode != 0 {
             let layer = self.picked.as_ref().map_or(self.layer, |pk| pk.layer);
             let hit = self
@@ -426,7 +481,7 @@ impl Editor {
             }
         }
         // the picked lines: a control point, a handle, the turning handle, or inside the box
-        if self.comic_pick.is_none()
+        if self.comic_pick().is_none()
             && let Some(frame) = self.object_frame()
         {
             let lines = self.picked_lines();
@@ -598,7 +653,7 @@ impl Editor {
             self.frame_moved(&was, grab, delta);
             return;
         }
-        if let ObjDrag::Pixels { from, .. } = &d.kind {
+        if let ObjDrag::Pixels { from, .. } | ObjDrag::Layers { from, .. } = &d.kind {
             let (dx, dy) = ((p.x - from.x).round() as i32, (p.y - from.y).round() as i32);
             self.waiting.moved = Some((dx, dy));
             (self.moves.1, self.moves.2) = (dx, dy);
@@ -631,9 +686,11 @@ impl Editor {
                     .map(|(i, s)| (*i, s.mapped(|x, y| (ax + (x - ax) * kx, ay + (y - ay) * ky), width)))
                     .collect()
             }
-            ObjDrag::Pixels { .. } | ObjDrag::Perspective { .. } | ObjDrag::Frame { .. } | ObjDrag::Area { .. } => {
-                Vec::new()
-            }
+            ObjDrag::Pixels { .. }
+            | ObjDrag::Layers { .. }
+            | ObjDrag::Perspective { .. }
+            | ObjDrag::Frame { .. }
+            | ObjDrag::Area { .. } => Vec::new(),
             ObjDrag::Turn { centre, from_angle } => {
                 let v = p - *centre;
                 let a = v.y.atan2(v.x) - from_angle;
@@ -665,10 +722,38 @@ impl Editor {
         self.changed();
     }
 
-    /// The layer the object tool drags shown moved by `by` from where it was.
-    pub(super) fn lay_move(&mut self, by: (i32, i32)) {
-        if let Some(ObjectDrag { kind: ObjDrag::Pixels { layer, was, .. }, .. }) = &self.object_drag {
-            self.document.shift_pixels(*layer, was, by.0, by.1, self.on_mask);
+    /// The layer, or the layers, the object tool drags shown moved by `to` from where they were.
+    pub(super) fn lay_move(&mut self, to: (i32, i32)) {
+        let seen = self.adjust_seen();
+        match self.object_drag.as_mut() {
+            Some(ObjectDrag { kind: ObjDrag::Pixels { layer, was, .. }, .. }) => {
+                self.document.shift_pixels(*layer, was, to.0, to.1, self.on_mask);
+            }
+            Some(ObjectDrag { kind: ObjDrag::Layers { targets, by, stand, drafted, .. }, before, .. }) => {
+                *by = to;
+                if let Some(stand) = stand {
+                    stand.lay(&|r, _| r.shifted_shown(to.0, to.1));
+                    return;
+                }
+                // (their pictures alone: what draws them follows when it lifts)
+                for t in targets.iter() {
+                    let Some(was) = before.document.layer(t.layer) else { continue };
+                    let had = self.document.layer(t.layer).map(|l| l.pixels.clone());
+                    self.document.shift_pixels(t.layer, was, to.0, to.1, !t.own);
+                    // (what of a placed picture lay past the canvas's edge comes in: a draft of it, as
+                    // when it is dragged alone)
+                    if t.own
+                        && past_edges(was)
+                        && let (Some(mut m), Some(had), Some(l)) =
+                            (was.material.clone(), had, self.document.layer_mut(t.layer))
+                    {
+                        m.centre = m.centre + Vec2::new(to.0 as f32, to.1 as f32);
+                        l.pixels = m.draft(&had, seen.area, seen.shrink);
+                        *drafted = Some(seen);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -676,6 +761,57 @@ impl Editor {
     pub(super) fn lines_dragged_was(&self) -> Option<&Layer> {
         let d = self.object_drag.as_ref().filter(|d| !d.originals.is_empty())?;
         d.before.document.layer(self.picked.as_ref()?.layer)
+    }
+
+    /// How far the layers dragged together are, when a draft among them was made for another view of the
+    /// canvas.
+    pub(super) fn moved_draft_is_old(&self) -> Option<(i32, i32)> {
+        let Some(ObjectDrag { kind: ObjDrag::Layers { by, drafted: Some(seen), .. }, .. }) = &self.object_drag else {
+            return None;
+        };
+        (*seen != self.adjust_seen()).then_some(*by)
+    }
+
+    /// Something else begins while layers are dragged together: they are let go where they are.
+    pub(super) fn moved_let_go(&mut self) {
+        if !matches!(self.object_drag, Some(ObjectDrag { kind: ObjDrag::Layers { .. }, .. })) {
+            return;
+        }
+        self.lay_waiting();
+        match self.object_drag.take() {
+            Some(ObjectDrag { kind: ObjDrag::Layers { targets, by: (0, 0), .. }, before, .. }) => {
+                targets_put_back(&targets, &before.document, &mut self.document);
+                self.mark_changed();
+            }
+            d => {
+                self.object_drag = d;
+                self.object_release();
+            }
+        }
+    }
+
+    /// The layers dragged together put into `doc` as they were before.
+    pub(super) fn moved_put_back(&self, doc: &mut Document) {
+        let Some(ObjectDrag { kind: ObjDrag::Layers { targets, .. }, before, .. }) = &self.object_drag else { return };
+        targets_put_back(targets, &before.document, doc);
+    }
+
+    /// The layers dragged together let go: moved for good, or, when they were only pressed, the press worked
+    /// as one on whatever lies there.
+    fn layers_released(&mut self, pressed: Vec2, targets: &[Target], by: (i32, i32), before: Snapshot) {
+        if by == (0, 0) {
+            targets_put_back(targets, &before.document, &mut self.document);
+            self.object_press_on(pressed, false, false);
+            self.object_release();
+            return;
+        }
+        for t in targets {
+            self.shift_target(&before.document, *t, by.0, by.1);
+        }
+        self.moves.0 = self.moves.0.wrapping_add(1);
+        self.history.record(before, "Move".to_owned());
+        self.edits += 1;
+        self.changed();
     }
 
     /// The object tool's drag ends: one undo step when it changed anything.
@@ -693,6 +829,10 @@ impl Editor {
         self.mark_changed();
         if let ObjDrag::Area { from, to, mode } = d.kind {
             self.object_area_done(from, to, mode);
+            return;
+        }
+        if let ObjDrag::Layers { pressed, targets, by, .. } = &d.kind {
+            self.layers_released(*pressed, targets, *by, d.before);
             return;
         }
         if d.before.document != self.document {
@@ -840,6 +980,16 @@ impl Editor {
     /// Whether a drag with the object tool is under way.
     pub fn object_dragging(&self) -> bool {
         self.object_drag.is_some() || self.comic_dragging() || self.key_dragging()
+    }
+}
+
+/// The pictures and masks of `targets` in `doc` as `was` has them.
+fn targets_put_back(targets: &[Target], was: &Document, doc: &mut Document) {
+    for t in targets {
+        if let (Some(was), Some(l)) = (was.layer(t.layer), doc.layer_mut(t.layer)) {
+            l.pixels = was.pixels.clone();
+            l.mask.clone_from(&was.mask);
+        }
     }
 }
 

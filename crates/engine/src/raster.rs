@@ -546,6 +546,11 @@ impl Raster {
         self.placed(self.width, self.height, dx, dy)
     }
 
+    /// The same for a picture only shown so: without what lies off its edges.
+    pub fn shifted_shown(&self, dx: i32, dy: i32) -> Raster {
+        self.moved_onto(self.width, self.height, dx, dy, false)
+    }
+
     /// Everything of this picture on one of `width` × `height`, moved by whole pixels (`dx`, `dy`),
     /// nothing of it lost: what doesn't fit is kept off the edges.
     pub fn placed(&self, width: u32, height: u32, dx: i32, dy: i32) -> Raster {
@@ -562,15 +567,23 @@ impl Raster {
             }
             return same;
         }
-        let mut made =
-            Moved { on: HashMap::new(), off: HashMap::new(), w: i64::from(out.width), h: i64::from(out.height), keep };
+        let mut made = Moved { off: HashMap::new(), w: i64::from(out.width), h: i64::from(out.height) };
         let (w, h) = (i64::from(self.width), i64::from(self.height));
         let (dx, dy) = (i64::from(dx), i64::from(dy));
         let side = i64::from(TILE);
+        // what comes onto it a tile at a time, several at once; what lies off its edges then by rows
+        out = self.moved_tiles(out.width, out.height, dx, dy);
+        let stays = |x0: i64, y0: i64, right: i64, foot: i64| {
+            let (x, y, right, foot) = (x0 + dx, y0 + dy, right + dx, foot + dy);
+            !keep || (x >= 0 && y >= 0 && right <= i64::from(out.width) && foot <= i64::from(out.height))
+        };
         for ty in 0..self.rows {
             for tx in 0..self.cols {
-                let Some(tile) = self.tile(tx, ty).map(|t| t.px.read()) else { continue };
                 let (x0, y0) = (i64::from(tx) * side, i64::from(ty) * side);
+                if stays(x0, y0, (x0 + side).min(w), (y0 + side).min(h)) {
+                    continue;
+                }
+                let Some(tile) = self.tile(tx, ty).map(|t| t.px.read()) else { continue };
                 for (y, row) in (y0..h).zip(tile.as_chunks::<ROW_BYTES>().0) {
                     let inside = ((w - x0).min(side) * 4) as usize;
                     made.lay(x0 + dx, y + dy, row.get(..inside).unwrap_or(row));
@@ -579,19 +592,50 @@ impl Raster {
         }
         for ((tx, ty), tile) in self.off_tiles() {
             let (x0, y0) = (i64::from(tx) * side, i64::from(ty) * side);
+            if stays(x0, y0, x0 + side, y0 + side) {
+                continue;
+            }
             for (y, row) in (y0..).zip(tile.px.read().as_chunks::<ROW_BYTES>().0) {
                 // (only what is past the edge: the rest of such a tile is the picture's)
                 let from = if (0..h).contains(&y) && x0 >= 0 { (w - x0).clamp(0, side) } else { 0 };
                 made.lay(x0 + from + dx, y + dy, row.get((from * 4) as usize..).unwrap_or(&[]));
             }
         }
-        for ((tx, ty), px) in made.on {
-            out.set_tile(tx, ty, Some(Arc::new(Tile { px: px.into(), version: next_version() })));
-        }
         for ((tx, ty), px) in made.off {
             out.set_off_tile(tx, ty, Tile { px: px.into(), version: next_version() });
         }
         out
+    }
+
+    /// What of the picture, on it and off its edges, comes onto one of `width` × `height` when it is moved by
+    /// whole pixels (`dx`, `dy`).
+    fn moved_tiles(&self, width: u32, height: u32, dx: i64, dy: i64) -> Raster {
+        let side = i64::from(TILE);
+        Raster::by_tile(width, height, |tx, ty| {
+            let (left, top) = (i64::from(tx) * side, i64::from(ty) * side);
+            // the part of this picture that lands on the tile
+            let (x0, x1) = (left - dx, (left + side).min(width.into()) - dx);
+            let (y0, y1) = (top - dy, (top + side).min(height.into()) - dy);
+            let mut px: Option<Box<[u8]>> = None;
+            for (fx, fy) in (y0.div_euclid(side)..=(y1 - 1).div_euclid(side))
+                .flat_map(|fy| (x0.div_euclid(side)..=(x1 - 1).div_euclid(side)).map(move |fx| (fx, fy)))
+            {
+                let (Ok(cx), Ok(cy)) = (i32::try_from(fx), i32::try_from(fy)) else { continue };
+                let Some(tile) = self.tile_at(cx, cy) else { continue };
+                let tile = tile.px.read();
+                let to = px.get_or_insert_with(|| vec![0; TILE_BYTES].into_boxed_slice());
+                let (a, b) = (x0.max(fx * side), x1.min((fx + 1) * side));
+                let bytes = ((b - a) * 4) as usize;
+                for y in y0.max(fy * side)..y1.min((fy + 1) * side) {
+                    let from = (((y.rem_euclid(side)) * side + a.rem_euclid(side)) * 4) as usize;
+                    let at = (((y + dy - top) * side + a + dx - left) * 4) as usize;
+                    if let (Some(to), Some(row)) = (to.get_mut(at..at + bytes), tile.get(from..from + bytes)) {
+                        to.copy_from_slice(row);
+                    }
+                }
+            }
+            px.filter(|p| p.iter().any(|v| *v != 0))
+        })
     }
 
     /// The smallest rectangle holding everything painted, on the picture and off its edges.
@@ -636,22 +680,16 @@ impl Raster {
     }
 }
 
-/// The tiles of a picture `w` × `h` being laid row by row: on it, and off its edges.
+/// The tiles off the edges of a picture `w` × `h`, being laid row by row.
 struct Moved {
-    on: HashMap<(u32, u32), Vec<u8>>,
     off: HashMap<(i32, i32), Vec<u8>>,
     w: i64,
     h: i64,
-    /// Whether what lies off its edges is laid too.
-    keep: bool,
 }
 
 impl Moved {
-    /// Lays `row`'s pixels from (`x`, `y`) on; its clear ones change nothing.
+    /// Lays those of `row`'s pixels from (`x`, `y`) on that lie off the edges; clear ones change nothing.
     fn lay(&mut self, mut x: i64, y: i64, mut row: &[u8]) {
-        if !self.keep && (y < 0 || y >= self.h) {
-            return;
-        }
         let side = i64::from(TILE);
         let ty = y.div_euclid(side);
         while !row.is_empty() {
@@ -666,15 +704,11 @@ impl Moved {
             let at = ((y.rem_euclid(side) * side + x.rem_euclid(side)) * 4) as usize;
             if part.iter().any(|v| *v != 0) {
                 let on = x >= 0 && x < self.w && y >= 0 && y < self.h;
-                let clear = || vec![0; TILE_BYTES];
-                let tile = if on {
-                    Some(self.on.entry((tx as u32, ty as u32)).or_insert_with(clear))
-                } else if let (true, Ok(tx), Ok(ty)) = (self.keep, i32::try_from(tx), i32::try_from(ty)) {
-                    Some(self.off.entry((tx, ty)).or_insert_with(clear))
-                } else {
-                    None
-                };
-                if let Some(to) = tile.and_then(|t| t.get_mut(at..at + bytes)) {
+                if !on
+                    && let (Ok(tx), Ok(ty)) = (i32::try_from(tx), i32::try_from(ty))
+                    && let Some(to) =
+                        self.off.entry((tx, ty)).or_insert_with(|| vec![0; TILE_BYTES]).get_mut(at..at + bytes)
+                {
                     to.copy_from_slice(part);
                 }
             }
@@ -697,6 +731,32 @@ mod tests {
             }
         }
         r
+    }
+
+    #[test]
+    fn a_picture_moved_a_tile_at_a_time_is_as_pixel_by_pixel() {
+        let mut r = told(200, 150);
+        for (x, y) in (0..150).flat_map(|y| (60..135).map(move |x| (x, y))) {
+            r.set_pixel(x, y, [0; 4]);
+        }
+        // and one that holds paint off its edges already, on a tile the edge runs through too
+        let beyond = r.shifted(90, -40);
+        for (r, (dx, dy)) in [&r, &beyond].into_iter().flat_map(|r| {
+            let by = [(1, 0), (64, -64), (-70, 33), (130, 149), (-199, -1), (7, 90), (200, 0), (0, -500)];
+            by.map(|by| (r, by))
+        }) {
+            let (moved, shown) = (r.shifted(dx, dy), r.shifted_shown(dx, dy));
+            for (x, y) in (0..150).flat_map(|y| (0..200).map(move |x| (x, y))) {
+                let want = r.pixel_at(x - dx, y - dy);
+                assert_eq!((moved.pixel_at(x, y), shown.pixel_at(x, y)), (want, want), "{x}, {y} by {dx}, {dy}");
+            }
+            // what lies off is kept, once and nowhere else; nothing of it in the one only shown
+            assert!(moved.shifted(-dx, -dy) == *r, "{dx}, {dy}: back whole");
+            assert!(shown.off_tiles().next().is_none());
+            for (x, y) in (-560..400).step_by(13).flat_map(|y| (-300..500).step_by(7).map(move |x| (x, y))) {
+                assert_eq!(moved.pixel_at(x, y), r.pixel_at(x - dx, y - dy), "off it at {x}, {y} by {dx}, {dy}");
+            }
+        }
     }
 
     #[test]

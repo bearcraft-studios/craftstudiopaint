@@ -97,6 +97,7 @@ pub use outside::{FileCheck, Seen};
 pub use theme::ThemeKind;
 
 use crate::commands::{self, Command};
+use crate::editor::acting::Act;
 use crate::editor::{Editor, Viewport};
 use crate::layers::{self, LayerAction};
 use crate::panels::{self, Control};
@@ -649,6 +650,8 @@ pub struct Ui {
     pub(crate) workspaces: workspaces::Workspaces,
     pub(crate) hover: Option<Hit>,
     press: Option<Press>,
+    /// A finger's press on a layer's row whose hold opened its menu, until it lifts.
+    row_held: Option<Press>,
     /// Where the last press was let go (units; a pop-up slider opens there: read).
     release: (f32, f32),
     /// The gradient bar's node held in a drag (`Some(None)`: dragged off and gone).
@@ -1021,6 +1024,7 @@ impl Ui {
             workspaces: workspaces::Workspaces::default(),
             hover: None,
             press: None,
+            row_held: None,
             release: (0.0, 0.0),
             bar_grab: None,
             bar_y: 0.0,
@@ -1907,10 +1911,13 @@ impl Ui {
         let object = palettes::slot_mode(slot) == ToolMode::Operation(0);
         let under_way = e.transforming();
         self.select_slot(e, t, slot);
+        // (several layers, or a folder's, all in the one box; a text, a balloon or a placed picture alone
+        // has the object tool's own handles)
         let raster = |l: &craftstudiopaint_engine::document::Layer| {
             l.kind == craftstudiopaint_engine::document::LayerKind::Raster && !l.keyed
         };
-        if object && !under_way && e.document().layer(e.layer()).is_some_and(raster) {
+        let boxed = e.acts_on_several() || e.document().layer(e.layer()).is_some_and(raster);
+        if object && !under_way && boxed && e.can_act(Act::Transform) {
             e.transform_begin((false, false));
         }
     }
@@ -2685,11 +2692,14 @@ impl Ui {
 
     /// A pointer event (screen pixels); true when the interface took it.
     pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
+        // (the size sliders are the liquify tool's own while it is in hand)
+        e.hold_liquify(t.mode == ToolMode::Liquify);
         let taken = self.pointer_event(e, t, ev);
         if self.press.is_none() {
             e.slider_let_go();
         }
         self.auto_resume(e, t);
+        e.hold_liquify(t.mode == ToolMode::Liquify);
         if taken {
             self.mark_unread();
         }
@@ -2748,6 +2758,11 @@ impl Ui {
             self.now = ev.time;
         }
         self.pointer_at = (x, y);
+        if ev.phase == Phase::Move {
+            self.held_row_dragged(ev.id, x, y);
+        } else {
+            self.row_held = None;
+        }
         // Pick screen color takes every press: the colour under it becomes the colour drawn with
         // and the picking ends (measured); a finger dragged shows the colour under it
         if self.screen_pick.is_some() {
@@ -3037,10 +3052,9 @@ impl Ui {
                         }
                         d.drag = Some((usize::from(i), y));
                     }
-                } else if let Hit::LayerRow(id) = p.hit
-                    && (ev.kind != PointerKind::Touch
-                        || self.layer_drag.is_some()
-                        || (self.simple && simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP)))
+                } else if let Hit::LayerRow(id) | Hit::LayerThumb(id, _) = p.hit
+                    // (a finger holds the row first: moved at once it scrolls the list)
+                    && (mouse_or_pen || self.layer_drag.is_some() || held)
                     && (self.layer_drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
                 {
                     self.layer_drag = Some((id, y));
@@ -3797,6 +3811,7 @@ impl Ui {
                     self.mode_sub = i.min(u16::from(u8::MAX)) as u8;
                     t.mode = self.sub_mode(self.mode_sub);
                     e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
+                    e.hold_liquify(t.mode == ToolMode::Liquify);
                 }
             }
             // (the desktop's strip beside a folded dock: its tabs open the dock, or their palette alone,
@@ -3946,7 +3961,7 @@ impl Ui {
             }
             Hit::BrushPreset(i) => {
                 if let Some(s) = commands::SIZE_STEPS.get(i as usize) {
-                    e.set_brush_size(*s);
+                    e.set_tool_size(*s);
                 }
             }
             Hit::Swatch(i) => {
@@ -6342,12 +6357,12 @@ impl Ui {
             let change = adjust::AdjustDialog::new(kind, at, None).change();
             if e.adjusts_at_once() {
                 e.apply_change(&change);
-            } else if e.adjust_begin() {
+            } else if e.adjust_begin_as(change.several()) {
                 self.adjust_kept(e, change);
             }
             return;
         }
-        if !e.adjust_begin() {
+        if !e.adjust_begin_as(adjust::AdjustDialog::new(kind, at, None).change().several()) {
             return;
         }
         let histogram = if kind == adjust::AdjustKind::Levels { e.adjust_histogram() } else { None };
@@ -6814,6 +6829,7 @@ impl Ui {
             self.simple_brush = self.slot;
         }
         e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
+        e.hold_liquify(t.mode == ToolMode::Liquify);
     }
 
     /// Notes the tool in hand (each frame): the first one seen is the one the app started with;
@@ -7417,7 +7433,7 @@ impl Ui {
     fn slide(&mut self, e: &mut Editor, s: SliderId, tx: f32, ty: f32, dx: f32, dy: f32, r: R) {
         match s {
             SliderId::BrushSize => {
-                e.set_brush_size(panels::slider_value(
+                e.set_tool_size(panels::slider_value(
                     craftstudiopaint_engine::subtool::MIN_SIZE,
                     craftstudiopaint_engine::subtool::MAX_SIZE,
                     0.1,
@@ -7426,7 +7442,7 @@ impl Ui {
                 ));
             }
             SliderId::SimpleSize => {
-                e.set_brush_size(panels::slider_value(
+                e.set_tool_size(panels::slider_value(
                     craftstudiopaint_engine::subtool::MIN_SIZE,
                     craftstudiopaint_engine::subtool::MAX_SIZE,
                     0.1,

@@ -22,6 +22,7 @@ use craftstudiopaint_engine::selection::{BorderPlace, SelectMode, Selection, ell
 use craftstudiopaint_engine::subtool::{AntiAliasing, AntiOverflow};
 use craftstudiopaint_engine::text::TextBox;
 
+use super::acting::Act;
 use super::{Editor, Snapshot};
 
 /// Edit › Outline Selection's values, kept from one use to the next.
@@ -1264,39 +1265,51 @@ impl Editor {
         true
     }
 
-    /// Deletes the chosen layer's pixels inside the selection (outside it with `outside`).
+    /// The raster layers `act` changes inside the selection: those that show.
+    fn acted_on_in_selection(&self, act: Act) -> Vec<LayerId> {
+        let shows =
+            |id: &LayerId| self.document.layer(*id).is_some_and(|l| l.kind == LayerKind::Raster && l.paintable());
+        self.acted_on(act).into_iter().filter(|t| t.own).map(|t| t.layer).filter(shows).collect()
+    }
+
+    /// Deletes the chosen layers' pixels inside the selection (outside it with `outside`).
     pub fn clear_selected(&mut self, outside: bool) -> bool {
         self.end_work();
         self.name_step(if outside { "Delete Outside Selection" } else { "Delete" });
         let Some(sel) = self.selection.clone() else { return false };
-        let Some(id) = self.paintable_raster() else { return false };
         let before = self.snapshot();
-        let Some(l) = self.document.layer_mut(id) else { return false };
-        // what stays: outside the selection (deleting inside), or inside it
-        let kept = masked(&l.pixels, &sel.selection, !outside);
-        if kept == l.pixels {
-            return false;
+        let mut changed = false;
+        for id in self.acted_on_in_selection(Act::Clear) {
+            let Some(l) = self.document.layer_mut(id) else { continue };
+            // what stays: outside the selection (deleting inside), or inside it
+            let kept = masked(&l.pixels, &sel.selection, !outside);
+            if kept != l.pixels {
+                l.pixels = kept;
+                changed = true;
+            }
         }
-        l.pixels = kept;
-        self.record(before);
-        true
+        if changed {
+            self.record(before);
+        }
+        changed
     }
 
-    /// Fills the selection on the chosen layer with `colour`.
+    /// Fills the selection on the chosen layers with `colour`.
     pub fn fill_selected(&mut self, colour: Rgba) -> bool {
         self.end_work();
         self.name_step("Fill");
         let Some(sel) = self.selection.clone() else { return false };
-        let Some(id) = self.paintable_raster() else { return false };
         let before = self.snapshot();
-        let Some(l) = self.document.layer_mut(id) else { return false };
-        let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
-        let changed = flood::fill_selection(&mut l.pixels, colour, keep, &sel.selection);
-        if changed.is_empty() {
-            return false;
+        let mut changed = false;
+        for id in self.acted_on_in_selection(Act::Fill) {
+            let Some(l) = self.document.layer_mut(id) else { continue };
+            let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
+            changed |= !flood::fill_selection(&mut l.pixels, colour, keep, &sel.selection).is_empty();
         }
-        self.record(before);
-        true
+        if changed {
+            self.record(before);
+        }
+        changed
     }
 
     /// Edit › Outline Selection: a line `o.width` pixels wide along the selection's edge, in the

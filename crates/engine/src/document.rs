@@ -164,6 +164,11 @@ pub struct Mask {
     pub linked: bool,
 }
 
+/// Those of `list` not in `moving`, in their order.
+fn staying_of(list: &[LayerId], moving: &[LayerId]) -> Vec<LayerId> {
+    list.iter().copied().filter(|id| !moving.contains(id)).collect()
+}
+
 /// The box of the canvas a mask (`hidden`: how much of each pixel it hides) shows, of `pixels` only
 /// where they are drawn.
 pub fn shown_part(hidden: &Raster, pixels: Option<&Raster>) -> IRect {
@@ -333,7 +338,7 @@ impl Layer {
         if self.expression_kept { self.expression.stored_colour(c) } else { c }
     }
 
-    fn new(id: LayerId, name: String, kind: LayerKind, width: u32, height: u32) -> Layer {
+    pub fn new(id: LayerId, name: String, kind: LayerKind, width: u32, height: u32) -> Layer {
         Layer {
             id,
             name,
@@ -1378,6 +1383,73 @@ impl Document {
         }
     }
 
+    /// Of `ids`, those not inside another of them (which takes them along), bottom first as the tree
+    /// has them.
+    pub fn outermost(&self, ids: &[LayerId]) -> Vec<LayerId> {
+        self.all()
+            .into_iter()
+            .map(|l| l.id)
+            .filter(|id| ids.contains(id))
+            .filter(|id| !ids.iter().any(|f| *f != *id && self.is_within(*id, *f)))
+            .collect()
+    }
+
+    /// Moves layers `ids` together beside `target` or into folder `target`, in the order they stand
+    /// in (one inside another of them goes with it); one of them may be the target itself, which the
+    /// others then gather round. False when nothing moved (into themselves, deeper than folders
+    /// nest, or there already).
+    pub fn move_all(&mut self, ids: &[LayerId], target: LayerId, drop: Drop) -> bool {
+        let order = self.outermost(ids);
+        if let [only] = order.as_slice() {
+            return self.move_to(*only, target, drop);
+        }
+        let into = drop == Drop::Into && self.layer(target).is_some_and(|l| l.is_folder());
+        let inside = |id: LayerId| if id == target { into } else { self.is_within(target, id) };
+        if order.is_empty() || self.layer(target).is_none() || order.iter().any(|id| inside(*id)) {
+            return false;
+        }
+        let parent = if into { Some(target) } else { self.place(target).and_then(|p| p.parent) };
+        let deepest = order.iter().map(|id| self.inner_depth(*id)).max().unwrap_or(0);
+        if self.depth_of(parent) + deepest > MAX_DEPTH {
+            return false;
+        }
+        let ids_of = |d: &Document| -> Vec<LayerId> {
+            d.layer_list(parent).map(|l| l.iter().map(|l| l.id).collect()).unwrap_or_default()
+        };
+        let was = ids_of(self);
+        // how many of the layers staying there come under them
+        let mut new = staying_of(&was, &order);
+        let under = if into {
+            new.len()
+        } else {
+            let at = was.iter().position(|id| *id == target).unwrap_or(0);
+            let below = was.iter().take(at).filter(|id| !order.contains(id)).count();
+            below + usize::from(drop == Drop::Above && !order.contains(&target))
+        };
+        let at = under.min(new.len());
+        new.splice(at..at, order.iter().copied());
+        if new == was {
+            return false;
+        }
+        let moving: Vec<Layer> = order.iter().filter_map(|id| self.take(*id)).collect();
+        let Some(list) = self.list_mut(parent) else {
+            // can't happen (the target was found above); put them back on top rather than lose them
+            self.layers.extend(moving);
+            return true;
+        };
+        let at = at.min(list.len());
+        list.splice(at..at, moving);
+        true
+    }
+
+    /// The layers folder `parent` holds (none: the document's own), bottom to top.
+    fn layer_list(&self, parent: Option<LayerId>) -> Option<&[Layer]> {
+        match parent {
+            Some(f) => self.layer(f).map(|l| l.children.as_slice()),
+            None => Some(&self.layers),
+        }
+    }
+
     /// The top shown layer with something drawn at canvas pixel (`x`, `y`) (a fill or gradient
     /// layer everywhere its mask doesn't hide), as the select layer tool picks it; folders are
     /// looked into, never picked, and hidden folders' layers left out.
@@ -1702,6 +1774,19 @@ impl Document {
             && let (Some(m), Some(was)) = (l.mask.as_mut(), from.mask.as_ref())
         {
             m.hidden = was.hidden.shifted(dx, dy);
+        }
+        true
+    }
+
+    /// Layer `id` as `from` had it, moved by whole pixels (`dx`, `dy`) as [`Document::shift_whole`]
+    /// does; what a folder holds stays.
+    pub fn shift_own(&mut self, id: LayerId, from: &Layer, dx: i32, dy: i32) -> bool {
+        let Some(l) = self.layer_mut(id) else { return false };
+        let held = std::mem::take(&mut l.children);
+        *l = Layer { children: Vec::new(), ..from.clone() };
+        self.shift_whole(id, dx, dy);
+        if let Some(l) = self.layer_mut(id) {
+            l.children = held;
         }
         true
     }

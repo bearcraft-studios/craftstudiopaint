@@ -9,6 +9,7 @@ pub mod area;
 pub mod blend;
 pub mod blocks;
 pub mod canvas;
+pub mod carry;
 pub mod colormatch;
 pub mod colour;
 pub mod comic;

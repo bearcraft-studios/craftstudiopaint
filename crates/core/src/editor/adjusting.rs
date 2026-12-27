@@ -1,5 +1,5 @@
-//! Colour corrections and filters on the chosen layer: worked on the layer as it was when they
-//! began and shown at once (the dialogs' preview), kept as one undo step named after them, or put
+//! Colour corrections on the chosen layers (each by itself) and filters on the one chosen layer: worked
+//! on them as they were when they began and shown at once (the dialogs' preview), kept as one undo step named after them, or put
 //! back.
 
 use craftstudiopaint_engine::adjust::{Correction, histogram};
@@ -9,6 +9,7 @@ use craftstudiopaint_engine::filters::Filter;
 use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::raster::Raster;
 
+use super::acting::Act;
 use super::previewing::{Base, Seen, Worker};
 use super::{Editor, Snapshot};
 
@@ -26,19 +27,32 @@ impl Change {
             Change::Filter(f) => f.name(),
         }
     }
+
+    /// Whether it goes to all the layers chosen (a colour correction does; GUESS: a filter works on the one
+    /// chosen layer).
+    pub fn several(&self) -> bool {
+        matches!(self, Change::Correction(_))
+    }
 }
 
-/// A change being set in its dialog: the editor before it, the layer and its picture then.
+/// A change being set in its dialog: the editor before it, the layers it is worked on.
 pub(crate) struct Preview {
     before: Snapshot,
+    /// The correction layer being set, else the chosen one.
     layer: LayerId,
-    original: Raster,
-    /// Works the changes out (none for a correction layer's: nothing is worked out for it).
-    worker: Option<Worker>,
+    /// The layers it is worked on (none for a correction layer's: nothing is worked out for it).
+    on: Vec<Worked>,
     /// A new correction layer is being set (the layer it was made above chosen before it).
     correction_layer: Option<LayerId>,
     /// A correction layer's correction being changed (what it was).
     editing: Option<Correction>,
+}
+
+/// A layer a change is worked on: its picture before, and what works the changes out.
+struct Worked {
+    layer: LayerId,
+    original: Raster,
+    worker: Worker,
 }
 
 /// The step making a correction layer (measured: "New brightness/contrast layer", "New Gradient
@@ -56,7 +70,7 @@ pub fn edit_layer_step(c: &Correction) -> String {
 }
 
 impl Editor {
-    /// Whether corrections and filters can be used: the chosen layer is a raster layer that can
+    /// Whether filters can be used: the chosen layer is a raster layer that can
     /// be changed (its picture, not its mask).
     pub fn can_adjust(&self) -> bool {
         !self.on_mask && self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Raster && !l.fixed())
@@ -65,19 +79,22 @@ impl Editor {
     /// Begins a change set in a dialog: the layer as it is now is what it works from. False when
     /// none can be made.
     pub fn adjust_begin(&mut self) -> bool {
-        if !self.can_adjust() {
+        self.adjust_begin_as(false)
+    }
+
+    /// [`Editor::adjust_begin`], on all the layers chosen when `several` ([`Change::several`]).
+    pub fn adjust_begin_as(&mut self, several: bool) -> bool {
+        if self.adjust_on(several).is_empty() {
             return false;
         }
         self.end_work();
-        let Some(base) = self.adjust_base() else { return false };
-        self.preview = Some(Preview {
-            before: self.snapshot(),
-            layer: self.layer,
-            original: base.pixels.clone(),
-            worker: Some(Worker::new(base)),
-            correction_layer: None,
-            editing: None,
-        });
+        let one = |id: LayerId| {
+            let base = self.adjust_base(id)?;
+            Some(Worked { layer: id, original: base.pixels.clone(), worker: Worker::new(base) })
+        };
+        let on: Vec<Worked> = self.adjust_on(several).into_iter().filter_map(one).collect();
+        self.preview =
+            Some(Preview { before: self.snapshot(), layer: self.layer, on, correction_layer: None, editing: None });
         true
     }
 
@@ -90,15 +107,8 @@ impl Editor {
             self.select_layer(id);
         }
         let before = self.snapshot();
-        let original = Raster::new(1, 1);
-        self.preview = Some(Preview {
-            before,
-            layer: id,
-            original,
-            worker: None,
-            correction_layer: Some(id),
-            editing: Some(c.clone()),
-        });
+        self.preview =
+            Some(Preview { before, layer: id, on: Vec::new(), correction_layer: Some(id), editing: Some(c.clone()) });
         Some(c)
     }
 
@@ -113,9 +123,7 @@ impl Editor {
         let was = self.layer;
         let id = self.document.add_correction(Some(was), correction);
         self.layer = id;
-        let original = Raster::new(1, 1);
-        self.preview =
-            Some(Preview { before, layer: id, original, worker: None, correction_layer: Some(was), editing: None });
+        self.preview = Some(Preview { before, layer: id, on: Vec::new(), correction_layer: Some(was), editing: None });
         self.changed();
         true
     }
@@ -133,10 +141,10 @@ impl Editor {
         true
     }
 
-    /// The layer a change being set shows its work on, and its picture before (none for a correction
+    /// The layers a change being set shows its work on, and their pictures before (none for a correction
     /// layer's: its picture isn't touched).
-    pub(super) fn adjusted(&self) -> Option<(LayerId, &Raster)> {
-        self.preview.as_ref().filter(|p| p.correction_layer.is_none()).map(|p| (p.layer, &p.original))
+    pub(super) fn adjusted(&self) -> impl Iterator<Item = (LayerId, &Raster)> {
+        self.preview.iter().flat_map(|p| &p.on).map(|w| (w.layer, &w.original))
     }
 
     /// Whether a change is being set.
@@ -144,14 +152,31 @@ impl Editor {
         self.preview.is_some()
     }
 
-    /// The layer's levels as it was when the change began, for the level correction.
+    /// The layers' levels as they were when the change began (all of them together), for the level
+    /// correction.
     pub fn adjust_histogram(&self) -> Option<[[u32; 256]; 4]> {
-        self.preview.as_ref().map(|p| histogram(&p.original))
+        let p = self.preview.as_ref()?;
+        let mut all = [[0u32; 256]; 4];
+        for h in p.on.iter().map(|w| histogram(&w.original)) {
+            for (a, b) in all.iter_mut().flatten().zip(h.iter().flatten()) {
+                *a = a.saturating_add(*b);
+            }
+        }
+        Some(all)
     }
 
-    /// The chosen layer as changes are worked on it.
-    fn adjust_base(&self) -> Option<Base> {
-        let l = self.document.layer(self.layer)?;
+    /// The layers a change is worked on: the chosen one, or all those chosen when `several`.
+    fn adjust_on(&self, several: bool) -> Vec<LayerId> {
+        if several {
+            self.acted_on(Act::Correct).into_iter().map(|t| t.layer).collect()
+        } else {
+            self.can_adjust().then_some(self.layer).into_iter().collect()
+        }
+    }
+
+    /// Layer `id` as changes are worked on it.
+    fn adjust_base(&self, id: LayerId) -> Option<Base> {
+        let l = self.document.layer(id)?;
         let selection = self.selection.as_ref().map(|s| s.selection.clone());
         Some(Base { pixels: l.pixels.clone(), selection, locked: l.lock_alpha })
     }
@@ -175,9 +200,9 @@ impl Editor {
         Seen { area: area.intersect(whole), shrink }
     }
 
-    /// Whether changes to the chosen layer are worked out at once, on a canvas this small.
+    /// Whether changes to the chosen layers are worked out at once, on a canvas this small.
     pub fn adjusts_at_once(&self) -> bool {
-        self.adjust_base().is_none_or(|b| b.at_once())
+        self.adjust_base(self.layer).is_none_or(|b| b.at_once())
     }
 
     /// Shows `change` worked on the layer as it was (or the layer as it was, with none). On a big canvas
@@ -198,23 +223,24 @@ impl Editor {
             self.changed();
             return;
         }
-        let pixels = match (change, &mut p.worker) {
-            (Some(c), Some(w)) => w.ask(c, seen),
-            (None, Some(w)) => {
-                w.rest();
-                Some(p.original.clone())
+        let ask = |w: &mut Worked| match change {
+            Some(c) => w.worker.ask(c, seen),
+            None => {
+                w.worker.rest();
+                Some(w.original.clone())
             }
-            _ => None,
         };
+        let pixels = p.on.iter_mut().filter_map(|w| Some((w.layer, ask(w)?))).collect();
         self.adjust_put(pixels);
     }
 
-    /// `pixels` shown as the layer being changed.
-    fn adjust_put(&mut self, pixels: Option<Raster>) {
-        let Some(id) = self.preview.as_ref().map(|p| p.layer) else { return };
-        if let (Some(pixels), Some(l)) = (pixels, self.document.layer_mut(id)) {
-            l.pixels = pixels;
-            self.changed();
+    /// `pixels` shown as the layers being changed.
+    fn adjust_put(&mut self, pixels: Vec<(LayerId, Raster)>) {
+        for (id, pixels) in pixels {
+            if let Some(l) = self.document.layer_mut(id) {
+                l.pixels = pixels;
+                self.changed();
+            }
         }
     }
 
@@ -224,32 +250,36 @@ impl Editor {
             return false;
         }
         let seen = self.adjust_seen();
-        let new = self.preview.as_mut().and_then(|p| p.worker.as_mut()).and_then(|w| w.follow(seen));
-        let any = new.is_some();
+        let on = self.preview.iter_mut().flat_map(|p| &mut p.on);
+        let new: Vec<(LayerId, Raster)> = on.filter_map(|w| Some((w.layer, w.worker.follow(seen)?))).collect();
+        let any = !new.is_empty();
         self.adjust_put(new);
         any
     }
 
     /// Whether a change is being worked out.
     pub fn adjust_working(&self) -> bool {
-        self.preview.as_ref().and_then(|p| p.worker.as_ref()).is_some_and(Worker::working)
+        self.preview.iter().flat_map(|p| &p.on).any(|w| w.worker.working())
     }
 
     /// How much of the change being worked out is done, 0..1.
     pub fn adjust_done(&self) -> f32 {
-        self.preview.as_ref().and_then(|p| p.worker.as_ref()).map_or(1.0, Worker::done)
+        let on = self.preview.iter().flat_map(|p| &p.on);
+        let (n, done) = on.fold((0.0, 0.0), |(n, done), w| (n + 1.0, done + w.worker.done()));
+        if n > 0.0 { done / n } else { 1.0 }
     }
 
     /// Whether `change` can be kept without waiting for it.
     pub fn adjust_ready(&self, change: &Change) -> bool {
-        self.preview.as_ref().and_then(|p| p.worker.as_ref()).is_none_or(|w| w.made(change).is_some())
+        self.preview.iter().flat_map(|p| &p.on).all(|w| w.worker.made(change).is_some())
     }
 
     /// Keeps `change` (waiting for it when it isn't worked out yet): one undo step named after it
-    /// (nothing when the layer is as it was).
+    /// (nothing when the layers are as they were).
     pub fn adjust_keep(&mut self, change: &Change) {
         let seen = self.adjust_seen();
-        let whole = self.preview.as_mut().and_then(|p| p.worker.as_mut()).and_then(|w| w.wait(change, seen));
+        let on = self.preview.iter_mut().flat_map(|p| &mut p.on);
+        let whole = on.filter_map(|w| Some((w.layer, w.worker.wait(change, seen)?))).collect();
         self.adjust_put(whole);
         let Some(p) = self.preview.take() else { return };
         if p.correction_layer.is_some() {
@@ -267,8 +297,8 @@ impl Editor {
             self.changed();
             return;
         }
-        let same = self.document.layer(p.layer).is_some_and(|l| l.pixels == p.original);
-        if same {
+        let same = |w: &Worked| self.document.layer(w.layer).is_none_or(|l| l.pixels == w.original);
+        if p.on.iter().all(same) {
             return;
         }
         self.history.record(p.before, change.name().to_owned());
@@ -276,7 +306,7 @@ impl Editor {
         self.changed();
     }
 
-    /// Puts the layer back as it was.
+    /// Puts the layers back as they were.
     pub fn adjust_cancel(&mut self) {
         let Some(p) = self.preview.take() else { return };
         if let Some(c) = p.editing {
@@ -294,30 +324,34 @@ impl Editor {
             self.changed();
             return;
         }
-        if let Some(l) = self.document.layer_mut(p.layer) {
-            l.pixels = p.original;
+        for w in p.on {
+            if let Some(l) = self.document.layer_mut(w.layer) {
+                l.pixels = w.original;
+            }
         }
         self.changed();
     }
 
-    /// Works `change` on the chosen layer at once (the corrections and filters with no dialog):
-    /// one undo step; false when nothing changed or it can't be used.
+    /// Works `change` on the chosen layer (a correction on all those chosen) at once (the corrections and
+    /// filters with no dialog): one undo step; false when nothing changed or it can't be used.
     pub fn apply_change(&mut self, change: &Change) -> bool {
-        if !self.can_adjust() {
+        if self.adjust_on(change.several()).is_empty() {
             return false;
         }
-        let id = self.layer;
         self.name_step(change.name());
         self.edit_document(None, |e| {
-            let Some(base) = e.adjust_base() else { return false };
-            let Some(after) = base.worked(change, None, &Watch::default()) else { return false };
-            if after == base.pixels {
-                return false;
+            let mut changed = false;
+            for id in e.adjust_on(change.several()) {
+                let Some(base) = e.adjust_base(id) else { continue };
+                let Some(after) = base.worked(change, None, &Watch::default()) else { continue };
+                if after != base.pixels
+                    && let Some(l) = e.document.layer_mut(id)
+                {
+                    l.pixels = after;
+                    changed = true;
+                }
             }
-            if let Some(l) = e.document.layer_mut(id) {
-                l.pixels = after;
-            }
-            true
+            changed
         })
     }
 }

@@ -8,6 +8,7 @@ use super::importing::ImportFrom;
 use super::layout::LayoutKind;
 use crate::commands::Command;
 use crate::editor::Editor;
+use crate::editor::acting::Act;
 use crate::layers::LayerAction;
 
 /// The menu bar's titles, left to right.
@@ -664,6 +665,9 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
     let paintable = layer.is_some_and(|l| l.paintable());
     let has_mask = layer.is_some_and(|l| l.mask.is_some());
     let adjustable = e.can_adjust();
+    // (these go to all the layers chosen: greyed only when none of them can take them)
+    let correctable = e.can_act(Act::Correct);
+    let placeable = e.can_act(Act::Transform) && !e.transforming();
     let flag = |f: fn(&craftstudiopaint_engine::document::Layer) -> bool| layer.is_some_and(f);
     let selected = e.selection().is_some();
     let editable = layer.is_some_and(|l| !l.locked);
@@ -758,11 +762,11 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             item("Paste", "Ctrl+V", Action::Paste, e.can_paste()),
             item("Paste to shown position", "Ctrl+Shift+V", Action::PasteShown, e.can_paste()),
             sep(),
-            item("Delete", "Del", Action::Clear, paintable || e.deletes_3d()),
-            item("Delete Outside Selection", "Shift+Del", Action::ClearOutside, selected && paintable && raster_kind),
+            item("Delete", "Del", Action::Clear, e.can_act(Act::Clear) || e.deletes_3d()),
+            item("Delete Outside Selection", "Shift+Del", Action::ClearOutside, selected && e.can_act(Act::Clear)),
             off("Smart Smoothing...", ""),
             off_sub("Remove tones (Technology preview)"),
-            item("Fill", "Alt+Del", Action::Fill, paintable),
+            item("Fill", "Alt+Del", Action::Fill, e.can_act(Act::Fill)),
             off("Advanced Fill...", ""),
             off_sub("Colorize (Technology preview)"),
             off("Shading Assist(F)...", ""),
@@ -779,42 +783,42 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             sub(
                 "Tonal Correction(D)",
                 vec![
-                    item("Brightness/Contrast...", "", Action::Adjust(AdjustKind::BrightnessContrast), adjustable),
+                    item("Brightness/Contrast...", "", Action::Adjust(AdjustKind::BrightnessContrast), correctable),
                     item(
                         "Hue/Saturation/Luminosity...",
                         "Ctrl+U",
                         Action::Adjust(AdjustKind::HueSaturation),
-                        adjustable,
+                        correctable,
                     ),
-                    item("Posterization...", "", Action::Adjust(AdjustKind::Posterize), adjustable),
-                    item("Reverse Gradient", "Ctrl+I", Action::Adjust(AdjustKind::Reverse), adjustable),
-                    item("Level Correction...", "", Action::Adjust(AdjustKind::Levels), adjustable),
-                    item("Tone Curve...", "", Action::Adjust(AdjustKind::ToneCurve), adjustable),
-                    item("Color balance...", "", Action::Adjust(AdjustKind::ColourBalance), adjustable),
-                    item("Binarization...", "", Action::Adjust(AdjustKind::Binarize), adjustable),
-                    item("Gradient map...", "", Action::Adjust(AdjustKind::GradientMap), adjustable),
+                    item("Posterization...", "", Action::Adjust(AdjustKind::Posterize), correctable),
+                    item("Reverse Gradient", "Ctrl+I", Action::Adjust(AdjustKind::Reverse), correctable),
+                    item("Level Correction...", "", Action::Adjust(AdjustKind::Levels), correctable),
+                    item("Tone Curve...", "", Action::Adjust(AdjustKind::ToneCurve), correctable),
+                    item("Color balance...", "", Action::Adjust(AdjustKind::ColourBalance), correctable),
+                    item("Binarization...", "", Action::Adjust(AdjustKind::Binarize), correctable),
+                    item("Gradient map...", "", Action::Adjust(AdjustKind::GradientMap), correctable),
                     sep(),
-                    item("Color Match...", "", Action::Adjust(AdjustKind::ColorMatch), adjustable),
+                    item("Color Match...", "", Action::Adjust(AdjustKind::ColorMatch), correctable),
                 ],
             ),
             sub(
                 "Transform",
                 vec![
-                    item("Scale/Rotate...", "Ctrl+T", Action::Transform(0), adjustable && !e.transforming()),
-                    item("Scale...", "", Action::Transform(8), adjustable && !e.transforming()),
-                    item("Rotate...", "", Action::Transform(9), adjustable && !e.transforming()),
+                    item("Scale/Rotate...", "Ctrl+T", Action::Transform(0), placeable),
+                    item("Scale...", "", Action::Transform(8), placeable),
+                    item("Rotate...", "", Action::Transform(9), placeable),
                     sep(),
-                    item("Free Transform(D)...", "Ctrl+Shift+T", Action::Transform(3), adjustable && !e.transforming()),
-                    item("Distort...", "", Action::Transform(4), adjustable && !e.transforming()),
-                    item("Skew(P)...", "", Action::Transform(5), adjustable && !e.transforming()),
-                    item("Perspective...", "", Action::Transform(6), adjustable && !e.transforming()),
+                    item("Free Transform(D)...", "Ctrl+Shift+T", Action::Transform(3), placeable),
+                    item("Distort...", "", Action::Transform(4), placeable),
+                    item("Skew(P)...", "", Action::Transform(5), placeable),
+                    item("Perspective...", "", Action::Transform(6), placeable),
                     sep(),
-                    item("Flip Horizontal...", "", Action::Transform(1), adjustable && !e.transforming()),
-                    item("Flip Vertical...", "", Action::Transform(2), adjustable && !e.transforming()),
+                    item("Flip Horizontal...", "", Action::Transform(1), placeable),
+                    item("Flip Vertical...", "", Action::Transform(2), placeable),
                     sep(),
-                    item("Mesh Transformation...", "", Action::Transform(7), adjustable && !e.transforming()),
+                    item("Mesh Transformation...", "", Action::Transform(7), placeable),
                     sep(),
-                    item("Puppet warp...", "", Action::Transform(10), adjustable && !e.transforming()),
+                    item("Puppet warp...", "", Action::Transform(10), e.can_act(Act::Bend) && !e.transforming()),
                     sep(),
                     item("OK(F)...", "", Action::TransformOk, e.transforming()),
                     item("Cancel...", "", Action::TransformCancel, e.transforming()),

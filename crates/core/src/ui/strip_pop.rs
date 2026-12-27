@@ -251,7 +251,19 @@ impl Ui {
         let Some(p) = self.press.take() else { return false };
         self.tip = None;
         self.refresh_tip();
+        self.row_held = matches!(p.hit, Hit::LayerRow(_) | Hit::LayerThumb(..)).then_some(p);
         self.own_menu(e, p.hit, p.start)
+    }
+
+    /// Pointer `id` goes on to (`x`, `y`) after its hold opened a layer's row's menu: moved on without
+    /// lifting it drags the row instead, the menu away again (ours: as a system's lists do).
+    pub(super) fn held_row_dragged(&mut self, id: u64, x: f32, y: f32) {
+        let far =
+            |p: &super::Press| (y - p.start.1).abs() > SCROLL_SLOP && (x - p.start.0).abs() < (y - p.start.1).abs();
+        if self.press.is_none() && self.row_held.is_some_and(|p| p.id == id && far(&p)) {
+            self.press = self.row_held.take();
+            self.menu = None;
+        }
     }
 
     /// Seconds until that menu opens.
