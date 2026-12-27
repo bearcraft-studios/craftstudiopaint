@@ -50,6 +50,7 @@ rm -rf "$WORK"
 install -Dm755 "$TARGET_DIR/release/craftstudiopaint" "$STAGE/usr/bin/craftstudiopaint"
 strip "$STAGE/usr/bin/craftstudiopaint" 2>/dev/null || true
 install -Dm644 "$HERE/craftstudiopaint.desktop" "$STAGE/usr/share/applications/craftstudiopaint.desktop"
+install -Dm644 "$HERE/craftstudiopaint-mime.xml" "$STAGE/usr/share/mime/packages/craftstudiopaint.xml"
 # the app's icon at the sizes desktops look up (drawn by tools/icons/app_icon.py); an AppImage's
 # .DirIcon is the 256 x 256 one
 ICON="$STAGE/usr/share/icons/hicolor/256x256/apps/craftstudiopaint.png"

@@ -10,7 +10,7 @@
   For every user of the machine, with a wizard: Welcome, the install folder (Program Files\Craft
   Studio Paint at first, then wherever the last version went), Ready, progress, and Finish with a
   ticked "Launch Craft Studio Paint". It installs craftstudiopaint.exe, the licence files and a
-  Start menu shortcut. A newer version takes an older one's place, and so does a build of the same
+  Start menu shortcut, and has .craft files open with it. A newer version takes an older one's place, and so does a build of the same
   version (each test build replaces the last).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -71,6 +71,25 @@
                     Icon="CraftStudioPaintIcon.exe" IconIndex="0" />
         </File>
         <RegistryValue Root="HKLM" Key="Software\Craft Studio Paint" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+        <!-- its own files open with it; the other kinds it reads list it under Open with -->
+        <RegistryValue Root="HKLM" Key="Software\Classes\.craft" Type="string" Value="CraftStudioPaint.Project" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.craft\OpenWithProgids" Name="CraftStudioPaint.Project" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.craftpaint" Type="string" Value="CraftStudioPaint.Project" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.craftpaint\OpenWithProgids" Name="CraftStudioPaint.Project" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\CraftStudioPaint.Project" Type="string" Value="Craft Studio Paint drawing" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\CraftStudioPaint.Project\DefaultIcon" Type="string" Value="&quot;[#AppExe]&quot;,0" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\CraftStudioPaint.Project\shell\open\command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe" Name="FriendlyAppName" Type="string" Value="Craft Studio Paint" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\shell\open\command" Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".craft" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".craftpaint" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".clip" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".cmc" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".psd" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".psb" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".png" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".jpg" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\craftstudiopaint.exe\SupportedTypes" Name=".jpeg" Type="string" Value="" />
       </Component>
     </ComponentGroup>
   </Fragment>

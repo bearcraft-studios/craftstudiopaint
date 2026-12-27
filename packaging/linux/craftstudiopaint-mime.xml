@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- the app's own files, and .clip documents, by their names (shared-mime-info) -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-craftstudiopaint">
+    <comment>Craft Studio Paint drawing</comment>
+    <glob pattern="*.craft"/>
+    <glob pattern="*.craftpaint"/>
+  </mime-type>
+  <mime-type type="application/x-craftstudiopaint-page">
+    <comment>Layered drawing</comment>
+    <glob pattern="*.clip"/>
+  </mime-type>
+</mime-info>

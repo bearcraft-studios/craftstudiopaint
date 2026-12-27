@@ -34,6 +34,12 @@
                 <data android:mimeType="application/x-zip" />
                 <data android:mimeType="application/x-zip-compressed" />
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/vnd.adobe.photoshop" />
+                <data android:mimeType="image/x-photoshop" />
+                <data android:mimeType="application/x-photoshop" />
+                <data android:mimeType="application/photoshop" />
             </intent-filter>
             <!-- our own kinds of file by their names, whatever type the file manager gives them
                  (often none known for these) -->
@@ -54,6 +60,44 @@
                 <data android:pathPattern=".*\\..*\\.clip" />
                 <data android:pathPattern=".*\\.zip" />
                 <data android:pathPattern=".*\\..*\\.zip" />
+                <data android:pathPattern=".*\\.craft" />
+                <data android:pathPattern=".*\\..*\\.craft" />
+                <data android:pathPattern=".*\\.craftpaint" />
+                <data android:pathPattern=".*\\..*\\.craftpaint" />
+                <data android:pathPattern=".*\\.cmc" />
+                <data android:pathPattern=".*\\..*\\.cmc" />
+                <data android:pathPattern=".*\\.psd" />
+                <data android:pathPattern=".*\\..*\\.psd" />
+                <data android:pathPattern=".*\\.psb" />
+                <data android:pathPattern=".*\\..*\\.psb" />
+            </intent-filter>
+            <!-- the same, given no type at all -->
+            <intent-filter tools:ignore="AppLinkUrlError">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.sut" />
+                <data android:pathPattern=".*\\..*\\.sut" />
+                <data android:pathPattern=".*\\.sutg" />
+                <data android:pathPattern=".*\\..*\\.sutg" />
+                <data android:pathPattern=".*\\.abr" />
+                <data android:pathPattern=".*\\..*\\.abr" />
+                <data android:pathPattern=".*\\.clip" />
+                <data android:pathPattern=".*\\..*\\.clip" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\..*\\.zip" />
+                <data android:pathPattern=".*\\.craft" />
+                <data android:pathPattern=".*\\..*\\.craft" />
+                <data android:pathPattern=".*\\.craftpaint" />
+                <data android:pathPattern=".*\\..*\\.craftpaint" />
+                <data android:pathPattern=".*\\.cmc" />
+                <data android:pathPattern=".*\\..*\\.cmc" />
+                <data android:pathPattern=".*\\.psd" />
+                <data android:pathPattern=".*\\..*\\.psd" />
+                <data android:pathPattern=".*\\.psb" />
+                <data android:pathPattern=".*\\..*\\.psb" />
             </intent-filter>
         </activity>
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The AppImage's entry point. First it gives this user Craft Studio Paint's menu entry and icon
-# (into $XDG_DATA_HOME, its Exec this AppImage wherever it now is), so the app menus list it. Then
+# (into $XDG_DATA_HOME, its Exec this AppImage wherever it now is), so the app menus list it and
+# its files open with it. Then
 # it runs the app.
 HERE="$(dirname "$(readlink -f "$0")")"
 if [ -n "${APPIMAGE:-}" ] && [ -n "${HOME:-}" ]; then
@@ -9,7 +10,14 @@ if [ -n "${APPIMAGE:-}" ] && [ -n "${HOME:-}" ]; then
     mkdir -p "$DATA/icons/hicolor/256x256/apps" &&
       cp -f "$HERE/usr/share/icons/hicolor/256x256/apps/craftstudiopaint.png" "$DATA/icons/hicolor/256x256/apps/craftstudiopaint.png"
     mkdir -p "$DATA/applications" &&
-      sed "s|^Exec=.*|Exec=\"$APPIMAGE\"|" "$HERE/craftstudiopaint.desktop" >"$DATA/applications/craftstudiopaint.desktop"
+      sed "s|^Exec=.*|Exec=\"$APPIMAGE\" %F|" "$HERE/craftstudiopaint.desktop" >"$DATA/applications/craftstudiopaint.desktop"
+    # its files known by their names, the first time
+    if ! cmp -s "$HERE/usr/share/mime/packages/craftstudiopaint.xml" "$DATA/mime/packages/craftstudiopaint.xml"; then
+      mkdir -p "$DATA/mime/packages" &&
+        cp -f "$HERE/usr/share/mime/packages/craftstudiopaint.xml" "$DATA/mime/packages/craftstudiopaint.xml" &&
+        update-mime-database "$DATA/mime"
+      update-desktop-database -q "$DATA/applications"
+    fi
   } 2>/dev/null
 fi
 exec "$HERE/usr/bin/craftstudiopaint" "$@"
