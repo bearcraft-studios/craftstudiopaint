@@ -42,6 +42,25 @@ pub struct KeptPoint {
     pub added: bool,
 }
 
+impl KeptPoint {
+    /// A point of a plain line's shape: its place, its handles and whether it is a corner.
+    pub fn plain(at: Vec2, handles: [Option<Vec2>; 2], corner: bool) -> KeptPoint {
+        KeptPoint {
+            at,
+            handles,
+            corner,
+            pressure: 1.0,
+            tilt: 1.0,
+            velocity: 0.0,
+            width: 1.0,
+            opacity: 1.0,
+            spike: None,
+            in_out: 1.0,
+            added: false,
+        }
+    }
+}
+
 /// How far apart (canvas pixels) a kept line's samples lie at most along its pieces.
 pub const KEPT_SAMPLE: f32 = 1.0;
 
@@ -191,6 +210,32 @@ pub fn kept_path(kind: CurveKind, points: &[KeptPoint], closed: bool) -> (Vec<Pa
         }
     }
     (path, pins)
+}
+
+/// The shape alone of a line of kind `kind` through `points` ([`kept_path`]), in pieces at most `gap` pixels
+/// long; closed, its last piece runs on to its first point, which isn't told twice.
+pub fn kept_shape(kind: CurveKind, points: &[KeptPoint], closed: bool, gap: f32) -> Vec<Vec2> {
+    let n = points.len();
+    let mut out = Vec::new();
+    let pieces = if closed && n > 1 { n } else { n.saturating_sub(1) };
+    for i in 0..pieces {
+        let (Some(k), Some(o)) = (points.get(i), points.get((i + 1) % n)) else { break };
+        let six = if kind == CurveKind::Spline { spline_six(points, i, closed) } else { [Vec2::ZERO; 6] };
+        let (mut len, mut prev) = (0.0f32, k.at);
+        for s in 1..=16 {
+            let q = piece_at(kind, k, o, &six, s as f32 / 16.0);
+            len += prev.distance(q);
+            prev = q;
+        }
+        let straight = kind != CurveKind::Spline && k.handles == [None; 2];
+        let steps = if straight { 1 } else { (len / gap.max(0.1)).ceil().clamp(2.0, 4096.0) as usize };
+        out.push(k.at);
+        out.extend((1..steps).map(|s| piece_at(kind, k, o, &six, s as f32 / steps as f32)));
+    }
+    if !closed || n == 1 {
+        out.extend(points.last().map(|p| p.at));
+    }
+    out
 }
 
 impl VectorStroke {

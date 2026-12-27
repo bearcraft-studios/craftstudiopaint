@@ -1051,10 +1051,10 @@ impl Document {
         let (w, h, dpi) = (self.width, self.height, self.dpi);
         if let Some(l) = self.layer_mut(id) {
             match l.kind {
-                LayerKind::Vector => l.pixels = crate::vector::render(&l.strokes, w, h),
+                LayerKind::Vector => l.pixels = crate::vector::render(&l.strokes, w, h).in_place_of(&l.pixels),
                 LayerKind::Text => {
                     if let Some(t) = &l.text {
-                        l.pixels = t.render(w, h, dpi);
+                        l.pixels = t.render(w, h, dpi).in_place_of(&l.pixels);
                     }
                 }
                 LayerKind::Balloon => {
@@ -1065,11 +1065,11 @@ impl Document {
                     if let Some(t) = &l.text {
                         crate::comic::lay_over(&mut r, &t.render(w, h, dpi));
                     }
-                    l.pixels = r;
+                    l.pixels = r.in_place_of(&l.pixels);
                 }
                 LayerKind::Streams => {
                     if let Some(s) = &l.streams {
-                        l.pixels = s.render(w, h);
+                        l.pixels = s.render(w, h).in_place_of(&l.pixels);
                     }
                 }
                 LayerKind::Image => {

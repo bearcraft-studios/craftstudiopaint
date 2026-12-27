@@ -82,9 +82,31 @@ pub(crate) enum FrameMaking {
 /// edges inside the frames a division crosses.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FrameSketch {
-    Outline { points: Vec<Vec2>, closed: bool, centre: Option<Vec2>, corners: bool },
-    Pen { points: Vec<Vec2>, width: f32 },
+    Outline {
+        points: Vec<Vec2>,
+        closed: bool,
+        centre: Option<Vec2>,
+    },
+    /// A line laid point by point as it stands, each point's mark, and its handles with their points.
+    Line {
+        path: Vec<Vec2>,
+        points: Vec<(Vec2, Mark)>,
+        handles: Vec<(Vec2, Vec2)>,
+    },
+    Pen {
+        points: Vec<Vec2>,
+        width: f32,
+    },
     Cuts(Vec<(Vec2, Vec2)>),
+}
+
+/// How a point of a line being laid is marked: a frame's corners by squares (measured), other lines' points by
+/// circles, their corners by a square round one (seen in the reference's use).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Square,
+    Circle,
+    Corner,
 }
 
 /// A pixel's middle (frames' corners sit there: measured).
@@ -143,10 +165,14 @@ impl Editor {
                     self.frame_making = Some(FrameMaking::Corners(pts));
                 } else {
                     pts.push(middle(p));
+                    self.point_laid(at, false);
                     self.frame_making = Some(FrameMaking::Corners(pts));
                 }
             }
-            (POLYLINE, _) => self.frame_making = Some(FrameMaking::Corners(vec![middle(p)])),
+            (POLYLINE, _) => {
+                self.frame_making = Some(FrameMaking::Corners(vec![middle(p)]));
+                self.point_laid(at, true);
+            }
             (PEN, _) => self.frame_making = Some(FrameMaking::Pen(vec![p])),
             (RECTANGLE | DIVIDE | DIVIDE_FOLDER, _) => {
                 let p = if sub == RECTANGLE { middle(p) } else { p };
@@ -161,6 +187,12 @@ impl Editor {
     /// The frame being dragged goes on to screen point `at`.
     pub fn frame_to(&mut self, at: Vec2) {
         let Some(p) = self.screen_to_canvas(at) else { return };
+        if self.point_held()
+            && let Some(FrameMaking::Corners(mut pts)) = self.frame_making.take()
+        {
+            self.point_goes(&mut pts, middle(p), at);
+            self.frame_making = Some(FrameMaking::Corners(pts));
+        }
         match self.frame_making.as_mut() {
             Some(FrameMaking::Drag { sub, to, .. }) => *to = if *sub == RECTANGLE { middle(p) } else { p },
             Some(FrameMaking::Pen(pts)) => {
@@ -168,14 +200,30 @@ impl Editor {
                     pts.push(p);
                 }
             }
+            Some(FrameMaking::Corners(_)) => {}
             _ => return,
         }
         self.mark_changed();
     }
 
+    pub(super) fn frame_lays_points(&self) -> bool {
+        matches!(self.frame_making, Some(FrameMaking::Corners(_)))
+    }
+
+    /// The last corner of a polyline frame is taken back; false when none is being laid.
+    pub(super) fn frame_point_back(&mut self) -> bool {
+        let Some(FrameMaking::Corners(pts)) = self.frame_making.as_mut() else { return false };
+        pts.pop();
+        if pts.is_empty() {
+            self.frame_making = None;
+        }
+        true
+    }
+
     /// The pointer is let go: a dragged frame (or division) is made; a polyline waits for its
     /// next corner.
     pub fn frame_release(&mut self) -> bool {
+        self.point_let_go();
         match self.frame_making.take() {
             Some(FrameMaking::Drag { sub: RECTANGLE, from, to }) => {
                 if (to.x - from.x).abs() < 1.0 || (to.y - from.y).abs() < 1.0 {
@@ -313,7 +361,6 @@ impl Editor {
                 points: vec![*from, Vec2::new(to.x, from.y), *to, Vec2::new(from.x, to.y)],
                 closed: true,
                 centre: Some((*from + *to) * 0.5),
-                corners: false,
             }),
             Some(FrameMaking::Drag { from, to, .. }) => {
                 let (across, down) = self.division_gutters();
@@ -326,9 +373,13 @@ impl Editor {
                 Some(FrameSketch::Cuts(cuts))
             }
             Some(FrameMaking::Corners(pts)) => {
-                let mut points = pts.clone();
-                points.extend(self.hover);
-                Some(FrameSketch::Outline { points, closed: false, centre: None, corners: true })
+                let ahead = self.hover.filter(|_| !self.point_held());
+                let path = pts.iter().copied().chain(ahead).collect();
+                Some(FrameSketch::Line {
+                    path,
+                    points: pts.iter().map(|p| (*p, Mark::Square)).collect(),
+                    handles: Vec::new(),
+                })
             }
             Some(FrameMaking::Pen(pts)) => {
                 Some(FrameSketch::Pen { points: pts.clone(), width: self.frame_settings.width })
@@ -801,7 +852,7 @@ mod tests {
             assert!(e.frame_begin(m.apply(Vec2::new(p.0, p.1)), POLYLINE));
             e.frame_release();
         }
-        assert!(matches!(e.frame_sketch(), Some(FrameSketch::Outline { corners: true, .. })));
+        assert!(matches!(e.frame_sketch(), Some(FrameSketch::Line { .. })));
         // a double press on the last corner closes it too, unless the preferences say not
         e.set_prefs(crate::prefs::Prefs { double_press_shape: false, ..e.prefs().clone() });
         assert!(e.frame_begin(m.apply(Vec2::new(700.0, 350.0)), POLYLINE));

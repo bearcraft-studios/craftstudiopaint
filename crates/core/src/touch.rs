@@ -811,6 +811,10 @@ impl Touches {
             }
             return true;
         }
+        // the right button takes back the last point of a line laid point by point (the public guide)
+        if ev.phase == Phase::Down && self.buttons & modkeys::RIGHT_CLICK != 0 && e.take_point_back() {
+            return true;
+        }
         // what the keys held and the pointer's buttons make of a press (Modifier Key Settings)
         let inputs = modkeys::mask(self.keys) | self.buttons;
         let held = if ev.phase == Phase::Down { modkeys::held_by(e, self.mode, inputs) } else { Process::None };
@@ -997,8 +1001,10 @@ impl Touches {
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
                     if ev.phase == Phase::Up {
                         e.comic_to(at);
+                        e.comic_release();
+                    } else {
+                        e.comic_press_off();
                     }
-                    e.comic_release();
                     self.operating = None;
                 }
                 _ => {}

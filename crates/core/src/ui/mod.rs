@@ -3466,6 +3466,15 @@ impl Ui {
             self.bump();
             return true;
         }
+        // a line laid point by point: its last point goes (the public guide)
+        if matches!(k.as_str(), "BACKSPACE" | "DELETE")
+            && self.field.is_none()
+            && self.dialog.is_none()
+            && e.take_point_back()
+        {
+            self.bump();
+            return true;
+        }
         if k == "ENTER" && self.field.is_none() && self.dialog.is_none() && e.drawing_polyline() {
             e.polyline_done();
             self.bump();

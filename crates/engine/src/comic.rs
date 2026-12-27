@@ -7,9 +7,10 @@
 //! lines from them, the same lines each time.
 
 use crate::colour::Rgba;
-use crate::geom::Vec2;
+use crate::geom::{IRect, Vec2};
 use crate::random::{Random, pixel_hash};
-use crate::raster::Raster;
+use crate::raster::{Raster, TILE, TILE_BYTES};
+use crate::vector::{CurveKind, KeptPoint, kept_shape};
 
 /// A full-round balloon's corner handles, a share of the half side toward the box's corner
 /// (fitted on two drags: within 1 px of the measured outlines).
@@ -39,12 +40,41 @@ pub enum BalloonShape {
     Box { from: Vec2, to: Vec2, round: f32, ellipse: bool },
     /// A smooth closed curve through its points (the curve balloon).
     Curve(Vec<Vec2>),
+    /// A closed curve of another kind, or with corners: its points, each with the handles of the piece
+    /// after it.
+    Curved { kind: CurveKind, points: Vec<CurvePoint> },
     /// A closed outline of straight pieces (the balloon pen's).
     Path(Vec<Vec2>),
     /// A rounded box edited by its points (measured): each quarter a curve from one side's
     /// point to the next's, pulled toward the corner point between them by [`ROUND_HANDLE`];
     /// the sides' points clockwise from the top, the corners from the top right.
     Rounded { on: [Vec2; 4], corners: [Vec2; 4] },
+}
+
+/// A point of a balloon's curve: its place, the handles of the piece after it (a quadratic piece's one, a
+/// cubic piece's two; a spline has none) and whether it is a corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurvePoint {
+    pub at: Vec2,
+    pub handles: [Option<Vec2>; 2],
+    pub corner: bool,
+}
+
+impl CurvePoint {
+    pub fn new(at: Vec2, corner: bool) -> CurvePoint {
+        CurvePoint { at, handles: [None; 2], corner }
+    }
+
+    fn mapped(&self, f: impl Fn(Vec2) -> Vec2) -> CurvePoint {
+        CurvePoint { at: f(self.at), handles: self.handles.map(|h| h.map(&f)), corner: self.corner }
+    }
+}
+
+/// The line of kind `kind` through `points`, cut into short straight pieces; closed, it ends before its
+/// first point.
+pub fn curve_line(kind: CurveKind, points: &[CurvePoint], closed: bool) -> Vec<Vec2> {
+    let points: Vec<KeptPoint> = points.iter().map(|p| KeptPoint::plain(p.at, p.handles, p.corner)).collect();
+    kept_shape(kind, &points, closed, FLAT)
 }
 
 /// How many control points an ellipse balloon (or a focus lines' ellipse) shows, evenly round
@@ -175,6 +205,9 @@ impl Balloon {
             }
             BalloonShape::Curve(p) => BalloonShape::Curve(p.iter().map(|q| f(*q)).collect()),
             BalloonShape::Path(p) => BalloonShape::Path(p.iter().map(|q| f(*q)).collect()),
+            BalloonShape::Curved { kind, points } => {
+                BalloonShape::Curved { kind: *kind, points: points.iter().map(|p| p.mapped(&f)).collect() }
+            }
             BalloonShape::Rounded { on, corners } => BalloonShape::Rounded { on: on.map(&f), corners: corners.map(&f) },
         };
         let tails =
@@ -188,6 +221,7 @@ impl Balloon {
     pub fn controls(&self) -> Vec<Vec2> {
         match editable(&self.shape) {
             BalloonShape::Curve(p) | BalloonShape::Path(p) => p,
+            BalloonShape::Curved { points, .. } => points.iter().map(|p| p.at).collect(),
             BalloonShape::Rounded { on, corners } => {
                 on.iter().zip(corners.iter()).flat_map(|(a, b)| [*a, *b]).collect()
             }
@@ -210,6 +244,23 @@ impl Balloon {
                     *q = to;
                 }
                 BalloonShape::Path(p)
+            }
+            BalloonShape::Curved { kind, mut points } => {
+                let n = points.len();
+                let by = points.get(k).map_or(Vec2::ZERO, |p| to - p.at);
+                if let Some(p) = points.get_mut(k) {
+                    p.at = to;
+                    // (a cubic's handles go with their point)
+                    if kind == CurveKind::Cubic {
+                        p.handles[0] = p.handles[0].map(|h| h + by);
+                    }
+                }
+                if kind == CurveKind::Cubic
+                    && let Some(p) = points.get_mut((k + n.max(1) - 1) % n.max(1))
+                {
+                    p.handles[1] = p.handles[1].map(|h| h + by);
+                }
+                BalloonShape::Curved { kind, points }
             }
             BalloonShape::Rounded { mut on, mut corners } => {
                 let slot = if k.is_multiple_of(2) { on.get_mut(k / 2) } else { corners.get_mut(k / 2) };
@@ -308,6 +359,7 @@ pub fn outline(shape: &BalloonShape) -> Vec<Vec2> {
         }
         BalloonShape::Curve(p) => closed_spline(p),
         BalloonShape::Path(p) => p.clone(),
+        BalloonShape::Curved { kind, points } => curve_line(*kind, points, true),
         BalloonShape::Rounded { on, corners } => rounded_quarters(on, corners),
     }
 }
@@ -375,30 +427,22 @@ fn cubic(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t: f32) -> Vec2 {
     p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t)
 }
 
-/// The slopes of a cubic spline through `pts` at each point, its knots evenly spaced: closed
-/// (periodic) or open (natural ends). Solved by sweeps (the system is diagonally dominant).
-fn spline_slopes(pts: &[Vec2], closed: bool) -> Vec<Vec2> {
+/// The slopes at each point of an open cubic spline through `pts`, its knots evenly spaced and its ends
+/// natural. Solved by sweeps (the system is diagonally dominant).
+fn spline_slopes(pts: &[Vec2]) -> Vec<Vec2> {
     let n = pts.len();
-    let at = |i: isize| -> Vec2 {
-        let k = if closed { i.rem_euclid(n as isize) } else { i.clamp(0, n as isize - 1) };
-        pts.get(k as usize).copied().unwrap_or(Vec2::ZERO)
-    };
+    let at = |i: usize| pts.get(i.min(n.saturating_sub(1))).copied().unwrap_or(Vec2::ZERO);
     let mut d = vec![Vec2::ZERO; n];
     for _ in 0..64 {
         for i in 0..n {
-            let ii = i as isize;
-            let prev = if closed || i > 0 {
-                d.get(((ii - 1).rem_euclid(n as isize)) as usize).copied().unwrap_or(Vec2::ZERO)
-            } else {
-                Vec2::ZERO
-            };
-            let next = if closed || i + 1 < n { d.get((i + 1) % n).copied().unwrap_or(Vec2::ZERO) } else { Vec2::ZERO };
-            let v = if !closed && i == 0 {
+            let prev = i.checked_sub(1).and_then(|k| d.get(k)).copied().unwrap_or(Vec2::ZERO);
+            let next = d.get(i + 1).copied().unwrap_or(Vec2::ZERO);
+            let v = if i == 0 {
                 ((at(1) - at(0)) * 3.0 - next) * 0.5
-            } else if !closed && i + 1 == n {
-                ((at(ii) - at(ii - 1)) * 3.0 - prev) * 0.5
+            } else if i + 1 == n {
+                ((at(i) - at(i - 1)) * 3.0 - prev) * 0.5
             } else {
-                ((at(ii + 1) - at(ii - 1)) * 3.0 - prev - next) * 0.25
+                ((at(i + 1) - at(i - 1)) * 3.0 - prev - next) * 0.25
             };
             if let Some(x) = d.get_mut(i) {
                 *x = v;
@@ -413,27 +457,14 @@ fn hermite(p0: Vec2, p1: Vec2, d0: Vec2, d1: Vec2, t: f32) -> Vec2 {
     p0 * (2.0 * t3 - 3.0 * t2 + 1.0) + d0 * (t3 - 2.0 * t2 + t) + p1 * (-2.0 * t3 + 3.0 * t2) + d1 * (t3 - t2)
 }
 
-/// A smooth closed curve through `pts` (a periodic cubic spline on even knots: measured, within
-/// 1.2 px of the curve balloon's outline), as points.
+/// A smooth closed curve through `pts`, as points: a spline, each piece shaped by the three points either side
+/// of it (measured on two curve balloons: their lines run along it within their own width).
 pub fn closed_spline(pts: &[Vec2]) -> Vec<Vec2> {
-    let n = pts.len();
-    if n < 3 {
+    if pts.len() < 3 {
         return pts.to_vec();
     }
-    let d = spline_slopes(pts, true);
-    let mut out = Vec::new();
-    for i in 0..n {
-        let (Some(&p0), Some(&p1), Some(&d0), Some(&d1)) =
-            (pts.get(i), pts.get((i + 1) % n), d.get(i), d.get((i + 1) % n))
-        else {
-            continue;
-        };
-        let steps = ((p0.distance(p1) + (d0.length() + d1.length()) / 3.0) / FLAT).ceil().clamp(2.0, 2048.0) as usize;
-        for s in 0..steps {
-            out.push(hermite(p0, p1, d0, d1, s as f32 / steps as f32));
-        }
-    }
-    out
+    let points: Vec<CurvePoint> = pts.iter().map(|p| CurvePoint::new(*p, false)).collect();
+    curve_line(CurveKind::Spline, &points, true)
 }
 
 /// A smooth open curve through `pts` (a cubic spline on even knots, its ends natural), as points.
@@ -442,7 +473,7 @@ pub fn open_spline(pts: &[Vec2]) -> Vec<Vec2> {
     if n < 3 {
         return pts.to_vec();
     }
-    let d = spline_slopes(pts, false);
+    let d = spline_slopes(pts);
     let mut out = Vec::new();
     for i in 0..n - 1 {
         let (Some(&p0), Some(&p1), Some(&d0), Some(&d1)) = (pts.get(i), pts.get(i + 1), d.get(i), d.get(i + 1)) else {
@@ -674,16 +705,23 @@ fn lay(r: &mut Raster, x: i32, y: i32, c: Rgba, a: f32) {
     if a <= 0.0 || x < 0 || y < 0 || x >= r.width() as i32 || y >= r.height() as i32 {
         return;
     }
-    let a = (a * c.a).clamp(0.0, 1.0);
     let under = r.pixel(x as u32, y as u32);
+    r.set_pixel(x as u32, y as u32, laid(under, c, a));
+}
+
+/// Premultiplied colour `c` at coverage `a` over pixel `under`.
+fn laid(under: [u8; 4], c: Rgba, a: f32) -> [u8; 4] {
+    if a <= 0.0 {
+        return under;
+    }
+    let a = (a * c.a).clamp(0.0, 1.0);
     let mix = |src: f32, dst: u8| (src * a * 255.0 + f32::from(dst) * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-    let px = [
+    [
         mix(c.r, under[0]),
         mix(c.g, under[1]),
         mix(c.b, under[2]),
         (a * 255.0 + f32::from(under[3]) * (1.0 - a)).round().clamp(0.0, 255.0) as u8,
-    ];
-    r.set_pixel(x as u32, y as u32, px);
+    ]
 }
 
 /// Lays premultiplied picture `top` over `r` (both the canvas's size), tile by tile where `top`
@@ -716,9 +754,220 @@ fn band(d: f32, half: f32, edge: f32) -> f32 {
     ((half - d.abs()) / edge).clamp(0.0, 1.0)
 }
 
+/// A closed outline of a balloon layer (a balloon's, or one of its tails' wedges), looked up tile by tile.
+struct Part {
+    balloon: usize,
+    poly: Vec<Vec2>,
+    /// How far from it its distance is told.
+    reach: f32,
+    /// The tiles (row by row) its pieces come within reach of, each with the piece; by tile.
+    near: Vec<(u32, u32)>,
+    /// From row `first` on: where the row's pixels' middles cross it, from left to right.
+    first: i32,
+    rows: Vec<Vec<f32>>,
+}
+
+/// The pixels of box `b` within `reach` of the piece from `a` to `c` (its box grown by it): from and to, both
+/// in it.
+fn piece_box(a: Vec2, c: Vec2, reach: f32, b: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let (lo_x, hi_x) = (a.x.min(c.x) - reach, a.x.max(c.x) + reach);
+    let (lo_y, hi_y) = (a.y.min(c.y) - reach, a.y.max(c.y) + reach);
+    (
+        (lo_x.floor() as i32).max(b.0),
+        (lo_y.floor() as i32).max(b.1),
+        (hi_x.ceil() as i32).min(b.2 - 1),
+        (hi_y.ceil() as i32).min(b.3 - 1),
+    )
+}
+
+impl Part {
+    /// Outline `poly` of balloon number `balloon` as the canvas's pixels in `b` see it, the canvas `cols`
+    /// tiles wide.
+    fn new(balloon: usize, poly: Vec<Vec2>, reach: f32, b: (i32, i32, i32, i32), cols: u32) -> Part {
+        let side = TILE as i32;
+        let mut near = Vec::new();
+        let ys = poly.iter().map(|p| p.y);
+        let (top, bottom) = (ys.clone().fold(f32::INFINITY, f32::min), ys.fold(f32::NEG_INFINITY, f32::max));
+        let first = (top.floor() as i32 - 1).max(b.1);
+        let last = (bottom.ceil() as i32 + 1).min(b.3);
+        let mut rows = vec![Vec::new(); (last - first).max(0) as usize];
+        for (i, a) in poly.iter().enumerate() {
+            let Some(c) = poly.get((i + 1) % poly.len()) else { continue };
+            let (x0, y0, x1, y1) = piece_box(*a, *c, reach, b);
+            if x0 <= x1 && y0 <= y1 {
+                for ty in y0 / side..=y1 / side {
+                    near.extend((x0 / side..=x1 / side).map(|tx| (ty as u32 * cols + tx as u32, i as u32)));
+                }
+            }
+            let from = (a.y.min(c.y).floor() as i32 - 1).max(first);
+            let to = (a.y.max(c.y).ceil() as i32 + 1).min(last);
+            for y in from..to {
+                let cy = y as f32 + 0.5;
+                if (a.y > cy) != (c.y > cy)
+                    && let Some(row) = rows.get_mut((y - first) as usize)
+                {
+                    row.push(a.x + (cy - a.y) / (c.y - a.y) * (c.x - a.x));
+                }
+            }
+        }
+        near.sort_unstable();
+        rows.iter_mut().for_each(|r| r.sort_by(f32::total_cmp));
+        Part { balloon, poly, reach, near, first, rows }
+    }
+
+    /// The runs of row `y`'s pixels inside it (even-odd), each from its first to past its last.
+    fn runs(&self, y: i32) -> impl Iterator<Item = (i32, i32)> {
+        let row = usize::try_from(y - self.first).ok().and_then(|k| self.rows.get(k));
+        row.into_iter()
+            .flat_map(|r| r.as_chunks::<2>().0)
+            .map(|[l, r]| ((l - 0.5).ceil() as i32, (r - 0.5).ceil() as i32))
+    }
+
+    /// Its pieces near tile number `tile`.
+    fn pieces(&self, tile: u32) -> &[(u32, u32)] {
+        let from = self.near.partition_point(|n| n.0 < tile);
+        let to = self.near.partition_point(|n| n.0 <= tile);
+        self.near.get(from..to).unwrap_or_default()
+    }
+
+    /// The signed distance to it of the pixels `b` of tile `at` (row by row in `d`, the tile's side a row):
+    /// negative inside, exact near its pieces `near`, ±infinity elsewhere.
+    fn distances(&self, near: &[(u32, u32)], at: (i32, i32), b: (i32, i32, i32, i32), d: &mut [f32]) {
+        let side = TILE as usize;
+        let row_of = |y: i32| (y - at.1) as usize * side;
+        // (the squares first, the roots of the least of them after)
+        let mut least = vec![f64::INFINITY; d.len()];
+        for (_, i) in near {
+            let i = *i as usize;
+            let (Some(a), Some(c)) = (self.poly.get(i), self.poly.get((i + 1) % self.poly.len())) else { continue };
+            let (x0, y0, x1, y1) = piece_box(*a, *c, self.reach, b);
+            let ab = *c - *a;
+            let len2 = ab.dot(ab);
+            for y in y0..=y1 {
+                let from = row_of(y) + (x0 - at.0) as usize;
+                let Some(row) = least.get_mut(from..from + (x1 + 1 - x0).max(0) as usize) else { continue };
+                for (x, v) in (x0..).zip(row) {
+                    let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let t = if len2 > 0.0 { ((p - *a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                    let off = p - (*a + ab * t);
+                    let (dx, dy) = (f64::from(off.x), f64::from(off.y));
+                    *v = v.min(dx * dx + dy * dy);
+                }
+            }
+        }
+        d.iter_mut().zip(least).for_each(|(d, v)| *d = v.sqrt() as f32);
+        for y in b.1..b.3 {
+            for (from, to) in self.runs(y) {
+                let (from, to) = (from.max(b.0), to.min(b.2));
+                if from < to
+                    && let Some(row) = d.get_mut(row_of(y) + (from - at.0) as usize..row_of(y) + (to - at.0) as usize)
+                {
+                    row.iter_mut().for_each(|v| *v = -*v);
+                }
+            }
+        }
+    }
+}
+
+/// Pixel (`x`, `y`) of a balloon layer, `d` from the merged outline where balloon `bl`'s is nearest.
+fn balloon_pixel(bl: &Balloon, d: f32, x: i32, y: i32) -> [u8; 4] {
+    let mut px = [0; 4];
+    if !d.is_finite() && d > 0.0 {
+        return px;
+    }
+    if bl.draw_fill {
+        let cover = (0.5 - d).clamp(0.0, 1.0);
+        px = laid(px, bl.fill_colour, cover * bl.fill_opacity.clamp(0.0, 1.0));
+    }
+    if bl.draw_line && d.is_finite() {
+        let mut half = bl.line / 2.0;
+        if bl.rough {
+            // measured on the rough balloon: its ink 4.7 px wide on average, varying by
+            // 1.0 px over about 17 px of outline
+            half *= 1.16 + 0.6 * value_noise(x as f32 / 18.0, y as f32 / 18.0, 0x5EED);
+        }
+        px = laid(px, bl.line_colour, band(d, half, bl.edge));
+    }
+    px
+}
+
+/// Tile `tx`, `ty` of a layer of `balloons` whose outlines `parts` are merged into one, its pixels in `b`
+/// alone; none where nothing is. A tile no line comes near is one colour, or nothing.
+fn balloon_tile(
+    balloons: &[Balloon],
+    parts: &[Part],
+    b: (i32, i32, i32, i32),
+    (tx, ty): (u32, u32),
+    cols: u32,
+) -> Option<Box<[u8]>> {
+    let side = TILE as i32;
+    let at = (tx as i32 * side, ty as i32 * side);
+    let here = (b.0.max(at.0), b.1.max(at.1), b.2.min(at.0 + side), b.3.min(at.1 + side));
+    if here.0 >= here.2 || here.1 >= here.3 {
+        return None;
+    }
+    // how far the merged outline is and whose is nearest: the same all over, until a line comes near
+    let mut all = (f32::INFINITY, None::<usize>);
+    let mut each: Vec<(f32, Option<usize>)> = Vec::new();
+    let mut d = Vec::new();
+    for p in parts {
+        let near = p.pieces(ty * cols + tx);
+        if near.is_empty() {
+            // wholly inside it, or wholly outside
+            if !p.runs(here.1).any(|(from, to)| (from..to).contains(&here.0)) {
+                continue;
+            }
+            if each.is_empty() {
+                all = (f32::NEG_INFINITY, Some(p.balloon));
+                break;
+            }
+            for v in each.iter_mut().filter(|v| v.0 > f32::NEG_INFINITY) {
+                *v = (f32::NEG_INFINITY, Some(p.balloon));
+            }
+            continue;
+        }
+        d.resize((TILE * TILE) as usize, 0.0);
+        p.distances(near, at, here, &mut d);
+        if each.is_empty() {
+            each.resize((TILE * TILE) as usize, all);
+        }
+        for (v, d) in each.iter_mut().zip(&d) {
+            if *d < v.0 {
+                *v = (*d, Some(p.balloon));
+            }
+        }
+    }
+    let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+    let mut any = false;
+    if each.is_empty() {
+        let colour = balloon_pixel(balloons.get(all.1?)?, all.0, here.0, here.1);
+        any = colour != [0; 4];
+        for y in here.1..here.3 {
+            let row = ((y - at.1) * side) as usize;
+            let run = row + (here.0 - at.0) as usize..row + (here.2 - at.0) as usize;
+            if let Some(row) = px.as_chunks_mut::<4>().0.get_mut(run) {
+                row.fill(colour);
+            }
+        }
+        return any.then_some(px);
+    }
+    for (i, (px, (d, whose))) in px.as_chunks_mut::<4>().0.iter_mut().zip(&each).enumerate() {
+        let (x, y) = (at.0 + i as i32 % side, at.1 + i as i32 / side);
+        if x < here.0 || y < here.1 || x >= here.2 || y >= here.3 {
+            continue;
+        }
+        if let Some(bl) = whose.and_then(|k| balloons.get(k)) {
+            *px = balloon_pixel(bl, *d, x, y);
+            any |= *px != [0; 4];
+        }
+    }
+    any.then_some(px)
+}
+
 /// Draws `balloons` (one layer's) on a clear `width` × `height` raster: overlapping balloons and
 /// their tails' wedges merged into one outline, each part's line and fill its own balloon's; the
-/// thought tails' bubbles over them.
+/// thought tails' bubbles over them. Worked out tile by tile, several at once: a balloon costs what is near
+/// its line, not the box round all of them.
 pub fn render_balloons(balloons: &[Balloon], width: u32, height: u32) -> Raster {
     let mut r = Raster::new(width, height);
     let Some(all) = balloons
@@ -737,45 +986,24 @@ pub fn render_balloons(balloons: &[Balloon], width: u32, height: u32) -> Raster 
     if b.0 >= b.2 || b.1 >= b.3 {
         return r;
     }
-    // the merged signed distance and which balloon each pixel's nearest outline is
-    let mut sd = Field::new(b.0, b.1, b.2, b.3, f32::INFINITY);
-    let mut owner = Field::new(b.0, b.1, b.2, b.3, -1.0);
-    for (i, bl) in balloons.iter().enumerate() {
-        let reach = bl.line * 0.75 + 2.0;
-        let mut parts = vec![bl.outline()];
-        parts.extend(bl.tails.iter().filter(|t| !t.thought).map(|t| wedge(&t.points, t.bend, t.width)));
-        for poly in parts.iter().filter(|p| p.len() >= 3) {
-            let d = signed_distance(poly, b, reach);
-            for (k, v) in d.v.iter().enumerate() {
-                if let (Some(s), Some(o)) = (sd.v.get_mut(k), owner.v.get_mut(k))
-                    && *v < *s
-                {
-                    *s = *v;
-                    *o = i as f32;
-                }
-            }
-        }
-    }
-    for y in b.1..b.3 {
-        for x in b.0..b.2 {
-            let (Some(d), Some(o)) = (sd.get(x, y), owner.get(x, y)) else { continue };
-            let Some(bl) = (o >= 0.0).then(|| balloons.get(o as usize)).flatten() else { continue };
-            if !d.is_finite() && d > 0.0 {
-                continue;
-            }
-            if bl.draw_fill {
-                let cover = (0.5 - d).clamp(0.0, 1.0);
-                lay(&mut r, x, y, bl.fill_colour, cover * bl.fill_opacity.clamp(0.0, 1.0));
-            }
-            if bl.draw_line && d.is_finite() {
-                let mut half = bl.line / 2.0;
-                if bl.rough {
-                    // measured on the rough balloon: its ink 4.7 px wide on average, varying by
-                    // 1.0 px over about 17 px of outline
-                    half *= 1.16 + 0.6 * value_noise(x as f32 / 18.0, y as f32 / 18.0, 0x5EED);
-                }
-                lay(&mut r, x, y, bl.line_colour, band(d, half, bl.edge));
-            }
+    let cols = r.grid().0;
+    // each balloon's outline, then its tails'
+    let parts: Vec<Vec<Part>> = crate::par::map(&(0..balloons.len()).collect::<Vec<_>>(), |&i| {
+        let Some(bl) = balloons.get(i) else { return Vec::new() };
+        let tails = bl.tails.iter().filter(|t| !t.thought).map(|t| wedge(&t.points, t.bend, t.width));
+        std::iter::once(bl.outline())
+            .chain(tails)
+            .filter(|p| p.len() >= 3)
+            .map(|p| Part::new(i, p, bl.line * 0.75 + 2.0, b, cols))
+            .collect()
+    });
+    let parts: Vec<Part> = parts.into_iter().flatten().collect();
+    let at: Vec<(u32, u32)> = r.tiles_in(IRect::new(b.0, b.1, b.2, b.3)).collect();
+    let made = crate::par::map(&at, |&t| balloon_tile(balloons, &parts, b, t, cols).map(crate::raster::Px::packed));
+    let mut flats = crate::raster::Flats::default();
+    for ((tx, ty), px) in at.into_iter().zip(made) {
+        if let Some(px) = px {
+            r.set_tile(tx, ty, flats.tile(px));
         }
     }
     // the thought tails' bubbles, each its own fill and line, over the balloons
@@ -1294,6 +1522,9 @@ fn draw_tapered(r: &mut Raster, l: &StreamLine, taper_in: Option<f32>, taper_out
 }
 
 #[cfg(test)]
+mod balloon_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1552,7 +1783,7 @@ mod tests {
     }
 
     #[test]
-    fn the_curve_balloon_runs_through_its_points_as_a_periodic_spline() {
+    fn the_curve_balloon_runs_through_its_points_without_a_corner() {
         let pts = [
             Vec2::new(250.0, 850.0),
             Vec2::new(450.0, 800.0),
@@ -1564,10 +1795,13 @@ mod tests {
         for p in pts {
             assert!(c.iter().map(|q| q.distance(p)).fold(f32::INFINITY, f32::min) < 0.01);
         }
-        // a periodic spline's slope at a point is the same from either side: the curve has no corner
-        let d = spline_slopes(&pts, true);
-        let back = (pts[1] - pts[4]) * 0.5;
-        assert!((d[0] - back).length() < 60.0, "{:?}", d[0]);
+        // through each point it goes on the way it came
+        for p in pts {
+            let i = c.iter().position(|q| q.distance(p) < 0.01).unwrap();
+            let (before, after) = (c[(i + c.len() - 1) % c.len()], c[(i + 1) % c.len()]);
+            let (a, b) = ((p - before).normalized_or(p), (after - p).normalized_or(p));
+            assert!(a.dot(b) > 0.99, "{p:?}: {a:?} {b:?}");
+        }
     }
 
     #[test]

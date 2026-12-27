@@ -418,6 +418,26 @@ impl Raster {
         }
     }
 
+    /// This picture in place of `had`, the same one before it was made anew: the tiles that are as they were
+    /// are `had`'s own, so that only the others count as changed.
+    pub fn in_place_of(self, had: &Raster) -> Raster {
+        if (self.width, self.height) != (had.width, had.height) {
+            return self;
+        }
+        let at: Vec<(u32, u32)> = self.tiles_in(self.bounds()).collect();
+        let same = crate::par::map(&at, |&(tx, ty)| match (had.tile(tx, ty), self.tile(tx, ty)) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.px == b.px,
+            (Some(t), None) | (None, Some(t)) => t.is_clear(),
+        });
+        let mut out = had.clone();
+        for ((tx, ty), _) in at.into_iter().zip(same).filter(|(_, same)| !same) {
+            out.set_tile(tx, ty, self.tile(tx, ty).cloned());
+        }
+        out.off = self.off;
+        out
+    }
+
     /// Lets go of what lies off the edges.
     pub fn drop_off(&mut self) {
         self.off = None;

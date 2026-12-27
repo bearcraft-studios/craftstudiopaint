@@ -21,7 +21,7 @@ use crate::subtool::{AntiAliasing, BrushSettings};
 mod inout;
 mod kept;
 pub use inout::{LineEnds, baked_start_end, kept_with_shares, line_ends, share_at};
-pub use kept::{KEPT_SAMPLE, KeptPoint, kept_path};
+pub use kept::{KEPT_SAMPLE, KeptPoint, kept_path, kept_shape};
 
 /// One stroke of a vector layer.
 #[derive(Clone, Debug, PartialEq)]

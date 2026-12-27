@@ -12,9 +12,10 @@
 //! outlines with their corners' spikes.
 
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::comic::{Balloon, BalloonShape, Tail, TailBend};
+use craftstudiopaint_engine::comic::{Balloon, BalloonShape, CurvePoint, Tail, TailBend};
 use craftstudiopaint_engine::frames::FrameBorder;
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::vector::CurveKind;
 
 /// The header's size these objects have, where their named fields end, a point's fixed size.
 const HEADER: usize = 100;
@@ -51,6 +52,8 @@ pub(super) struct Shape {
     pub sub: Rgba,
     pub radius: f32,
     pub points: Vec<(Vec2, Option<Vec2>)>,
+    /// Which of them are corners.
+    pub corners: Vec<bool>,
     /// Its box's middle, as the file keeps it (a text in this balloon keeps its box about it).
     pub middle: Vec2,
     /// Its line's brush style's number (0: none), its opacity (0..1) and whether every point is
@@ -93,6 +96,7 @@ pub(super) fn shapes(data: &[u8], offset: Vec2) -> Vec<Shape> {
         let b = |k: usize| be32(data, at + 24 + 4 * k).unwrap_or(0) as i32;
         let middle = Vec2::new(((b(0) + b(2)) / 2) as f32, ((b(1) + b(3)) / 2) as f32);
         let mut points = Vec::with_capacity(count);
+        let mut corners = Vec::with_capacity(count);
         let mut plain_points = true;
         for k in 0..count {
             let p = at + h + k * size;
@@ -105,6 +109,7 @@ pub(super) fn shapes(data: &[u8], offset: Vec2) -> Vec<Shape> {
                 .flatten()
                 .map(|(hx, hy)| Vec2::new(hx as f32, hy as f32) + offset);
             points.push((Vec2::new(x as f32, y as f32) + offset, handle));
+            corners.push(be32(data, p + 32).is_some_and(|f| f & CORNER != 0));
         }
         if kind != 0 {
             out.push(Shape {
@@ -114,6 +119,7 @@ pub(super) fn shapes(data: &[u8], offset: Vec2) -> Vec<Shape> {
                 sub: colour(52),
                 radius: if radius.is_finite() { radius.max(0.0) } else { 0.0 },
                 points,
+                corners,
                 middle: middle + offset,
                 style: w(kind_at + 4),
                 opacity: be_f64(data, at + 64).unwrap_or(1.0),
@@ -141,12 +147,27 @@ pub(super) fn balloons(shapes: &[Shape]) -> Vec<Balloon> {
         if s.kind != BALLOON || pts.len() < 2 {
             continue;
         }
-        let shape = if s.flags & QUADRATIC != 0 && s.points.len() == 8 {
+        // (a rounded box's side points come twice)
+        let twice = s.points.as_chunks::<2>().0.iter().any(|[a, b]| a.0.distance(b.0) < 1.0);
+        let curved = |kind: CurveKind| BalloonShape::Curved {
+            kind,
+            points: s
+                .points
+                .iter()
+                .zip(&s.corners)
+                .map(|(p, corner)| CurvePoint { handles: [p.1, None], ..CurvePoint::new(p.0, *corner) })
+                .collect(),
+        };
+        let shape = if s.flags & QUADRATIC != 0 && s.points.len() == 8 && twice {
             // two points a side: the side's point, then the corner as the next piece's handle
             let on: [Vec2; 4] = std::array::from_fn(|i| s.points.get(2 * i).map_or(Vec2::ZERO, |p| p.0));
             let corners: [Vec2; 4] =
                 std::array::from_fn(|i| s.points.get(2 * i + 1).and_then(|p| p.1).unwrap_or(Vec2::ZERO));
             BalloonShape::Rounded { on, corners }
+        } else if s.flags & QUADRATIC != 0 && s.points.iter().all(|p| p.1.is_some()) {
+            curved(CurveKind::Quadratic)
+        } else if s.flags & SPLINE != 0 && s.corners.contains(&true) {
+            curved(CurveKind::Spline)
         } else if s.flags & SPLINE != 0 {
             BalloonShape::Curve(pts)
         } else {
@@ -370,8 +391,17 @@ pub(super) fn balloon_list(
             BalloonShape::Path(pts) => {
                 (CLOSED | STRAIGHT | BALLOON_LIST, pts.iter().map(|p| (*p, None, CORNER, [0.0; 3])).collect())
             }
+            BalloonShape::Curved { kind: kind @ (CurveKind::Spline | CurveKind::Quadratic), points } => {
+                let quadratic = *kind == CurveKind::Quadratic;
+                let handle = |p: &CurvePoint| quadratic.then(|| p.handles[0].unwrap_or(p.at));
+                let corner = |p: &CurvePoint| if p.corner { CORNER } else { 0 };
+                (
+                    CLOSED | BALLOON_LIST | if quadratic { QUADRATIC } else { SPLINE },
+                    points.iter().map(|p| (p.at, handle(p), corner(p), [0.0; 3])).collect(),
+                )
+            }
             shape => {
-                // other boxes: their outline as straight pieces
+                // other boxes, a cubic curve: their outline as straight pieces
                 let pts = craftstudiopaint_engine::comic::outline(shape);
                 (CLOSED | STRAIGHT | BALLOON_LIST, pts.into_iter().map(|p| (p, None, 0, [0.0; 3])).collect())
             }

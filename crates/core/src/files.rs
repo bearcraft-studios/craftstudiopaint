@@ -14,7 +14,7 @@ use std::sync::Arc;
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::comic::{
-    Balloon, BalloonShape, BasePoint, StreamKind, StreamSettings, Streams, Tail, TailBend,
+    Balloon, BalloonShape, BasePoint, CurvePoint, StreamKind, StreamSettings, Streams, Tail, TailBend,
 };
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerKind, Mask, Paper};
@@ -380,6 +380,12 @@ fn balloon_json(b: &Balloon) -> Value {
         }
         BalloonShape::Curve(p) => json!({ "kind": "curve", "points": points(p) }),
         BalloonShape::Path(p) => json!({ "kind": "path", "points": points(p) }),
+        BalloonShape::Curved { kind, points } => json!({
+            "kind": "curved", "curve": kind.code(),
+            "points": points.iter().map(|p| json!({
+                "at": point(p.at), "handles": p.handles.map(|h| h.map(point)), "corner": p.corner,
+            })).collect::<Vec<_>>(),
+        }),
         BalloonShape::Rounded { on, corners } => {
             json!({ "kind": "rounded", "on": points(on), "corners": points(corners) })
         }
@@ -435,6 +441,15 @@ fn balloon_from(v: &Value) -> Option<Balloon> {
         },
         "curve" => BalloonShape::Curve(points_from(sh.get("points"))),
         "path" => BalloonShape::Path(points_from(sh.get("points"))),
+        "curved" => {
+            let handle = |p: &Value, k: usize| p.get("handles").and_then(|h| h.get(k)).and_then(point_from);
+            let points = sh.get("points").and_then(Value::as_array)?.iter().take(65_536).filter_map(|p| {
+                let at = p.get("at").and_then(point_from)?;
+                Some(CurvePoint { at, handles: [handle(p, 0), handle(p, 1)], corner: b(p, "corner", false) })
+            });
+            let kind = sh.get("curve").and_then(Value::as_u64).map_or(0, |c| c as u32);
+            BalloonShape::Curved { kind: CurveKind::from_code(kind), points: points.collect() }
+        }
         "rounded" => {
             let (on, corners) = (points_from(sh.get("on")), points_from(sh.get("corners")));
             BalloonShape::Rounded { on: on.try_into().ok()?, corners: corners.try_into().ok()? }
@@ -3207,6 +3222,14 @@ mod tests {
         let mut d = doc;
         let id = d.add_layer();
         assert!(la.iter().all(|l| l.id != id));
+    }
+
+    #[test]
+    fn a_curved_balloon_reads_back_as_saved() {
+        for b in crate::clip::curved_balloons() {
+            let back = balloon_from(&balloon_json(&b)).expect("a balloon");
+            assert_eq!(back.shape, b.shape);
+        }
     }
 
     #[test]

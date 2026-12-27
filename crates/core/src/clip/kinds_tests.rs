@@ -2,7 +2,7 @@
 //! and black-and-white pictures, and saving back over a file read.
 
 use super::*;
-use craftstudiopaint_engine::comic::{Balloon, BalloonShape};
+use craftstudiopaint_engine::comic::{self, Balloon, BalloonShape, CurvePoint};
 use craftstudiopaint_engine::fills::{Border, Tone};
 use craftstudiopaint_engine::frames::FrameBorder;
 use craftstudiopaint_engine::text::{CharStyle, TextAlign, TextBox, TextCircle};
@@ -371,6 +371,59 @@ fn balloon_layers_keep_their_balloons_and_the_texts_in_them() {
     let first = text::records(layers.get(row, "TextLayerAttributes").unwrap().as_bytes().unwrap());
     let in_balloon = first.iter().find(|(i, _)| *i == 45).map(|(_, b)| u32::from_le_bytes(b[..4].try_into().unwrap()));
     assert_eq!(in_balloon, Some(1));
+}
+
+/// Balloons laid as curves with a corner, as quadratic and as cubic curves.
+pub(crate) fn curved_balloons() -> Vec<Balloon> {
+    use craftstudiopaint_engine::vector::CurveKind;
+    let v = Vec2::new;
+    let at = [v(100.0, 60.0), v(220.0, 80.0), v(200.0, 200.0), v(80.0, 190.0)];
+    let spline = at.iter().enumerate().map(|(k, p)| CurvePoint::new(*p, k == 1)).collect();
+    let to = [v(170.0, 40.0), v(260.0, 150.0), v(140.0, 240.0), v(50.0, 120.0)];
+    let quadratic =
+        at.iter().zip(to).map(|(p, h)| CurvePoint { handles: [Some(h), None], ..CurvePoint::new(*p, false) });
+    let cubic = at
+        .iter()
+        .zip(to)
+        .map(|(p, h)| CurvePoint { handles: [Some(h), Some(h + v(10.0, 5.0))], ..CurvePoint::new(*p, false) });
+    let shapes = [
+        (CurveKind::Spline, spline),
+        (CurveKind::Quadratic, quadratic.collect()),
+        (CurveKind::Cubic, cubic.collect::<Vec<_>>()),
+    ];
+    let whole = |(k, (kind, points)): (usize, (CurveKind, Vec<CurvePoint>))| {
+        let b = Balloon::new(BalloonShape::Curved { kind, points }, 4.0, Rgba::BLACK, Rgba::WHITE);
+        b.moved(v(k as f32 * 20.0, k as f32 * 15.0))
+    };
+    shapes.into_iter().enumerate().map(whole).collect()
+}
+
+#[test]
+fn a_balloons_curve_keeps_its_kind_and_its_corners() {
+    for (k, b) in curved_balloons().into_iter().enumerate() {
+        let mut doc = Document::new(500, 400, 72);
+        let id = doc.add_balloon(None, b.clone());
+        let (back, _, _) = read(&write(&doc, id)).unwrap();
+        let l = back.all().into_iter().find(|l| l.kind == LayerKind::Balloon).expect("a balloon layer");
+        let got = &l.balloons[0].shape;
+        match (&b.shape, got) {
+            // (a cubic one goes out as short straight pieces)
+            (BalloonShape::Curved { .. }, BalloonShape::Path(_)) if k == 2 => {}
+            (BalloonShape::Curved { kind: a, points: p }, BalloonShape::Curved { kind: b, points: q }) if k < 2 => {
+                assert_eq!((a, p.len()), (b, q.len()));
+                for (p, q) in p.iter().zip(q) {
+                    assert!(p.at.distance(q.at) < 0.01 && p.corner == q.corner, "{p:?} {q:?}");
+                    let off = p.handles[0].zip(q.handles[0]).map(|(a, b)| a.distance(b));
+                    assert!(p.handles[0].is_some() == off.is_some() && off.unwrap_or(0.0) < 0.01, "{p:?} {q:?}");
+                }
+            }
+            other => panic!("{k}: {other:?}"),
+        }
+        // the line runs where it did
+        let line = comic::outline(got);
+        let away = |p: &Vec2| line.iter().map(|q| q.distance(*p)).fold(f32::INFINITY, f32::min);
+        assert!(comic::outline(&b.shape).iter().all(|p| away(p) < 4.0), "{k}");
+    }
 }
 
 #[test]

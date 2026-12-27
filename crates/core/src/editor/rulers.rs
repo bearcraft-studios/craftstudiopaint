@@ -279,9 +279,13 @@ impl Editor {
                 } else {
                     points.push(p);
                     self.ruler_making = Some(RulerMaking::Curve(points));
+                    self.point_laid(at, false);
                 }
             }
-            (CURVE, _) => self.ruler_making = Some(RulerMaking::Curve(vec![p])),
+            (CURVE, _) => {
+                self.ruler_making = Some(RulerMaking::Curve(vec![p]));
+                self.point_laid(at, true);
+            }
             (FIGURE | SPECIAL, Some(RulerMaking::Turning { ellipse, .. })) => {
                 self.ruler_add(ellipse, kind);
             }
@@ -297,12 +301,14 @@ impl Editor {
                 } else {
                     if !on_last {
                         points.push(p);
+                        self.point_laid(at, false);
                     }
                     self.ruler_making = Some(RulerMaking::Special { centre, points });
                 }
             }
             (SPECIAL, _) if self.ruler_shapes.special == SPECIAL_PARALLEL_CURVE => {
                 self.ruler_making = Some(RulerMaking::Special { centre: None, points: vec![p] });
+                self.point_laid(at, true);
             }
             (SPECIAL, _) if self.ruler_shapes.special == SPECIAL_RADIAL_CURVE => {
                 self.ruler_making = Some(RulerMaking::Special { centre: Some(p), points: Vec::new() });
@@ -712,7 +718,7 @@ impl Editor {
         match &self.ruler_making {
             Some(RulerMaking::Curve(points)) => {
                 let mut through = points.clone();
-                through.extend(self.hover);
+                through.extend(self.hover.filter(|_| !self.point_held()));
                 let path = if through.len() >= 2 { self.curve_of(through).path() } else { Vec::new() };
                 Some(RulerSketch::Curve { points: points.clone(), path })
             }
@@ -730,7 +736,7 @@ impl Editor {
             Some(RulerMaking::Guide(a, b)) => Some(RulerSketch::Guide { a: *a, b: *b }),
             Some(RulerMaking::Special { centre, points }) => {
                 let mut through = points.clone();
-                through.extend(self.hover.filter(|_| !points.is_empty()));
+                through.extend(self.hover.filter(|_| !points.is_empty() && !self.point_held()));
                 let curve = self.ruler_shapes.special_curve;
                 let path = craftstudiopaint_engine::rulers::special_curve_path(&through, curve);
                 let path = if through.len() >= 2 { path } else { Vec::new() };
@@ -755,7 +761,45 @@ impl Editor {
         {
             last.1 = p;
             self.mark_changed();
+        } else if self.point_held()
+            && let Some(mut making) = self.ruler_making.take()
+        {
+            if let RulerMaking::Curve(points) | RulerMaking::Special { points, .. } = &mut making {
+                self.point_goes(points, p, at);
+            }
+            self.ruler_making = Some(making);
+            self.mark_changed();
         }
+    }
+
+    pub(super) fn ruler_lays_points(&self) -> bool {
+        matches!(
+            self.ruler_making,
+            Some(RulerMaking::Curve(_) | RulerMaking::Bezier { .. } | RulerMaking::Special { .. })
+        )
+    }
+
+    /// The last point of a curve being laid (a ruler's, a figure's) is taken back; false when none is.
+    pub(super) fn ruler_point_back(&mut self) -> bool {
+        let left = match self.ruler_making.as_mut() {
+            Some(RulerMaking::Curve(points)) => {
+                points.pop();
+                !points.is_empty()
+            }
+            Some(RulerMaking::Bezier { anchors, dragging }) => {
+                anchors.pop();
+                *dragging = false;
+                !anchors.is_empty()
+            }
+            Some(RulerMaking::Special { centre, points }) => {
+                points.pop().is_some() && (centre.is_some() || !points.is_empty())
+            }
+            _ => return false,
+        };
+        if !left {
+            self.ruler_making = None;
+        }
+        true
     }
 
     /// The ruler being dragged out (or made over several presses) is called off.
@@ -771,6 +815,7 @@ impl Editor {
     /// The ruler is let go: it goes on the chosen layer as an undo step named after its kind
     /// (a press without a drag makes none).
     pub fn ruler_end(&mut self) -> bool {
+        self.point_let_go();
         // a Bézier anchor's handle is set: the next press makes the next anchor
         if let Some(RulerMaking::Bezier { dragging, .. }) = self.ruler_making.as_mut() {
             *dragging = false;

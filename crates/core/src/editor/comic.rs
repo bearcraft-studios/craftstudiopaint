@@ -12,8 +12,12 @@ use craftstudiopaint_engine::comic::{
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
 
+use craftstudiopaint_engine::vector::CurveKind;
+
 use super::Editor;
-use super::frames::{CLOSE_REACH, FrameSketch};
+use super::frames::{CLOSE_REACH, FrameSketch, Mark};
+use super::laying::{Held, LaidLine, Pressed, Reach};
+use super::rulers::{CURVE_BEZIER, CURVE_POLYLINE, CURVE_QUADRATIC, CURVE_SPLINE};
 
 /// The comic tool's groups, in the measured order.
 pub const COMIC_GROUPS: [&str; 5] = ["Balloon", "Frame border", "Flash", "Focus lines", "Speed lines"];
@@ -117,6 +121,8 @@ pub struct BalloonTool {
     pub mm: bool,
     pub anti_aliasing: u8,
     pub rough: bool,
+    /// The curve balloon's curve (see [`CURVES`]).
+    pub curve: u8,
 }
 
 /// Millimetres an inch.
@@ -185,6 +191,7 @@ fn balloon_tool(figure: u8, round: Option<f32>, rough: bool) -> BalloonTool {
         mm: rough,
         anti_aliasing: 2,
         rough,
+        curve: CURVE_SPLINE,
     }
 }
 
@@ -519,7 +526,7 @@ pub(crate) enum ComicMaking {
     /// Dragged from `from` to `to` (a balloon's box, a tail, an ellipse).
     Drag { mode: ComicTool, from: Vec2, to: Vec2 },
     /// Points pressed out (a curve balloon, a bent tail, speed lines, curved focus lines).
-    Points { mode: ComicTool, points: Vec<Vec2> },
+    Points { mode: ComicTool, line: LaidLine },
     /// The balloon pen's path so far.
     Pen(Vec<Vec2>),
 }
@@ -589,25 +596,44 @@ impl Editor {
         }
     }
 
+    /// The kind of line comic sub tool `tool` lays point by point.
+    fn comic_line(&self, tool: ComicTool) -> CurveKind {
+        match tool {
+            ComicTool::Balloon(s @ CURVE_BALLOON) => match self.comic.balloons.get(usize::from(s)).map(|b| b.curve) {
+                Some(CURVE_POLYLINE) => CurveKind::Polyline,
+                Some(CURVE_QUADRATIC) => CurveKind::Quadratic,
+                Some(CURVE_BEZIER) => CurveKind::Cubic,
+                _ => CurveKind::Spline,
+            },
+            _ => CurveKind::Polyline,
+        }
+    }
+
     /// A press with comic sub tool `tool` at screen point `at`; true when it took it.
     pub fn comic_begin(&mut self, at: Vec2, tool: ComicTool) -> bool {
         let Some(p) = self.screen_to_canvas(at) else { return false };
         self.end_stroke();
-        let reach = self.last_reach(CLOSE_REACH);
+        let kind = self.comic_line(tool);
         match self.comic_making.take() {
-            Some(ComicMaking::Points { mode, mut points }) if mode == tool => {
+            Some(ComicMaking::Points { mode, mut line }) if mode == tool && line.kind == kind => {
                 let m = self.to_screen();
-                let last = points.last().map(|q| m.apply(*q).distance(at));
-                if last.is_some_and(|d| d <= reach) {
-                    // a double press on the last point ends it
-                    self.comic_finish_points(tool, points);
-                } else {
-                    points.push(p);
-                    self.comic_making = Some(ComicMaking::Points { mode, points });
+                let (first, last) = (self.first_reach(CLOSE_REACH), self.last_reach(CLOSE_REACH));
+                let reach = Reach {
+                    first,
+                    // (a later tap on it turns it into a corner)
+                    last: if line.closes { last.max(first) } else { last },
+                    twice: self.pressed_twice() && self.prefs.double_press_shape,
+                };
+                match line.press(p, at, reach, |q| m.apply(q)) {
+                    Pressed::Done => {
+                        self.comic_finish_points(tool, line);
+                    }
+                    Pressed::On => self.comic_making = Some(ComicMaking::Points { mode, line }),
                 }
             }
             _ if self.comic_points(tool) => {
-                self.comic_making = Some(ComicMaking::Points { mode: tool, points: vec![p] })
+                let closes = tool == ComicTool::Balloon(CURVE_BALLOON);
+                self.comic_making = Some(ComicMaking::Points { mode: tool, line: LaidLine::new(kind, closes, p, at) })
             }
             _ if tool == ComicTool::Balloon(BALLOON_PEN) => self.comic_making = Some(ComicMaking::Pen(vec![p])),
             _ => self.comic_making = Some(ComicMaking::Drag { mode: tool, from: p, to: p }),
@@ -619,7 +645,9 @@ impl Editor {
     /// The comic shape being dragged goes on to screen point `at`.
     pub fn comic_to(&mut self, at: Vec2) {
         let Some(p) = self.screen_to_canvas(at) else { return };
+        let slack = self.slack();
         match self.comic_making.as_mut() {
+            Some(ComicMaking::Points { line, .. }) if line.held != Held::Nothing => line.follow(p, at, slack),
             Some(ComicMaking::Drag { to, .. }) => *to = p,
             Some(ComicMaking::Pen(pts)) => {
                 if pts.last().is_none_or(|q| q.distance(p) >= 1.0) {
@@ -643,17 +671,49 @@ impl Editor {
                 }
                 self.comic_balloon(ComicTool::Balloon(BALLOON_PEN), BalloonShape::Path(pts))
             }
-            other => {
-                self.comic_making = other;
+            Some(ComicMaking::Points { mode, mut line }) => {
+                line.lift();
+                self.comic_making = Some(ComicMaking::Points { mode, line });
+                self.mark_changed();
                 false
             }
+            None => false,
         }
+    }
+
+    /// The press under way is called off (its pointer was lost): the point it laid goes again; what is
+    /// dragged ends where it got to.
+    pub fn comic_press_off(&mut self) {
+        match self.comic_making.as_mut() {
+            Some(ComicMaking::Points { line, .. }) => {
+                if !line.press_off() {
+                    self.comic_making = None;
+                }
+                self.mark_changed();
+            }
+            _ => {
+                self.comic_release();
+            }
+        }
+    }
+
+    pub(super) fn comic_lays_points(&self) -> bool {
+        matches!(self.comic_making, Some(ComicMaking::Points { .. }))
+    }
+
+    /// The last point laid is taken back; false when none is being laid.
+    pub(super) fn comic_point_back(&mut self) -> bool {
+        let Some(ComicMaking::Points { line, .. }) = self.comic_making.as_mut() else { return false };
+        if !line.back() {
+            self.comic_making = None;
+        }
+        true
     }
 
     /// Points pressed out are done (Enter).
     pub fn comic_done(&mut self) -> bool {
         match self.comic_making.take() {
-            Some(ComicMaking::Points { mode, points }) => self.comic_finish_points(mode, points),
+            Some(ComicMaking::Points { mode, line }) => self.comic_finish_points(mode, line),
             other => {
                 self.comic_making = other;
                 false
@@ -681,33 +741,39 @@ impl Editor {
             ComicMaking::Drag { mode: ComicTool::Balloon(s), from, to } if *s < TAIL => {
                 let tool = self.comic.balloons.get(usize::from(*s))?;
                 let shape = self.balloon_shape(tool, *from, *to);
-                Some(FrameSketch::Outline {
-                    points: comic::outline(&shape),
-                    closed: true,
-                    centre: None,
-                    corners: false,
-                })
+                Some(FrameSketch::Outline { points: comic::outline(&shape), closed: true, centre: None })
             }
             ComicMaking::Drag { mode: ComicTool::Balloon(_), from, to } => {
-                Some(FrameSketch::Outline { points: vec![*from, *to], closed: false, centre: None, corners: false })
+                Some(FrameSketch::Outline { points: vec![*from, *to], closed: false, centre: None })
             }
             ComicMaking::Drag { mode: ComicTool::Stream(s), from, to } => {
                 let (c, r) = self.stream_ellipse(*s, *from, *to);
-                Some(FrameSketch::Outline {
-                    points: comic::ellipse_points(c, r.x, r.y),
-                    closed: true,
-                    centre: Some(c),
-                    corners: false,
-                })
+                Some(FrameSketch::Outline { points: comic::ellipse_points(c, r.x, r.y), closed: true, centre: Some(c) })
             }
-            ComicMaking::Points { mode, points } => {
-                let mut pts = points.clone();
-                pts.extend(self.hover);
-                let closed = *mode == ComicTool::Balloon(CURVE_BALLOON);
-                let pts = if closed { comic::closed_spline(&pts) } else { pts };
-                Some(FrameSketch::Outline { points: pts, closed, centre: None, corners: !closed })
+            ComicMaking::Points { mode, line } => {
+                let path = line.path(self.hover);
+                let path = if self.comic_bends(*mode) { comic::open_spline(&path) } else { path };
+                let mark = |corner: bool| match (*mode == ComicTool::Balloon(CURVE_BALLOON), corner) {
+                    (false, _) => Mark::Square,
+                    (true, true) => Mark::Corner,
+                    (true, false) => Mark::Circle,
+                };
+                let points = line.points.iter().map(|p| (p.at, mark(p.corner))).collect();
+                Some(FrameSketch::Line { path, points, handles: line.handles() })
             }
             ComicMaking::Pen(pts) => Some(FrameSketch::Pen { points: pts.clone(), width: 1.0 }),
+        }
+    }
+
+    /// Whether what `tool` makes of its points is a smooth curve through them (a tail bent so, speed lines
+    /// with Make curve).
+    fn comic_bends(&self, tool: ComicTool) -> bool {
+        match tool {
+            ComicTool::Balloon(s @ (TAIL | THOUGHT_TAIL)) => {
+                self.comic.tails.get(usize::from(s == THOUGHT_TAIL)).is_some_and(|t| t.bend == TailBend::Spline)
+            }
+            ComicTool::Balloon(_) => false,
+            ComicTool::Stream(s) => self.comic.streams.get(usize::from(s)).is_some_and(|t| t.make_curve),
         }
     }
 
@@ -770,11 +836,10 @@ impl Editor {
         }
     }
 
-    fn comic_finish_points(&mut self, mode: ComicTool, points: Vec<Vec2>) -> bool {
+    fn comic_finish_points(&mut self, mode: ComicTool, line: LaidLine) -> bool {
+        let points = line.places();
         match mode {
-            ComicTool::Balloon(CURVE_BALLOON) if points.len() >= 3 => {
-                self.comic_balloon(mode, BalloonShape::Curve(points))
-            }
+            ComicTool::Balloon(CURVE_BALLOON) if line.enough() => self.comic_balloon(mode, line.balloon()),
             ComicTool::Balloon(s @ (TAIL | THOUGHT_TAIL)) if points.len() >= 2 => {
                 self.comic_tail(s == THOUGHT_TAIL, points)
             }

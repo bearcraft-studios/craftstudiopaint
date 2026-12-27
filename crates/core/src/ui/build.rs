@@ -4647,7 +4647,30 @@ fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     // middle, squares at a polyline's corners), the pen's line as wide as the frame's, or the
     // gutter's edges inside the frames a division crosses
     match e.frame_sketch().or_else(|| e.comic_sketch()) {
-        Some(crate::editor::frames::FrameSketch::Outline { points, closed, centre, corners }) => {
+        Some(crate::editor::frames::FrameSketch::Line { path, points, handles }) => {
+            for w in path.windows(2) {
+                if let [p, q] = w {
+                    let (p, q) = (at(*p), at(*q));
+                    out.line(p.0, p.1, q.0, q.1, FRAME_SKETCH, 1.0 / d);
+                }
+            }
+            for (p, h) in handles {
+                let (p, h) = (at(p), at(h));
+                out.line(p.0, p.1, h.0, h.1, FRAME_SKETCH, 1.0 / d);
+                out.disc(h.0, h.1, 3.0, FRAME_SKETCH);
+            }
+            for (p, mark) in points {
+                let (x, y) = at(p);
+                let h = FRAME_CORNER / 2.0;
+                if mark != crate::editor::frames::Mark::Circle {
+                    out.outline(R::new(x - h, y - h, FRAME_CORNER, FRAME_CORNER), FRAME_SKETCH, 1.0 / d, 0.0);
+                }
+                if mark != crate::editor::frames::Mark::Square {
+                    out.ring(x, y, 3.0, FRAME_SKETCH, 0.7);
+                }
+            }
+        }
+        Some(crate::editor::frames::FrameSketch::Outline { points, closed, centre }) => {
             let pts: Vec<(f32, f32)> = points.iter().map(|p| at(*p)).collect();
             let n = pts.len();
             for i in 0..n {
@@ -4661,13 +4684,6 @@ fn draw_over_canvas(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 let (x, y) = at(c);
                 out.line(x - 5.0, y, x + 5.0, y, FRAME_SKETCH, 1.0 / d);
                 out.line(x, y - 5.0, x, y + 5.0, FRAME_SKETCH, 1.0 / d);
-            }
-            if corners {
-                // the corners pressed (the last point is the pointer)
-                for (x, y) in pts.iter().take(n.saturating_sub(1)) {
-                    let h = FRAME_CORNER / 2.0;
-                    out.outline(R::new(x - h, y - h, FRAME_CORNER, FRAME_CORNER), FRAME_SKETCH, 1.0 / d, 0.0);
-                }
             }
         }
         Some(crate::editor::frames::FrameSketch::Pen { points, width }) => {

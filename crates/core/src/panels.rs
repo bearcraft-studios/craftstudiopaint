@@ -2297,9 +2297,11 @@ pub fn balloon_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             "Figure",
             buttons(&[Icon::FigureRect, Icon::FigureEllipse, Icon::FigurePolygon], usize::from(b.figure.min(2))),
         )),
-        3 => rows.push(
-            PropertyRow::new(id(CURVE), "Curve", Control::Choice { options: names(&["Spline"]), selected: 0 }).greyed(),
-        ),
+        3 => rows.push(PropertyRow::new(
+            id(CURVE),
+            "Curve",
+            Control::Choice { options: names(&crate::editor::rulers::CURVES), selected: u32::from(b.curve) },
+        )),
         _ => {}
     }
     let unit = if b.mm { "mm" } else { "" };
@@ -2478,6 +2480,7 @@ fn set_comic(e: &mut Editor, id: u32, value: f32) -> bool {
             ROUND => b.round = Some(value.clamp(0.0, 100.0)),
             SIZE => b.size = value.clamp(0.1, 1000.0),
             ANTI_ALIASING => b.anti_aliasing = index.min(3) as u8,
+            CURVE => b.curve = index.min(crate::editor::rulers::CURVES.len() - 1) as u8,
             _ => return false,
         }
         return true;

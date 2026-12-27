@@ -31,6 +31,8 @@ pub(crate) mod keep_tests;
 #[cfg(test)]
 mod kinds_tests;
 #[cfg(test)]
+pub(crate) use kinds_tests::curved_balloons;
+#[cfg(test)]
 mod scene_tests;
 
 use std::collections::{HashMap, HashSet};

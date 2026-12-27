@@ -48,6 +48,9 @@ mod held_tests;
 mod hold_shape;
 pub mod keying;
 mod layering;
+mod laying;
+#[cfg(test)]
+mod laying_tests;
 pub mod liquifying;
 mod made_up;
 #[cfg(test)]
@@ -1515,6 +1518,10 @@ impl Editor {
         if self.transforming() {
             return self.transform_undo();
         }
+        // (the public guide: while a line is laid point by point, its last point)
+        if self.take_point_back() {
+            return true;
+        }
         self.end_work();
         self.run_parted();
         let mut current = self.snapshot();
@@ -1544,7 +1551,7 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.transform_steps().map_or_else(|| self.history.can_undo(), |s| s.0)
+        self.lays_points() || self.transform_steps().map_or_else(|| self.history.can_undo(), |s| s.0)
     }
 
     pub fn can_redo(&self) -> bool {
