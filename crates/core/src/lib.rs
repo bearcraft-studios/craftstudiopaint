@@ -1841,6 +1841,8 @@ impl Session {
     /// the user is told `reason`, or, when it is `gone` (not there any more, or no longer this app's to
     /// read), what to do.
     pub fn open_failed(&self, name: String, location: String, reason: String, gone: bool) {
+        // (the system may give a file it doesn't know any more a number for a name)
+        let name = self.with(|st| st.ui.listed_name(&location)).unwrap_or(name);
         let why = applog::private::without_name(&reason, &name);
         let gone_said = if gone { " (it is gone)" } else { "" };
         applog::tell("open", &format!("{} couldn't be opened{gone_said}: {why}", applog::private::kind_of(&name)));

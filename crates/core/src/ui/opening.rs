@@ -126,9 +126,14 @@ impl Ui {
     /// The file at `location` couldn't be read to be opened (see [`unopened`]); File › Recent knows its
     /// name where the system doesn't say it any more.
     pub fn open_failed(&mut self, name: &str, location: &str, reason: &str, gone: bool) {
-        let listed = self.recent.iter().find(|r| r.location == location).map(|r| r.name.clone());
+        let listed = self.listed_name(location);
         let said = unopened(listed.as_deref().unwrap_or(name), reason, gone);
         self.tell(said);
+    }
+
+    /// The name File › Recent has for the file at `location`.
+    pub fn listed_name(&self, location: &str) -> Option<String> {
+        self.recent.iter().find(|r| r.location == location).map(|r| r.name.clone())
     }
 
     // ---- notices ----
