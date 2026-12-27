@@ -1311,9 +1311,11 @@ fn kept_materials(original: Original, kind: ToolKind, s: &BrushSettings) -> Kept
         }
     }
     let (was, tips, dual) = (&again.settings, &s.tip.pictures, &s.dual.tip.pictures);
+    // (pictures that couldn't be read are still named, for an app that can)
+    let missing = (s.tip.is_missing() && was.tip.is_missing(), s.dual.tip.is_missing() && was.dual.tip.is_missing());
     let same = [
-        (LISTS[0], !tips.is_empty() && *tips == was.tip.pictures),
-        (LISTS[1], !dual.is_empty() && *dual == was.dual.tip.pictures),
+        (LISTS[0], *tips == was.tip.pictures && (!tips.is_empty() || missing.0)),
+        (LISTS[1], *dual == was.dual.tip.pictures && (!dual.is_empty() || missing.1)),
         (LISTS[2], s.texture.paper.is_some() && s.texture.paper == was.texture.paper),
         (LISTS[3], s.dual.texture.paper.is_some() && s.dual.texture.paper == was.dual.texture.paper),
     ];
@@ -1322,7 +1324,8 @@ fn kept_materials(original: Original, kind: ToolKind, s: &BrushSettings) -> Kept
         if keep && let Some(b) = row.bytes(col) {
             let refs = material_refs(b);
             // (a file of ours keeps its pictures apart: no folder, nothing to write back)
-            if refs.iter().any(|r| mats.thumbs.contains_key(&r.path)) {
+            let named = (col == LISTS[0] && missing.0) || (col == LISTS[1] && missing.1);
+            if named || refs.iter().any(|r| mats.thumbs.contains_key(&r.path)) {
                 kept.lists.insert(col, b.to_vec());
                 paths.extend(refs.into_iter().map(|r| r.path));
             }

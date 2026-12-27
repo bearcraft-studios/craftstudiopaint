@@ -969,7 +969,7 @@ fn sub_list(out: &mut Out, ui: &mut Ui, e: &Editor, card: R, left: f32, side: f3
             let p = R::new(r.x + (r.w - area.0 * k) / 2.0, r.y + SUB_STROKE.0, area.0 * k, area.1 * k);
             // (its stroke dark on the light interface's white box)
             let dark = if ui.theme() == super::theme::ThemeKind::Light { images::ROW_DARK } else { 0 };
-            if sub.settings.tip.unread {
+            if sub.settings.tip.is_missing() {
                 out.text(images::unread_words(p), images::UNREAD_TIP, 11.0, ICON, Align::Left);
             } else {
                 let id = images::sub_tool_picture(images::PREVIEW, sub);

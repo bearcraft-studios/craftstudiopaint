@@ -640,8 +640,7 @@ pub type Paper = u16;
 pub struct BrushTip {
     /// The pictures (none: a circle).
     pub pictures: Vec<TipPicture>,
-    /// The file it came from names pictures none of which could be read: it draws with a circle, and its row
-    /// says so.
+    /// The file it came from names pictures none of which could be read ([`BrushTip::is_missing`]).
     pub unread: bool,
     /// 1..100 (circle only).
     pub hardness: f32,
@@ -676,6 +675,11 @@ impl BrushTip {
             flow_effector: Effector::off(),
             adjust_flow_by_gap: false,
         }
+    }
+
+    /// Its pictures couldn't be read and none took their place: it draws with a circle, and its row says so.
+    pub fn is_missing(&self) -> bool {
+        self.unread && self.pictures.is_empty()
     }
 
     pub fn is_circle(&self) -> bool {
