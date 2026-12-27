@@ -935,7 +935,10 @@ pub fn set(e: &mut Editor, id: u32, value: f32) -> bool {
         STROKE_LUMINOSITY => s.jitter.stroke_luminosity = unit(value, 0.0, 100.0),
         STROKE_SUB_COLOUR => s.jitter.stroke_sub_colour = unit(value, 0.0, 100.0),
         QUALITY => s.quality = QUALITIES.get(index.min(3)).copied().unwrap_or(s.quality),
-        TIP_SHAPE => s.tip.pictures = if index == 1 { initial_tip } else { Vec::new() },
+        TIP_SHAPE => {
+            s.tip.pictures = if index == 1 { initial_tip } else { Vec::new() };
+            s.tip.unread = false;
+        }
         FLIP_H => s.tip.flip_horizontal = flip(index),
         FLIP_V => s.tip.flip_vertical = flip(index),
         ADJUST_FLOW => s.tip.adjust_flow_by_gap = on,

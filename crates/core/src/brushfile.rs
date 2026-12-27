@@ -147,6 +147,7 @@ fn kind_of(c: i32) -> ToolKind {
 fn tip(t: &mut BrushTip, io: &mut Io) {
     let BrushTip {
         pictures: _,
+        unread: _,
         hardness,
         thickness,
         thickness_effector,

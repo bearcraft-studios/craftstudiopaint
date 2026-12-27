@@ -1067,9 +1067,13 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 // screen pixels (the name over it)
                 let p = R::new(row.x, row.y, row.w.min(images::ROW_AREA.0), row.h.min(images::ROW_AREA.1));
                 let dark = if ui.theme == ThemeKind::Light { images::ROW_DARK } else { 0 };
-                let id = images::sub_tool_picture(images::PREVIEW, sub);
-                let v = ui.images.want_stroke(id, p.w, p.h, ui.density, sub, ui.density, dark);
-                out.image(p, id, v);
+                if sub.settings.tip.unread {
+                    out.text(images::unread_words(p), images::UNREAD_TIP, sub_words, th.text, Align::Left);
+                } else {
+                    let id = images::sub_tool_picture(images::PREVIEW, sub);
+                    let v = ui.images.want_stroke(id, p.w, p.h, ui.density, sub, ui.density, dark);
+                    out.image(p, id, v);
+                }
             }
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
         }

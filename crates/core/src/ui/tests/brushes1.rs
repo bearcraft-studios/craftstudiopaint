@@ -375,3 +375,33 @@ fn a_strokes_picture_is_drawn_well_inside_a_frame_of_a_slider() {
     // (a debug build on a busy PC: far over what either takes, short of a stall)
     assert!(middle < 200.0, "{middle}");
 }
+
+#[test]
+fn a_brush_whose_tip_is_missing_says_so_in_the_list() {
+    let mut simple = Rig::tablet(1200.0, 900.0);
+    simple.ui.set_simple(&mut simple.e, true);
+    for mut r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1200.0, 900.0), simple] {
+        six(&mut r);
+        if r.ui.work.app && !r.ui.simple {
+            r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+        }
+        if r.ui.simple {
+            r.ui.act(&mut r.e, &mut r.t, Action::SimpleCategory(palettes::slot_of_tool("Pen")));
+            r.ui.card = simple::Card::Brushes;
+        }
+        let words = |r: &mut Rig| {
+            if r.ui.simple {
+                let to = simple::scroll_to_chosen(&r.ui, &r.e);
+                r.ui.scroll_to(ScrollId::SimpleBrushes, to);
+            }
+            let f = r.frame();
+            f.shapes.iter().filter(|s| matches!(s, Shape::Text { text, .. } if text == images::UNREAD_TIP)).count()
+        };
+        assert_eq!(words(&mut r), 0);
+        r.e.tools_mut().settings_mut().tip.unread = true;
+        assert_eq!(words(&mut r), 1, "{}", r.ui.simple);
+        // a tip shape taken: nothing is missing any more
+        assert!(crate::detail::set(&mut r.e, item::TIP_SHAPE, 0.0));
+        assert_eq!(words(&mut r), 0);
+    }
+}

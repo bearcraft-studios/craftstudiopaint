@@ -640,6 +640,9 @@ pub type Paper = u16;
 pub struct BrushTip {
     /// The pictures (none: a circle).
     pub pictures: Vec<TipPicture>,
+    /// The file it came from names pictures none of which could be read: it draws with a circle, and its row
+    /// says so.
+    pub unread: bool,
     /// 1..100 (circle only).
     pub hardness: f32,
     /// How far the tip is squashed, percent.
@@ -661,6 +664,7 @@ impl BrushTip {
     pub fn round() -> BrushTip {
         BrushTip {
             pictures: Vec::new(),
+            unread: false,
             hardness: 100.0,
             thickness: 100.0,
             thickness_effector: Effector::off(),

@@ -645,6 +645,10 @@ impl Materials {
         list.iter()
             .filter_map(|r| {
                 let t = self.thumbs.get(&r.path)?;
+                // (a thumbnail with nothing on it would make a brush that lays nothing)
+                if !t.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 2) {
+                    return None;
+                }
                 let picture = TipPicture::from_rgba(t.width as usize, t.height as usize, &t.rgba);
                 materials::add_tip_picture(picture, &r.name)
             })
@@ -1073,7 +1077,9 @@ fn read_tip(r: &Row, p: &str, t: &mut BrushTip, mats: &Materials) {
     let uses = if p == "Brush" { "BrushUsePatternImage" } else { "DualUsePatternImage" };
     let reverse = if p == "Brush" { "BrushPatternReverse" } else { "DualPatternReverse" };
     if r.flag(uses) == Some(true) {
-        t.pictures = mats.tips(&r.refs(picture));
+        let named = r.refs(picture);
+        t.pictures = mats.tips(&named);
+        t.unread = t.pictures.is_empty() && !named.is_empty();
     } else if r.flag(uses) == Some(false) {
         t.pictures.clear();
     }
@@ -2219,8 +2225,9 @@ mod tests {
     }
 
     /// A file shaped as the app we match exports one with a picture tip and a paper: its
-    /// materials' folders hold an encrypted-looking picture (never opened) and plain thumbnails.
-    fn file_with_materials() -> Vec<u8> {
+    /// materials' folders hold an encrypted-looking picture (never opened) and plain thumbnails, the tip's
+    /// as opaque as `tip_alpha`.
+    fn file_with_materials(tip_alpha: u8) -> Vec<u8> {
         let mut s = BrushSettings::round(30.0);
         s.kind = ToolKind::Brush;
         s.ink.opacity = 80.0;
@@ -2231,7 +2238,7 @@ mod tests {
         let mut current = v.rows[0].clone();
         // a tall black shape on clear, and a paper dark on its left half
         let (tw, th) = (10u32, 20u32);
-        let tip_px: Vec<u8> = (0..tw * th).flat_map(|_| [0, 0, 0, 255]).collect();
+        let tip_px: Vec<u8> = (0..tw * th).flat_map(|_| [0, 0, 0, tip_alpha]).collect();
         let paper_px: Vec<u8> =
             (0..16u32 * 16).flat_map(|i| if i % 16 < 8 { [0, 0, 0, 255] } else { [255, 255, 255, 0] }).collect();
         let tip_path = ".:Paint106:aa:data:material_0.layer";
@@ -2286,8 +2293,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tip_whose_picture_cant_be_read_comes_in_round_and_says_so() {
+        let whole = read("Wet.sut", &file_with_materials(255)).unwrap().settings;
+        assert!(!whole.tip.unread && !whole.tip.pictures.is_empty());
+        // its thumbnail empty: a brush of it would lay nothing
+        let file = file_with_materials(0);
+        let got = read("Wet.sut", &file).unwrap();
+        assert!(got.settings.tip.unread && got.settings.tip.pictures.is_empty());
+        assert!(got.settings.texture.paper.is_some());
+        // what the file names goes back as it was
+        let again = write(&got.name, got.kind, got.icon, &got.settings, Some(&file));
+        assert_eq!(sqlite::open(&again).unwrap().table("MaterialFile").unwrap().rows.len(), 2);
+        assert!(read("Wet.sut", &again).unwrap().settings.tip.unread);
+        // a brush whose tip is a circle says nothing
+        let round = write("R", ToolKind::Pen, 104, &BrushSettings::round(5.0), None);
+        assert!(!read("R.sut", &round).unwrap().settings.tip.unread);
+    }
+
+    #[test]
     fn a_files_materials_come_in_as_their_thumbnails_and_go_back_untouched() {
-        let file = file_with_materials();
+        let file = file_with_materials(255);
         let got = read("C:/brushes/Wet one.SUT", &file).unwrap();
         assert_eq!(got.name, "Wet one", "the file's name without its extension (measured)");
         assert_eq!(got.kind, ToolKind::Brush);

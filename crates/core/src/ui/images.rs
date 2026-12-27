@@ -1078,6 +1078,13 @@ pub const PHONE_BAND_STROKE: PreviewShape = PreviewShape { half: 148.2, period: 
 /// A sub tool row's preview area, units: 191 x 35 px at 150 % (measured: the preview cache's area,
 /// in pixels; the strokes are cut there).
 pub const ROW_AREA: (f32, f32) = (191.0 / 1.5, 35.0 / 1.5);
+/// What a sub tool's row says in its stroke's place when none of the pictures its file names for its tip
+/// could be read (it draws with a round tip).
+pub const UNREAD_TIP: &str = "Tip missing: draws round";
+/// Where a row says it, its stroke's area `p`: over the name.
+pub(crate) fn unread_words(p: super::draw::R) -> super::draw::R {
+    super::draw::R::new(p.x + 6.0, p.y + 1.0, (p.w - 12.0).max(0.0), 15.0)
+}
 /// The pressure at the stroke's middle; it falls straight to nothing at both ends (fitted: the
 /// G-pen's 10 px drawn 8.8 px across there as measured, sizes from 30 px up 16 px under the cap).
 const PREVIEW_PRESSURE: f32 = 0.98;
@@ -1632,6 +1639,33 @@ mod tests {
         assert!((sum / 2.99 - 1.0).abs() < 0.06, "the mechanical pencil's sum {sum}");
         assert!((peak - 0.777).abs() < 0.05, "the mechanical pencil's peak {peak}");
         assert!(spread > 0.06 && spread < 0.14, "the mechanical pencil's grain {spread}");
+    }
+
+    #[test]
+    fn a_small_pencil_of_a_rough_picture_marks_through_a_dense_paper() {
+        // a pencil brought in: a rough picture a little under half painted, drawn 3 px across with the weak
+        // anti-aliasing, a paper mostly closed subtracted from each dab. Read from a small even copy of its
+        // picture every dab was fainter than the paper takes away: the row blank, the line nothing
+        let mut r = craftstudiopaint_engine::random::Random::new(23);
+        let blocks: Vec<u8> = (0..24 * 24).map(|_| if r.unit() < 0.45 { 255 } else { 0 }).collect();
+        let tip: Vec<u8> = (0..96 * 96).map(|i| blocks[i / 96 / 4 * 24 + i % 96 / 4]).collect();
+        let paper: Vec<u8> = (0..64 * 64).map(|_| (52.0 + 44.0 * r.unit()) as u8).collect();
+        let mut s = BrushSettings::round(3.2);
+        s.anti_aliasing = craftstudiopaint_engine::subtool::AntiAliasing::Weak;
+        s.tip.pictures = vec![craftstudiopaint_engine::materials::add_tip(tip, "Rough lead").unwrap()];
+        s.stroke.gap = craftstudiopaint_engine::subtool::Gap::Narrow;
+        s.texture.paper = craftstudiopaint_engine::materials::add_paper(paper, "Closed paper");
+        s.texture.mode = craftstudiopaint_engine::subtool::TextureMode::Subtract;
+        (s.texture.density, s.texture.per_dab) = (80.0, true);
+        let ink = |px: &[u8]| px.iter().skip(3).step_by(4).map(|a| f32::from(*a)).sum::<f32>() / 255.0;
+        let line = ink(&stroke_preview(&s, 1200, 40, 1.0, straight_line(1.0, 400.0), 0, None)) / 1000.0;
+        assert!(line > 0.12 && line < 1.6, "{line} of ink a pixel of the line");
+        let row = ink(&stroke_preview(&s, 191, 35, 1.5, ROW_STROKE, 0xFFFFFF, None));
+        assert!(row > 10.0, "the row shows {row}");
+        // its paper taken away it lays as much as before, a full line
+        s.texture.paper = None;
+        let whole = ink(&stroke_preview(&s, 1200, 40, 1.0, straight_line(1.0, 400.0), 0, None)) / 1000.0;
+        assert!(whole > 2.0 && whole < 3.3, "{whole}");
     }
 
     #[test]

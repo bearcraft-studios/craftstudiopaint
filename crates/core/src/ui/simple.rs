@@ -969,9 +969,13 @@ fn sub_list(out: &mut Out, ui: &mut Ui, e: &Editor, card: R, left: f32, side: f3
             let p = R::new(r.x + (r.w - area.0 * k) / 2.0, r.y + SUB_STROKE.0, area.0 * k, area.1 * k);
             // (its stroke dark on the light interface's white box)
             let dark = if ui.theme() == super::theme::ThemeKind::Light { images::ROW_DARK } else { 0 };
-            let id = images::sub_tool_picture(images::PREVIEW, sub);
-            let v = ui.images.want_stroke(id, p.w, p.h, ui.density, sub, ui.density * k, dark);
-            out.image(p, id, v);
+            if sub.settings.tip.unread {
+                out.text(images::unread_words(p), images::UNREAD_TIP, 11.0, ICON, Align::Left);
+            } else {
+                let id = images::sub_tool_picture(images::PREVIEW, sub);
+                let v = ui.images.want_stroke(id, p.w, p.h, ui.density, sub, ui.density * k, dark);
+                out.image(p, id, v);
+            }
         } else {
             out.icon(R::new(r.x, r.y + SUB_STROKE.0, r.w, SUB_STROKE.1), row.icon, 24.0, ICON);
         }
