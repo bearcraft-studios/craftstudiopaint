@@ -48,6 +48,7 @@ mod palettes1;
 mod palettes2;
 mod palettes3;
 mod paper1;
+mod pictures1;
 mod pointers1;
 mod prefs1;
 mod presets1;

@@ -2686,6 +2686,9 @@ impl Ui {
     /// A pointer event (screen pixels); true when the interface took it.
     pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
         let taken = self.pointer_event(e, t, ev);
+        if self.press.is_none() {
+            e.slider_let_go();
+        }
         self.auto_resume(e, t);
         if taken {
             self.mark_unread();
@@ -2899,6 +2902,9 @@ impl Ui {
                 });
                 // (a slider dragged from here is one step)
                 e.pressed_anew();
+                if matches!(hit, Hit::Slider(SliderId::Prop(_))) {
+                    e.slider_taken();
+                }
                 if hit == Hit::TextTurn {
                     e.text_turn_begin();
                 }

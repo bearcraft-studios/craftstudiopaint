@@ -265,6 +265,7 @@ impl Editor {
     /// The interface was pressed: a slider dragged from here is a step of its own.
     pub fn pressed_anew(&mut self) {
         self.presses = self.presses.wrapping_add(1);
+        self.slider_let_go();
     }
 
     pub fn scene_tools(&self) -> &SceneTools {

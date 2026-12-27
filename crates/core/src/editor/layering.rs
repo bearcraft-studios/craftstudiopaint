@@ -758,7 +758,8 @@ impl Editor {
         })
     }
 
-    /// The chosen image material layer's placing changed by `f` (its rows), as one step.
+    /// The chosen image material layer's placing changed by `f` (its rows), as one step (all that a slider
+    /// held changes together).
     pub fn edit_image_material(
         &mut self,
         f: impl FnOnce(&mut craftstudiopaint_engine::image_layer::ImageMaterial),
@@ -769,6 +770,9 @@ impl Editor {
         f(&mut m);
         if m == before {
             return false;
+        }
+        if self.slider_places(&m) {
+            return true;
         }
         self.name_step("Transformation");
         self.edit_document(None, |e| {

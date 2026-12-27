@@ -1069,7 +1069,7 @@ impl Document {
                 }
                 LayerKind::Image => {
                     if let Some(m) = &l.material {
-                        l.pixels = m.render(w, h);
+                        l.pixels = m.render_over(&l.pixels, w, h);
                     }
                 }
                 // a space read but not known keeps the file's picture

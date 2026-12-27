@@ -551,6 +551,57 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_dragged_is_the_frames_to_draw_and_its_lift_the_render_threads() {
+        let s = app(12.0);
+        let mut picture = craftstudiopaint_engine::raster::Raster::new(120, 90);
+        for (x, y) in (0..120 * 90).map(|i| (i % 120, i / 120)).filter(|(x, y)| (x / 3 + y / 5) % 2 == 0) {
+            picture.set_pixel(x, y, [200, x as u8, y as u8, 255]);
+        }
+        s.with_ui(|_, e, t| {
+            assert!(e.import_picture("Picture", picture, false));
+            t.mode = crate::touch::ToolMode::Operation(0);
+        });
+        let steps = s.with_editor(|e| e.history_done());
+        frame(&s, |_| ());
+        let m = s.view_map();
+        let event = |phase, k: usize| {
+            let (x, y) = ((300.0 + 9.0 * k as f32) * m[0] + m[4], (200.0 + 4.0 * k as f32) * m[3] + m[5]);
+            PointerEvent::new(7, phase, PointerKind::Pen, x, y, 0.7, 0.0, 100.0 + k as f64 / 240.0)
+        };
+        let stamp = |s: &Session| {
+            let st = s.shared.state.lock();
+            st.editor.document().layer(st.editor.layer()).unwrap().pixels.stamp()
+        };
+        let was = stamp(&s);
+        report(&s, &[event(Phase::Down, 0)]);
+        for k in 1..=6 {
+            report(&s, &[event(Phase::Move, k)]);
+        }
+        // neither the moves nor the interface read meanwhile draw it
+        s.ui_frame();
+        assert!(s.shared.state.lock().editor.object_dragging());
+        assert_eq!(stamp(&s), was);
+        frame(&s, |_| ());
+        assert_ne!(stamp(&s), was);
+        // the lift, its picture drawn in full then, is the render thread's
+        let shown = stamp(&s);
+        assert!(report(&s, &[event(Phase::Move, 7), event(Phase::Up, 8)]).read);
+        assert_eq!((stamp(&s), s.shared.late.lock().events.len()), (shown, 1));
+        s.shared.take_up(&mut s.shared.state.lock());
+        assert!(!s.shared.state.lock().editor.object_dragging());
+        assert_eq!(s.with_editor(|e| e.history_done()), steps + 1);
+        s.with_editor(|e| {
+            let l = e.document().layer(e.layer()).unwrap();
+            let placed = l.material.as_ref().unwrap();
+            assert!(
+                (placed.centre.x - 372.0).abs() < 0.5 && l.pixels == placed.render(600, 400),
+                "{:?}",
+                placed.centre
+            );
+        });
+    }
+
+    #[test]
     fn a_wait_for_a_frame_has_its_name() {
         let s = app(12.0);
         let events = stroke(&s, 1);

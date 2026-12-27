@@ -969,7 +969,8 @@ impl Editor {
 
     /// The document as a file or the recovery data keeps it. A transform under way or a filter being set
     /// isn't in it: its layer is kept as it was before, as calling it off leaves it (what it shows is the
-    /// document's only once it is confirmed, which counts as a change to save).
+    /// document's only once it is confirmed, which counts as a change to save). Nor is what the object tool
+    /// drags just then, whose picture may be a draft.
     pub(crate) fn document_to_keep(&self) -> craftstudiopaint_engine::document::Document {
         let mut d = self.document.clone();
         let moved = self.transform.as_ref();
@@ -978,6 +979,11 @@ impl Editor {
             if let Some(l) = d.layer_mut(id) {
                 l.pixels = was.clone();
             }
+        }
+        if let Some(was) = self.dragged_was()
+            && let Some(l) = d.layer_mut(was.id)
+        {
+            l.clone_from(was);
         }
         d.lapse = self.lapse().beside();
         d
@@ -1624,6 +1630,8 @@ impl Editor {
                 t.record(was);
             }
         }
+        // (what was left to the frames while it was dragged is read anew)
+        self.mark_changed();
         if bent {
             self.show_transform();
         }

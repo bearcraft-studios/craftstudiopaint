@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use craftstudiopaint_engine::document::{LayerId, LayerKind};
+use craftstudiopaint_engine::document::{Layer, LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::vector::{self, VectorStroke};
@@ -660,7 +660,8 @@ impl Editor {
                 }
             }
         }
-        self.document.redraw(layer);
+        // (drawn with the next frame, however many places the pointer sends until then)
+        self.waiting.drawn = Some(layer);
         self.changed();
     }
 
@@ -669,6 +670,12 @@ impl Editor {
         if let Some(ObjectDrag { kind: ObjDrag::Pixels { layer, was, .. }, .. }) = &self.object_drag {
             self.document.shift_pixels(*layer, was, by.0, by.1, self.on_mask);
         }
+    }
+
+    /// The layer whose lines are dragged, as it was before.
+    pub(super) fn lines_dragged_was(&self) -> Option<&Layer> {
+        let d = self.object_drag.as_ref().filter(|d| !d.originals.is_empty())?;
+        d.before.document.layer(self.picked.as_ref()?.layer)
     }
 
     /// The object tool's drag ends: one undo step when it changed anything.
@@ -683,6 +690,7 @@ impl Editor {
         }
         self.lay_waiting();
         let Some(d) = self.object_drag.take() else { return };
+        self.mark_changed();
         if let ObjDrag::Area { from, to, mode } = d.kind {
             self.object_area_done(from, to, mode);
             return;

@@ -48,6 +48,8 @@ pub mod model3d;
 pub mod object;
 mod ops;
 mod perspective;
+#[cfg(test)]
+mod picture_drag_tests;
 mod placing;
 mod pressing;
 mod previewing;
@@ -171,6 +173,8 @@ struct Waiting {
     gradient: bool,
     /// How far the object tool has moved the layer.
     moved: Option<(i32, i32)>,
+    /// The layer whose lines, balloons or placing were changed: its picture is drawn from them.
+    drawn: Option<LayerId>,
 }
 
 /// A stroke under way.
@@ -286,6 +290,8 @@ pub struct Editor {
     presses: u32,
     comic_pick: Option<comic_edit::ComicPick>,
     comic_drag: Option<comic_edit::ComicDrag>,
+    /// A slider of the tool settings is held.
+    slider_held: bool,
     /// The perspective ruler's vanishing points and guides the object tool picked.
     perspective_picks: Option<perspective::PerspectivePicks>,
     object_thickness: bool,
@@ -466,6 +472,7 @@ impl Editor {
             presses: 0,
             comic_pick: None,
             comic_drag: None,
+            slider_held: false,
             perspective_picks: None,
             object_thickness: false,
             key_drag: None,
@@ -2292,9 +2299,10 @@ impl Editor {
         self.stroke.as_ref().is_some_and(|s| s.behind)
     }
 
-    /// Whether a stroke or a liquify drag is under way: a frame has its paint to lay, and its end has more.
+    /// Whether a stroke or a drag that changes a layer's picture (liquify's, the object tool's, a transform's)
+    /// is under way: a frame has something to lay, and its end may have more.
     pub(crate) fn paint_waits(&self) -> bool {
-        self.stroke.is_some() || self.liquifying()
+        self.stroke.is_some() || self.liquifying() || self.object_dragging() || self.transform_held()
     }
 
     /// Works the layer under a stroke out again from the dabs laid since the last time, then the
@@ -2331,8 +2339,8 @@ impl Editor {
         // the onion skins round the cel shown are the screen's alone: laid for this picture only
         let skins = self.document.lay_skins(self.layer);
         self.composite.update(&self.document);
-        if self.stroke.is_none() {
-            // (kept for a stroke's next frames: the last one was let go of, or was no stroke's)
+        if !self.paint_waits() {
+            // (kept for a stroke's or a drag's next frames: the last one was let go of, or was neither's)
             self.composite.rest();
         }
         if skins {
@@ -2356,6 +2364,9 @@ impl Editor {
         }
         if let Some(by) = waiting.moved {
             self.lay_move(by);
+        }
+        if let Some(id) = waiting.drawn.or_else(|| self.draft_is_old()) {
+            self.lay_drawn(id);
         }
     }
 
@@ -2381,7 +2392,8 @@ impl Editor {
     /// on it: the picture as just worked out (see [`Editor::flush`]) is handed to the thread making
     /// frames, its tiles shared.
     pub(crate) fn mind_lapse(&mut self) {
-        let under_way = self.stroke.is_some() || self.transform.is_some() || self.playback.is_some();
+        let under_way =
+            self.stroke.is_some() || self.comic_dragging() || self.transform.is_some() || self.playback.is_some();
         if !under_way && self.lapse.due(self.edits) {
             self.lapse.take(self.edits, self.composite.plain());
         }
@@ -2462,6 +2474,11 @@ impl Editor {
     pub(crate) fn end_stroke(&mut self) {
         if self.stroke.is_some() {
             self.stroke_end();
+        }
+        // (a picture dragged shows no more than a draft of itself)
+        self.comic_object_release();
+        if let Some(id) = self.waiting.drawn.take() {
+            self.lay_drawn(id);
         }
         // a selection or polyline under way is let go (the work goes on elsewhere)
         if self.drop_job() {

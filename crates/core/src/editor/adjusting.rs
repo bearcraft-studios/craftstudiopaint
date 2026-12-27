@@ -157,7 +157,7 @@ impl Editor {
     }
 
     /// The part of the canvas on the screen, and how many of its pixels go across one of the screen's.
-    fn adjust_seen(&self) -> Seen {
+    pub(super) fn adjust_seen(&self) -> Seen {
         let (w, h) = self.canvas_size();
         let whole = IRect::new(0, 0, w as i32, h as i32);
         let vp = self.viewport;

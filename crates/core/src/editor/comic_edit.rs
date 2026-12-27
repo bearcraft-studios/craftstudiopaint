@@ -11,9 +11,11 @@
 use craftstudiopaint_engine::comic::{self, Balloon, StreamKind, Streams};
 use craftstudiopaint_engine::document::{Layer, LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::image_layer::ImageMaterial;
 use craftstudiopaint_engine::text::TextBox;
 
 use super::object::{OBJECT_MARGIN, OBJECT_TURN, ObjectFrame};
+use super::previewing::Seen;
 use super::{Editor, Snapshot};
 
 /// How far the speed lines' angle handles stand either side of the reference's middle, interface
@@ -56,10 +58,13 @@ enum Grab {
     Direction,
     /// The speed lines' angle handle: the second (else the first), turning about the other.
     Angle(bool),
+    /// Nothing on the canvas: a slider of the image's rows.
+    Slider,
 }
 
-/// The object tool's drag on a balloon, lines or image: what it holds, where it began (canvas),
-/// the layer as it was, the box then, the texts moving with a balloon and the document before.
+/// The object tool's drag on a balloon, lines or image (or a slider's of an image's rows): what it holds,
+/// where it began (canvas), the layer as it was, the box then, the texts moving with a balloon and the
+/// document before.
 pub(super) struct ComicDrag {
     grab: Grab,
     from: Vec2,
@@ -67,6 +72,8 @@ pub(super) struct ComicDrag {
     bounds: (f32, f32, f32, f32),
     texts: Vec<usize>,
     before: Snapshot,
+    /// The layer's picture is a draft, no finer than this shows it.
+    draft: Option<Seen>,
 }
 
 /// A picked thing's control points, its marks, the links between marks and its paths (canvas).
@@ -164,10 +171,10 @@ impl Editor {
 
     /// Forgets the picked balloon, lines or image.
     pub(super) fn comic_unpick(&mut self) {
+        self.comic_object_release();
         if self.comic_pick.take().is_some() {
             self.mark_changed();
         }
-        self.comic_drag = None;
     }
 
     /// The speed lines' angle handles (canvas pixels): either side of the reference's middle
@@ -382,7 +389,8 @@ impl Editor {
             }
             _ => Vec::new(),
         };
-        self.comic_drag = Some(ComicDrag { grab, from, was: Box::new(was), bounds, texts, before: self.snapshot() });
+        let (was, before) = (Box::new(was), self.snapshot());
+        self.comic_drag = Some(ComicDrag { grab, from, was, bounds, texts, before, draft: None });
     }
 
     /// The map a drag to canvas point `p` makes of the box's points: a move, a scale from the
@@ -425,10 +433,12 @@ impl Editor {
     pub(super) fn comic_object_to(&mut self, at: Vec2) {
         let Some(p) = self.screen_to_canvas(at) else { return };
         let (Some(d), Some(pick)) = (self.comic_drag.as_ref(), self.comic_pick) else { return };
+        if d.grab == Grab::Slider {
+            return;
+        }
         let delta = p - d.from;
         let mut l = (*d.was).clone();
         let map = Self::drag_map(d, p);
-        let dpi = self.document.dpi;
         match pick {
             ComicPick::Balloon { index, .. } => {
                 let Some(b) = d.was.balloons.get(index) else { return };
@@ -537,21 +547,64 @@ impl Editor {
         }
         let id = l.id;
         if let Some(slot) = self.document.layer_mut(id) {
+            // (its picture is as it last showed until the next frame draws it, however many places the
+            // pointer sends in between)
+            std::mem::swap(&mut l.pixels, &mut slot.pixels);
             *slot = l;
         }
-        self.document.redraw(id);
-        let _ = dpi;
+        self.waiting.drawn = Some(id);
         self.changed();
     }
 
-    /// The object tool's drag on a balloon, lines or image ends: one step when it changed
-    /// anything.
+    /// The picture of layer `id` drawn from what was changed of it. That of an image being dragged is a draft,
+    /// as fine as the screen shows it: all of it is drawn when it is let go.
+    pub(super) fn lay_drawn(&mut self, id: LayerId) {
+        let seen = self.adjust_seen();
+        let dragged = self.comic_drag.as_mut().filter(|d| d.was.id == id && d.was.kind == LayerKind::Image);
+        if let Some(d) = dragged
+            && let Some(l) = self.document.layer_mut(id)
+            && let Some(m) = &l.material
+        {
+            l.pixels = m.draft(&l.pixels, seen.area, seen.shrink);
+            d.draft = Some(seen);
+            return;
+        }
+        self.document.redraw(id);
+    }
+
+    /// The image being dragged, when the draft shown of it was made for another view of the canvas.
+    pub(super) fn draft_is_old(&self) -> Option<LayerId> {
+        let d = self.comic_drag.as_ref()?;
+        (d.draft? != self.adjust_seen()).then_some(d.was.id)
+    }
+
+    /// The layer the object tool (or a slider) changes just then, as it was before.
+    pub(super) fn dragged_was(&self) -> Option<&Layer> {
+        let comic = self.comic_drag.as_ref().map(|d| &*d.was);
+        comic.or_else(|| self.lines_dragged_was())
+    }
+
+    /// The object tool's drag on a balloon, lines or image ends (or a slider's of an image's rows), its
+    /// picture drawn in full: one step when it changed anything.
     pub(super) fn comic_object_release(&mut self) {
         let Some(d) = self.comic_drag.take() else { return };
+        let id = d.was.id;
+        let waited = self.waiting.drawn.take_if(|w| *w == id).is_some();
+        if (waited || d.draft.is_some())
+            && let Some(l) = self.document.layer_mut(id)
+        {
+            // (back where it was, it is as it was)
+            let shown = std::mem::replace(&mut l.pixels, d.was.pixels.clone());
+            if *l != *d.was {
+                l.pixels = shown;
+                self.document.redraw(id);
+            }
+            self.changed();
+        }
         if d.before.document != self.document {
-            let name = match self.comic_pick {
-                Some(ComicPick::Image { .. }) => "Transformation",
-                Some(ComicPick::Streams { .. }) => "Edit lines",
+            let name = match d.was.kind {
+                LayerKind::Image => "Transformation",
+                LayerKind::Streams => "Edit lines",
                 _ => "Edit balloon",
             };
             self.history.record(d.before, name.to_owned());
@@ -560,9 +613,43 @@ impl Editor {
         }
     }
 
-    /// Whether the object tool is dragging a balloon, lines or image.
+    /// Whether the object tool is dragging a balloon, lines or image (or a slider an image's rows).
     pub(super) fn comic_dragging(&self) -> bool {
         self.comic_drag.is_some()
+    }
+
+    /// A slider of the tool settings is taken hold of: until it is let go, what it changes of an image
+    /// material shows as a drag on the canvas does, and is one step together.
+    pub(crate) fn slider_taken(&mut self) {
+        self.slider_held = true;
+    }
+
+    /// The slider held (if any) is let go.
+    pub(crate) fn slider_let_go(&mut self) {
+        if std::mem::take(&mut self.slider_held) && self.comic_drag.as_ref().is_some_and(|d| d.grab == Grab::Slider) {
+            self.comic_object_release();
+        }
+    }
+
+    /// The chosen image's placing is `m` by the slider held; false when none is.
+    pub(super) fn slider_places(&mut self, m: &ImageMaterial) -> bool {
+        if !self.slider_held {
+            return false;
+        }
+        let id = self.layer;
+        if self.comic_drag.as_ref().is_none_or(|d| d.grab != Grab::Slider || d.was.id != id) {
+            self.end_work();
+            let Some(was) = self.document.layer(id).cloned().map(Box::new) else { return false };
+            let (from, bounds, before) = (Vec2::default(), Default::default(), self.snapshot());
+            let texts = Vec::new();
+            self.comic_drag = Some(ComicDrag { grab: Grab::Slider, from, was, bounds, texts, before, draft: None });
+        }
+        if let Some(l) = self.document.layer_mut(id) {
+            l.material = Some(m.clone());
+        }
+        self.waiting.drawn = Some(id);
+        self.changed();
+        true
     }
 }
 
@@ -753,5 +840,90 @@ mod tests {
         e.object_release();
         let m = e.image_material().unwrap();
         assert!((m.scale_x - 124.4).abs() < 0.5 && (m.scale_y - m.scale_x).abs() < 1e-3, "{}", m.scale_x);
+    }
+
+    /// A picture of stripes, 200 × 150, in the middle of the canvas, which shows a quarter of its size.
+    fn placed() -> Editor {
+        let mut e = editor();
+        e.set_viewport(Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        e.fit();
+        let mut p = craftstudiopaint_engine::raster::Raster::new(200, 150);
+        for (x, y) in (0..200 * 150).map(|i| (i % 200, i / 200)).filter(|(x, y)| (x / 3 + y / 5) % 2 == 0) {
+            p.set_pixel(x, y, [200, x as u8, y as u8, 255]);
+        }
+        assert!(e.import_picture("Picture", p, false));
+        e.flush();
+        e
+    }
+
+    fn drawn_in_full(e: &Editor) -> bool {
+        e.document().layer(e.layer()).unwrap().pixels == e.image_material().unwrap().render(1600, 1200)
+    }
+
+    #[test]
+    fn a_sliders_drag_on_a_picture_is_one_step_and_drawn_in_full_when_let_go() {
+        use crate::panels::operation_item::{IMAGE_BUTTONS, ROTATION, SCALE_W};
+        use crate::panels::set_property;
+        let mut e = placed();
+        let steps = e.history_done();
+        for (item, values) in [(SCALE_W, [120.0, 180.0, 240.0, 310.0]), (ROTATION, [5.0, 20.0, 31.0, 43.0])] {
+            let before = e.document().clone();
+            let stamp = |e: &Editor| e.document().layer(e.layer()).unwrap().pixels.stamp();
+            e.pressed_anew();
+            e.slider_taken();
+            for v in values.chunks(2) {
+                let was = stamp(&e);
+                assert!(set_property(&mut e, item, v[0]) && set_property(&mut e, item, v[1]));
+                assert_eq!(stamp(&e), was, "the frame draws it");
+                e.flush();
+                assert_ne!(stamp(&e), was);
+                assert!(!drawn_in_full(&e), "a draft while it is held");
+            }
+            // (a file kept just then has the layer as it was)
+            assert!(e.document_to_keep().layer(e.layer()) == before.layer(e.layer()));
+            e.slider_let_go();
+            assert!(drawn_in_full(&e));
+            assert_eq!(e.history_done(), steps + 1);
+            assert_eq!(e.history_names().0.last().map(String::as_str), Some("Transformation"));
+            assert!(e.undo() && *e.document() == before && e.redo() && drawn_in_full(&e) && e.undo());
+            // slid to and fro to where it was: no step
+            e.pressed_anew();
+            e.slider_taken();
+            let was = if item == SCALE_W { 100.0 } else { 0.0 };
+            assert!(set_property(&mut e, item, 50.0));
+            e.flush();
+            assert!(set_property(&mut e, item, was));
+            e.slider_let_go();
+            assert!(*e.document() == before && e.history_done() == steps);
+            // typed, or a button: at once, a step each
+            assert!(set_property(&mut e, item, 77.0) && drawn_in_full(&e) && e.history_done() == steps + 1);
+            assert!(set_property(&mut e, IMAGE_BUTTONS, 1.0) && drawn_in_full(&e) && e.history_done() == steps + 2);
+            assert!(e.undo() && e.undo() && *e.document() == before);
+        }
+    }
+
+    #[test]
+    fn a_slider_held_while_something_else_is_done_is_let_go_first() {
+        use crate::panels::operation_item::SCALE_W;
+        use crate::panels::set_property;
+        let mut e = placed();
+        let (before, steps) = (e.document().clone(), e.history_done());
+        e.pressed_anew();
+        e.slider_taken();
+        assert!(set_property(&mut e, SCALE_W, 150.0));
+        e.flush();
+        // undone in the middle: back before the drag; what the slider still sends is a step of its own
+        assert!(e.undo() && *e.document() == before);
+        assert!(set_property(&mut e, SCALE_W, 180.0));
+        // the picture pressed meanwhile: a drag of its own
+        let at = screen(&e, 800.0, 600.0);
+        assert!(e.object_press(at));
+        assert!(drawn_in_full(&e) && e.history_done() == steps + 1);
+        e.object_to(at + Vec2::new(10.0, 5.0));
+        e.slider_let_go();
+        assert!(e.comic_dragging(), "the picture is still held");
+        e.object_release();
+        assert!(drawn_in_full(&e) && e.history_done() == steps + 2);
+        assert!(e.undo() && e.undo() && *e.document() == before);
     }
 }

@@ -21,7 +21,12 @@ const WHOLES: f32 = 8_388_608.0;
 /// `(v * 255.0).round().clamp(0.0, 255.0) as u8`, in sums the processor does for several at once.
 #[inline]
 pub(crate) fn byte(v: f32) -> u32 {
-    let x = v * 255.0;
+    nearest(v * 255.0)
+}
+
+/// A 0 to 255 number as a byte, the same way.
+#[inline]
+pub(crate) fn nearest(x: f32) -> u32 {
     // (also NaN goes to 0, as `as u8` takes it)
     let x = if x > 0.0 { x } else { 0.0 };
     let x = if x < 255.0 { x } else { 255.0 };
