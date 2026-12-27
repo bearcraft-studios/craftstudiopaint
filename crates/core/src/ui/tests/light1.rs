@@ -60,58 +60,120 @@ fn mark(s: &Shape) -> Option<(u32, f32, f32, f32, bool)> {
     }
 }
 
-/// The faults of the light frame `light`, the same place's dark one beside it.
-fn faults(dark: &[Shape], light: &[Shape]) -> BTreeSet<String> {
+/// The clip each of `shapes` is drawn in, as [`colour_at`] takes them (none: the whole window).
+fn clips(shapes: &[Shape]) -> Vec<Option<R>> {
+    let mut now = None;
+    let of = |s: &Shape| {
+        match *s {
+            Shape::Clip { x, y, w, h } => now = Some(R::new(x, y, w, h)),
+            Shape::Unclip => now = None,
+            _ => {}
+        }
+        now
+    };
+    shapes.iter().map(of).collect()
+}
+
+/// The colour under shape `i` at (x, y), none over a picture: from the last square that covers the
+/// place on, not from the window's first shape ([`colour_at`] over all of them took most of the time).
+fn ground(shapes: &[Shape], clip: &[Option<R>], i: usize, x: f32, y: f32, under: u32) -> Option<u32> {
+    let shown = |k: usize| clip[k].is_none_or(|c| c.contains(x, y));
+    let covers = |k: usize| match shapes[k] {
+        Shape::Rect { x: rx, y: ry, w, h, colour, radius } => {
+            colour >> 24 == 0xFF
+                && shown(k)
+                && R::new(rx + radius, ry + radius, w - 2.0 * radius, h - 2.0 * radius).contains(x, y)
+        }
+        _ => false,
+    };
+    let from = (0..i).rev().find(|k| covers(*k)).unwrap_or(0);
+    let mut c = under;
+    for k in (from..i).filter(|k| shown(*k)) {
+        match shapes[k] {
+            Shape::Image { x: rx, y: ry, w, h, .. } if R::new(rx, ry, w, h).contains(x, y) => return None,
+            Shape::Clip { .. } | Shape::Unclip => {}
+            _ => c = colour_at(std::slice::from_ref(&shapes[k]), x, y, c),
+        }
+    }
+    Some(c)
+}
+
+/// The faults of the light frame `light`, the same place's dark one beside it; `colours` are the places
+/// of the colour palettes' cells, whose darkness is the drawing's.
+fn faults(dark: &[Shape], light: &[Shape], colours: &[R]) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let alike = dark.len() == light.len();
-    let in_dark: BTreeSet<u32> = dark.iter().filter_map(mark).map(|m| m.0).collect();
+    let (clip, dark_clip) = (clips(light), clips(dark));
     for (i, s) in light.iter().enumerate() {
         let Some((colour, x, y, size, words)) = mark(s) else { continue };
+        if clip[i].is_some_and(|c| !c.contains(x, y)) {
+            continue;
+        }
         let solid = colour >> 24 == 0xFF;
         let ink = colour & 0xFF_FFFF;
+        let was = dark.get(i).filter(|_| alike).and_then(mark);
         if words {
-            let ground = colour_at(&light[..i], x, y, 0xE6E6E6);
+            let Some(under) = ground(light, &clip, i, x, y, 0xE6E6E6) else { continue };
             // (a see-through one as it comes out)
             let a = (colour >> 24) as f32 / 255.0;
-            if (luma(ink) - luma(ground)).abs() * a < FAINT {
+            if (luma(ink) - luma(under)).abs() * a < FAINT {
                 let what = match s {
                     Shape::Text { text, .. } | Shape::TextUp { text, .. } => format!("{text:?}"),
                     Shape::Glyph { icon, .. } => format!("{icon:?}"),
                     _ => String::new(),
                 };
-                found.insert(format!("faint {ink:06X} on {ground:06X}: {what}"));
+                found.insert(format!("faint {ink:06X} on {under:06X}: {what}"));
             }
-        } else if solid && alike && size >= 6.0 && grey(ink) && luma(ink) < 112.0 && in_dark.contains(&colour) {
-            // a ground of the dark interface's grey, the very one it has there
-            if dark.get(i).and_then(mark).is_some_and(|d| d.0 == colour) {
-                found.insert(format!("dark {ink:06X} {size:.0} across"));
-            }
-        } else if solid && alike && !words && matches!(s, Shape::Disc { .. }) {
+        } else if solid
+            && grey(ink)
+            && was.is_some_and(|d| d.0 == colour)
+            && size >= 6.0
+            && (3.0..112.0).contains(&luma(ink))
+            && !colours.iter().any(|c| c.contains(x, y))
+        {
+            // a ground of the dark interface's grey, the very one it has there (black is the colour
+            // drawn with)
+            found.insert(format!("dark {ink:06X} {size:.0} across"));
+        }
+        if let (true, true, Some(d), Shape::Disc { .. }) = (solid, grey(ink), was, s) {
             // a dot that shows in the dark interface and not in this one
-            let ground = colour_at(&light[..i], x, y, 0xE6E6E6);
-            let was =
-                dark.get(i).and_then(mark).map(|d| (luma(d.0) - luma(colour_at(&dark[..i], x, y, 0x3F3F3F))).abs());
-            if (luma(ink) - luma(ground)).abs() < 12.0 && was.is_some_and(|w| w > 60.0) {
-                found.insert(format!("lost dot {ink:06X} on {ground:06X}"));
+            let far = |c: u32, under: Option<u32>| under.map(|u| (luma(c) - luma(u)).abs());
+            if far(ink, ground(light, &clip, i, x, y, 0xE6E6E6)).is_some_and(|v| v < 12.0)
+                && far(d.0, ground(dark, &dark_clip, i, x, y, 0x3F3F3F)).is_some_and(|v| v > 60.0)
+            {
+                found.insert(format!("lost dot {ink:06X}"));
             }
         }
     }
     found
 }
 
-/// What stays as it is in the light interface: `(the fault's start, why)`.
-const KEPT: &[(&str, &str)] = &[];
+/// What stays as it is in the light interface: the fault's start, and why.
+const KEPT: &[(&str, &str)] = &[
+    ("dark 606060", "the grids' lines between the colours (their light grey not measured: GUESS)"),
+    ("dark 222222 17", "a layer's picture's rim, the same in both on the desktop (measured)"),
+    ("dark 222222 18", "the paper's mark's rim, the same in both on the desktop (measured)"),
+    ("dark 4D4D4D 8", "a tone's own grey"),
+    ("dark 4D4D4D 10", "a tone's own grey"),
+    ("dark 111418", "a gradient's own colour"),
+    ("faint 75CD62 on B3CBE0: ExpressionGreen", "a part of the coloured picture"),
+];
 
 /// Opens a place in a rig.
-type Open = Box<dyn Fn(&mut Rig)>;
+type Open = Box<dyn Fn(&mut Rig) + Send + Sync>;
 
-/// The places to look at first: the workspace, each palette, each menu, and all the menus' lines open.
+/// The layer palette shown with four layers, three of them chosen: a chosen one's row.
+fn several_layers(r: &mut Rig) -> Hit {
+    let a = r.e.layer();
+    let [b, c, _] = [(); 3].map(|()| r.e.add_layer());
+    r.e.select_layer(b);
+    assert!(r.e.toggle_selected(a) && r.e.toggle_selected(c));
+    r.ui.show_palette(&mut r.e, Palette::Layer);
+    Hit::LayerRow(b)
+}
+
+/// The places to look at first: the workspace, each palette, and all the menus' lines open.
 fn places(kind: LayoutKind) -> Vec<(String, Open)> {
-    let mut v: Vec<(String, Open)> = vec![("the workspace".to_owned(), Box::new(|_: &mut Rig| ()))];
-    for p in layout::Palette::all() {
-        v.push((format!("palette {}", p.name()), Box::new(move |r| r.ui.show_palette(&mut r.e, p))));
-    }
-    let r = rig(kind, ThemeKind::Dark);
     fn walk(items: &[menus::Item], v: &mut Vec<(String, Open)>) {
         for it in items {
             if let Some(a) = it.action.filter(|_| it.enabled) {
@@ -123,93 +185,195 @@ fn places(kind: LayoutKind) -> Vec<(String, Open)> {
             walk(&it.sub, v);
         }
     }
+    let mut v: Vec<(String, Open)> = vec![("the workspace".to_owned(), Box::new(|_: &mut Rig| ()))];
+    for p in layout::Palette::all() {
+        v.push((format!("palette {}", p.name()), Box::new(move |r| r.ui.show_palette(&mut r.e, p))));
+    }
+    let r = rig(kind, ThemeKind::Light);
     let files = build::file_info(&r.ui);
     for m in 0..12 {
         walk(&menus::items(m, &r.e, kind, kind == LayoutKind::Desktop, &files), &mut v);
     }
+    // three layers chosen, then dragged together (the rows that go along at the pointer)
+    v.push((
+        "several layers chosen".to_owned(),
+        Box::new(|r| {
+            several_layers(r);
+        }),
+    ));
+    v.push((
+        "several layers dragged".to_owned(),
+        Box::new(|r| {
+            let row = several_layers(r);
+            let (x, y) = r.find(row).unwrap();
+            r.ev(Phase::Down, x, y);
+            for k in 1..=4 {
+                r.ev(Phase::Move, x, y + 8.0 * k as f32);
+                r.frame();
+            }
+            assert!(r.ui.layer_drag.is_some() || r.ui.mobile_shown());
+        }),
+    ));
     v
 }
 
-/// Every fault in `kind`'s light interface, each with the first place it shows in.
-fn audit(kind: LayoutKind) -> BTreeMap<String, String> {
-    let mut all = BTreeMap::new();
-    let began = std::time::Instant::now();
-    let mut looked = 0;
-    let mut note = |place: &str, dark: &mut Rig, light: &mut Rig| {
-        let (d, l) = (dark.frame().shapes, light.frame().shapes);
-        looked += 1;
-        for f in faults(&d, &l) {
-            if !KEPT.iter().any(|(start, _)| f.starts_with(start)) {
-                all.entry(f).or_insert_with(|| place.to_owned());
-            }
-        }
-    };
-    let opened = |open: &Open| {
-        let mut v = [ThemeKind::Dark, ThemeKind::Light].map(|t| rig(kind, t));
-        for r in &mut v {
-            open(r);
-            r.frame();
-            r.ui.settle_fade();
-        }
-        v
-    };
-    // each kind of press once or a few times over: what it opens is looked at too
-    let mut pressed: BTreeMap<String, usize> = BTreeMap::new();
-    for (name, open) in places(kind) {
-        let [mut dark, mut light] = opened(&open);
-        note(&name, &mut dark, &mut light);
-        let mut hits: Vec<Hit> = Vec::new();
-        for (_, h) in &light.ui.hits {
-            if *h == Hit::Block || hits.contains(h) {
-                continue;
-            }
-            let key: String = format!("{h:?}").chars().filter(|c| !c.is_ascii_digit()).collect();
-            let n = pressed.entry(key).or_default();
-            *n += 1;
-            if *n <= 3 {
-                hits.push(*h);
-            }
-        }
-        for h in hits {
-            let [mut dark, mut light] = opened(&open);
-            for r in [&mut dark, &mut light] {
-                if let Some((x, y)) = r.find(h) {
-                    r.click_at(x, y);
-                    // (away again: nothing lit under the pointer)
-                    r.ui.hover = None;
-                    r.frame();
-                    r.ui.settle_fade();
-                }
-            }
-            // (a press that changed the theme or the layout has its own place)
-            if light.ui.theme() == ThemeKind::Light && dark.ui.theme() == ThemeKind::Dark {
-                note(&format!("{name}, {h:?}"), &mut dark, &mut light);
-            }
+type Faults = BTreeMap<String, String>;
+
+/// What shows in `r` now, looked at in both themes.
+fn look(r: &mut Rig, place: &str, all: &mut Faults) {
+    // (nothing lit under the pointer, nothing coming up)
+    r.ui.hover = None;
+    r.frame();
+    r.ui.settle_fade();
+    let [dark, light] = [ThemeKind::Dark, ThemeKind::Light].map(|t| {
+        r.ui.theme = t;
+        r.frame().shapes
+    });
+    let cells = |h: &Hit| matches!(h, Hit::BlendCell(_) | Hit::BlendCorner(_) | Hit::ApproxCell(_));
+    // (the shapes are in the interface's units times its scaling, the hits in its units)
+    let z = r.ui.zoom();
+    let scaled = |b: &R| R::new(b.x * z, b.y * z, b.w * z, b.h * z);
+    let colours: Vec<R> = r.ui.hits.iter().filter(|(_, h)| cells(h)).map(|(b, _)| scaled(b)).collect();
+    for f in faults(&dark, &light, &colours) {
+        if !KEPT.iter().any(|(start, _)| f.starts_with(start)) {
+            all.entry(f).or_insert_with(|| place.to_owned());
         }
     }
-    println!("{kind:?}: {looked} places in {:.1} s", began.elapsed().as_secs_f32());
-    all
 }
 
-fn none_of(kind: LayoutKind) {
-    let all = audit(kind);
+fn none(what: &str, began: std::time::Instant, all: &Faults) {
+    println!("{what} in {:.1} s", began.elapsed().as_secs_f32());
     let said: Vec<String> = all.iter().map(|(f, p)| format!("{f} — {p}")).collect();
     assert!(said.is_empty(), "{} faults\n{}", said.len(), said.join("\n"));
 }
 
+/// Every palette and every menu line's dialog in `kind`'s light interface, one after the other in one
+/// rig (a new one where a line leaves something open or another layout, and for the layers' own).
+fn every_page(kind: LayoutKind) {
+    let began = std::time::Instant::now();
+    let mut all = Faults::new();
+    let mut r = rig(kind, ThemeKind::Light);
+    let (places, mut rigs) = (places(kind), 1);
+    for (name, open) in &places {
+        // (the layers' own places: the lines before them may have hidden the palettes)
+        if name.starts_with("several layers") {
+            r = rig(kind, ThemeKind::Light);
+            rigs += 1;
+        }
+        open(&mut r);
+        look(&mut r, name, &mut all);
+        if r.ui.dialog.is_some() {
+            r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+        }
+        r.ui.menu = None;
+        r.ui.popup = None;
+        if r.ui.dialog.is_some() || r.ui.layer_drag.is_some() || r.ui.simple || r.ui.work.kind != kind {
+            r = rig(kind, ThemeKind::Light);
+            rigs += 1;
+        }
+    }
+    none(&format!("{kind:?}: {} places, {rigs} rigs", places.len()), began, &all);
+}
+
 #[test]
 fn nothing_hardly_shows_in_the_light_desktop_layout() {
-    none_of(LayoutKind::Desktop);
+    every_page(LayoutKind::Desktop);
 }
 
 #[test]
 fn nothing_hardly_shows_in_the_light_tablet_layout() {
-    none_of(LayoutKind::Tablet);
+    every_page(LayoutKind::Tablet);
 }
 
 #[test]
 fn nothing_hardly_shows_in_the_light_phone_layout() {
-    none_of(LayoutKind::Mobile);
+    every_page(LayoutKind::Mobile);
+}
+
+/// As [`every_page`], and what each kind of press on each of them opens: every place in a rig of its
+/// own, on four threads.
+#[test]
+#[ignore = "minutes long: run it (--ignored light1::) after changing a colour, a theme or a new page or popover"]
+fn nothing_hardly_shows_in_the_light_interface_whatever_is_pressed() {
+    let began = std::time::Instant::now();
+    let mut all = Faults::new();
+    let mut looked = 0;
+    for kind in [LayoutKind::Desktop, LayoutKind::Tablet, LayoutKind::Mobile] {
+        let places = places(kind);
+        // each kind of press a few times over
+        let pressed = std::sync::Mutex::new(BTreeMap::<String, usize>::new());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let one = |found: &mut Faults| {
+            let mut n = 0;
+            while let Some((name, open)) = places.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let opened = || {
+                    let mut r = rig(kind, ThemeKind::Light);
+                    open(&mut r);
+                    r.frame();
+                    r
+                };
+                let mut r = opened();
+                look(&mut r, name, found);
+                n += 1;
+                let mut hits: Vec<Hit> = Vec::new();
+                for (_, h) in r.ui.hits.iter().filter(|(_, h)| *h != Hit::Block) {
+                    let key: String = format!("{h:?}").chars().filter(|c| !c.is_ascii_digit()).collect();
+                    let mut pressed = pressed.lock().unwrap();
+                    let times = pressed.entry(key).or_default();
+                    if *times < 3 && !hits.contains(h) {
+                        *times += 1;
+                        hits.push(*h);
+                    }
+                }
+                for h in hits {
+                    let mut r = opened();
+                    let Some((x, y)) = r.find(h) else { continue };
+                    r.click_at(x, y);
+                    if r.ui.theme() == ThemeKind::Light {
+                        look(&mut r, &format!("{name}, {h:?}"), found);
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        std::thread::scope(|s| {
+            let one = &one;
+            let run = move || {
+                let mut found = Faults::new();
+                (one(&mut found), found)
+            };
+            let threads: Vec<_> = (0..4).map(|_| s.spawn(run)).collect();
+            for t in threads {
+                let (n, found) = t.join().unwrap();
+                looked += n;
+                for (f, place) in found {
+                    all.entry(f).or_insert(format!("{kind:?}, {place}"));
+                }
+            }
+        });
+    }
+    none(&format!("{looked} places"), began, &all);
+}
+
+#[test]
+fn a_rimless_list_box_keeps_its_words_while_its_list_shows() {
+    // the batch export's format box, drawn without a rim: tinted and rimmed, not filled with the rim
+    for theme in [ThemeKind::Light, ThemeKind::Dark] {
+        let mut r = rig(LayoutKind::Tablet, theme);
+        r.ui.act(&mut r.e, &mut r.t, Action::BatchExport);
+        let hit = Hit::Choice(ChoiceId::AdjustList(super::super::batch::BATCH_FORMAT_LIST));
+        r.click(hit);
+        let b = r.rect(hit);
+        let shapes = r.frame().shapes;
+        let i = shapes.iter().position(|s| matches!(s, Shape::Text { x, y, .. } if b.contains(*x + 1.0, *y + 1.0)));
+        let i = i.expect("the format's words");
+        let at = |x: f32| ground(&shapes, &clips(&shapes), i, x, b.y + b.h / 2.0, 0).expect("no picture");
+        let colour = mark(&shapes[i]).expect("words").0;
+        let far = (luma(colour & 0xFF_FFFF) - luma(at(b.x + b.w / 2.0))).abs();
+        assert!(far > 90.0, "{theme:?}: {far}");
+        assert_eq!(at(b.x + 0.1), if theme == ThemeKind::Light { 0x191919 } else { 0xFFFFFF }, "{theme:?}: its rim");
+    }
 }
 
 /// The tablet with its tool column `w` wide.

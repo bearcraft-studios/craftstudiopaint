@@ -2444,6 +2444,27 @@ fn light_list_box(out: &mut Out, hit: Hit, open: bool, th: &Theme) {
     let same = |x: f32, y: f32, w: f32, h: f32, r: R| {
         (x - r.x).abs() < 1e-3 && (y - r.y).abs() < 1e-3 && (w - r.w).abs() < 1e-3 && (h - r.h).abs() < 1e-3
     };
+    // (a box drawn without a rim: its one square tinted, the rim laid round it)
+    let whole = |s: &super::draw::Shape, r: R| matches!(s, super::draw::Shape::Rect { x, y, w, h, .. } if same(*x, *y, *w, *h, r));
+    if !out.shapes.iter().any(|s| whole(s, inner)) {
+        if let Some(i) = out.shapes.iter().rposition(|s| whole(s, b)) {
+            if let Some(super::draw::Shape::Rect { colour, .. }) = out.shapes.get_mut(i).filter(|_| open) {
+                *colour = under(*colour);
+            }
+            let line = layout::DEVICE_LINE;
+            let rim = super::draw::Shape::Outline {
+                x: b.x,
+                y: b.y,
+                w: b.w,
+                h: b.h,
+                colour: 0xFF00_0000 | rim,
+                width: line,
+                radius: 0.0,
+            };
+            out.shapes.insert(i + 1, rim);
+        }
+        return;
+    }
     let (mut rim_done, mut fill_done) = (false, !open);
     for s in out.shapes.iter_mut().rev() {
         if let super::draw::Shape::Rect { x, y, w, h, colour, .. } = s {
