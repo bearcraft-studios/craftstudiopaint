@@ -124,9 +124,13 @@ pub const TOUCH_SLOP: f32 = 8.0;
 /// A finger held still this long (seconds) is a long press, where the system doesn't say (measured: 500 ms
 /// is one, 400 isn't).
 pub const HOLD_TIME: f64 = 0.5;
-/// Two fingers turn the canvas once they have turned further than this (degrees; measured: 7.5 turns
-/// nothing, 8 turns it 8).
-pub const TURN_START: f32 = 7.75;
+/// Two fingers begin to turn the canvas once they have turned this far (degrees; read).
+pub const TURN_START: f32 = 5.0;
+/// A canvas turned by fingers goes upright, or on a side or its head, from this near (degrees; read)...
+pub const TURN_CATCH: f32 = 5.0;
+/// ...and stays there until they have turned it this far off (degrees; read, and measured from upright:
+/// 7.5 turns nothing, 8 turns it 8).
+pub const TURN_LEAVE: f32 = 7.5;
 /// How long after a pen lifted a finger that lands is still the hand's beside it (seconds,
 /// GUESS: a hand set down again between two strokes comes sooner, a tap meant to undo later).
 pub const AFTER_PEN: f64 = 0.25;
@@ -205,8 +209,55 @@ struct Gesture {
     moving: bool,
     scaling: bool,
     turning: bool,
-    /// How far they have turned that the canvas hasn't (radians).
+    /// How far they have turned in all since the last landed (radians), and how much of it a 3D layer's
+    /// camera was given.
     turned: f32,
+    rolled: f32,
+    /// The canvas's turn by them, from when they begin to turn it.
+    lock: Option<TurnLock>,
+}
+
+/// The canvas's turn while two fingers turn it, degrees: it locks at each quarter turn (0, 90, 180, 270)
+/// they bring it to, once for each while they are down, so that going on past one they left isn't held
+/// up again.
+#[derive(Clone, Copy, Debug)]
+struct TurnLock {
+    /// The turn it had when they began.
+    from: f32,
+    /// The quarter it stands at, and those it was brought to so far (a bit each).
+    held: Option<u8>,
+    caught: u8,
+}
+
+impl TurnLock {
+    /// A canvas turned by `from` when the fingers begin.
+    fn new(from: f32) -> TurnLock {
+        // (a turn is kept in the view's own numbers: a hair off is standing there)
+        TurnLock { from, held: quarter_near(from, 0.01), caught: 0 }
+    }
+
+    /// The canvas's turn once the fingers have turned by `turned` in all.
+    fn at(&mut self, turned: f32) -> f32 {
+        let to = self.from + turned;
+        if let Some(held) = self.held {
+            let off = wrap((to - 90.0 * f32::from(held)).to_radians()).to_degrees();
+            if off.abs() < TURN_LEAVE {
+                return 90.0 * f32::from(held);
+            }
+            self.held = None;
+        }
+        if let Some(k) = quarter_near(to, TURN_CATCH).filter(|k| self.caught & (1 << k) == 0) {
+            self.caught |= 1 << k;
+            self.held = Some(k);
+            return 90.0 * f32::from(k);
+        }
+        to
+    }
+}
+
+/// The quarter turn (0 to 3) within `reach` of a turn, degrees.
+fn quarter_near(degrees: f32, reach: f32) -> Option<u8> {
+    (0..4u8).find(|&k| wrap((degrees - 90.0 * f32::from(k)).to_radians()).to_degrees().abs() <= reach)
 }
 
 /// Fingers that may still be tapping. As the system's own taps go, one is over once the fingers have
@@ -1595,6 +1646,8 @@ impl Touches {
             scaling,
             turning,
             turned: 0.0,
+            rolled: 0.0,
+            lock: None,
         });
     }
 
@@ -1607,8 +1660,10 @@ impl Touches {
     ///   landed, and then by the fingers' whole way from there;
     /// - it scales once their spread has changed that much from what it was when they first moved, and then
     ///   from their spread at that moment;
-    /// - it turns once they have turned [`TURN_START`], by all of it at once and then as they do, without
-    ///   snapping.
+    /// - it turns once they have turned [`TURN_START`], by all of it at once and then as they do, but
+    ///   locks at each quarter turn from [`TURN_CATCH`] away until they are [`TURN_LEAVE`] off it (see
+    ///   [`TurnLock`]): a canvas standing upright isn't left askew by a pinch or a scroll that turns a
+    ///   little, and one turned back comes to stand upright exactly.
     ///
     /// Neither a scale nor a turn makes it no tap (measured: fingers that spread the canvas x 1.038 while
     /// neither went 16 px still undid).
@@ -1630,11 +1685,16 @@ impl Touches {
             g.scaling = true;
             g.spread = spread;
         }
-        g.turning |= g.turned.abs() > TURN_START.to_radians();
-        let turn = if g.turning && self.settings.rotate_with_two_fingers { g.turned } else { 0.0 };
-        if g.turning {
-            g.turned = 0.0;
-        }
+        g.turning |= g.turned.abs() >= TURN_START.to_radians();
+        let turn = if !g.turning || !self.settings.rotate_with_two_fingers {
+            0.0
+        } else if on_3d {
+            g.turned - std::mem::replace(&mut g.rolled, g.turned)
+        } else {
+            let now = e.rotation_degrees();
+            let to = g.lock.get_or_insert_with(|| TurnLock::new(now)).at(g.turned.to_degrees());
+            wrap((to - now).to_radians())
+        };
         let scale = if g.scaling && g.spread > 1e-3 && spread > 1e-3 { spread / g.spread } else { 1.0 };
         // until the canvas moves, it scales and turns about the fingers' middle as it is
         let (pivot, way) = if g.moving { (g.centre, centre - g.centre) } else { (centre, Vec2::ZERO) };
@@ -2032,7 +2092,7 @@ mod tests {
     }
 
     #[test]
-    fn the_canvas_turns_past_a_threshold_by_the_whole_angle_without_snapping() {
+    fn an_upright_canvas_turns_past_a_threshold_by_the_whole_angle() {
         // as measured: degrees, the fingers' distance from the middle, and how far the canvas turned
         for (degrees, radius, turned) in [
             (5.0, 150.0, 0.0),
@@ -2056,11 +2116,13 @@ mod tests {
             pinch(&mut e, &mut t, 1.0, (radius, 0.0), (radius, degrees), 10);
             assert_eq!(e.rotation_degrees(), 0.0);
         }
-        // nothing, then all of it at once, then back under the threshold with the fingers
+        // nothing, then all of it at once, then upright again from 5 degrees and kept there
         let (mut e, mut t) = (phone(), Touches::default());
         report(&mut t, &mut e, 1.0, &two(Down, 200.0, 0.0));
         for (k, (degrees, turned)) in
-            [(4.0, 0.0), (7.4, 0.0), (8.2, 8.2), (9.0, 9.0), (3.0, 3.0), (-2.0, -2.0)].into_iter().enumerate()
+            [(4.0, 0.0), (7.4, 0.0), (8.2, 8.2), (9.0, 9.0), (5.2, 5.2), (4.8, 0.0), (-2.0, 0.0)]
+                .into_iter()
+                .enumerate()
         {
             report(&mut t, &mut e, 1.1 + 0.1 * k as f64, &two(Move, 200.0, degrees));
             assert!((e.rotation_degrees() - turned).abs() < 0.02, "{degrees}: {}", e.rotation_degrees());
@@ -2070,6 +2132,139 @@ mod tests {
         let zoom = e.zoom();
         pinch(&mut e, &mut t, 1.0, (150.0, 0.0), (250.0, 20.0), 20);
         assert!((e.rotation_degrees() - 20.0).abs() < 0.05 && e.zoom() / zoom > 1.4);
+    }
+
+    /// A canvas turned by `degrees` (0: as it opens) and nothing touching it.
+    fn turned(degrees: f32) -> (Editor, Touches) {
+        let mut e = phone();
+        e.rotate_by(degrees);
+        (e, Touches::default())
+    }
+
+    #[test]
+    fn a_turn_ending_near_a_quarter_ends_on_it_exactly() {
+        // from, by how much the fingers turn, and the turn it ends at
+        for (from, by, ends) in [
+            (30.0, -28.0, 0.0),
+            (30.0, -33.0, 0.0),
+            (-14.0, 17.0, 0.0),
+            (3.0, -6.0, 0.0),
+            (60.0, 27.0, 90.0),
+            (-60.0, -34.0, -90.0),
+            (150.0, 33.0, 180.0),
+            (-150.0, -26.0, 180.0),
+            // and not from further off
+            (30.0, -24.0, 6.0),
+            (30.0, -36.0, 0.0),
+            (30.0, -38.0, -8.0),
+            (30.0, 10.0, 40.0),
+            (-45.0, 90.0, 45.0),
+        ] {
+            let (mut e, mut t) = turned(from);
+            pinch(&mut e, &mut t, 1.0, (200.0, 0.0), (240.0, by), 60);
+            let (is, m) = (e.rotation_degrees(), e.to_screen());
+            let what = format!("{from} by {by}: {is}");
+            if ends % 90.0 == 0.0 {
+                let off = wrap((is - ends).to_radians()).to_degrees();
+                assert!(off.abs() < 1e-3, "{what}");
+                assert!(m.b == 0.0 && m.c == 0.0 || m.a == 0.0 && m.d == 0.0, "{what}, not exactly: {m:?}");
+            } else {
+                assert!((is - ends).abs() < 0.05, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pinch_or_a_scroll_that_twists_a_little_leaves_an_upright_canvas_upright() {
+        for twist in [-7.0, -3.0, 2.0, 5.5, 7.4] {
+            // a pinch
+            let (mut e, mut t) = turned(0.0);
+            let zoom = e.zoom();
+            pinch(&mut e, &mut t, 1.0, (150.0, 0.0), (280.0, twist), 30);
+            let m = e.to_screen();
+            assert!(m.b == 0.0 && m.c == 0.0 && e.zoom() / zoom > 1.5, "{twist}: {m:?}");
+            // a scroll
+            let (mut e, mut t) = turned(0.0);
+            let start = e.to_screen().apply(Vec2::ZERO);
+            report(&mut t, &mut e, 1.0, &two(Down, 200.0, 0.0));
+            for k in 1..=30u8 {
+                let f = f32::from(k) / 30.0;
+                let [p, q] = two(Move, 200.0, twist * f);
+                let parts = [(p.0, p.1, p.2, p.3 + 300.0 * f), (q.0, q.1, q.2, q.3 + 300.0 * f)];
+                report(&mut t, &mut e, 1.1 + 0.02 * f64::from(k), &parts);
+            }
+            let m = e.to_screen();
+            assert!(m.b == 0.0 && m.c == 0.0, "{twist}: {m:?}");
+            assert!(m.apply(Vec2::ZERO).distance(start + Vec2::new(0.0, 300.0)) < 0.1, "{twist}: it scrolled");
+        }
+        // a canvas turned on purpose isn't turned by so small a twist either
+        let (mut e, mut t) = turned(30.0);
+        pinch(&mut e, &mut t, 1.0, (150.0, 0.0), (280.0, 4.5), 30);
+        assert!((e.rotation_degrees() - 30.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_slow_turn_goes_through_upright_and_on_and_isnt_held_there_twice() {
+        let (mut e, mut t) = turned(20.0);
+        report(&mut t, &mut e, 1.0, &two(Down, 200.0, 0.0));
+        let mut time = 1.1;
+        let mut to = |e: &mut Editor, t: &mut Touches, by: f32| {
+            time += 0.01;
+            report(t, e, time, &two(Move, 200.0, by));
+            e.rotation_degrees()
+        };
+        // a fifth of a degree at a time, down to 20 past upright
+        for k in 26..=200i16 {
+            let by = -0.2 * f32::from(k);
+            let want = 20.0 + by;
+            let is = to(&mut e, &mut t, by);
+            if (-7.4..=4.9).contains(&want) {
+                assert_eq!(is, 0.0, "at {want}");
+            } else if !(-7.6..=5.1).contains(&want) {
+                assert!((is - want).abs() < 0.02, "at {want}: {is}");
+            }
+        }
+        // back over it with the same fingers: with them all the way
+        for k in 0..=200i16 {
+            let by = -40.0 + 0.2 * f32::from(k);
+            let is = to(&mut e, &mut t, by);
+            assert!((is - (20.0 + by)).abs() < 0.02, "back at {}: {is}", 20.0 + by);
+        }
+        // the next two fingers find it again
+        report(&mut t, &mut e, 9.0, &two(Up, 200.0, 0.0));
+        pinch(&mut e, &mut t, 10.0, (200.0, 0.0), (200.0, -18.0), 40);
+        assert_eq!(e.rotation_degrees(), 0.0);
+    }
+
+    #[test]
+    fn locking_and_letting_go_turn_the_canvas_about_the_fingers_middle() {
+        let (mut e, mut t) = turned(25.0);
+        // the fingers' middle going across as they turn and open
+        let at = |k: u16| {
+            let f = f32::from(k);
+            let (s, c) = (-0.5 * f).to_radians().sin_cos();
+            let (r, x, y) = (200.0 + 0.5 * f, 540.0 + 2.0 * f, 1100.0 - f);
+            ([(1, Move, x - r * c, y - r * s), (2, Move, x + r * c, y + r * s)], Vec2::new(x, y))
+        };
+        let (start, _) = at(0);
+        report(&mut t, &mut e, 1.0, &start.map(|(id, _, x, y)| (id, Down, x, y)));
+        for k in 1..=20 {
+            report(&mut t, &mut e, 1.0 + 0.01 * f64::from(k), &at(k).0);
+        }
+        let mut under = e.screen_to_canvas(at(20).1).unwrap();
+        let (mut last, mut jumps) = (e.rotation_degrees(), 0);
+        for k in 21..=90 {
+            let (parts, middle) = at(k);
+            report(&mut t, &mut e, 1.0 + 0.01 * f64::from(k), &parts);
+            let is = e.rotation_degrees();
+            jumps += usize::from((is - last).abs() > 2.0);
+            last = is;
+            let shown = e.to_screen().apply(under);
+            assert!(shown.distance(middle) < 0.05, "{k}, turned {is}: {shown:?} for {middle:?}");
+            under = e.screen_to_canvas(middle).unwrap();
+        }
+        assert_eq!(jumps, 2, "it locked and let go");
+        assert!((last + 20.0).abs() < 0.05, "{last}");
     }
 
     #[test]

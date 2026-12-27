@@ -115,7 +115,7 @@ impl View {
 
     /// One step of a two-finger gesture: the canvas scales by `scale` and turns by `rotation`
     /// around `pivot` (screen pixels), then follows the fingers by `pan`. Zoom stays within limits;
-    /// non-finite input is ignored.
+    /// non-finite input is ignored. A turn to a quarter turn ends on it exactly.
     pub fn gesture(&mut self, pivot: Vec2, pan: Vec2, scale: f32, rotation: f32) {
         if !pivot.is_finite() || !pan.is_finite() || !(scale.is_finite() && scale > 0.0) || !rotation.is_finite() {
             return;
@@ -126,15 +126,59 @@ impl View {
             .then(Affine::scale(s))
             .then(Affine::rotate(rotation))
             .then(Affine::translate(pivot + pan));
-        let next = self.to_screen.then(step);
+        let mut next = self.to_screen.then(step);
+        if rotation != 0.0 {
+            next = squared(next, pivot + pan);
+        }
         if next.is_finite() && next.inverse().is_some() {
             self.to_screen = next;
         }
     }
 }
 
+/// How near a quarter turn (radians) a turn ends on it: no more than sums round off.
+const SQUARE: f32 = 1e-5;
+
+/// `m` with its rounding taken off where it is turned by whole quarters, the point it shows at `at`
+/// staying there.
+fn squared(m: Affine, at: Vec2) -> Affine {
+    let turn = m.rotation();
+    let quarters = (turn / std::f32::consts::FRAC_PI_2).round();
+    if (turn - quarters * std::f32::consts::FRAC_PI_2).abs() > SQUARE {
+        return m;
+    }
+    let Some(under) = m.inverse().map(|back| back.apply(at)) else { return m };
+    let s = m.scale_factor();
+    let (a, b) = match quarters as i32 {
+        0 => (s, 0.0),
+        1 => (0.0, s),
+        -1 => (0.0, -s),
+        _ => (-s, 0.0),
+    };
+    let turned = Affine { a, b, c: -b, d: a, e: 0.0, f: 0.0 };
+    turned.then(Affine::translate(at - turned.apply(under)))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_turn_to_a_quarter_ends_on_it_exactly_about_its_pivot() {
+        let pivot = Vec2::new(733.0, 1240.5);
+        for quarter in -2..=2 {
+            let to = quarter as f32 * std::f32::consts::FRAC_PI_2;
+            let mut v = View::fit_rotated((1200, 1600), (2064, 2752), [0.0; 4], 0.7);
+            let (zoom, under) = (v.zoom(), v.screen_to_canvas(pivot).unwrap());
+            v.gesture(pivot, Vec2::ZERO, 1.0, to - v.rotation());
+            let m = v.to_screen();
+            assert!(if quarter % 2 == 0 { m.b == 0.0 && m.c == 0.0 } else { m.a == 0.0 && m.d == 0.0 }, "{m:?}");
+            assert!((v.zoom() / zoom - 1.0).abs() < 1e-5 && m.apply(under).distance(pivot) < 0.01);
+            assert_eq!(v.quarter_turns().rem_euclid(4), i32::rem_euclid(quarter, 4));
+            // a small turn off it is kept
+            v.gesture(pivot, Vec2::ZERO, 1.0, 0.001);
+            assert!((v.rotation() - to).abs() > 0.0009);
+        }
+    }
+
     #[test]
     fn a_turned_fit_fits_the_turned_canvas() {
         let on_side = View::fit_rotated((100, 200), (400, 400), [0.0; 4], std::f32::consts::FRAC_PI_2);
