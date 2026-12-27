@@ -5982,7 +5982,9 @@ impl Ui {
                         ),
                         |m| craftstudiopaint_engine::document::LayerBlend::Mode(*m),
                     );
-                    e.convert_layer_to_image(&c.name, blend, c.keep);
+                    if !e.convert_layer_to_image(&c.name, blend, c.keep) {
+                        self.tell("There is nothing on this layer to convert.".to_owned());
+                    }
                 }
             }
             Dialog::ExportSettings(x) => {

@@ -579,16 +579,8 @@ impl Editor {
         blend: craftstudiopaint_engine::document::LayerBlend,
         keep: bool,
     ) -> bool {
-        if keep && !self.duplicate_layer() {
-            return false;
-        }
-        if self.can_rasterize() {
-            self.rasterize_layer();
-        }
-        let id = self.layer;
         let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
-        self.name_step("Convert Layer");
-        self.edit_document(None, |e| match e.document.layer_mut(id) {
+        self.converting(keep, |e, id| match e.document.layer_mut(id) {
             Some(l) => {
                 if !name.trim().is_empty() {
                     l.name = name;
@@ -601,6 +593,34 @@ impl Editor {
             }
             None => false,
         })
+    }
+
+    /// The chosen layer (a copy of it when `keep`), rasterized, changed by `convert`: one step in all; as it
+    /// was when that can't be done.
+    fn converting(&mut self, keep: bool, convert: impl FnOnce(&mut Editor, LayerId) -> bool) -> bool {
+        if self.document.layer(self.layer).is_none() {
+            return false;
+        }
+        self.end_work();
+        let before = self.snapshot();
+        let naming = self.prefs.copy_naming;
+        self.name_step("Convert Layer");
+        let done = self.edit_document(None, |e| {
+            if keep {
+                e.layer = e.document.duplicate(e.layer, naming).unwrap_or(e.layer);
+                e.others.clear();
+                e.on_mask = false;
+            }
+            let id = e.layer;
+            if e.can_rasterize() {
+                e.document.rasterize(id);
+            }
+            convert(e, id)
+        });
+        if !done {
+            self.restore(before);
+        }
+        done
     }
 
     /// Layer › Convert to lines and tones...: the chosen layer made into a folder above it of
@@ -659,62 +679,54 @@ impl Editor {
         use craftstudiopaint_engine::trace::trace;
         use craftstudiopaint_engine::vector::VectorStroke;
         use std::sync::Arc;
-        if keep && !self.duplicate_layer() {
-            return false;
-        }
-        if self.can_rasterize() {
-            self.rasterize_layer();
-        }
-        let id = self.layer;
-        let Some(l) = self.document.layer(id).filter(|l| !l.is_folder()) else { return false };
-        // not all in black: the lines take the layer's ink colour (ours: its painted pixels'
-        // mean)
-        let colour = if black { craftstudiopaint_engine::colour::Rgba::BLACK } else { ink_colour(&l.pixels) };
-        let strokes: Vec<Arc<VectorStroke>> = trace(&l.pixels, trace_settings)
-            .into_iter()
-            .map(|t| {
-                let widest = t.points.iter().map(|p| p.1 * 2.0).fold(1.0f32, f32::max);
-                let mut settings = BrushSettings::round(widest);
-                // measured: the conversion's anti-aliasing (None at first)
-                settings.anti_aliasing = anti_aliasing;
-                let path: Vec<PathPoint> = t
-                    .points
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (p, half))| PathPoint {
-                        x: p.x,
-                        y: p.y,
-                        pressure: 1.0,
-                        tilt: 1.0,
-                        azimuth: 0.0,
-                        twist: 0.0,
-                        time: i as f64 * 0.01,
-                        speed: 0.0,
-                        scale: (half * 2.0 / widest).clamp(0.05, 1.0),
-                        opacity: 1.0,
+        self.converting(keep, |e, id| {
+            let Some(l) = e.document.layer(id).filter(|l| !l.is_folder()) else { return false };
+            // not all in black: the lines take the layer's ink colour (ours: its painted pixels'
+            // mean)
+            let colour = if black { craftstudiopaint_engine::colour::Rgba::BLACK } else { ink_colour(&l.pixels) };
+            let strokes: Vec<Arc<VectorStroke>> = trace(&l.pixels, trace_settings)
+                .into_iter()
+                .map(|t| {
+                    let widest = t.points.iter().map(|p| p.1 * 2.0).fold(1.0f32, f32::max);
+                    let mut settings = BrushSettings::round(widest);
+                    // measured: the conversion's anti-aliasing (None at first)
+                    settings.anti_aliasing = anti_aliasing;
+                    let path: Vec<PathPoint> = t
+                        .points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (p, half))| PathPoint {
+                            x: p.x,
+                            y: p.y,
+                            pressure: 1.0,
+                            tilt: 1.0,
+                            azimuth: 0.0,
+                            twist: 0.0,
+                            time: i as f64 * 0.01,
+                            speed: 0.0,
+                            scale: (half * 2.0 / widest).clamp(0.05, 1.0),
+                            opacity: 1.0,
+                        })
+                        .collect();
+                    let pins = (0..path.len()).collect();
+                    Arc::new(VectorStroke {
+                        path,
+                        pins,
+                        corners: Vec::new(),
+                        fitted: false,
+                        settings: Arc::new(settings),
+                        // measured: Export all in black at first
+                        colour,
+                        sub: craftstudiopaint_engine::colour::Rgba::WHITE,
+                        zoom: 1.0,
+                        seed: 0,
+                        // traced lines are splines
+                        curve: craftstudiopaint_engine::vector::CurveKind::Spline,
+                        held: None,
                     })
-                    .collect();
-                let pins = (0..path.len()).collect();
-                Arc::new(VectorStroke {
-                    path,
-                    pins,
-                    corners: Vec::new(),
-                    fitted: false,
-                    settings: Arc::new(settings),
-                    // measured: Export all in black at first
-                    colour,
-                    sub: craftstudiopaint_engine::colour::Rgba::WHITE,
-                    zoom: 1.0,
-                    seed: 0,
-                    // traced lines are splines
-                    curve: craftstudiopaint_engine::vector::CurveKind::Spline,
-                    held: None,
                 })
-            })
-            .collect();
-        let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
-        self.name_step("Convert Layer");
-        self.edit_document(None, |e| {
+                .collect();
+            let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
             let Some(l) = e.document.layer_mut(id) else { return false };
             l.kind = LayerKind::Vector;
             l.strokes = strokes;
@@ -736,23 +748,15 @@ impl Editor {
         blend: craftstudiopaint_engine::document::LayerBlend,
         keep: bool,
     ) -> bool {
-        if keep && !self.duplicate_layer() {
-            return false;
-        }
-        if self.can_rasterize() {
-            self.rasterize_layer();
-        }
-        let id = self.layer;
-        let Some(l) = self.document.layer(id).filter(|l| !l.is_folder()) else { return false };
-        let b = l.pixels.painted_bounds();
-        if b.is_empty() {
-            return false;
-        }
-        let picture = l.pixels.cropped(b);
-        let material = craftstudiopaint_engine::image_layer::ImageMaterial::new(picture, b.x0 as f32, b.y0 as f32);
-        let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
-        self.name_step("Convert Layer");
-        self.edit_document(None, |e| {
+        self.converting(keep, |e, id| {
+            let Some(l) = e.document.layer(id).filter(|l| !l.is_folder()) else { return false };
+            let b = l.pixels.painted_bounds();
+            if b.is_empty() {
+                return false;
+            }
+            let picture = l.pixels.cropped(b);
+            let material = craftstudiopaint_engine::image_layer::ImageMaterial::new(picture, b.x0 as f32, b.y0 as f32);
+            let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
             let Some(l) = e.document.layer_mut(id) else { return false };
             l.kind = LayerKind::Image;
             l.material = Some(material);
@@ -1402,6 +1406,34 @@ mod tests {
         let back = doc.all().into_iter().find(|l| l.kind == LayerKind::Image).unwrap();
         assert_eq!(back.material.as_ref(), e.image_material());
         assert_eq!(back.pixels.pixel(6, 15)[3], 255);
+    }
+
+    #[test]
+    fn a_layer_converts_in_one_step_and_not_at_all_when_it_cant() {
+        use craftstudiopaint_engine::document::LayerBlend;
+        use craftstudiopaint_engine::subtool::{AntiAliasing, BlendMode};
+        let blend = LayerBlend::Mode(BlendMode::Normal);
+        let convert = |e: &mut Editor, kind: usize, keep: bool| match kind {
+            0 => e.convert_layer("C", craftstudiopaint_engine::fills::Expression::Colour, blend, keep),
+            1 => e.convert_layer_to_vector("C", blend, keep, &Default::default(), AntiAliasing::None, true),
+            _ => e.convert_layer_to_image("C", blend, keep),
+        };
+        for kind in 0..3 {
+            for keep in [false, true] {
+                let mut e = Editor::new(Document::new(200, 100, 72));
+                e.add_text_layer("Words");
+                e.flush();
+                let (before, steps) = (e.document().clone(), e.history_done());
+                assert!(convert(&mut e, kind, keep), "{kind} {keep}");
+                assert_eq!(e.history_done(), steps + 1, "{kind} {keep}");
+                assert!(e.undo());
+                assert_eq!(e.document().layers, before.layers, "{kind} {keep}: one Undo brings the text back");
+            }
+        }
+        // nothing on it to make a picture of: no copy, no step
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        assert!(!convert(&mut e, 2, true));
+        assert_eq!((e.document().layers.len(), e.can_undo()), (1, false));
     }
 
     #[test]
