@@ -10,7 +10,7 @@
 //! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer, about,
 //! licences (licences-<units> scrolled down), pressure, pressure-check, pressure-graph, shortcuts,
 //! shortcuts-palettes, shortcuts-tools, shortcuts-wait, shortcuts-ask,
-//! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
+//! tooltip-edge, wide-58-58 (the tool and slider columns' widths), colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme, and before
 //! those `app-` (or `app-desk-`, its desktop layout; `app-mobile-`, the phone layout, with the scenes
 //! `palette-layer`, `palette-settings`, `palette-wheel`, `palette-menu`, `menu-main`, `menu-file` and `work-only` of
@@ -1085,6 +1085,14 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         "no-command-bar" => act(Action::CommandBar),
         "settings" => show(Palette::ToolSettings),
         "sizes" => show(Palette::BrushSize),
+        // the tool and tool slider columns widened (`wide-58-58`, `wide-168-168`: units), Brush Size shown
+        m if m.starts_with("wide-") => {
+            show(Palette::BrushSize);
+            let widths = m.split('-').skip(1).filter_map(|w| w.parse::<f32>().ok());
+            for (p, w) in [Palette::Tool, Palette::ToolSlider].into_iter().zip(widths) {
+                session.with_ui(|ui, e, _| ui.widen(e, p, w));
+            }
+        }
         "sliders" => show(Palette::ColourSlider),
         "tablet-layers" => {
             act(Action::Layout(LayoutKind::Tablet));

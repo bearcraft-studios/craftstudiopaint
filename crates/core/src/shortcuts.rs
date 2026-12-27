@@ -46,7 +46,7 @@ const LONGEST: usize = 1024;
 /// Commands kept by another name before, and the name each has now: keys set under the former one go on.
 /// A renamed command gets a line here (`ui/tests/kept_names.txt` holds every name ever kept, and its test
 /// tells of one that is gone).
-pub(crate) const FORMER: &[(&str, &str)] = &[];
+pub(crate) const FORMER: &[(&str, &str)] = &[("palette:Tool Slider", "palette:Tool Sliders")];
 
 /// The name command `id` has now, through `former` (a name changed twice: both of its lines).
 pub(crate) fn called_now<'a>(id: &'a str, former: &[(&'a str, &'a str)]) -> &'a str {

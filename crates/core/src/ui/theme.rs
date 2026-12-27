@@ -132,6 +132,16 @@ impl Theme {
     pub fn for_app(&self, app: bool) -> Theme {
         if app { Theme { icon_disabled: self.tablet_icon_disabled, ..*self } } else { *self }
     }
+
+    /// The light one: its words darker than its bars.
+    pub fn is_light(&self) -> bool {
+        self.text < self.bar
+    }
+
+    /// A colour measured in the dark interface, or the light one's in its place.
+    pub fn pick(&self, dark: u32, light: u32) -> u32 {
+        if self.is_light() { light } else { dark }
+    }
 }
 
 /// The dark theme (the default).
@@ -220,7 +230,8 @@ pub const LIGHT: Theme = Theme {
     tick_box: 0x9D9D9D,
     list_tick: [0x808080, 0xF5F5F5],
     chosen: 0xB8D0E5,
-    focus: 0x7C91C0,
+    // measured on the phone and the iPad
+    focus: 0x95ADDF,
     splitter: 0xB8B8B8,
     // measured black under the `#B8B8B8` line, as in the dark theme
     foot: DARK.foot,
@@ -248,9 +259,10 @@ pub const LIGHT: Theme = Theme {
     group_chosen_hover: 0xCCE4FF,
     knob: [0xA7A7A7, 0xFFFFFF],
     knob_lit: [0x9B9EA4, 0xCEDCF2],
-    readout: 0x313131,
+    // measured on the iPad: the brush size's `#4D4D4D`, the opacity's black
+    readout: 0x4D4D4D,
     list_box: 0xFFFFFF,
-    readout_opacity: 0x151515,
+    readout_opacity: 0x000000,
     readout_text: 0xFFFFFF,
     track: 0xB8B8B8,
     track_fill: 0x4D4D4D,
@@ -278,8 +290,8 @@ pub const LIGHT: Theme = Theme {
     // not measured in the light theme: its buttons' rim
     tablet_rim: 0xB8B8B8,
     tablet_block_rim: 0xB8B8B8,
-    // not measured in the light theme: its greyed icons' grey and its headers' grey
-    tablet_mark: 0xAAAAAA,
+    // measured on the iPad (`#9C9C9C` to `#9F9F9F`)
+    tablet_mark: 0x9E9E9E,
     tab_behind: [0xA8A8A8, 0x9D9D9D],
     tab_mark: 0x9E9E9E,
     list_disc: 0x4D4D4D,
@@ -333,6 +345,13 @@ pub fn status_bar_colour() -> u32 {
     STATUS_BAR
 }
 
+/// The status bar over the iPad's app: the light interface's is its bars' grey, under dark letters
+/// (measured); the dark one's as the tablet's.
+#[uniffi::export]
+pub fn pad_status_bar_colour(light: bool) -> u32 {
+    if light { LIGHT.bar } else { STATUS_BAR }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +360,7 @@ mod tests {
     fn the_tablets_status_bar_is_the_measured_grey() {
         // read from the reference's captures: the rows above its menu bar, 0..97 px, all #303030
         assert_eq!(status_bar_colour(), 0x303030);
+        assert_eq!((pad_status_bar_colour(false), pad_status_bar_colour(true)), (0x303030, 0xF0F0F0));
     }
 
     #[test]

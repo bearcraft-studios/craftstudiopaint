@@ -264,7 +264,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             canvas_bars(&mut out, ui, e, &f, th);
         }
         if f.tab_bar.h > 0.0 {
-            tab_bar(&mut out, ui, e, f.tab_bar);
+            tab_bar(&mut out, ui, e, f.tab_bar, th);
         }
         if f.timeline.h > 0.0 {
             super::timeline::draw(&mut out, ui, e, f.timeline, th);
@@ -275,7 +275,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         ui.make_page_numbers(e, f.canvas);
         ui.draw_page_marks(&mut out, e, f.canvas);
         ui.draw_story(&mut out, &f, th);
-        ruler_bars(&mut out, ui, e, f.canvas);
+        ruler_bars(&mut out, ui, e, f.canvas, th);
         // the desktop window's foot: a line in the splitters' colour, then black (measured)
         if f.foot.h > 0.0 {
             let (line, under) = f.foot.split_top(f.foot.h / 2.0);
@@ -588,7 +588,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         if ui.work.app && !page {
             let open = ui.popup.as_ref().map(|p| p.choice);
             if let Some(id) = open.or(ui.list_focus) {
-                light_list_box(&mut out, Hit::Choice(id), open.is_some());
+                light_list_box(&mut out, Hit::Choice(id), open.is_some(), th);
             }
         }
     }
@@ -1404,11 +1404,38 @@ const TAB_TEXT_X: f32 = 7.0 / 1.5;
 const TAB_CLOSE: f32 = 11.0 / 1.5;
 const TAB_CLOSE_RIGHT: f32 = 15.0 / 1.5;
 
+/// The documents' tabs' colours.
+struct DocTabLook {
+    bar: u32,
+    tab: u32,
+    shown: u32,
+    hover: u32,
+    shown_text: u32,
+    text: u32,
+    /// The close mark, or the dot of a work not saved.
+    mark: u32,
+}
+
+/// Those in `th` (the light interface's measured on the iPad: the bar the header's grey, a tab the
+/// bars', its words `#808080`, the one shown the chosen buttons' blue; under the pointer GUESS).
+fn doc_tab_look(th: &Theme) -> DocTabLook {
+    DocTabLook {
+        bar: th.pick(TAB_BAR_RGB, th.header),
+        tab: th.pick(TAB_RGB, th.bar),
+        shown: th.pick(TAB_SHOWN_RGB, th.chosen),
+        hover: th.pick(TAB_HOVER_RGB, th.group_hover),
+        shown_text: th.pick(TAB_TEXT_SHOWN, th.text),
+        text: th.pick(TAB_TEXT, 0x808080),
+        mark: th.pick(TAB_TEXT, th.icon),
+    }
+}
+
 /// The documents' tab bar over the canvas window (measured): each document's tab, its name cut
 /// to the tab, a close mark (a dot while it isn't saved), the shown one lit and as wide as its
 /// name needs; the list of documents at the bar's right end.
-fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
-    out.rect(bar, TAB_BAR_RGB);
+fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
+    let look = doc_tab_look(th);
+    out.rect(bar, look.bar);
     out.hit(bar, Hit::Block);
     let (names, shown) = ui.doc_names();
     let mut x = bar.x;
@@ -1429,33 +1456,33 @@ fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
         }
         let hovered = ui.hover == Some(Hit::Act(Action::SwitchDoc(i as u8)));
         let fill = if i == shown {
-            TAB_SHOWN_RGB
+            look.shown
         } else if hovered {
-            TAB_HOVER_RGB
+            look.hover
         } else {
-            TAB_RGB
+            look.tab
         };
         out.rect(r, fill);
         out.hit(r, Hit::Act(Action::SwitchDoc(i as u8)));
         let close = R::new(r.right() - TAB_CLOSE_RIGHT - 6.0, r.y, 12.0, r.h);
         out.clip(R::new(r.x, r.y, (close.x - r.x).max(0.0), r.h));
         let text = R::new(r.x + TAB_TEXT_X, r.y, r.w, r.h);
-        let ink = if i == shown { TAB_TEXT_SHOWN } else { TAB_TEXT };
+        let ink = if i == shown { look.shown_text } else { look.text };
         out.system_words(text, label, layout::doc_tab_text(), ink, Align::Left);
         out.unclip();
         if ui.doc_unsaved(e, i) {
-            out.disc(close.x + close.w / 2.0, close.y + close.h / 2.0, 2.5, TAB_TEXT);
+            out.disc(close.x + close.w / 2.0, close.y + close.h / 2.0, 2.5, look.mark);
         } else {
-            out.icon(R::new(close.x, close.y + (close.h - 12.0) / 2.0, 12.0, 12.0), Icon::Close, TAB_CLOSE, TAB_TEXT);
+            out.icon(R::new(close.x, close.y + (close.h - 12.0) / 2.0, 12.0, 12.0), Icon::Close, TAB_CLOSE, look.mark);
         }
         out.hit(close, Hit::Act(Action::CloseDoc(i as u8)));
         x = r.right() + TAB_GAP;
     }
     let list = R::new(bar.right() - 16.0, top, 16.0, h);
     if ui.menu.is_some_and(|m| m.menu == DOC_MENU) {
-        out.rect(list, TAB_HOVER_RGB);
+        out.rect(list, look.hover);
     }
-    out.icon(list, Icon::ChevronDown, 11.0, 0xBFBFBF);
+    out.icon(list, Icon::ChevronDown, 11.0, th.pick(0xBFBFBF, th.icon));
     out.hit(list, Hit::Act(Action::DocList));
 }
 
@@ -1504,8 +1531,8 @@ fn title_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
         let cx = bar.right() - (68.0 - 27.0 * k as f32) * p;
         let hit = Hit::Act(action);
         let colour = match (k, ui.hover == Some(hit)) {
-            (1, true) => 0x878C96,
-            (2, true) => 0x67696F,
+            (1, true) => th.pick(0x878C96, th.icon_dim),
+            (2, true) => th.pick(0x67696F, th.icon_dim),
             _ => th.icon,
         };
         match k {
@@ -2398,14 +2425,16 @@ pub const TABLET_PROFILE_LINE_INK: u32 = 0x888888;
 /// words and the chevron as they were, the list's shadow darkening its foot). After the list closes
 /// the rim stays white, the fill as it was, until another of the dialog's controls is pressed.
 pub const TABLET_LIST_OPEN: [u32; 2] = [0xFFFFFF, 0x8856_678C];
+const TABLET_LIST_OPEN_LIGHT: [u32; 2] = [0x191919, 0xFFCE_DCF2];
 
 /// Lights the tablet's list box `hit` (see [`TABLET_LIST_OPEN`]): the rim and, while `open`, the fill
 /// the dialog drew for it recoloured where they are, so its words and chevron stay over them.
-fn light_list_box(out: &mut Out, hit: Hit, open: bool) {
+fn light_list_box(out: &mut Out, hit: Hit, open: bool, th: &Theme) {
     let Some(b) = out.hits.iter().rev().find_map(|(r, h)| (*h == hit).then_some(*r)) else {
         return;
     };
-    let [rim, tint] = TABLET_LIST_OPEN;
+    // (the light interface's as the phone's lists there: measured)
+    let [rim, tint] = if th.is_light() { TABLET_LIST_OPEN_LIGHT } else { TABLET_LIST_OPEN };
     let under = |dst: u32| {
         let a = tint >> 24;
         let mix = |s: u32| ((((tint >> s) & 0xFF) * a + ((dst >> s) & 0xFF) * (255 - a) + 127) / 255) << s;
@@ -2507,7 +2536,7 @@ fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
             out.rect(R::new(r.x + lit_in, r.y + lit_down, r.w - 2.0 * lit_in, r.h - 2.0 * lit_down), th.chosen_row);
         }
         if pictures {
-            super::dialog::expression_picture(out, r.x + picture_mid * l, r.y + r.h / 2.0, i);
+            super::dialog::expression_picture(out, r.x + picture_mid * l, r.y + r.h / 2.0, i, th);
         }
         let words = R::new(r.x + words_in, r.y, r.w - words_in - lit_in, r.h);
         out.text(words, label.clone(), TABLET_TEXT, th.text, Align::Left);
@@ -4288,47 +4317,49 @@ pub(crate) fn ruler_ticks(zero: f32, len: f32, per_px: f32) -> Vec<RulerTick> {
         .collect()
 }
 
-fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R) {
+fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     if !ui.ruler_bar {
         return;
     }
     let d = ui.density.max(1e-3);
     let m = e.to_screen();
     let per_px = (m.a * m.a + m.b * m.b).sqrt() / d;
+    let [fill, ink, mark] =
+        [th.pick(RULER_BAR_FILL, th.bar), th.pick(RULER_BAR_INK, th.icon), th.pick(RULER_BAR_MARK, 0x000000)];
     let (x0, y0, s) = (canvas.x, canvas.y, RULER_BAR_SIDE);
     // 0 at the image's top left corner, wherever the view puts it (measured)
     let o = m.apply(Vec2::new(0.0, 0.0));
     let (zx, zy) = (o.x / d - (x0 + s), o.y / d - (y0 + s));
     out.clip(canvas);
-    out.rect(R::new(x0, y0, canvas.w, RULER_BAR), RULER_BAR_FILL);
-    out.rect(R::new(x0, y0, RULER_BAR, canvas.h), RULER_BAR_FILL);
-    out.rect(R::new(x0, y0 + RULER_BAR, canvas.w, 1.0), RULER_BAR_INK);
-    out.rect(R::new(x0 + RULER_BAR, y0, 1.0, canvas.h), RULER_BAR_INK);
+    out.rect(R::new(x0, y0, canvas.w, RULER_BAR), fill);
+    out.rect(R::new(x0, y0, RULER_BAR, canvas.h), fill);
+    out.rect(R::new(x0, y0 + RULER_BAR, canvas.w, 1.0), ink);
+    out.rect(R::new(x0 + RULER_BAR, y0, 1.0, canvas.h), ink);
     out.clip(R::new(x0 + s, y0, (canvas.w - s).max(0.0), RULER_BAR));
     for t in ruler_ticks(zx, canvas.w - s, per_px) {
         let x = x0 + s + t.at.floor();
-        out.rect(R::new(x, y0 + RULER_BAR - t.len, 1.0, t.len), RULER_BAR_INK);
+        out.rect(R::new(x, y0 + RULER_BAR - t.len, 1.0, t.len), ink);
         if let Some(n) = t.label {
-            out.text(R::new(x + 3.0, y0 + 2.0, 64.0, 13.0), n.to_string(), RULER_BAR_TEXT, RULER_BAR_INK, Align::Left);
+            out.text(R::new(x + 3.0, y0 + 2.0, 64.0, 13.0), n.to_string(), RULER_BAR_TEXT, ink, Align::Left);
         }
     }
     out.unclip();
     out.clip(R::new(x0, y0 + s, RULER_BAR, (canvas.h - s).max(0.0)));
     for t in ruler_ticks(zy, canvas.h - s, per_px) {
         let y = y0 + s + t.at.floor();
-        out.rect(R::new(x0 + RULER_BAR - t.len, y, t.len, 1.0), RULER_BAR_INK);
+        out.rect(R::new(x0 + RULER_BAR - t.len, y, t.len, 1.0), ink);
         if let Some(n) = t.label {
             let n = n.to_string();
             let long = n.len() as f32 * RULER_BAR_TEXT * 0.55;
-            out.text_up(R::new(x0 + 2.0, y + 3.0, 13.0, long), n, RULER_BAR_TEXT, RULER_BAR_INK);
+            out.text_up(R::new(x0 + 2.0, y + 3.0, 13.0, long), n, RULER_BAR_TEXT, ink);
         }
     }
     out.unclip();
     // the pointer's place, while it is over the canvas window
     let (px, py) = ui.pointer_at;
     if px >= x0 + s && py >= y0 + s && px < canvas.right() && py < canvas.bottom() {
-        out.rect(R::new(px.floor(), y0, 1.0, RULER_BAR), RULER_BAR_MARK);
-        out.rect(R::new(x0, py.floor(), RULER_BAR, 1.0), RULER_BAR_MARK);
+        out.rect(R::new(px.floor(), y0, 1.0, RULER_BAR), mark);
+        out.rect(R::new(x0, py.floor(), RULER_BAR, 1.0), mark);
     }
     out.unclip();
 }
@@ -4349,7 +4380,7 @@ pub(super) fn over_canvas(ui: &Ui, e: &Editor, t: &Touches) -> Vec<Shape> {
         let canvas = ui.layout_frame().canvas;
         canvas_overlay(&mut out, ui, e, canvas, th);
         ui.draw_page_marks(&mut out, e, canvas);
-        ruler_bars(&mut out, ui, e, canvas);
+        ruler_bars(&mut out, ui, e, canvas, th);
     }
     super::size_ring::draw(&mut out, ui, e, t);
     if out.shapes.iter().all(|s| matches!(s, Shape::Clip { .. } | Shape::Unclip)) {
@@ -5194,7 +5225,7 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
             out.icon(one, Icon::DockChevronLeft, DOCK_CHEVRON, mark);
             out.hit(one, Hit::Fold { side, col: c });
         }
-        grip(out, head, head.right() - 12.0 * px, ui.density, ui.work.app);
+        grip(out, head, head.right() - 12.0 * px, ui.density, ui.work.app, th);
     } else {
         // (the tablet app's dock beside its strip: its header only its grip, the strip's header holding
         // the chevrons, measured)
@@ -5203,7 +5234,7 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
             out.icon(b, Icon::DockChevronsRight, DOCK_CHEVRON, mark);
             out.hit(b, collapse);
         }
-        grip(out, head, head.x + 5.0 * px, ui.density, ui.work.app);
+        grip(out, head, head.x + 5.0 * px, ui.density, ui.work.app, th);
     }
     let m = ui.work.metrics();
     // the tablet app's palettes stop a device pixel over the screen's foot, a line under them
@@ -5235,7 +5266,7 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
 /// they stay crisp.
 /// The tablet app's lines are one device pixel (`app`; measured: x 81, 86 and 91 px, 168 to 197
 /// down, at 2.5 px a unit).
-fn grip(out: &mut Out, head: R, x: f32, density: f32, app: bool) {
+fn grip(out: &mut Out, head: R, x: f32, density: f32, app: bool, th: &Theme) {
     let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
     let px = 1.0 / 1.5;
     let snap = |v: f32| (v * d).round() / d;
@@ -5243,11 +5274,11 @@ fn grip(out: &mut Out, head: R, x: f32, density: f32, app: bool) {
     let y = snap(head.y + 6.0 * px);
     let h = snap(head.y + 24.0 * px) - y;
     for k in 0..3 {
-        out.rect(R::new(snap(x + 3.0 * px * k as f32), y, w, h), GRIP);
+        out.rect(R::new(snap(x + 3.0 * px * k as f32), y, w, h), th.pick(GRIP, 0x949494));
     }
 }
 
-/// The dock headers' grips' lines (measured).
+/// The dock headers' grips' lines (measured; in the light interface `#949494`).
 const GRIP: u32 = 0x676767;
 
 /// The dock headers' chevrons' size (units): their ink 13 x 12 px at 150 %, as measured.

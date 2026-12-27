@@ -48,7 +48,7 @@ const THUMB_H: f32 = 50.0 / 1.5;
 /// The horizontal scroll bar at the foot (measured: 12 px over a 2 px line).
 const HBAR: f32 = 14.0 / 1.5;
 
-/// The colours measured in the dark theme (the light theme's not measured: the same, GUESS).
+/// The colours measured in the dark theme (the light theme's: [`in_theme`]).
 mod colour {
     /// The ruler's every other second, and the tracks' (measured `#61646E`, `#444548`).
     pub const RULER_LIT: u32 = 0x61646E;
@@ -80,6 +80,36 @@ mod colour {
     /// against #61646E over #4E4E4E; on a track about half too).
     pub const RULER_LIT_OUT: u32 = 0x57595E;
     pub const TRACK_LIT_OUT: u32 = 0x424244;
+}
+
+/// The light theme's colours in those' places (not measured, GUESS: as far from its bars and lists as
+/// the dark ones are from theirs).
+const LIGHT: [(u32, u32); 19] = [
+    (colour::RULER_LIT, 0xDAE2EC),
+    (colour::TRACK_LIT, 0xDADDE3),
+    (colour::FRAME_LINE, 0xDADADA),
+    (colour::DIVISION_LINE, 0xC2C2C2),
+    (colour::FRAME_LINE_LIT, 0xCFD2D8),
+    (colour::DIVISION_LINE_LIT, 0xB9BCC2),
+    (colour::CURRENT_RULER, 0xE79A9A),
+    (colour::CURRENT_TRACK, 0xF0C6C6),
+    (colour::CURRENT_MARK, 0xC84B4B),
+    (colour::RANGE, 0x2B77AE),
+    (colour::TRACK_RIM, 0xAEAEAE),
+    (colour::KEY, 0x6B6B6B),
+    (colour::TRACK_LINE, 0xB8B8B8),
+    (colour::CHOSEN_TRACK, 0xCCD8E3),
+    (colour::RULER_TEXT, 0x333333),
+    (colour::LIST_BOX, 0xFFFFFF),
+    (colour::LIST_RIM, 0x8A8A8A),
+    (colour::RULER_LIT_OUT, 0xE5E9EE),
+    (colour::TRACK_LIT_OUT, 0xE0E2E5),
+];
+
+/// `dark`, one of [`colour`]'s, as `th` shows it.
+fn in_theme(th: &Theme, dark: u32) -> u32 {
+    let light = LIGHT.iter().find(|(d, _)| *d == dark).map_or(dark, |(_, l)| *l);
+    th.pick(dark, light)
 }
 
 /// A key's diamond (the official help's pictures at 100 %: 11 px across, its middle 17.5 px under its
@@ -350,7 +380,7 @@ fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
             _ => false,
         };
         if lit {
-            out.rect(sq, BUTTON_LIT);
+            out.rect(sq, th.pick(BUTTON_LIT, th.chosen));
         }
         let ink = if b.action.is_some() { th.icon } else { th.icon_disabled };
         out.icon(sq, b.icon, 15.0, ink);
@@ -363,8 +393,8 @@ fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
     let arrow =
         R::new(r.x + x - INTERP_ARROW.1 / 2.0, tool_row(row).y + (TOOL_ROW - BUTTON) / 2.0, INTERP_ARROW.1, BUTTON);
     if e.keyframes_on() {
-        out.rect(arrow, colour::LIST_RIM);
-        out.rect(arrow.inset(LINE), colour::LIST_BOX);
+        out.rect(arrow, in_theme(th, colour::LIST_RIM));
+        out.rect(arrow.inset(LINE), in_theme(th, colour::LIST_BOX));
         out.hit(arrow, Hit::Choice(ChoiceId::Anim(super::animation::KEY_INTERP_LIST)));
     } else {
         out.hit(arrow, Hit::Block);
@@ -378,8 +408,8 @@ fn body(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme, foot: bool) {
     readout(out, t, tool_row(readout_row), th);
     // the timeline list (measured: a box across the heads' column in the ruler's row)
     let list = p.list;
-    out.rect(list, colour::LIST_RIM);
-    out.rect(list.inset(LINE), colour::LIST_BOX);
+    out.rect(list, in_theme(th, colour::LIST_RIM));
+    out.rect(list.inset(LINE), in_theme(th, colour::LIST_BOX));
     out.text(R::new(list.x, list.y, list.w - 18.0, list.h), t.name.clone(), TEXT, th.text, Align::Centre);
     out.icon(R::new(list.right() - 20.0, list.y, 18.0, list.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(list, Hit::Choice(ChoiceId::Anim(super::animation::TIMELINE_LIST)));
@@ -464,20 +494,24 @@ fn ruler(out: &mut Out, t: &Timeline, p: &Parts, fw: f32, scroll: f32, th: &Them
     let frames = first..first.saturating_add(shown);
     // the lit seconds first, so a number running past its frame isn't covered by the next one's
     for f in frames.clone().filter(|f| (f / fps) % 2 == 1) {
-        let lit = if (t.start..t.end).contains(&f) { colour::RULER_LIT } else { colour::RULER_LIT_OUT };
+        let lit = if (t.start..t.end).contains(&f) {
+            in_theme(th, colour::RULER_LIT)
+        } else {
+            in_theme(th, colour::RULER_LIT_OUT)
+        };
         out.rect(R::new(frame_x(r.x, f, fw, scroll), r.y, fw, r.h), lit);
     }
     for f in frames {
         let x = frame_x(r.x, f, fw, scroll);
         let division = t.division.max(1);
         let tick = if f % division == 0 { r.h * 0.45 } else { r.h * 0.15 };
-        out.rect(R::new(x, r.bottom() - tick, LINE, tick), colour::DIVISION_LINE);
+        out.rect(R::new(x, r.bottom() - tick, LINE, tick), in_theme(th, colour::DIVISION_LINE));
         if f % division == 0 {
             out.text(
                 R::new(x + 2.0, r.y + r.h * 0.45, 40.0, r.h * 0.5),
                 (f + 1).to_string(),
                 TEXT * 0.85,
-                colour::RULER_TEXT,
+                in_theme(th, colour::RULER_TEXT),
                 Align::Left,
             );
         }
@@ -486,7 +520,7 @@ fn ruler(out: &mut Out, t: &Timeline, p: &Parts, fw: f32, scroll: f32, th: &Them
                 R::new(x + 2.0, r.y, 40.0, r.h * 0.5),
                 (f / fps).to_string(),
                 TEXT * 0.85,
-                colour::RULER_TEXT,
+                in_theme(th, colour::RULER_TEXT),
                 Align::Left,
             );
         }
@@ -494,12 +528,12 @@ fn ruler(out: &mut Out, t: &Timeline, p: &Parts, fw: f32, scroll: f32, th: &Them
     let end_x = frame_x(r.x, t.end, fw, scroll);
     // the range's markers: blue squares in the slots before its first and after its last frame
     let sx = frame_x(r.x, t.start, fw, scroll) - FRAME_W;
-    out.rect(R::new(sx, r.y, FRAME_W, r.h), colour::RANGE);
-    out.rect(R::new(end_x, r.y, FRAME_W.min(fw), r.h), colour::RANGE);
+    out.rect(R::new(sx, r.y, FRAME_W, r.h), in_theme(th, colour::RANGE));
+    out.rect(R::new(end_x, r.y, FRAME_W.min(fw), r.h), in_theme(th, colour::RANGE));
     // the frame shown
     let cx = frame_x(r.x, t.current, fw, scroll);
-    out.rect(R::new(cx, r.y, fw, r.h), colour::CURRENT_RULER);
-    out.rect(R::new(cx, r.y, fw, r.h * 0.45), colour::CURRENT_MARK);
+    out.rect(R::new(cx, r.y, fw, r.h), in_theme(th, colour::CURRENT_RULER));
+    out.rect(R::new(cx, r.y, fw, r.h * 0.45), in_theme(th, colour::CURRENT_MARK));
     out.text(
         R::new(cx, r.y, fw.max(12.0), r.h * 0.45),
         (t.current + 1).to_string(),
@@ -544,22 +578,26 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
             let x = frame_x(row.x, f, fw, scroll);
             let lit = (f / fps) % 2 == 1;
             if lit {
-                let c = if (t.start..t.end).contains(&f) { colour::TRACK_LIT } else { colour::TRACK_LIT_OUT };
+                let c = if (t.start..t.end).contains(&f) {
+                    in_theme(th, colour::TRACK_LIT)
+                } else {
+                    in_theme(th, colour::TRACK_LIT_OUT)
+                };
                 out.rect(R::new(x, row.y, fw, h), c);
             }
             let division = (f + 1) % t.division.max(1) == 0;
             let line = match (lit, division) {
-                (false, false) => colour::FRAME_LINE,
-                (false, true) => colour::DIVISION_LINE,
-                (true, false) => colour::FRAME_LINE_LIT,
-                (true, true) => colour::DIVISION_LINE_LIT,
+                (false, false) => in_theme(th, colour::FRAME_LINE),
+                (false, true) => in_theme(th, colour::DIVISION_LINE),
+                (true, false) => in_theme(th, colour::FRAME_LINE_LIT),
+                (true, true) => in_theme(th, colour::DIVISION_LINE_LIT),
             };
             out.rect(R::new(x + fw - LINE, row.y, LINE, h), line);
         }
         let cx = frame_x(row.x, t.current, fw, scroll);
-        out.rect(R::new(cx, row.y, fw, h), colour::CURRENT_TRACK);
+        out.rect(R::new(cx, row.y, fw, h), in_theme(th, colour::CURRENT_TRACK));
         let sx = frame_x(row.x, t.start, fw, scroll);
-        out.rect(R::new(sx - LINE, row.y, LINE, h), colour::RANGE);
+        out.rect(R::new(sx - LINE, row.y, LINE, h), in_theme(th, colour::RANGE));
         let keys = track.and_then(|id| t.keys(id));
         // its transform's keys on its name row; those of what its other rows hold, folded away, as
         // carets on its foot (the official help's pictures; measured at 150 %: a caret's outline, its
@@ -570,9 +608,9 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
             let foot = row.y + h - 2.0 * px;
             for f in k.frames(KeyRow::Opacity).iter().chain(cels) {
                 let x = frame_x(row.x, *f, fw, scroll);
-                out.line(x - 6.0 * px, foot, x, foot - 7.0 * px, colour::KEY, LINE);
-                out.line(x, foot - 7.0 * px, x + 6.0 * px, foot, colour::KEY, LINE);
-                out.rect(R::new(x - 6.5 * px, foot - LINE / 2.0, 13.0 * px, LINE), colour::KEY);
+                out.line(x - 6.0 * px, foot, x, foot - 7.0 * px, in_theme(th, colour::KEY), LINE);
+                out.line(x, foot - 7.0 * px, x + 6.0 * px, foot, in_theme(th, colour::KEY), LINE);
+                out.rect(R::new(x - 6.5 * px, foot - LINE / 2.0, 13.0 * px, LINE), in_theme(th, colour::KEY));
             }
             for f in k.frames(KeyRow::Transform) {
                 if let Some(key) = k.key_at(KeyRow::Transform, f) {
@@ -586,7 +624,7 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
             if doc.layer(layer).is_some_and(|l| !l.is_folder()) {
                 let x = frame_x(row.x, 0, fw, scroll);
                 if x + THUMB_W > row.x && x < row.right() {
-                    cel_thumb(out, ui, e, layer, R::new(x, row.y + NAME_ROW, THUMB_W, THUMB_H));
+                    cel_thumb(out, ui, e, layer, R::new(x, row.y + NAME_ROW, THUMB_W, THUMB_H), th);
                 }
             }
             marks(out, &[]);
@@ -611,7 +649,7 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
                     let thumb = R::new(x, row.y + NAME_ROW, THUMB_W, THUMB_H);
                     if let Some(c) = k.cel.as_deref() {
                         match names.iter().rev().find(|(_, n)| n == c) {
-                            Some((cel, _)) => cel_thumb(out, ui, e, *cel, thumb),
+                            Some((cel, _)) => cel_thumb(out, ui, e, *cel, thumb, th),
                             // a name no cel has yet: its box empty
                             None => out.outline(thumb, th.icon_dim, LINE, 0.0),
                         }
@@ -642,7 +680,7 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
         out.rect(R::new(head.x + eye_w, head.y, LINE, head.h), th.splitter);
         let chosen = track.is_some() && (track == chosen_folder || (layer_track.is_some() && track == Some(e.layer())));
         if chosen {
-            out.rect(name_row, colour::CHOSEN_TRACK);
+            out.rect(name_row, in_theme(th, colour::CHOSEN_TRACK));
         }
         let (name, visible, cel) = match track {
             Some(f) => {
@@ -712,11 +750,11 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
             for (k, (id, name)) in cels.iter().enumerate() {
                 let thumb = R::new(strip.x + k as f32 * (THUMB_W + LINE), strip.y, THUMB_W, THUMB_H);
                 if *id == e.layer() {
-                    out.rect(R::new(thumb.x, thumb.bottom(), THUMB_W, 18.0), colour::CHOSEN_TRACK);
+                    out.rect(R::new(thumb.x, thumb.bottom(), THUMB_W, 18.0), in_theme(th, colour::CHOSEN_TRACK));
                 }
-                cel_thumb(out, ui, e, *id, thumb);
+                cel_thumb(out, ui, e, *id, thumb, th);
                 if *id == e.layer() {
-                    out.outline(thumb, 0xFFFFFF, LINE, 0.0);
+                    out.outline(thumb, th.pick(0xFFFFFF, th.text_chosen), LINE, 0.0);
                 }
                 out.text(
                     R::new(thumb.x + 2.0, thumb.bottom() + 1.0, THUMB_W, 16.0),
@@ -732,7 +770,7 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
             out.hit(name_row, Hit::LayerRow(l));
             if doc.layer(l).is_some_and(|l| !l.is_folder()) {
                 let thumb = R::new(name_row.x + 1.0, head.y + NAME_ROW, THUMB_W, THUMB_H);
-                cel_thumb(out, ui, e, l, thumb);
+                cel_thumb(out, ui, e, l, thumb, th);
             }
         } else {
             out.hit(name_row, Hit::PaperRow);
@@ -741,9 +779,9 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
         // (its clip's band) and 2 px over its foot; a dark line under it across the heads too)
         let px = 1.0 / 1.5;
         for ly in [y + px, y + 11.0 * px, y + h - 2.0 * px] {
-            out.rect(R::new(p.frames.x, ly, p.frames.w, LINE), colour::TRACK_RIM);
+            out.rect(R::new(p.frames.x, ly, p.frames.w, LINE), in_theme(th, colour::TRACK_RIM));
         }
-        out.rect(R::new(head.x, y + h - px, p.frames.right() - head.x, LINE), colour::TRACK_LINE);
+        out.rect(R::new(head.x, y + h - px, p.frames.right() - head.x, LINE), in_theme(th, colour::TRACK_LINE));
         y += h;
     }
     out.unclip();
@@ -752,10 +790,10 @@ fn track_rows(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Timeline, p: &Parts, f
 
 /// A cel's thumbnail in `r` (transparent parts white: the palette's display settings as shipped,
 /// GUESS), in a dark rim.
-fn cel_thumb(out: &mut Out, ui: &mut Ui, e: &Editor, cel: LayerId, r: R) {
+fn cel_thumb(out: &mut Out, ui: &mut Ui, e: &Editor, cel: LayerId, r: R, th: &Theme) {
     let id = super::images::CEL_THUMBNAIL + cel;
     let v = ui.images.want_thumb(id, r.w, r.h, ui.density, e.revision(), 0.0, super::images::THUMB_FLAT);
-    out.rect(r.inset(-LINE), 0x222222);
+    out.rect(r.inset(-LINE), th.divider);
     out.image(r, id, v);
 }
 

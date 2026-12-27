@@ -776,7 +776,7 @@ pub(crate) fn list(out: &mut Out, ui: &mut Ui, p: &super::super::Popup, th: &The
             out.rect(R::new(r.x + top, r.y + RIM, r.w - 2.0 * top, r.h - 2.0 * RIM), th.chosen_row);
         }
         if pictures {
-            dialog::expression_picture(out, r.x + px(32.0), r.y + r.h / 2.0, i);
+            dialog::expression_picture(out, r.x + px(32.0), r.y + r.h / 2.0, i, th);
         }
         if let Some((icon, _, _)) = super::new_page::KINDS.get(i).filter(|_| kinds) {
             out.icon(R::new(r.x, r.y, px(122.0), r.h), *icon, super::new_page::KIND_PICTURE, th.icon);

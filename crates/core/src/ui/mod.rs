@@ -2169,6 +2169,17 @@ impl Ui {
         self.bump();
     }
 
+    /// The column of the docks holding `palette` made `width` wide, as its splitter dragged there would
+    /// (the snapshot's scenes of widened columns).
+    pub fn widen(&mut self, e: &mut Editor, palette: Palette, width: f32) {
+        let mut columns = self.work.left.iter_mut().chain(self.work.right.iter_mut());
+        if let Some(c) = columns.find(|c| c.booths.iter().any(|b| b.tabs.contains(&palette))) {
+            c.width = width.clamp(layout::MIN_COLUMN, 800.0);
+        }
+        self.sync_viewport(e);
+        self.bump();
+    }
+
     /// Whether `palette` shows now: in the docks or a window, or popped up on the phone.
     pub(crate) fn palette_shows(&self, palette: Palette) -> bool {
         if self.mobile_shown() { self.popped_up() == Some(palette) } else { self.work.shows(palette) }

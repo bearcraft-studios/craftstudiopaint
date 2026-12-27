@@ -14,6 +14,7 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
     private var field: FieldView?
     /// The home indicator shows under the interface (the phone layout), else the interface has its room.
     private var navigationBar = false
+    private var light = false
 
     /// The screen's frames, while anything changes.
     private var frames: CADisplayLink?
@@ -40,7 +41,7 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         // the status bar stays over the app, on the core's grey; the app is laid out under it
-        view.backgroundColor = UIColor(argb: 0xFF00_0000 | statusBarColour())
+        view.backgroundColor = UIColor(argb: 0xFF00_0000 | padStatusBarColour(light: light))
         foot.backgroundColor = .black
         view.addSubview(foot)
         view.addSubview(canvas)
@@ -84,7 +85,7 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
 
     // MARK: what the system shows around it
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle { light ? .darkContent : .lightContent }
     override var prefersStatusBarHidden: Bool { false }
     override var prefersHomeIndicatorAutoHidden: Bool { !navigationBar }
     /// A stroke from the window's edge is a stroke, not the system's gesture.
@@ -124,6 +125,11 @@ final class EditorController: UIViewController, UIDropInteractionDelegate {
             navigationBar = shown.navigationBar
             setNeedsUpdateOfHomeIndicatorAutoHidden()
             view.setNeedsLayout()
+        }
+        if shown.light != light {
+            light = shown.light
+            view.backgroundColor = UIColor(argb: 0xFF00_0000 | padStatusBarColour(light: light))
+            setNeedsStatusBarAppearanceUpdate()
         }
         show(shown.field)
         if shown.asks {

@@ -63,8 +63,8 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolEyedropper, "Eyedropper", None, ToolMode::Eyedropper, false),
 ];
 
-/// The line inside the chosen tool's square (measured `#222222`).
-const CHOSEN_LINE: u32 = 0x222222;
+/// The line inside the chosen tool's square (measured `#222222`; in the light interface `#AAAFB4`).
+const CHOSEN_LINE: [u32; 2] = [0x222222, 0xAAAFB4];
 
 /// The view tools' and the eyedropper's sub tools.
 const MOVE_SUBS: [(&str, ToolMode, Icon); 3] = [
@@ -189,7 +189,7 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::ColourSlider => Icon::TabColourSlider,
         Palette::ColourSet => Icon::TabColourSet,
         Palette::ColourHistory => Icon::TabColourHistory,
-        Palette::ToolSlider => Icon::TabToolSettings,
+        Palette::ToolSlider => Icon::TabToolSliders,
         Palette::Navigator => Icon::TabNavigator,
         Palette::SubView => Icon::TabSubView,
         Palette::Layer => Icon::TabLayer,
@@ -370,7 +370,7 @@ struct ColourIcons {
     /// line's width.
     chip: [f32; 5],
     /// The checker's pill inside it (width, height) and the checker's width: six cells across and two
-    /// down, centred on the chip, cut to the pill.
+    /// down, centred on the chip, cut to the pill (0: square checks of [`TOOL_PILL_CHECK`]).
     pill: [f32; 3],
 }
 
@@ -417,7 +417,7 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), look: &C
     let draw_disc = |out: &mut Out, cx: f32, cy: f32, r: f32, c: Rgba, active: bool| {
         let px = ring_px;
         let outer = r + look.ring * px;
-        let (ring, width) = if active { (th.focus, look.focus * px) } else { (other_ring(ui, th), look.other * px) };
+        let (ring, width) = if active { (th.focus, look.focus * px) } else { (other_ring(th), look.other * px) };
         out.disc(cx, cy, outer, ring);
         out.disc(cx, cy, outer - width, th.bar);
         out.disc(cx, cy, r, c.rgb_hex());
@@ -441,11 +441,15 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), look: &C
         // in use: the focus colour as the discs' ring (ours: the chip's isn't measured)
         out.outline(chip, th.focus, look.focus * ring_px, chip.h / 2.0);
     } else {
-        out.outline(chip, other_ring(ui, th), line * ring_px, chip.h / 2.0);
+        out.outline(chip, other_ring(th), line * ring_px, chip.h / 2.0);
     }
     out.hit(chip, Hit::ClearColour);
     let [pw, ph, checker] = look.pill;
     let inner = R::new(cx - pw / 2.0 * px, cy - ph / 2.0 * px, pw * px, ph * px);
+    if checker <= 0.0 {
+        round_checker(out, inner, TOOL_PILL_CHECK);
+        return;
+    }
     out.round(inner, 0xFFFFFF, inner.h / 2.0);
     let (cell_w, cell_h) = (checker * px / 6.0, inner.h / 2.0);
     let left = cx - checker * px / 2.0;
@@ -467,15 +471,205 @@ const PALETTE_MARK: u32 = 0x4D4D4D;
 /// The tool palette's separator lines, the other colour's ring and the chip's outline (measured
 /// `#727272`).
 const TOOL_LINE: u32 = 0x727272;
-/// The ring of the colour not in use (measured on the phone in the light interface: `#BDBDBD`).
-fn other_ring(ui: &Ui, th: &Theme) -> u32 {
-    if ui.mobile_shown() { shade(th, TOOL_LINE, 0xBDBDBD) } else { TOOL_LINE }
+/// The ring of the colour not in use, and the lines (measured on the phone and the iPad in the light
+/// interface: `#BDBDBD`).
+fn other_ring(th: &Theme) -> u32 {
+    shade(th, TOOL_LINE, 0xBDBDBD)
+}
+fn chosen_line(th: &Theme) -> u32 {
+    let [dark, light] = CHOSEN_LINE;
+    shade(th, dark, light)
 }
 /// The clear colour chip's grey cells (measured `#7F7F7F`).
 const CHIP_GREY: u32 = 0x7F7F7F;
 
+/// One slot of the tool palette: `cell` takes the press, `square` is lit while its tool is in hand (a
+/// line `line` inside its edge), its icon in the middle.
+fn tool_slot(out: &mut Out, ui: &mut Ui, e: &Editor, i: u8, s: &Slot, (cell, square, line): (R, R, f32), th: &Theme) {
+    let available = s.tool.is_some() || s.mode != ToolMode::Draw;
+    let hit = Hit::Tool(i);
+    if ui.slot == i {
+        // measured: the chosen colour with a dark line 1 px inside its edge
+        out.rect(square, th.chosen_row);
+        out.outline(square.inset(line), chosen_line(th), line, 0.0);
+    } else if available && ui.hover == Some(hit) {
+        out.rect(square, th.hover);
+    }
+    // a sub tool's own icon colour: a tile of it behind the icon, the icon dark (measured)
+    let tile = s.tool.and_then(|name| icon_colour_of(e, name));
+    if let Some(c) = tile {
+        let t = square.centred(square.w * 31.0 / 37.0, square.w * 31.0 / 37.0);
+        out.rect(t, c);
+    }
+    let ink = match (tile, available) {
+        (Some(_), _) => 0x4D4D4D,
+        (None, true) => th.icon,
+        (None, false) => th.icon_disabled,
+    };
+    let side = square.w * 31.0 / 37.0;
+    let own = s.tool.and_then(|name| e.tools().tools.iter().position(|t| t.name == name));
+    if !own.is_some_and(|t| own_icon(out, ui, e, t, square.centred(side, side))) {
+        out.icon(square, s.icon, ICON.min(square.w - 6.0), ink);
+    }
+    if available {
+        out.hit(cell, hit);
+    }
+}
+
+/// A tool palette wide enough for several tools side by side (measured on the iPad in two widths, 58
+/// and 168 units: 2 and 6 across): slots at least [`TOOL_SLOT`] wide share the width less 3 units at
+/// either side.
+pub(crate) const TOOL_SLOT: f32 = 26.0;
+const TOOL_GRID_IN: f32 = 3.0;
+/// Each group starts a row of its own and is so tall a row; the rows [`TOOL_SLOT`] apart, the first
+/// square 2 units under the group's top and 25 across.
+pub(crate) const TOOL_GRID_ROW: f32 = 27.0;
+const TOOL_GRID_DOWN: f32 = 2.0;
+const TOOL_GRID_SQUARE: f32 = 25.0;
+/// The line inside the lit square: a unit wide, a unit in (measured).
+const TOOL_GRID_EDGE: f32 = 1.0;
+/// The line between two groups: from its left, to its right, its height.
+const TOOL_GRID_LINE: [f32; 3] = [4.0, 3.0, 1.0];
+
+/// How many tools stand side by side in a tool palette `w` wide (1: the narrow column's own look).
+/// (Between and beyond the two measured widths: GUESS, as many as fit.)
+pub(crate) fn tools_across(w: f32) -> usize {
+    let n = ((w - 2.0 * TOOL_GRID_IN) / TOOL_SLOT + 1e-3).floor();
+    if n >= 2.0 { n as usize } else { 1 }
+}
+
+/// How the colours stand under the tools of a palette `w` wide and several tools across: the round
+/// ones, or three pills in a row from the width where the small ones are as wide as they are tall
+/// (measured: round at 58, pills at 168; between them GUESS).
+pub(crate) fn tool_colour_pills(w: f32) -> bool {
+    (w - TOOL_PILL_GAPS) / 4.0 >= TOOL_PILL
+}
+
+/// The pills' height, the gaps between the three together, how far in from its pill's edge each colour
+/// stands (measured).
+const TOOL_PILL: f32 = 30.0;
+const TOOL_PILL_GAPS: f32 = 7.0;
+const TOOL_PILL_IN: f32 = 3.5;
+/// The colours' rims: the one in use, the others; the clear colour's checks' side (measured).
+const TOOL_PILL_RIMS: [f32; 2] = [2.25, 1.0];
+const TOOL_PILL_CHECK: f32 = 5.0;
+
+/// The round colours under several tools a row (measured on the iPad, 2 px a unit; here px at 150 % as
+/// [`TOOL_ICONS`]): the main disc 78 px across in a ring 94 px across, its middle 46.2 px in and 46
+/// px under the tools' foot; the sub one 60 px across, 32.6 px right of and 28.5 px under it; the
+/// clear colour's pill 106 x 40 px, its middle 10.8 px right and 88 px down.
+const WIDE_TOOL_ICONS: ColourIcons = ColourIcons {
+    main: 29.25,
+    sub: [24.45, 21.4, 22.5],
+    ring: 5.6,
+    focus: 3.4,
+    other: 1.5,
+    chip: [8.1, 66.0, 79.5, 30.0, 1.5],
+    pill: [69.0, 19.5, 0.0],
+};
+const WIDE_TOOL_MAIN: [f32; 2] = [23.1, 23.0];
+const WIDE_TOOL_COLOURS: f32 = 77.5;
+
+/// The tool palette with `across` tools side by side: each group's from a new row on, left to right, a
+/// line between the groups; the colours under them.
+fn tool_grid(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, across: usize, th: &Theme) {
+    let pills = tool_colour_pills(r.w);
+    let foot = if pills { TOOL_PILL } else { WIDE_TOOL_COLOURS };
+    let [line_left, line_right, line_h] = TOOL_GRID_LINE;
+    let groups: Vec<usize> = SLOTS.split_inclusive(|s| s.group_end).map(<[Slot]>::len).collect();
+    let rows: usize = groups.iter().map(|n| n.div_ceil(across)).sum();
+    let tools = rows as f32 * TOOL_GRID_ROW + groups.len().saturating_sub(1) as f32 * line_h;
+    // (too low for them all: the colours keep the foot and the tools scroll, as in the narrow column)
+    let pinned = tools + foot > r.h;
+    let view = if pinned { R::new(r.x, r.y, r.w, (r.h - foot).max(0.0)) } else { r };
+    let track = if pinned { track_space(ui) } else { 0.0 };
+    let offset = scroll_list(out, ui, ScrollId::Tools, view, tools, th);
+    if pinned {
+        out.clip(view);
+    }
+    let pitch = (r.w - track - 2.0 * TOOL_GRID_IN) / across as f32;
+    let side = TOOL_GRID_SQUARE.min(pitch - 1.0);
+    let mut y = r.y - offset;
+    let mut first = 0;
+    for (g, n) in groups.iter().enumerate() {
+        if g > 0 {
+            out.rect(R::new(r.x + line_left, y, r.w - track - line_left - line_right, line_h), other_ring(th));
+            y += line_h;
+        }
+        for (k, s) in SLOTS.iter().enumerate().skip(first).take(*n) {
+            let (col, row) = ((k - first) % across, (k - first) / across);
+            let x = r.x + TOOL_GRID_IN + col as f32 * pitch;
+            let top = y + TOOL_GRID_DOWN + row as f32 * TOOL_SLOT;
+            // (measured: the squares from their slots' left)
+            let square = R::new(x, top, side, side);
+            let cell = R::new(x, top - TOOL_GRID_DOWN / 2.0, pitch, TOOL_SLOT);
+            tool_slot(out, ui, e, k as u8, s, (cell, square, TOOL_GRID_EDGE), th);
+        }
+        first += n;
+        y += n.div_ceil(across) as f32 * TOOL_GRID_ROW;
+    }
+    if pinned {
+        out.unclip();
+        y = view.bottom();
+    }
+    out.rect(R::new(r.x, y, r.w, (r.bottom() - y).max(0.0) + 400.0), th.bar);
+    if pills {
+        tool_pills(out, ui, e, R::new(r.x, y, r.w, TOOL_PILL), th);
+    } else {
+        let [x, down] = WIDE_TOOL_MAIN;
+        colour_icons(out, ui, e, (r.x + x, y + down), &WIDE_TOOL_ICONS, 1.0, th);
+    }
+}
+
+/// The main, sub and clear colours as pills in the row `r`, the main one twice as wide as the others.
+fn tool_pills(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
+    let (main, sub) = ui.shown_colours(e);
+    let clear = e.clear_colour();
+    let small = (r.w - TOOL_PILL_GAPS) / 4.0;
+    let gap = TOOL_PILL_GAPS / 2.0;
+    let boxes = [
+        (R::new(r.x, r.y, 2.0 * small, r.h), Some(main), Hit::MainColour, !clear && !ui.sub_active),
+        (R::new(r.x + 2.0 * small + gap, r.y, small, r.h), Some(sub), Hit::SubColour, !clear && ui.sub_active),
+        (R::new(r.x + 3.0 * small + 2.0 * gap, r.y, small, r.h), None, Hit::ClearColour, clear),
+    ];
+    let [focus, other] = TOOL_PILL_RIMS;
+    for (b, colour, hit, active) in boxes {
+        let (rim, width) = if active { (th.focus, focus) } else { (other_ring(th), other) };
+        out.round(b, rim, b.h / 2.0);
+        out.round(b.inset(width), th.bar, b.h / 2.0 - width);
+        let inner = b.inset(TOOL_PILL_IN);
+        match colour {
+            Some(c) => out.round(inner, c.rgb_hex(), inner.h / 2.0),
+            None => round_checker(out, inner, TOOL_PILL_CHECK),
+        }
+        out.hit(b, hit);
+    }
+}
+
+/// The pill `b` of white and grey checks `side` across, two corners meeting in its middle, the one
+/// under and right of it white (measured).
+fn round_checker(out: &mut Out, b: R, side: f32) {
+    out.round(b, 0xFFFFFF, b.h / 2.0);
+    let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    let half = |room: f32| (room / 2.0 / side).ceil() as i32;
+    let (across, down) = (half(b.w), half(b.h));
+    for j in -down..down {
+        for i in (-across..across).filter(|i| (i + j) % 2 != 0) {
+            // the pill's own shape cut to the check, so the ends stay round
+            out.clip(R::new(cx + i as f32 * side, cy + j as f32 * side, side, side));
+            out.round(b, CHIP_GREY, b.h / 2.0);
+            out.unclip();
+        }
+    }
+}
+
 fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
+    let across = tools_across(r.w);
+    if across > 1 && !ui.mobile_shown() {
+        tool_grid(out, ui, e, r, across, th);
+        return;
+    }
     let m = ui.work.metrics();
     let tablet = ui.work.app;
     let gaps = m.slot_gaps;
@@ -529,34 +723,7 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     for (i, s) in SLOTS.iter().enumerate() {
         let cell = R::new(r.x, y, r.w, slot_h);
         let square = R::new(cx + nudge - square_s / 2.0, y + drop, square_s, square_s);
-        let available = s.tool.is_some() || s.mode != ToolMode::Draw;
-        let hit = Hit::Tool(i as u8);
-        if ui.slot == i as u8 {
-            // measured: the chosen colour with a dark line 1 px inside its edge
-            out.rect(square, th.chosen_row);
-            out.outline(square.inset(line), CHOSEN_LINE, line, 0.0);
-        } else if available && ui.hover == Some(hit) {
-            out.rect(square, th.hover);
-        }
-        // a sub tool's own icon colour: a tile of it behind the icon, the icon dark (measured)
-        let tile = s.tool.and_then(|name| icon_colour_of(e, name));
-        if let Some(c) = tile {
-            let t = square.centred(square_s * 31.0 / 37.0, square_s * 31.0 / 37.0);
-            out.rect(t, c);
-        }
-        let ink = match (tile, available) {
-            (Some(_), _) => 0x4D4D4D,
-            (None, true) => th.icon,
-            (None, false) => th.icon_disabled,
-        };
-        let side = square_s * 31.0 / 37.0;
-        let own = s.tool.and_then(|name| e.tools().tools.iter().position(|t| t.name == name));
-        if !own.is_some_and(|t| own_icon(out, ui, e, t, square.centred(side, side))) {
-            out.icon(square, s.icon, ICON.min(square_s - 6.0), ink);
-        }
-        if available {
-            out.hit(cell, hit);
-        }
+        tool_slot(out, ui, e, i as u8, s, (cell, square, line), th);
         y += slot_h;
         if s.group_end {
             y += gaps.get(separators).copied().unwrap_or(0.0);
@@ -565,7 +732,7 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             // the middle
             let nudge = if ui.desktop { px } else { 0.2 };
             let x0 = cx + nudge - slot_line / 2.0;
-            out.rect(R::new(x0, y, slot_line, m.slot_separator), TOOL_LINE);
+            out.rect(R::new(x0, y, slot_line, m.slot_separator), other_ring(th));
             y += m.slot_separator;
         }
     }
@@ -658,21 +825,28 @@ pub(crate) fn sub_tick(out: &mut Out, b: R, tick: [f32; 7], colour: u32) {
     }
 }
 
+/// The boxes' fill (measured in the light interface on the iPad: `#F5F5F5` in a `#818181` rim, the
+/// one in hand's `#4E4E4E` with a light tick).
+fn check_fill(th: &Theme) -> u32 {
+    shade(th, SUB_CHECK_FILL, 0xF5F5F5)
+}
+
 /// Select with checkbox's box on a sub tool's row (see [`SUB_CHECK`]): the sub tool in hand's
 /// (`hand`) light with its tick cut out, a ticked one's rimmed with a light tick, the rest empty.
-fn sub_check(out: &mut Out, row: R, hand: bool, ticked: bool) {
+fn sub_check(out: &mut Out, row: R, hand: bool, ticked: bool, th: &Theme) {
     use super::layout::{TABLET_CORNER, TABLET_CORNER_IN};
     let [inset, size] = SUB_CHECK;
     let b = R::new(row.x + inset, row.y + inset, size, size);
     if hand {
         let [d, radius] = SUB_CHECK_HAND.map(|v| v / 2.5);
-        out.round(b, SUB_CHECK_FILL, TABLET_CORNER);
-        out.round(b.inset(d), SUB_CHECK_HAND_FILL, radius);
-        sub_tick(out, b, SUB_TICK_HAND, SUB_CHECK_FILL);
+        out.round(b, check_fill(th), TABLET_CORNER);
+        out.round(b.inset(d), shade(th, SUB_CHECK_HAND_FILL, th.icon), radius);
+        sub_tick(out, b, SUB_TICK_HAND, check_fill(th));
     } else {
-        out.rimmed(b, SUB_CHECK_RIM, SUB_CHECK_FILL, super::layout::DEVICE_LINE, TABLET_CORNER, TABLET_CORNER_IN);
+        let rim = shade(th, SUB_CHECK_RIM, 0x818181);
+        out.rimmed(b, rim, check_fill(th), super::layout::DEVICE_LINE, TABLET_CORNER, TABLET_CORNER_IN);
         if ticked {
-            sub_tick(out, b, SUB_TICK, SUB_TICK_INK);
+            sub_tick(out, b, SUB_TICK, shade(th, SUB_TICK_INK, th.icon));
         }
     }
 }
@@ -746,7 +920,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         R::new(foot.x + select_x, foot.y, 24.0, foot.h)
     };
     if checks {
-        let fill = if live { th.chosen } else { TABLET_FOOT_SELECT_GREYED };
+        let fill = if live { th.chosen } else { shade(th, TABLET_FOOT_SELECT_GREYED, 0xD8E3ED) };
         if tablet {
             // its top corners rounded about 2 px, its foot square (measured: the corner pixels
             // #595E69 at the top, #667085 at the foot)
@@ -756,7 +930,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(select, fill);
         }
     }
-    let select_ink = if tablet && checks && !live { TABLET_FOOT_SELECT_GREYED_ICON } else { lit(live) };
+    let select_ink =
+        if tablet && checks && !live { shade(th, TABLET_FOOT_SELECT_GREYED_ICON, th.icon_disabled) } else { lit(live) };
     let nudge = if tablet { TABLET_FOOT_SELECT_NUDGE } else { 0.0 };
     out.icon(
         R::new(foot.x + select_x - nudge, foot.y - nudge, 24.0, foot.h),
@@ -962,16 +1137,18 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     // the tablet app's rows while its list hasn't room for a whole one (measured in landscape, the
     // list 72 px tall): as tall as the stroke's picture, the name and its box as far over the row's
-    // foot as on a whole row; whole rows once the list holds one (`sub_row_pitch`)
+    // foot as on a whole row; whole rows once the list holds them all (`sub_row_pitch`)
     let full_row = ui.work.metrics().sub_row;
-    let row_h = sub_row_pitch(full_row, tablet, rows_view.h);
-    let raise = full_row - row_h;
     // a drawing tool's list ends with "Add from downloads" (measured; ours takes no press: no
     // downloads)
     let downloads = mode == ToolMode::Draw;
     let across = if cells { super::mobile::tool_page::cells_across(r.w) } else { 1 };
     let lines = names.len().div_ceil(across);
     let count = lines + usize::from(downloads);
+    // (the phone's rows whole, as measured there)
+    let needed = if ui.mobile_shown() { 1 } else { count };
+    let row_h = sub_row_pitch(full_row, tablet, rows_view.h, needed);
+    let raise = full_row - row_h;
     let view = rows_view;
     out.clip(view);
     // measured: the list keeps its scroll track at the right even when everything fits
@@ -1006,7 +1183,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             let [radius, down, gap, shift] = TABLET_DOWNLOADS.map(|v| v * l);
             let left = view.x + (view.w - 2.0 * radius - gap - text_w) / 2.0 + shift;
             let (cx, cy) = (left + radius, row.y + down - raise);
-            out.disc(cx, cy, radius, TABLET_DOWNLOADS_DISC);
+            out.disc(cx, cy, radius, shade(th, TABLET_DOWNLOADS_DISC, th.list_disc));
             let [long, thick] = TABLET_DOWNLOADS_PLUS.map(|v| v * l);
             // the plus's middle on the nearest pixel corner, its arms from the whole pixels at or
             // before their ends (its 5 px arms half a pixel up and left of the disc's middle)
@@ -1116,7 +1293,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         out.hit(row, hit);
         if checks {
-            sub_check(out, row, i == chosen, tick);
+            sub_check(out, row, i == chosen, tick, th);
             let [inset, size] = SUB_CHECK;
             out.hit(R::new(row.x + inset, row.y + inset, size, size), Hit::SubToolCheck(i as u16));
         }
@@ -1654,12 +1831,12 @@ const TABLET_SUB_NAME: [f32; 5] = [1.5 / 2.5, 3.0 / 2.5, 51.0 / 2.5, 36.0 / 2.5,
 /// the name's box 363-398, 30 px higher than on a whole row).
 pub(crate) const TABLET_SUB_ROW_SHORT: f32 = 60.0 / 2.5;
 
-/// A sub tool row's pitch in a list `list_h` tall: the tablet app's rows short while the list has
-/// no room for a whole row (measured: the landscape workspace's 72 px list shows 59 px rows, the
-/// upright one's 1007 px list whole 89 px rows, the View submenu's "Stroke" ticked in both), else
-/// whole. Where between the two it changes isn't measured: ours, at a whole row.
-pub(crate) fn sub_row_pitch(full: f32, tablet: bool, list_h: f32) -> f32 {
-    if tablet && list_h < full { TABLET_SUB_ROW_SHORT } else { full }
+/// A sub tool row's pitch in a list `list_h` tall of `rows` rows: the tablet app's rows short while
+/// they don't all fit whole (measured: the landscape workspace's 72 px list shows 59 px rows, the
+/// upright one's 1007 px list of few whole 89 px rows, the iPad's lists of many rows 24 units apart,
+/// the View submenu's "Stroke" ticked in all), else whole. GUESS: that it changes just there.
+pub(crate) fn sub_row_pitch(full: f32, tablet: bool, list_h: f32, rows: usize) -> f32 {
+    if tablet && list_h < full * rows.max(1) as f32 { TABLET_SUB_ROW_SHORT } else { full }
 }
 
 /// How much smaller than the desktop's size the tablet sets a sub tool's name, so the words take the
@@ -1688,7 +1865,7 @@ const TABLET_CHOICE_WORDS: u32 = 0xD8D8D8;
 
 /// A colour measured in the dark interface, or the light one's in its place.
 fn shade(th: &Theme, dark: u32, light: u32) -> u32 {
-    if th.text < th.bar { light } else { dark }
+    th.pick(dark, light)
 }
 /// The settings' boxes' rim and fill (measured in the light interface on the phone: `#808080`,
 /// `#F5F5F5`), and a list's arrow (the light one's the icons').
@@ -2286,8 +2463,9 @@ pub(super) fn setting_row(
                 let sq = R::new(cx - u(7.0), bar.y - u(14.0), u(14.0), u(14.0));
                 out.checker(sq, 2.0, th.checker_a, th.checker_b);
                 out.rect_a(sq, *c, 0.0);
-                out.outline(sq, if i == chosen { 0xFFFFFF } else { th.segment_rim }, 1.0, 0.0);
-                let lit = if i == chosen { 0xFFFFFF } else { th.icon };
+                let mark = shade(th, 0xFFFFFF, 0x1E1E1E);
+                out.outline(sq, if i == chosen { mark } else { th.segment_rim }, 1.0, 0.0);
+                let lit = if i == chosen { mark } else { shade(th, th.icon, th.icon_dim) };
                 let (tip, foot) = (bar.bottom() + u(1.0), bar.bottom() + u(10.0));
                 out.line(cx - u(6.5), foot, cx, tip, lit, u(2.0));
                 out.line(cx, tip, cx + u(6.5), foot, lit, u(2.0));
@@ -2319,37 +2497,60 @@ pub(super) fn setting_row(
     }
 }
 
+/// The brush size palette's grid (measured on the iPad, 2 px a unit): cells 40 units tall, six across
+/// what the scroll track leaves, each with a line of the rows' grey a unit wide at its right and
+/// foot; the dot 0.95 units across a pixel of size and never more than 24, its middle 15 units under
+/// the cell's top; from 21 units under it down the ground at half strength over the dot, for the
+/// number, its middle 30.5 units under the top.
+pub(crate) const SIZE_CELL: f32 = 40.0;
+pub(crate) const SIZE_DOT: [f32; 3] = [0.95, 24.0, 15.0];
+pub(crate) const SIZE_VEIL: f32 = 21.0;
+const SIZE_NUMBER: f32 = 30.5;
+const SIZE_LINE: f32 = 1.0;
+
+/// How wide size `px`'s dot is drawn.
+pub(crate) fn size_dot(px: f32) -> f32 {
+    let [k, most, _] = SIZE_DOT;
+    (px * k).clamp(0.7, most)
+}
+
 fn brush_sizes(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
     let cols = 6usize;
-    let cell_h = 33.0;
     let rows = SIZE_STEPS.len().div_ceil(cols);
-    let offset = scroll_list(out, ui, ScrollId::BrushSizes, r, rows as f32 * cell_h, th);
-    let w = (r.w - if rows as f32 * cell_h > r.h { 8.0 } else { 0.0 }) / cols as f32;
+    let content = rows as f32 * SIZE_CELL;
+    let offset = scroll_list(out, ui, ScrollId::BrushSizes, r, content, th);
+    let w = (r.w - if content > r.h { track_space(ui) } else { 0.0 }) / cols as f32;
     let now = e.tool_size();
+    let [_, _, middle] = SIZE_DOT;
+    let dot = shade(th, 0xFFFFFF, 0x000000);
     for (i, size) in SIZE_STEPS.iter().enumerate() {
         let (c, row) = (i % cols, i / cols);
-        let cell = R::new(r.x + c as f32 * w, r.y + row as f32 * cell_h - offset, w, cell_h);
+        let cell = R::new(r.x + c as f32 * w, r.y + row as f32 * SIZE_CELL - offset, w, SIZE_CELL);
         if cell.bottom() < r.y || cell.y > r.bottom() {
             continue;
         }
         let hit = Hit::BrushPreset(i as u8);
         let chosen = (size - now).abs() < 1e-3;
-        out.rect(
-            cell,
-            if chosen {
-                th.chosen_row
-            } else if ui.hover == Some(hit) {
-                th.hover
-            } else {
-                th.bar
-            },
-        );
-        out.outline(cell, th.surround, 1.0, 0.0);
-        let d = (size * 0.6).clamp(1.0, 26.0);
-        out.disc(cell.x + w / 2.0, cell.y + 3.0 + d.min(16.0) / 2.0 + (16.0 - d.min(16.0)) / 2.0, d / 2.0, 0xFFFFFF);
+        let ground = if chosen {
+            th.chosen_row
+        } else if ui.hover == Some(hit) {
+            th.hover
+        } else {
+            th.list
+        };
+        out.rect(cell, ground);
+        let d = size_dot(*size);
+        out.disc(cell.x + (w - SIZE_LINE) / 2.0, cell.y + middle, d / 2.0, dot);
+        let veil = R::new(cell.x, cell.y + SIZE_VEIL, w, SIZE_CELL - SIZE_VEIL);
+        if middle + d / 2.0 > SIZE_VEIL {
+            out.rect_a(veil, 0x8000_0000 | (ground & 0xFF_FFFF), 0.0);
+        }
+        out.rect(R::new(cell.right() - SIZE_LINE, cell.y, SIZE_LINE, cell.h), th.divider);
+        out.rect(R::new(cell.x, cell.bottom() - SIZE_LINE, w, SIZE_LINE), th.divider);
         let label = if size.fract() == 0.0 { format!("{size:.0}") } else { format!("{size}") };
-        out.text(R::new(cell.x, cell.y + 18.0, w, 14.0), label, TEXT, th.text, Align::Centre);
+        let words = R::new(cell.x, cell.y + SIZE_NUMBER - 7.0, w - SIZE_LINE, 14.0);
+        out.text(words, label, TEXT, th.text, Align::Centre);
         out.hit(cell, hit);
     }
 }
@@ -2663,8 +2864,8 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(R::new(panel.x, panel.y, px, (left_open.0 - panel.y).max(0.0)), th.splitter);
     out.rect(R::new(panel.x, left_open.1, px, (panel.bottom() - left_open.1).max(0.0)), th.splitter);
     let menu = R::new(t0.x, t1.bottom(), 24.0 * px, 26.0 * px);
-    out.round(menu, SLIDER_MENU_RIM, 2.0 * px);
-    out.round(menu.inset(1.5 * px), SLIDER_MENU_FILL, 1.5 * px);
+    out.round(menu, shade(th, SLIDER_MENU_RIM, th.button_rim), 2.0 * px);
+    out.round(menu.inset(1.5 * px), shade(th, SLIDER_MENU_FILL, th.field), 1.5 * px);
     out.icon(menu, Icon::ChevronDown, 11.0, th.text);
     out.hit(menu, Hit::Choice(ChoiceId::SliderPage));
     let c = e.colour();
@@ -2743,8 +2944,8 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let (cx, cy) = (r.right() - 14.5 * px, track.y + track.h / 2.0);
         for (sign, up) in [(-1.0f32, true), (1.0, false)] {
             let (tip, foot) = (cy + sign * 8.63 * px, cy + sign * 2.63 * px);
-            out.line(cx - 6.0 * px, foot, cx, tip, SPIN_INK, 1.35 * px);
-            out.line(cx, tip, cx + 6.0 * px, foot, SPIN_INK, 1.35 * px);
+            out.line(cx - 6.0 * px, foot, cx, tip, list_ink(th), 1.35 * px);
+            out.line(cx, tip, cx + 6.0 * px, foot, list_ink(th), 1.35 * px);
             let hit = R::new(cx - 9.0 * px, if up { cy - 12.0 * px } else { cy }, 18.0 * px, 12.0 * px);
             out.hit(hit, Hit::Spin(slider, up));
         }
@@ -3441,18 +3642,37 @@ pub(crate) fn slider_look(ui: &Ui) -> SliderLook {
     if ui.desktop { DESKTOP_SLIDERS } else { TABLET_SLIDERS }
 }
 
+/// Whether the tool sliders' palette `w` wide holds the size's and the opacity's side by side
+/// (measured on the iPad: one under the other at 58, side by side at 168; GUESS: from where the two
+/// readouts stand clear of each other and the edges).
+pub(crate) fn sliders_beside(w: f32) -> bool {
+    w >= SLIDERS_BESIDE
+}
+const SLIDERS_BESIDE: f32 = 80.0;
+
 fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let look = slider_look(ui);
-    let cx = r.x + r.w / 2.0;
+    // side by side: their middles a quarter and three quarters across (measured), each as tall as the
+    // palette lets it
+    let beside = sliders_beside(r.w) && !ui.mobile_shown();
+    let (halves, stacked) = if beside {
+        let w = r.w / 2.0;
+        ([R::new(r.x, r.y, w, r.h), R::new(r.x + w, r.y, w, r.h)], 1.0)
+    } else {
+        ([r, r], 2.0)
+    };
+    let [left, right] = halves;
+    let middle = |b: R| b.x + b.w / 2.0;
     let disc_r = (r.w / 2.0 - 2.0).min(look.disc_r);
     // (the 125 px measured under the opacity's track take in the tablet app's line at the foot,
     // which the strip stops over)
     let bottom = look.bottom - if ui.work.app { super::layout::DEVICE_LINE } else { 0.0 };
-    let fixed = look.top + 2.0 * (2.0 * disc_r + look.under_disc) + look.between + bottom;
-    let track_h = ((r.h - fixed) / 2.0).max(10.0);
+    let between = if beside { 0.0 } else { look.between };
+    let fixed = look.top + stacked * (2.0 * disc_r + look.under_disc) + between + bottom;
+    let track_h = ((r.h - fixed) / stacked).max(10.0);
     let track_w = look.track_w;
-    let readout = |out: &mut Out, y: f32, top: String, bottom: &str| {
+    let readout = |out: &mut Out, cx: f32, y: f32, top: String, bottom: &str| {
         let line = |dy: f32| R::new(cx - disc_r, y + dy - 6.5, 2.0 * disc_r, 13.0);
         let size = if look.tablet { look.text } else { super::layout::words_text(look.text) };
         out.text(line(look.number_dy), top, size, th.readout_text, Align::Centre);
@@ -3460,10 +3680,11 @@ fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     // the brush size: its readout and a slider (the top the biggest)
     let size = e.tool_size();
+    let cx = middle(left);
     let y0 = r.y + look.top + disc_r;
     let label = if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") };
     out.disc(cx, y0, disc_r, th.readout);
-    readout(out, y0, label, "px");
+    readout(out, cx, y0, label, "px");
     let track = R::new(cx - track_w / 2.0, y0 + disc_r + look.under_disc, track_w, track_h);
     let t = panels::slider_position(MIN_SIZE, MAX_SIZE, true, size);
     let ky = track.bottom() - t * track.h;
@@ -3471,10 +3692,11 @@ fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.round(groove, th.track, look.groove_w / 2.0);
     out.round(R::new(track.x, ky, track.w, track.bottom() - ky), th.track_fill, track_w / 2.0);
     out.disc(cx, ky, look.knob_r, th.track_fill);
-    out.hit(R::new(r.x, track.y, r.w, track.h), Hit::Slider(SliderId::BrushSize));
+    out.hit(R::new(left.x, track.y, left.w, track.h), Hit::Slider(SliderId::BrushSize));
     // the opacity
     let opacity = e.settings().ink.opacity;
-    let y1 = track.bottom() + look.between + disc_r;
+    let cx = middle(right);
+    let y1 = if beside { y0 } else { track.bottom() + look.between + disc_r };
     if look.tablet {
         let disc = R::new(cx - disc_r, y1 - disc_r, 2.0 * disc_r, 2.0 * disc_r);
         let v = ui.images.want(images::CHECKER_DISC, disc.w, disc.h, ui.density, 0, 0.0);
@@ -3482,14 +3704,14 @@ fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     } else {
         out.disc(cx, y1, disc_r, th.readout_opacity);
     }
-    readout(out, y1, format!("{opacity:.0}"), "%");
+    readout(out, cx, y1, format!("{opacity:.0}"), "%");
     let track = R::new(cx - track_w / 2.0, y1 + disc_r + look.under_disc, track_w, track_h);
     let id = if look.tablet { images::ROUND_OPACITY_TRACK } else { images::OPACITY_TRACK };
     let v = ui.images.want(id, track.w, track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
     out.image(track, id, v);
     let ky = track.bottom() - opacity / 100.0 * track.h;
     out.disc(cx, ky, look.knob_r, th.track_fill);
-    out.hit(R::new(r.x, track.y, r.w, track.h), Hit::Slider(SliderId::Opacity));
+    out.hit(R::new(right.x, track.y, right.w, track.h), Hit::Slider(SliderId::Opacity));
 }
 
 /// A navigator row: its number, where its wedge stands, its slider, its buttons (icon, what it
@@ -3828,7 +4050,7 @@ pub(super) fn sub_view_list(out: &mut Out, ui: &mut Ui, anchor: R, th: &Theme) {
             break;
         }
         if i == ui.sub_view.current {
-            out.rect(cell.inset(-3.0), 0x5A6480);
+            out.rect(cell.inset(-3.0), shade(th, 0x5A6480, th.chosen_row));
         }
         let id = images::SUB_VIEW_THUMB + i as u64;
         let v = ui.images.want(id, side, side, d, p.key.len() as u64 ^ crate::subview::key_number(&p.key), 0.0);
@@ -3843,16 +4065,16 @@ pub(super) fn sub_view_list(out: &mut Out, ui: &mut Ui, anchor: R, th: &Theme) {
             // measured at 150 %: a 30 px box at the picture's top-left, `#585858` in a `#7B7B7B`
             // rim, its tick `#DADADA`
             let b = R::new(cell.x, cell.y, 20.0, 20.0);
-            out.rect(b, 0x585858);
-            out.outline(b, 0x7B7B7B, 1.0 / 1.5, 0.0);
+            out.rect(b, shade(th, 0x585858, th.pref_box));
+            out.outline(b, shade(th, 0x7B7B7B, th.pref_box_rim), 1.0 / 1.5, 0.0);
             if ui.sub_view.checked.get(i).copied().unwrap_or(false) {
-                out.icon(b, Icon::Check, 14.0, 0xDADADA);
+                out.icon(b, Icon::Check, 14.0, shade(th, 0xDADADA, th.text));
             }
             out.hit(b, Hit::SubCheck(i.min(255) as u8));
         } else {
             let tab = R::new(cell.x, cell.y, 20.0, 15.0);
             out.rect_a(tab, with_alpha(0x000000, 0.55), 0.0);
-            out.text(tab, format!("{:02}", i + 1), TEXT, th.text, Align::Centre);
+            out.text(tab, format!("{:02}", i + 1), TEXT, 0xDADADA, Align::Centre);
         }
     }
     // the foot (measured): the checkboxes' switch (lit `#7A87A1` while on), Select all (with the
@@ -3867,7 +4089,7 @@ pub(super) fn sub_view_list(out: &mut Out, ui: &mut Ui, anchor: R, th: &Theme) {
     for (k, (icon, action)) in icons.into_iter().enumerate() {
         let b = R::new(foot.x + 4.0 + k as f32 * 26.0, foot.y, 24.0, foot.h);
         if k == 0 && checking {
-            out.rect(R::new(b.x - 1.0, b.y, 25.3, b.h), 0x7A87A1);
+            out.rect(R::new(b.x - 1.0, b.y, 25.3, b.h), shade(th, 0x7A87A1, th.chosen));
         }
         out.icon(b, icon, SMALL_ICON, if action.is_some() { th.icon } else { th.icon_disabled });
         if let Some(a) = action {
@@ -3972,7 +4194,10 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(R::new(bar.x + l, bar.y, bar.w - 2.0 * l, bar.h - if closed { l } else { 0.0 }), th.bar);
             let first = ((bar.x + bar.w / 2.0) / l + 1e-3).floor() * l - 21.0 * l;
             for k in 0..5 {
-                out.rect(R::new(first + 10.0 * l * k as f32, bar.y + 4.0 * l, 3.0 * l, 3.0 * l), LAYER_SPLIT_DOT);
+                out.rect(
+                    R::new(first + 10.0 * l * k as f32, bar.y + 4.0 * l, 3.0 * l, 3.0 * l),
+                    shade(th, LAYER_SPLIT_DOT, th.icon_dim),
+                );
             }
             // a finger's room to grab it (ours)
             out.hit(R::new(bar.x, bar.y - 2.0, bar.w, bar.h + 4.0), Hit::LayerSplitBar);
@@ -4078,7 +4303,7 @@ pub(super) fn layer_list(
             // measured: the other layers selected with it show a tick, the rest an empty box; a
             // press there selects the layer with the others, or takes it out
             if with {
-                out.icon(target, Icon::Check, 13.0, LAYER_TICK);
+                out.icon(target, Icon::Check, 13.0, shade(th, LAYER_TICK, th.icon));
             } else {
                 let b = R::new(
                     target.x + (target.w - TICK_BOX) / 2.0,
@@ -4116,7 +4341,12 @@ pub(super) fn layer_list(
                     out.rect(mt, th.divider);
                     out.image(mt, id, v);
                     if m.linked {
-                        out.icon(R::new(tile.right(), tile.y, 8.0, tile.h), Icon::Check, 8.0, LAYER_TICK);
+                        out.icon(
+                            R::new(tile.right(), tile.y, 8.0, tile.h),
+                            Icon::Check,
+                            8.0,
+                            shade(th, LAYER_TICK, th.icon),
+                        );
                     }
                     out.hit(mt, Hit::LayerThumb(row.id, true));
                     x += mt.right() - tile.right();
@@ -4140,12 +4370,17 @@ pub(super) fn layer_list(
                 out.rect(mt, th.divider);
                 out.image(mt, id, v);
                 if lit && e.on_mask() {
-                    out.outline(R::new(mt.x - 1.0, mt.y - 1.0, mt.w + 2.0, mt.h + 2.0), 0xFFFFFF, 1.0, 0.0);
+                    out.outline(
+                        R::new(mt.x - 1.0, mt.y - 1.0, mt.w + 2.0, mt.h + 2.0),
+                        shade(th, 0xFFFFFF, 0x1E1E1E),
+                        1.0,
+                        0.0,
+                    );
                 }
                 // the link: a tick, or a gap when unlinked; a press there turns it (measured)
                 let link = R::new(thumb.right(), thumb.y, 8.0, thumb.h);
                 if m.linked {
-                    out.icon(link, Icon::Check, 8.0, LAYER_TICK);
+                    out.icon(link, Icon::Check, 8.0, shade(th, LAYER_TICK, th.icon));
                 }
                 if !m.enabled {
                     out.line(mt.x, mt.y, mt.right(), mt.bottom(), 0xE03030, 1.5);
@@ -4317,7 +4552,7 @@ pub(super) fn layer_list(
         let own = rows.iter().position(|r| r.id == id).unwrap_or(0);
         for (k, r) in rows.iter().enumerate() {
             let ghost = R::new(view.x, py + (k as f32 - own as f32 - 0.5) * row_h, w, row_h - cols.line);
-            out.rect_a(ghost, 0x80606A80, 0.0);
+            out.rect_a(ghost, 0x8000_0000 | th.chosen_row, 0.0);
             out.text(
                 R::new(ghost.x + 84.0, ghost.y + 16.0, ghost.w - 88.0, 16.0),
                 r.name.clone(),
@@ -4618,7 +4853,7 @@ fn layer_head_rows(
                     out.rect(b, th.field);
                     out.outline(b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
                 } else {
-                    out.rect_a(b, with_alpha(0xFFFFFF, 0.03), 0.0);
+                    out.rect_a(b, with_alpha(shade(th, 0xFFFFFF, 0x000000), 0.03), 0.0);
                 }
                 out.icon(R::new(b.right() - 12.0, y, 9.0, b.h), Icon::ChevronDown, 9.0, th.icon);
                 R::new(b.x, y, 22.0, b.h)
@@ -4809,7 +5044,7 @@ fn tablet_layer_flags(
         for (j, (icon, a)) in lists.into_iter().enumerate() {
             let b = R::new(lists_x + j as f32 * 37.2, y, 36.0, 24.0);
             // (#535353 over the palette's #4E4E4E, measured)
-            out.rect_a(b, with_alpha(0xFFFFFF, 7.0 / 255.0), 0.0);
+            out.rect_a(b, with_alpha(shade(th, 0xFFFFFF, 0x000000), 7.0 / 255.0), 0.0);
             let enabled = button(out, R::new(b.x + 4.0, y, 16.0, b.h), icon, TABLET_FLAG_ICON, a, true);
             let ink = if enabled { list_ink(th) } else { greyed_list_ink(th) };
             tablet_list_arrow(out, b.right() - TABLET_ARROW_FROM, y + b.h / 2.0, ink);
@@ -4831,8 +5066,11 @@ fn tablet_layer_flags(
             // 337-396)
             let half = |room: f32| ((room - PAPER_SWATCH) / 2.0 / rim).ceil() * rim;
             let s = R::new(b.x + half(b.w), b.y + half(b.h), PAPER_SWATCH, PAPER_SWATCH);
-            out.rect(s, if locked { PAPER_SWATCH_RIM_LOCKED } else { LAYER_SWATCH_RIM });
-            out.rect(s.inset(rim), if locked { PAPER_SWATCH_LOCKED } else { e.document().paper.colour.rgb_hex() });
+            out.rect(s, if locked { shade(th, PAPER_SWATCH_RIM_LOCKED, 0xC4C4C4) } else { LAYER_SWATCH_RIM });
+            out.rect(
+                s.inset(rim),
+                if locked { shade(th, PAPER_SWATCH_LOCKED, 0xD2D2D2) } else { e.document().paper.colour.rgb_hex() },
+            );
             // (GUESS: a press on it changes the colour it shows, as the layer colour's swatch there)
             if !locked {
                 out.hit(b, Hit::Act(Action::PaperColour));

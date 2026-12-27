@@ -4,7 +4,7 @@
 //! outside closes it (read). GUESSES: its frame (a floating window's, without fold and close), its place
 //! (beside the icon, as wide as the dock) and height, and that the press outside does nothing else.
 
-use super::docking::{FRAME, MENU_MARK, MENU_X, MENU_Y, TITLE};
+use super::docking::{FRAME, MENU_X, MENU_Y, TITLE, menu_mark};
 use super::draw::{Align, Out, R};
 use super::hits::{Action, Hit};
 use super::layout::{self, Booth, Palette, Side, Workspace};
@@ -115,7 +115,7 @@ pub(super) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     let (mx, my) = (win.x + MENU_X, win.y + MENU_Y + gap);
     if let Some(m) = super::build::palette_menu(p) {
         for row in [0.0, 1.0, 2.0] {
-            out.soft_rect(R::new(mx, my + (row - 1.0) * gap, bw, bh), MENU_MARK, 1.0 / ui.density.max(0.1));
+            out.soft_rect(R::new(mx, my + (row - 1.0) * gap, bw, bh), menu_mark(th), 1.0 / ui.density.max(0.1));
         }
         out.hit(R::new(win.x, win.y, MENU_X * 2.0 + bw, TITLE), Hit::MenuTitle(m));
     }

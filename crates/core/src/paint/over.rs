@@ -147,6 +147,9 @@ pub struct ShownInterface {
     /// The system's bar at the foot of the screen shows under the interface (the phone layout's);
     /// else the interface has that room.
     pub navigation_bar: bool,
+    /// It shows in its light colours: the system's status bar's letters over it dark (see
+    /// [`crate::ui::theme::pad_status_bar_colour`]).
+    pub light: bool,
     /// None of this is said yet: a frame of the canvas is being painted. The app asks again with the
     /// screen's next frame and leaves all as it is until then.
     pub later: bool,
@@ -159,8 +162,15 @@ pub struct ShownInterface {
 }
 
 impl ShownInterface {
-    pub(crate) const LATER: ShownInterface =
-        ShownInterface { field: None, navigation_bar: false, later: true, revision: 0, asks: false, wake_after: -1.0 };
+    pub(crate) const LATER: ShownInterface = ShownInterface {
+        field: None,
+        navigation_bar: false,
+        light: false,
+        later: true,
+        revision: 0,
+        asks: false,
+        wake_after: -1.0,
+    };
 }
 
 /// A frame taken from the session, to be laid out once the session is let go of.

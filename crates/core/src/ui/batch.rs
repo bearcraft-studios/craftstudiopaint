@@ -579,7 +579,7 @@ pub fn preview(
     button(out, at(773.0, 52.0, 119.0, 28.0), "OK", Some(Action::DialogOk), true, th);
     button(out, at(773.0, 97.0, 119.0, 28.0), "Cancel", Some(Action::DialogCancel), false, th);
     let view = preview_view(r);
-    out.rect(view, 0x2C2C2C);
+    out.rect(view, th.pick(0x2C2C2C, th.surround));
     out.outline(view, th.splitter, 1.0, 0.0);
     // the scroll bars: their tracks and thumbs (where the view sits along all it can scroll over)
     let (inner, across, down) = preview_bars(view);
@@ -614,19 +614,20 @@ pub fn preview(
     let px1 = u(1.0);
     for i in 0..107 {
         let top = wedge.bottom() - px1 - (wedge.h - 2.0 * px1) * (i as f32 + 0.5) / 107.0;
-        out.rect(R::new(wedge.x + px1 * (1.0 + i as f32), top, px1, wedge.bottom() - px1 - top), 0x313131);
+        out.rect(R::new(wedge.x + px1 * (1.0 + i as f32), top, px1, wedge.bottom() - px1 - top), th.track);
     }
-    out.rect(R::new(wedge.x, wedge.y, wedge.w, px1), 0x848484);
-    out.rect(R::new(wedge.x, wedge.y, px1, wedge.h), 0x848484);
-    out.rect(R::new(wedge.right() - px1, wedge.y, px1, wedge.h), 0x7D7D7D);
-    out.rect(R::new(wedge.x, wedge.bottom() - px1, wedge.w, px1), 0x7D7D7D);
+    out.rect(R::new(wedge.x, wedge.y, wedge.w, px1), th.pick(0x848484, 0xA3A3A3));
+    out.rect(R::new(wedge.x, wedge.y, px1, wedge.h), th.pick(0x848484, 0xA3A3A3));
+    out.rect(R::new(wedge.right() - px1, wedge.y, px1, wedge.h), th.pick(0x7D7D7D, 0x959595));
+    out.rect(R::new(wedge.x, wedge.bottom() - px1, wedge.w, px1), th.pick(0x7D7D7D, 0x959595));
     let knob = at(preview_knob_px(zoom) - 3.0, 546.0, 6.0, 30.0);
-    out.rect(knob, 0x8A8A8A);
-    out.rect(knob.inset(px1), 0x676767);
+    let [rim, fill] = th.knob;
+    out.rect(knob, rim);
+    out.rect(knob.inset(px1), fill);
     out.hit(R::new(wedge.x, knob.y, wedge.w, knob.h), Hit::Slider(SliderId::PreviewZoom));
     out.text(at(150.0, 549.0, 60.0, 24.0), format!("{:.1}", zoom * 100.0), TEXT, th.text, Align::Centre);
     if p.fit_lock {
-        out.rect(at(334.0, 546.0, 42.0, 30.0), 0x677187);
+        out.rect(at(334.0, 546.0, 42.0, 30.0), th.chosen);
     }
     for (x, icon, action) in [
         (225.0, Icon::ZoomOut, Action::PreviewZoom(0)),

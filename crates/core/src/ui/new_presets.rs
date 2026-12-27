@@ -463,7 +463,7 @@ pub(super) fn draw_page(
         if tablet {
             let fill = if default { th.default_button } else { th.field };
             super::dialog::tablet_rimmed(out, b, th.tablet_rim, fill);
-            let ink = if default { super::dialog::ASK_DEFAULT_TEXT } else { th.text };
+            let ink = if default { super::dialog::ask_look(th).default_text } else { th.text };
             out.text(b, label, ts, ink, Align::Centre);
             out.hit(b, Hit::Act(action));
         } else {

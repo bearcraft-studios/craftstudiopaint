@@ -452,7 +452,7 @@ impl Palette {
             Palette::ColourSlider => "Color Slider",
             Palette::ColourSet => "Color Set",
             Palette::ColourHistory => "Color History",
-            Palette::ToolSlider => "Tool Slider",
+            Palette::ToolSlider => "Tool Sliders",
             Palette::Navigator => "Navigator",
             Palette::SubView => "Sub View",
             Palette::Layer => "Layer",
@@ -499,8 +499,12 @@ impl Palette {
         v
     }
 
-    /// The palette of a kept name.
+    /// The palette of a kept name: its own, or the tool sliders' former one, which settings and layouts
+    /// kept under it still say.
     pub fn named(name: &str) -> Option<Palette> {
+        if name == "Tool Slider" {
+            return Some(Palette::ToolSlider);
+        }
         Palette::all().into_iter().find(|p| p.name() == name)
     }
 

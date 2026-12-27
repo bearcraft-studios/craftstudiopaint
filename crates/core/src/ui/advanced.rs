@@ -207,7 +207,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     let on_3d = scene_shown(ui, e);
     let name = if on_3d { "Object".to_owned() } else { e.tools().sub_tool().name.clone() };
     let chip = R::new(band.x, band.y, (text_width(&name, words) + 6.0).min(band.w), 15.0);
-    out.rect(chip, 0x5A5A5A);
+    out.rect(chip, th.pick(0x5A5A5A, 0xD2D2D2));
     out.text(chip, name, TEXT, th.text, Align::Centre);
     let body_top = band.bottom() + 1.5;
     let (foot_h, check, reset, save) = foot(inner, compact, words);
@@ -330,7 +330,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         let help = R::new(page.x, rows_r.bottom(), page.w, help_h);
         out.rect(help, th.bar);
         let i = R::new(help.x + 4.0, help.y + 6.0, 18.0, 18.0);
-        out.round(i, 0x8A8A8A, 2.0);
+        out.round(i, th.pick(0x8A8A8A, th.icon_dim), 2.0);
         out.text(i, "i", TEXT + 2.0, th.bar, Align::Centre);
         let said = hovered.unwrap_or_else(|| name.to_owned());
         out.text(R::new(i.right() + 4.0, i.y, help.w - 30.0, 18.0), said, TEXT, th.text, Align::Left);
@@ -469,7 +469,10 @@ pub fn draw_dynamics(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
             let v = n.value(&f);
             if live {
                 let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
-                out.rect(R::new(track.x + t * track.w - 2.0, track.y - 3.0, 4.0, track.h + 6.0), 0x676767);
+                out.rect(
+                    R::new(track.x + t * track.w - 2.0, track.y - 3.0, 4.0, track.h + 6.0),
+                    th.pick(0x676767, th.track_fill),
+                );
                 out.text(R::new(track.right() + 2.0, y, 30.0, 19.0), format!("{v:.0}"), TEXT, th.text, Align::Right);
                 out.hit(R::new(track.x, y, track.w, 19.0), Hit::Slider(SliderId::Dyn(item, n)));
                 let up = R::new(r.right() - 18.0, y + 1.0, 10.0, 8.0);
@@ -498,11 +501,12 @@ pub fn draw_dynamics(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         out.hline(x0 + text_width(title, words_size(phone)) + 4.0, x0 + gw - 6.0, gy + 8.0, th.separator);
         let foot_y = if stacked { gy + curve_h - 4.0 } else { r.bottom() - FRAME };
         let g = R::new(x0 + 38.0, gy + 20.0, (gw - 48.0).max(20.0), (foot_y - 18.0 - (gy + 20.0)).max(20.0));
-        out.rect(g, 0x404040);
+        out.rect(g, th.pick(0x404040, th.list));
+        let cross = if on { th.pick(0x8A8A8A, th.divider) } else { th.pick(0x555555, 0xD2D2D2) };
         for i in 1..4 {
             let t = i as f32 / 4.0;
-            out.hline(g.x, g.right(), g.y + g.h * t, if on { 0x8A8A8A } else { 0x555555 });
-            out.vline(g.x + g.w * t, g.y, g.bottom(), if on { 0x8A8A8A } else { 0x555555 });
+            out.hline(g.x, g.right(), g.y + g.h * t, cross);
+            out.vline(g.x + g.w * t, g.y, g.bottom(), cross);
         }
         out.outline(g, th.segment_rim, 1.0, 0.0);
         out.text(R::new(x0, g.y - 6.0, 36.0, 12.0), "100%", TEXT, ink, Align::Right);
@@ -516,14 +520,17 @@ pub fn draw_dynamics(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
             let mut last = pt(0.0);
             for i in 1..=96 {
                 let p = pt(i as f32 / 96.0);
-                out.line(last.0, last.1, p.0, p.1, 0xFFFFFF, 1.0);
+                out.line(last.0, last.1, p.0, p.1, th.pick(0xFFFFFF, th.text), 1.0);
                 last = p;
             }
             let id = SliderId::DynCurve(item, input);
             for (i, (px, py)) in curve.points().iter().enumerate() {
                 let c = (g.x + g.w * px, g.bottom() - g.h * py);
                 let held = ui.curve_grab == Some(i) && ui.press.is_some_and(|p| p.hit == Hit::Slider(id));
-                out.rect(R::new(c.0 - 2.5, c.1 - 2.5, 5.0, 5.0), if held { 0xFF8080 } else { 0xA0A0FF });
+                out.rect(
+                    R::new(c.0 - 2.5, c.1 - 2.5, 5.0, 5.0),
+                    if held { 0xFF8080 } else { th.pick(0xA0A0FF, 0x5C5CE0) },
+                );
             }
             curve_edit::graph(out, g, id);
         }

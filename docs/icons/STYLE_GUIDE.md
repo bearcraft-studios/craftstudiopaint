@@ -165,6 +165,7 @@ The palettes' tabs draw the palettes' pictures whole, at a little over three qua
 |---|---|
 | Tool Group tab | the Tool palette's pencil, a branching line with three dots at its lower right |
 | Tool Settings tab | two sliders, their knobs solid discs |
+| Tool Sliders tab | two sliders standing side by side, one narrowing downward with its knob low, the other fading downward with its knob high |
 | Brush Size tab | two rings run together, a small and a big one, an arrow both ways across them |
 | Color Wheel tab | a ring round a square, the square fading from its lower left |
 | Color Slider tab | three colour bars, each a line over a colour fading in to the right with a small solid mark under its left |

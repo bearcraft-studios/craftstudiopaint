@@ -8,6 +8,7 @@ use super::FileKind;
 use super::dialog::{ExportSettings, SliderPopup, set_export_field, slider_at, slider_step};
 use super::draw::{Out, R};
 use super::hits::{FieldId, Hit, SliderId, ToggleId};
+use super::theme::Theme;
 use crate::files::{OUTPUT_DPI, OutputSize};
 
 /// The pop-up buttons (`ToggleId::Export`): `OPEN + n` opens box n's (`QUALITY`..`DPI`), `CLOSE`
@@ -159,9 +160,9 @@ pub fn press(x: &mut ExportSettings, k: u8) {
 }
 
 /// The open pop-up over the dialog `r`, drawn over everything in it.
-pub fn draw(out: &mut Out, r: R, x: &ExportSettings) {
+pub fn draw(out: &mut Out, r: R, x: &ExportSettings, th: &Theme) {
     let Some((n, popup)) = x.popup else { return };
     let steps = [0u8, 1, 2, 3].map(|k| Hit::Toggle(ToggleId::Export(STEP + k)));
     let (outside, track) = (Hit::Toggle(ToggleId::Export(CLOSE)), Hit::Slider(SliderId::ExportPopup));
-    super::dialog::slider_popup(out, r, Some(popup), place(x, n), (outside, track, steps));
+    super::dialog::slider_popup(out, r, Some(popup), place(x, n), (outside, track, steps), th);
 }

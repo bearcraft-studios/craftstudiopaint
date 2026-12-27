@@ -2432,6 +2432,14 @@ def tab_tool_settings():
                 dot((16.0, 15.65), 2.85)], 14, TAB_S)
 
 
+def tab_tool_sliders():
+    """Two sliders standing side by side: the size's narrowing downward, its knob low; the opacity's
+    even and fading downward, its knob high."""
+    size = [poly(corners([(5.6, 4.0), (10.0, 4.0), (8.5, 20.2), (7.1, 20.2)], [1.2, 1.2, 0.5, 0.5])), cut([dot((7.8, 13.4), 3.05)]), dot((7.8, 13.4), 2.15)]
+    fade = [shaded(corners([(13.2, 4.0), (15.6, 4.0), (15.6, 20.2), (13.2, 20.2)], 0.9), (0, 10.5), (0, 20.2), (1.0, 0.25)), cut([dot((14.4, 8.7), 3.05)]), dot((14.4, 8.7), 2.15)]
+    return pic([size, fade], 14, TAB_S)
+
+
 def brush_size():
     """Two rings run together, the second bigger, an arrow both ways across them."""
     a, b = (6.25, 12.3), (15.4, 12.3)
@@ -4124,6 +4132,8 @@ ICONS = [
     ('SearchInclude', search_include), ('SearchExclude', search_exclude),
     # File > Timelapse
     ('RecordTimelapse', record_timelapse), ('ExportTimelapse', export_timelapse),
+    # the Tool Sliders palette's tab
+    ('TabToolSliders', tab_tool_sliders),
 ]
 
 

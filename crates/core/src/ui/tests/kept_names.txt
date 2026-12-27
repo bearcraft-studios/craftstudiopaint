@@ -422,6 +422,7 @@ palette:Tool
 palette:Tool Group
 palette:Tool Settings
 palette:Tool Slider
+palette:Tool Sliders
 subTool:Move	Move	Hand
 subTool:Move	Move	Rotate
 subTool:Operation	Operation	Object

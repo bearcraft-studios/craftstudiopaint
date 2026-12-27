@@ -50,9 +50,14 @@ const FOLD_FOOT: f32 = 19.0 / 1.5;
 const CLOSE_X: f32 = 19.5 / 1.5;
 const CLOSE_Y: f32 = 14.0 / 1.5;
 /// The menu mark's grey, the fold mark's and the cross's (measured).
-pub(super) const MENU_MARK: u32 = 0x5F5F5F;
+const MENU_MARK: u32 = 0x5F5F5F;
 const FOLD_MARK: u32 = 0xAFAFAF;
 const CLOSE_MARK: u32 = 0xB2B2B2;
+
+/// The menu mark's colour in `th` (the light interface's its tabs' mark's: GUESS).
+pub(super) fn menu_mark(th: &Theme) -> u32 {
+    th.pick(MENU_MARK, th.tab_mark)
+}
 /// A floating window shown in a drag: half see-through (measured).
 const DRAGGED_ALPHA: f32 = 0.5;
 
@@ -836,7 +841,11 @@ fn float_window(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, i: usize, f
     let [_, _, bw, bh, gap] = super::build::DESKTOP_TAB_MARK;
     let (mx, my) = (win.x + MENU_X + bw / 2.0, win.y + MENU_Y + bh / 2.0 + gap);
     for row in [-1.0, 0.0, 1.0] {
-        out.soft_rect(R::new(mx - bw / 2.0, my + row * gap - bh / 2.0, bw, bh), MENU_MARK, 1.0 / ui.density.max(0.1));
+        out.soft_rect(
+            R::new(mx - bw / 2.0, my + row * gap - bh / 2.0, bw, bh),
+            menu_mark(th),
+            1.0 / ui.density.max(0.1),
+        );
     }
     if let Some(m) = super::build::palette_menu(front) {
         out.hit(R::new(win.x, win.y, MENU_X * 2.0 + bw, TITLE), Hit::MenuTitle(m));
@@ -844,10 +853,15 @@ fn float_window(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, i: usize, f
     out.system_words(title, super::materials::palette_title(ui, front), layout::tab_text(), th.text_dim, Align::Centre);
     let px = 1.0 / 1.5;
     let fold = R::new(win.right() - FOLD_X - 13.0 * px / 2.0, win.y + FOLD_FOOT - 2.0 * px, 13.0 * px, 2.0 * px);
-    out.rect(fold, FOLD_MARK);
+    out.rect(fold, th.pick(FOLD_MARK, th.icon_dim));
     out.hit(R::new(fold.x - 3.0, win.y, fold.w + 6.0, TITLE), Hit::FloatFold(k));
     let cross = R::new(win.right() - CLOSE_X - 8.0, win.y + CLOSE_Y - 8.0, 16.0, 16.0);
-    out.icon(cross, super::icons::Icon::Close, 11.0 * px / super::draw::GLYPH_SCALE * 1.5, CLOSE_MARK);
+    out.icon(
+        cross,
+        super::icons::Icon::Close,
+        11.0 * px / super::draw::GLYPH_SCALE * 1.5,
+        th.pick(CLOSE_MARK, th.icon),
+    );
     out.hit(R::new(cross.x - 2.0, win.y, cross.w + 4.0, TITLE), Hit::FloatClose(k));
     if f.folded {
         return;

@@ -259,7 +259,7 @@ fn draw_rows(out: &mut Out, ui: &mut Ui, list: R, left: f32, lines: &[Line], d: 
         out.text(R::new(keys_x, y, cell.w - 6.0, box_.h), words, TEXT, th.text, Align::Left);
         let next = lines.get(i + 1).map_or(0, |n| n.row.depth);
         let line_in = INDENT * f32::from(next);
-        out.rect(R::new(list.x + line_in, y + ROW - 1.0, width - line_in, 1.0), LINE);
+        out.rect(R::new(list.x + line_in, y + ROW - 1.0, width - line_in, 1.0), th.pick(LINE, th.divider));
         out.hit(box_, Hit::BarRow(u16::try_from(i).unwrap_or(u16::MAX)));
     }
     out.unclip();
@@ -268,7 +268,7 @@ fn draw_rows(out: &mut Out, ui: &mut Ui, list: R, left: f32, lines: &[Line], d: 
 /// The note at the foot: how a key is set, in our words.
 fn draw_note(out: &mut Out, b: R, d: &ShortcutSettings, th: &Theme) {
     out.outline(b, th.separator, 1.0, 0.0);
-    bar_settings::info_mark(out, R::new(b.x + 12.0, b.y + 12.0, 28.0, 28.0), th.bar);
+    bar_settings::info_mark(out, R::new(b.x + 12.0, b.y + 12.0, 28.0, 28.0), th.bar, th);
     let parts: &[&str] = if d.waiting.is_some() {
         &[
             "Press the key now, with Ctrl, Shift or Alt held if it should have them.",

@@ -525,11 +525,12 @@ pub enum Icon {
     SearchExclude,
     RecordTimelapse,
     ExportTimelapse,
+    TabToolSliders,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 515] = [
+    pub const ALL: [Icon; 516] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -1045,6 +1046,7 @@ impl Icon {
         Icon::SearchExclude,
         Icon::RecordTimelapse,
         Icon::ExportTimelapse,
+        Icon::TabToolSliders,
     ];
 }
 
@@ -12794,6 +12796,14 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[10.420, 13.185, 22.864, 13.185, 22.864, 22.469, 10.420, 22.469] },
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[11.605, 16.938, 17.926, 16.938, 17.926, 18.321, 11.605, 18.321] },
         Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[17.333, 14.370, 21.383, 17.630, 17.333, 20.889] },
+        ],
+        Icon::TabToolSliders => &[
+        Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[6.946, 5.620, 6.954, 5.177, 7.071, 4.832, 7.295, 4.586, 7.628, 4.438, 8.069, 4.389, 9.729, 4.389, 10.170, 4.438, 10.503, 4.586, 10.727, 4.832, 10.844, 5.177, 10.852, 5.620, 9.596, 19.185, 9.565, 19.338, 9.503, 19.458, 9.409, 19.543, 9.284, 19.594, 9.128, 19.611, 8.670, 19.611, 8.514, 19.594, 8.389, 19.543, 8.296, 19.458, 8.233, 19.338, 8.202, 19.185] },
+        Prim { kind: Kind::Disc, cut: true, r: 2.866, v: &[8.899, 13.222] },
+        Prim { kind: Kind::Disc, cut: false, r: 2.020, v: &[8.899, 13.222] },
+        Prim { kind: Kind::Ramp, cut: false, r: 0.000, v: &[1.570, 10.497, 1.000, 1.570, 19.611, 0.250, 13.973, 5.234, 14.007, 4.930, 14.109, 4.693, 14.278, 4.524, 14.515, 4.422, 14.819, 4.389, 15.383, 4.389, 15.687, 4.422, 15.924, 4.524, 16.093, 4.693, 16.195, 4.930, 16.229, 5.234, 16.229, 18.766, 16.195, 19.070, 16.093, 19.307, 15.924, 19.476, 15.687, 19.578, 15.383, 19.611, 14.819, 19.611, 14.515, 19.578, 14.278, 19.476, 14.109, 19.307, 14.007, 19.070, 13.973, 18.766] },
+        Prim { kind: Kind::Disc, cut: true, r: 2.866, v: &[15.101, 8.805] },
+        Prim { kind: Kind::Disc, cut: false, r: 2.020, v: &[15.101, 8.805] },
         ],
     }
 }

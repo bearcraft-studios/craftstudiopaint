@@ -256,7 +256,7 @@ fn expression_row(f: &mut Form<'_>, expression: usize, id: ChoiceId) {
     let (picture, apart) = (px(37.0), px(12.0));
     let wide = picture + apart + text_width(name, WORDS);
     let left = b.x + (b.w - px(36.0) - wide) / 2.0;
-    dialog::expression_picture(f.out, left + picture / 2.0, mid, expression);
+    dialog::expression_picture(f.out, left + picture / 2.0, mid, expression, f.th);
     let ink = f.th.text;
     f.words(
         R::new(left + picture + apart, b.y, (b.right() - left - picture - apart).max(1.0), b.h),

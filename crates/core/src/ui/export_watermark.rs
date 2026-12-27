@@ -450,7 +450,7 @@ pub fn drag(
 /// The preview at `view`: the output fitted, the watermark on it, its frame and handles.
 pub fn draw_preview(out: &mut Out, view: R, x: &ExportSettings, th: &Theme) {
     let w = &x.options.watermark;
-    out.rect(view, 0x2C2C2C);
+    out.rect(view, th.pick(0x2C2C2C, th.surround));
     out.outline(view, th.splitter, 1.0, 0.0);
     let size = x.out_size();
     let pic = picture_rect(view, size);

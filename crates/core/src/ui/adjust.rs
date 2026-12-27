@@ -1304,7 +1304,8 @@ impl AdjustDialog {
         out.outline(bar, th.button_rim, 0.7, 0.0);
         for (i, s) in self.map.stops.iter().enumerate() {
             let x = bar.x + s.0 * bar.w;
-            wedge(out, x, bar.bottom() + 1.0, if i == self.node { 0xFFFFFF } else { th.icon });
+            let ink = if i == self.node { th.pick(0xFFFFFF, th.text_chosen) } else { th.pick(th.icon, th.icon_dim) };
+            wedge(out, x, bar.bottom() + 1.0, ink);
         }
         out.hit(R::new(bar.x - 4.0, bar.y, bar.w + 8.0, bar.h + 10.0), Hit::Slider(SliderId::Adjust(MAP_BAR)));
         // the mixing mode and brightness correction
@@ -1318,7 +1319,7 @@ impl AdjustDialog {
         let perceptual = self.map.mix == 1;
         dropdown(out, at(146.0, 166.0, 231.0, 34.0), bc, ChoiceId::AdjustList(1), th);
         if !perceptual {
-            out.rect_a(at(146.0, 166.0, 231.0, 34.0), 0x6040_4040, 0.0);
+            out.rect_a(at(146.0, 166.0, 231.0, 34.0), 0x6000_0000 | th.pick(0x40_4040, th.bar), 0.0);
         }
         // the node's arrows, flip and delete
         let n = self.map.stops.len();
@@ -1359,7 +1360,7 @@ impl AdjustDialog {
             map_bar(out, R::new(row.x, row.y, row.w * 0.8, row.h), &m);
             let w = super::build::text_width(name, TEXT) + 8.0;
             let chip = R::new(row.right() - w - 2.0, row.y + 4.0, w, row.h - 8.0);
-            out.rect_a(chip, 0xB040_4040, 0.0);
+            out.rect_a(chip, 0xB000_0000 | th.pick(0x40_4040, th.bar), 0.0);
             out.text(chip, *name, TEXT, th.text, Align::Centre);
             out.hit(row, Hit::Act(Action::MapPreset(i as u8)));
         }
@@ -1439,7 +1440,7 @@ impl AdjustDialog {
         for i in 0..steps {
             let (x0, x1) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
             let (p, q) = (to((x0, curve.eval(x0))), to((x1, curve.eval(x1))));
-            out.line(p.0, p.1, q.0, q.1, 0xFFFFFF, 1.3);
+            out.line(p.0, p.1, q.0, q.1, th.pick(0xFFFFFF, th.text), 1.3);
         }
         for (i, p) in pts.iter().enumerate() {
             let (x, y) = to(*p);
@@ -1521,7 +1522,7 @@ impl AdjustDialog {
             for w in path.windows(2) {
                 if let [a, b] = w {
                     let (p, q) = (to(*a), to(*b));
-                    out.line(p.0, p.1, q.0, q.1, 0xFFFFFF, 1.3);
+                    out.line(p.0, p.1, q.0, q.1, th.pick(0xFFFFFF, th.text), 1.3);
                 }
             }
             for (i, p) in c.points.iter().enumerate() {

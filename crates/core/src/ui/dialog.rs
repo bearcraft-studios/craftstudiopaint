@@ -3309,7 +3309,7 @@ impl Dialog {
                 out.icon(pop, super::icons::Icon::ChevronRight, 12.0, th.icon);
                 out.hit(pop, Hit::Toggle(ToggleId::WidthPopup));
                 out.text(at(BLUR_UNIT), unit.name(), TEXT, th.text, Align::Left);
-                width_popup(out, r, *popup, self.width_place());
+                width_popup(out, r, *popup, self.width_place(), th);
             }
             // drawn as a popup before the frame (see `draw`)
             Dialog::OutputCurve(_) => {}
@@ -3349,7 +3349,7 @@ impl Dialog {
                     let b = at(q);
                     checkbox(out, b.x, b.y, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
-                width_popup(out, r, c.popup, self.width_place());
+                width_popup(out, r, c.popup, self.width_place(), th);
             }
             Dialog::Outline(o) => {
                 // GUESS (not measured): the Expand dialog's rows, the three places stacked
@@ -3962,8 +3962,9 @@ impl Dialog {
                 // (on whole pixels, its rim crisp)
                 let l = super::layout::DEVICE_LINE;
                 let ok = R::new((ok.x / l).round() * l, (ok.y / l).round() * l, ok.w, ok.h);
-                tablet_rimmed(out, ok, ASK_RIM, ASK_DEFAULT);
-                out.text(ok, "OK", TABLET_TEXT, ASK_DEFAULT_TEXT, Align::Centre);
+                let look = ask_look(th);
+                tablet_rimmed(out, ok, look.rim, look.default);
+                out.text(ok, "OK", TABLET_TEXT, look.default_text, Align::Centre);
                 out.hit(ok, Hit::Act(Action::DialogOk));
             }
             Dialog::Message(m) => {
@@ -4262,6 +4263,33 @@ pub(super) const ASK_BUTTON: u32 = 0x676767;
 pub(super) const ASK_RIM: u32 = 0x979797;
 pub(super) const ASK_DEFAULT: u32 = 0x6879A0;
 pub(super) const ASK_DEFAULT_TEXT: u32 = 0xDBEBF0;
+
+/// A question's colours: its frame, its body, its title, its buttons and boxes, their rim, the default
+/// button and its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AskLook {
+    pub frame: u32,
+    pub body: u32,
+    pub title: u32,
+    pub button: u32,
+    pub rim: u32,
+    pub default: u32,
+    pub default_text: u32,
+}
+
+/// The questions' colours in `th`: as measured in the dark interface; the light one's its dialogs'
+/// (GUESS: only its Preferences and New are measured).
+pub(super) fn ask_look(th: &Theme) -> AskLook {
+    AskLook {
+        frame: th.pick(ASK_FRAME, th.header),
+        body: th.pick(ASK_BODY, th.bar),
+        title: th.pick(ASK_TITLE, th.text_dim),
+        button: th.pick(ASK_BUTTON, th.field),
+        rim: th.pick(ASK_RIM, th.button_rim),
+        default: th.pick(ASK_DEFAULT, th.default_button),
+        default_text: th.pick(ASK_DEFAULT_TEXT, th.text_chosen),
+    }
+}
 /// The tablet's questions' buttons, units (measured: 200 x 50 px, as the layer delete question's).
 pub(super) const TABLET_ASK_BUTTON: (f32, f32) = (200.0 / 2.5, 50.0 / 2.5);
 
@@ -4297,18 +4325,19 @@ fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<Never>, buttons: &[
     let u = |px: f32| px / 2.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
     let (w, h) = (r.w * 2.5, r.h * 2.5);
+    let look = ask_look(th);
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
-    out.rect(r, ASK_FRAME);
+    out.rect(r, look.frame);
     // the title bold (measured: stems 4.5 px against our face's 3.3): the words twice, 1.1 px apart
     for dx in [-ASK_TITLE_BOLD / 2.0, ASK_TITLE_BOLD / 2.0] {
-        out.text(at(dx, 0.0, w, 60.0), crate::APP_NAME, 13.6, ASK_TITLE, Align::Centre);
+        out.text(at(dx, 0.0, w, 60.0), crate::APP_NAME, 13.6, look.title, Align::Centre);
     }
     // the close mark's ink 21 px across, its middle 24.5 px from the right and 25.5 down (measured:
     // 1156-1176 x 844-864 in the box at 408-1190 x 829)
     let close = at(w - 24.5 - 30.0, 0.0, 60.0, 51.0);
     out.icon(close, super::icons::Icon::Close, u(21.0) / (super::draw::GLYPH_SCALE * CLOSE_INK), th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
-    out.rect(at(3.0, 60.0, w - 6.0, h - 63.0), ASK_BODY);
+    out.rect(at(3.0, 60.0, w - 6.0, h - 63.0), look.body);
     out.icon(at(67.5 - 37.0, 126.5 - 37.0, 74.0, 74.0), super::icons::Icon::Question, u(74.0), th.icon);
     // (a line longer than the screen is wide goes on under it)
     let words = at(135.0, 104.0, w - 150.0, 40.0);
@@ -4317,7 +4346,7 @@ fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<Never>, buttons: &[
     let words = at(74.0, 195.0, 250.0, 40.0);
     match never {
         Some(Never::Live(ticked)) => {
-            tablet_rimmed(out, tick, ASK_RIM, ASK_BUTTON);
+            tablet_rimmed(out, tick, look.rim, look.button);
             if ticked {
                 out.icon(tick, super::icons::Icon::Check, u(30.0), th.text);
             }
@@ -4329,7 +4358,7 @@ fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<Never>, buttons: &[
         // face with no rim, the words dim)
         Some(Never::Greyed) => {
             out.round(tick, th.tablet_greyed, super::layout::TABLET_CORNER);
-            out.text(words, "Do not show again", TABLET_TEXT, super::bar_settings::GREYED_TEXT, Align::Left);
+            out.text(words, "Do not show again", TABLET_TEXT, th.text_disabled, Align::Left);
         }
         None => {}
     }
@@ -4338,8 +4367,8 @@ fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<Never>, buttons: &[
     for (i, (label, action, default)) in buttons.iter().enumerate() {
         let x = w - right - 200.0 - 225.0 * (n - 1 - i) as f32;
         let b = at(x, 190.0, 200.0, 50.0);
-        let (fill, ink) = if *default { (ASK_DEFAULT, ASK_DEFAULT_TEXT) } else { (ASK_BUTTON, th.text) };
-        tablet_rimmed(out, b, ASK_RIM, fill);
+        let (fill, ink) = if *default { (look.default, look.default_text) } else { (look.button, th.text) };
+        tablet_rimmed(out, b, look.rim, fill);
         out.text(b, *label, TABLET_TEXT, ink, Align::Centre);
         out.hit(b, Hit::Act(*action));
     }
@@ -4435,7 +4464,7 @@ fn tool_props(out: &mut Out, r: R, t: &ToolProps, title_text: &str, th: &Theme, 
     out.icon(R::new(list.right() - 18.0, list.y, 16.0, list.h), super::icons::Icon::ChevronDown, 12.0, th.icon);
     out.disc(r.x + 160.0, r.y + 166.7, 7.0, th.field);
     let custom = R::new(r.x + 172.0, r.y + 155.3, 199.3, 24.7);
-    out.rect(custom, 0x484848);
+    out.rect(custom, th.pick(0x484848, th.tablet_greyed));
     out.text(custom, "Custom image", TEXT, th.text_disabled, Align::Centre);
     // the icon colour: its check and its swatch (a press takes the main colour)
     let b = R::new(r.x + 52.0, r.y + 189.3, 15.3, 15.3);
@@ -4453,7 +4482,7 @@ fn tool_props(out: &mut Out, r: R, t: &ToolProps, title_text: &str, th: &Theme, 
             out.rect(swatch.inset(3.0), c);
             out.hit(swatch, Hit::Act(Action::IconMainColour));
         }
-        None => out.rect(swatch.inset(3.0), 0x484848),
+        None => out.rect(swatch.inset(3.0), th.pick(0x484848, th.tablet_greyed)),
     }
     let bx = r.right() - 14.7 - 80.0;
     super::adjust::button(out, R::new(bx, r.y + 34.7, 80.0, 24.0), "OK", Some(Action::DialogOk), true, th);
@@ -4643,7 +4672,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.outline(b, if chosen { th.default_button_rim } else { th.button_rim }, rim, 2.0);
         }
         // the tablet's default button's words as its message boxes' (measured on OK: #DBEBF0)
-        let words = if tablet && chosen { ASK_DEFAULT_TEXT } else { th.text };
+        let words = if tablet && chosen { ask_look(th).default_text } else { th.text };
         out.text(b, text, ts, words, Align::Centre);
         out.hit(b, Hit::Act(action));
     };
@@ -4673,7 +4702,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
         out.hit(b, press.unwrap_or(Hit::Block));
     };
-    let [lit_mark, mark, short_mark] = TABLET_LIST_MARK;
+    let [lit_mark, mark, short_mark] = TABLET_LIST_MARK.map(|(ink, inset)| (th.pick(ink, th.icon), inset));
     // what isn't built yet but stands lit in the measured dialog: a press says so, the dialog kept
     let not_yet = Some(Hit::Act(Action::NotYet));
     // (the tablet's boxes 40 px on whole pixels at their measured places, `tablet_box`: px from the
@@ -4773,6 +4802,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
         if tablet {
             let (ink, inset) = TABLET_KINDS_MARK;
+            let ink = th.pick(ink, th.icon);
             super::bar_settings::list_chevron(out, strip.right() - inset / 2.5, strip.y + strip.h / 2.0, 1.0, ink);
         } else {
             let more = R::new(kind.x + across, kind.y, chevron, kind.h);
@@ -4928,7 +4958,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         let words = super::build::text_width(expression_name, ts);
         let left = expression.x + (expression.w - short) / 2.0 - (slot + after + words) / 2.0;
         let middle = expression.y + expression.h / 2.0;
-        expression_picture(out, left + slot / 2.0, middle, n.expression);
+        expression_picture(out, left + slot / 2.0, middle, n.expression, th);
         let words_at = R::new(left + slot + after, expression.y, words + 4.0, expression.h);
         out.text(words_at, expression_name, ts, th.text, Align::Left);
         let [measured, _] = super::bar_settings::LIST_CHEVRON_BOX;
@@ -5002,13 +5032,14 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let link_up = if tablet { TABLET_NEW_LINK[0] * 1.5 } else { 0.0 };
     let link = at(46.0, 787.0 - link_up, 200.0, 24.0);
     let link_text = "About color profiles";
-    out.text(link, link_text, ts, NEW_LINK, Align::Left);
+    let link_ink = th.pick(NEW_LINK, NEW_LINK_LIGHT);
+    out.text(link, link_text, ts, link_ink, Align::Left);
     let link_w = super::build::text_width(link_text, ts);
     if tablet {
         let [_, top, thick, from] = TABLET_NEW_LINK;
-        out.rect_a(R::new(r.x + from, r.y + top - lift.get(), link_w, thick), 0xFF00_0000 | NEW_LINK, 0.0);
+        out.rect_a(R::new(r.x + from, r.y + top - lift.get(), link_w, thick), 0xFF00_0000 | link_ink, 0.0);
     } else {
-        out.rect(R::new(link.x, link.bottom() - 2.0, link_w, 1.0 / 1.5), NEW_LINK);
+        out.rect(R::new(link.x, link.bottom() - 2.0, link_w, 1.0 / 1.5), link_ink);
     }
     out.hit(R::new(link.x, link.y, link_w, link.h), Hit::Act(Action::NotYet));
     close_up(12.0);
@@ -5017,13 +5048,13 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     rule(out, 265.0, 954.0 - short, 843.0);
     if tablet {
         let [left, top, size, words, first, pitch] = TABLET_NEW_NOTE.map(|v| v / 2.5);
-        super::bar_settings::info_mark(out, R::new(r.x + left, r.y + top - lift.get(), size, size), th.list);
+        super::bar_settings::info_mark(out, R::new(r.x + left, r.y + top - lift.get(), size, size), th.list, th);
         for (k, line) in NEW_ANIMATION_NOTE.iter().enumerate() {
             let b = R::new(r.x + words, r.y + first - lift.get() + pitch * k as f32, r.w - words, pitch);
             out.text(b, *line, ts, th.text, Align::Left);
         }
     } else {
-        super::bar_settings::info_mark(out, at(34.0, 868.0, 42.0, 42.0), th.list);
+        super::bar_settings::info_mark(out, at(34.0, 868.0, 42.0, 42.0), th.list, th);
         for (k, line) in NEW_ANIMATION_NOTE.iter().enumerate() {
             out.text(at(84.0, 866.0 + 24.0 * k as f32, 600.0, 24.0), *line, ts, th.text, Align::Left);
         }
@@ -5169,11 +5200,13 @@ pub const EXPRESSION_PICTURES: [&[(Icon, u32)]; 3] = [
 pub const EXPRESSION_PICTURE_PX: f32 = 24.0 * 35.0 / 18.0;
 
 /// Expression colour `i`'s picture (see [`EXPRESSION_PICTURES`]) centred on (`cx`, `cy`).
-pub(crate) fn expression_picture(out: &mut Out, cx: f32, cy: f32, i: usize) {
+/// (Monochrome's in the light interface its icons' grey: on white its own hardly showed.)
+pub(crate) fn expression_picture(out: &mut Out, cx: f32, cy: f32, i: usize, th: &Theme) {
     let side = EXPRESSION_PICTURE_PX * super::layout::DEVICE_LINE;
     let r = R::new(cx - side / 2.0, cy - side / 2.0, side, side);
     for (icon, colour) in EXPRESSION_PICTURES.get(i).copied().unwrap_or(&[]) {
-        out.icon(r, *icon, side / super::draw::GLYPH_SCALE, *colour);
+        let ink = if *icon == Icon::ExpressionMono { th.pick(*colour, th.icon) } else { *colour };
+        out.icon(r, *icon, side / super::draw::GLYPH_SCALE, ink);
     }
 }
 /// The project kinds' chevron (measured): `#BFBFBF`, 27 x 15 px of ink halfway down the strip, its
@@ -5185,6 +5218,8 @@ const TABLET_KINDS_MARK: (u32, f32) = (0xBFBFBF, 17.5);
 pub const TABLET_NEW_LINK: [f32; 4] = [2.0 / 2.5, 1337.7 / 2.5, 1.35 / 2.5, 77.0 / 2.5];
 /// The link's blue (measured on the tablet).
 pub const NEW_LINK: u32 = 0x7EAAD3;
+/// (and in the light interface, measured on the phone)
+pub const NEW_LINK_LIGHT: u32 = 0x139AE5;
 /// The animated illustration's note on the tablet, px from the dialog's left and top (measured in
 /// `75-new`): the info mark's 70 px square from 57 x 1438; its two lines' words from 138 px in, their
 /// boxes 34 px tall from 1433.5 (the x-height's foot 25.5 px under the box's top, as in Command Bar
@@ -5485,7 +5520,7 @@ pub(super) fn preferences(
     out.unclip();
     // Minimum drag distance's pop-up slider over the whole dialog
     if page == TOOLS_PAGE {
-        width_popup(out, dialog, live.drag_popup, Some(min_drag_place(live.prefs.min_drag)));
+        width_popup(out, dialog, live.drag_popup, Some(min_drag_place(live.prefs.min_drag)), th);
     }
 }
 
@@ -5825,7 +5860,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.text(settings, "Watermark settings", TEXT, th.text, Align::Centre);
     out.hit(settings, Hit::Toggle(ToggleId::Export(super::export_watermark::OPEN)));
     out.unclip();
-    super::export_popup::draw(out, r, x);
+    super::export_popup::draw(out, r, x, th);
     if let Some(page) = &x.preset_page {
         super::export_presets::draw_page(out, r, page, &x.presets, x.kind, th, field);
     }
@@ -5926,7 +5961,7 @@ pub(super) fn colour_pick(
     out.rect(at(3.0, 36.0, 833.0, 510.0), th.bar);
     // the colour as it opened (the swatch's top half) and as it is now (its foot), in a 1 px rim
     // (measured), and the eyedropper (lit while on)
-    out.rect(at(21.0, 51.0, 90.0, 90.0), PICK_RIM_INNER);
+    out.rect(at(21.0, 51.0, 90.0, 90.0), th.pick(PICK_RIM_INNER, th.splitter));
     out.rect(at(22.0, 52.0, 88.0, 44.0), c.start);
     out.rect(at(22.0, 96.0, 88.0, 44.0), c.colour);
     let dropper = at(110.0, 110.0, 30.0, 30.0);
@@ -6044,7 +6079,7 @@ pub(super) fn colour_pick(
             k if k >= PICK_LAB => (k - PICK_LAB, 810.5),
             k => (k - PICK_INKS + 3, 810.5),
         };
-        stepper(out, r, k as u8, arrow - 15.5, top(row), c.field_number(k));
+        stepper(out, r, k as u8, (arrow - 15.5, top(row)), c.field_number(k), th);
     }
 }
 
@@ -6055,8 +6090,11 @@ pub(super) fn pick_pictures(out: &mut Out, c: &ColourPick, shown: &PickShown<'_>
     let pictures = (shown.pictures[0], shown.pictures[1]);
     let (p, way) = (w.p, c.way.min(4));
     let rimmed = |out: &mut Out, pic: R| {
-        out.rect(R::new(pic.x - 2.0 * p, pic.y - 2.0 * p, pic.w + 4.0 * p, pic.h + 4.0 * p), PICK_RIM_OUTER);
-        out.rect(R::new(pic.x - p, pic.y - p, pic.w + 2.0 * p, pic.h + 2.0 * p), PICK_RIM_INNER);
+        out.rect(
+            R::new(pic.x - 2.0 * p, pic.y - 2.0 * p, pic.w + 4.0 * p, pic.h + 4.0 * p),
+            th.pick(PICK_RIM_OUTER, th.header),
+        );
+        out.rect(R::new(pic.x - p, pic.y - p, pic.w + 2.0 * p, pic.h + 2.0 * p), th.pick(PICK_RIM_INNER, th.splitter));
     };
     let marker = |out: &mut Out, within: R, mx: f32, my: f32| {
         out.clip(R::new(within.x - 6.0, within.y - 6.0, within.w + 12.0, within.h + 12.0));
@@ -6140,7 +6178,7 @@ pub(super) fn pick_pictures(out: &mut Out, c: &ColourPick, shown: &PickShown<'_>
             // a colour set's tiles or the history's in a box, a strip of them beside it
             let tiles = if way == 3 { shown.set } else { shown.history };
             let b = w.tiles;
-            out.rect(b, PICK_RIM_INNER);
+            out.rect(b, th.pick(PICK_RIM_INNER, th.splitter));
             out.rect(b.inset(2.0 * p), th.bar);
             out.clip(b.inset(2.0 * p));
             for (i, &rgb) in tiles.iter().enumerate() {
@@ -6184,31 +6222,38 @@ pub(super) fn pick_triangle(inner: R) -> R {
 
 /// A selection dialog's width pop-up slider over the dialog `r` when open (`popup`), its knob at
 /// `place` (0 the least, 1 the most): the [`popup_slider`].
-fn width_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: Option<f32>) {
+fn width_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: Option<f32>, th: &Theme) {
     let steps = [0u8, 1, 2, 3].map(|k| Hit::Toggle(ToggleId::WidthStep(k)));
     let (outside, track) = (Hit::Toggle(ToggleId::WidthPopup), Hit::Slider(SliderId::WidthPopup));
-    slider_popup(out, r, popup, place.unwrap_or(0.0), (outside, track, steps));
+    slider_popup(out, r, popup, place.unwrap_or(0.0), (outside, track, steps), th);
 }
 
 /// An open [`SliderPopup`] over the dialog `r`, its knob at `place`: the [`popup_slider`], the tap
 /// kind with its step buttons (`hits`: a press beside it, the track, the steps), the hold kind
 /// without.
-pub(super) fn slider_popup(out: &mut Out, r: R, popup: Option<SliderPopup>, place: f32, hits: (Hit, Hit, [Hit; 4])) {
+pub(super) fn slider_popup(
+    out: &mut Out,
+    r: R,
+    popup: Option<SliderPopup>,
+    place: f32,
+    hits: (Hit, Hit, [Hit; 4]),
+    th: &Theme,
+) {
     let Some(SliderPopup { at: (left, top), hold }) = popup else { return };
     let (outside, track, steps) = hits;
     let steps = (!hold).then_some(steps);
-    popup_slider(out, r, (left * 1.5, top * 1.5), place, outside, track, steps);
+    popup_slider(out, r, (left * 1.5, top * 1.5), place, (outside, track, steps), th);
 }
 
 /// A field's stepper (measured at 150 %, px / 1.5, beside the H field): a [`popup_slider`] its
 /// left 15.5 px before the arrow's middle and its top 28 px above the field's, the knob at the
 /// number, the least at the foot, the double buttons by ten.
-fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
+fn stepper(out: &mut Out, r: R, k: u8, (left, field_top): (f32, f32), now: i32, th: &Theme) {
     let (lo, hi) = ColourPick::number_range(usize::from(k));
     let t = ((now - lo) as f32 / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
     let steps = [10i8, 1, -1, -10].map(|by| Hit::Act(Action::PickStepBy(k, by)));
     let outside = Hit::Act(Action::PickStepper(u8::MAX));
-    popup_slider(out, r, (left, field_top - 28.0), t, outside, Hit::PickStep(k), Some(steps));
+    popup_slider(out, r, (left, field_top - 28.0), t, (outside, Hit::PickStep(k), Some(steps)), th);
 }
 
 /// A pop-up slider at `at` (its top left in the dialog `r`'s pixels at 150 %; measured beside the
@@ -6223,10 +6268,11 @@ pub(super) fn popup_slider(
     r: R,
     at: (f32, f32),
     t: f32,
-    outside: Hit,
-    track: Hit,
-    steps: Option<[Hit; 4]>,
+    (outside, track, steps): (Hit, Hit, Option<[Hit; 4]>),
+    th: &Theme,
 ) {
+    let [rim, fill, ink] =
+        [th.pick(STEPPER_RIM, th.track), th.pick(STEPPER_FILL, th.bar), th.pick(STEPPER_INK, th.icon)];
     let p = 1.0 / 1.5;
     let (left, top) = (at.0 / 1.5, at.1 / 1.5);
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + left + x * p, r.y + top + y * p, w * p, h * p);
@@ -6236,13 +6282,13 @@ pub(super) fn popup_slider(
     for (d, a) in [(4.0, 0x1800_0000u32), (3.0, 0x2000_0000), (2.0, 0x2800_0000), (1.0, 0x3000_0000)] {
         out.rect_a(R::new(panel.x + d * p, panel.y + d * p, panel.w, panel.h), a, 0.0);
     }
-    out.rect(panel, STEPPER_RIM);
-    out.rect(panel.inset(p), STEPPER_FILL);
+    out.rect(panel, rim);
+    out.rect(panel.inset(p), fill);
     out.hit(panel, Hit::Block);
     // the slider
     let bar = at(15.0, 12.0, 6.0, 90.0);
-    out.round(bar, STEPPER_RIM, 3.0 * p);
-    out.disc(bar.x + bar.w / 2.0, bar.bottom() - t.clamp(0.0, 1.0) * bar.h, 9.0 * p, STEPPER_INK);
+    out.round(bar, rim, 3.0 * p);
+    out.disc(bar.x + bar.w / 2.0, bar.bottom() - t.clamp(0.0, 1.0) * bar.h, 9.0 * p, ink);
     out.hit(R::new(bar.x - 9.0 * p, bar.y, bar.w + 18.0 * p, bar.h), track);
     let Some(steps) = steps else { return };
     // the buttons: their chevrons' tops (px from the popup's top)
@@ -6250,8 +6296,8 @@ pub(super) fn popup_slider(
         let (x0, x1, xm) = (r.x + left + 35.0 * p, r.x + left + 45.0 * p, r.x + left + 40.0 * p);
         let (yt, yb) = (r.y + top + (y + 0.5) * p, r.y + top + (y + 5.5) * p);
         let (tip, foot) = if up { (yt, yb) } else { (yb, yt) };
-        out.line(x0, foot, xm, tip, STEPPER_INK, p);
-        out.line(xm, tip, x1, foot, STEPPER_INK, p);
+        out.line(x0, foot, xm, tip, ink, p);
+        out.line(xm, tip, x1, foot, ink, p);
     };
     for ((y0, h, ys, up), hit) in [
         (1.0, 30.0, &[11.0, 19.0][..], true),
@@ -6369,7 +6415,7 @@ fn colour_gamut(out: &mut Out, area: R, r: R, g: &ColourGamut, th: &Theme, field
     }
     let steps = [0u8, 1, 2, 3].map(|k| Hit::Toggle(ToggleId::GamutStep(k)));
     let hits = (Hit::Toggle(ToggleId::GamutPopup), Hit::Slider(SliderId::GamutMargin), steps);
-    slider_popup(out, r, g.popup, g.place(), hits);
+    slider_popup(out, r, g.popup, g.place(), hits, th);
 }
 
 #[cfg(test)]

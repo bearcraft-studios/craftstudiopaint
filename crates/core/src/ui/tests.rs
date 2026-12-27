@@ -31,6 +31,7 @@ mod keys1;
 mod lapse1;
 mod layouts1;
 mod licences;
+mod light1;
 mod menuplace1;
 mod menutext1;
 mod mobile1;
@@ -10811,15 +10812,15 @@ fn the_tablet_apps_short_tool_group_list_shows_short_rows_as_measured() {
     for (y, want) in [(342.0, 0x434343), (343.0, 0x5A5A5A), (352.0, 0x5A5A5A), (353.0, 0x434343)] {
         assert_eq!(at(&shapes, 596.0, y), want, "the thumb at {y}");
     }
-    // whole rows again once the list has room for one (ours: where it changes isn't measured)
+    // whole rows again once the list has room for them all (ours: where it changes isn't measured)
     let full = layout::Metrics::of(layout::InterfaceSize::Touch).sub_row;
     assert!((super::palettes::TABLET_SUB_ROW_SHORT * 2.5 - 60.0).abs() < 1e-4);
-    assert_eq!(super::palettes::sub_row_pitch(full, true, 72.0 / 2.5), 60.0 / 2.5);
-    assert_eq!(super::palettes::sub_row_pitch(full, true, full - 0.01), 60.0 / 2.5);
-    assert_eq!(super::palettes::sub_row_pitch(full, true, full), full);
-    assert_eq!(super::palettes::sub_row_pitch(full, true, 1007.0 / 2.5), full);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, 72.0 / 2.5, 8), 60.0 / 2.5);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, full - 0.01, 1), 60.0 / 2.5);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, full, 1), full);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, 1007.0 / 2.5, 8), full);
     // the desktop keeps whole rows in any list
-    assert_eq!(super::palettes::sub_row_pitch(full, false, 10.0), full);
+    assert_eq!(super::palettes::sub_row_pitch(full, false, 10.0, 8), full);
 }
 
 #[test]

@@ -341,6 +341,33 @@ pub const PM_CHOSEN: u32 = 0x606A80;
 pub const PM_NUMBER: u32 = 0xDADADA;
 /// The open page's ground's rim (GUESS: a lighter line, its colour ours).
 pub const PM_OPEN_RIM: u32 = 0xA9AFBB;
+
+/// The page manager's colours, in the order above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManagerLook {
+    pub back: u32,
+    pub cell: u32,
+    pub line: u32,
+    pub shadow: u32,
+    pub chosen: u32,
+    pub number: u32,
+    pub open_rim: u32,
+}
+
+/// Those in `th` (the light interface's not measured there, GUESS: its canvas window's ground, its
+/// lists' and its chosen rows').
+pub fn manager_look(th: &Theme) -> ManagerLook {
+    ManagerLook {
+        back: th.pick(PM_BACK, th.surround),
+        cell: th.pick(PM_CELL, th.list),
+        line: th.pick(PM_LINE, th.divider),
+        shadow: th.pick(PM_SHADOW, 0xB2B2B2),
+        chosen: th.pick(PM_CHOSEN, th.chosen_row),
+        number: th.pick(PM_NUMBER, th.text),
+        open_rim: th.pick(PM_OPEN_RIM, 0x6E8FB2),
+    }
+}
+
 /// The first cell's distance from the area's corner, the gap between cells, a page's distance
 /// from its cell's side, the gap between a spread's pages, its distance from the cell's top and
 /// the room under it for its number (measured: 8, 17, 14, 15, 29 and 30 px).
@@ -496,8 +523,9 @@ pub fn draw_manager(
     density: f32,
     th: &Theme,
 ) -> f32 {
+    let look = manager_look(th);
     let (foot, view) = if bar { area.split_bottom(PM_BAR) } else { (R::new(area.x, area.bottom(), area.w, 0.0), area) };
-    out.rect(view, PM_BACK);
+    out.rect(view, look.back);
     out.hit(view, Hit::Scroll(ScrollId::Pages));
     out.hit(view, Hit::PageArea);
     let (cells, height) = lay_out(&w.work, view, w.zoom, scroll, column);
@@ -509,22 +537,22 @@ pub fn draw_manager(
         }
         // its line along the top and left, its shadow under and to the right (a strip's join)
         if !w.work.webtoon {
-            out.rect(R::new(cell.x - px, cell.y - px, cell.w + px, px), PM_LINE);
-            out.rect(R::new(cell.x - px, cell.y, px, cell.h), PM_LINE);
-            out.rect(R::new(cell.right(), cell.y + 2.0 * px, 4.0 * px, cell.h), PM_SHADOW);
-            out.rect(R::new(cell.x + 2.0 * px, cell.bottom(), cell.w, 4.0 * px), PM_SHADOW);
+            out.rect(R::new(cell.x - px, cell.y - px, cell.w + px, px), look.line);
+            out.rect(R::new(cell.x - px, cell.y, px, cell.h), look.line);
+            out.rect(R::new(cell.right(), cell.y + 2.0 * px, 4.0 * px, cell.h), look.shadow);
+            out.rect(R::new(cell.x + 2.0 * px, cell.bottom(), cell.w, 4.0 * px), look.shadow);
         }
-        out.rect(*cell, PM_CELL);
+        out.rect(*cell, look.cell);
         for p in pages {
             if w.work.selected.contains(&p.file) {
-                out.rect(p.ground, PM_CHOSEN);
+                out.rect(p.ground, look.chosen);
                 if open == Some(p.file) {
-                    out.outline(p.ground, PM_OPEN_RIM, px, 0.0);
+                    out.outline(p.ground, look.open_rim, px, 0.0);
                 }
             }
             // (a strip's pages have theirs once all are drawn: the next page covered some)
             if !w.work.webtoon {
-                out.rect(R::new(p.page.x - px, p.page.y - px, p.page.w + 2.0 * px, p.page.h + 2.0 * px), PM_LINE);
+                out.rect(R::new(p.page.x - px, p.page.y - px, p.page.w + 2.0 * px, p.page.h + 2.0 * px), look.line);
             }
             out.rect(p.page, 0xFFFFFF);
             if let Some((id, version)) = pictures.get(p.file) {
@@ -543,14 +571,14 @@ pub fn draw_manager(
                 out.unclip();
             }
             for (n, b) in &p.numbers {
-                out.text(*b, n.to_string(), TEXT, PM_NUMBER, Align::Centre);
+                out.text(*b, n.to_string(), TEXT, look.number, Align::Centre);
             }
             out.hit(p.ground, Hit::Page(p.file.min(u16::MAX as usize) as u16));
         }
     }
     if w.work.webtoon {
         for line in webtoon::joins(&cells, density) {
-            out.rect(line, PM_LINE);
+            out.rect(line, look.line);
         }
     }
     // where a dragged page would land: a line before the cell under the pointer (ours)
@@ -566,19 +594,19 @@ pub fn draw_manager(
     }
     out.unclip();
     if bar {
-        out.rect(foot, 0x434343);
+        out.rect(foot, th.pick(0x434343, th.header));
         out.hit(foot, Hit::Block);
         let left = R::new(foot.x, foot.y, (foot.w).min(300.0 / 1.5), foot.h);
-        out.rect(left, 0x4E4E4E);
+        out.rect(left, th.bar);
         let b = |x: f32| R::new(foot.x + x / 1.5 - 9.0, foot.y + (foot.h - 18.0) / 2.0, 18.0, 18.0);
         // (measured at 150 %: the wedge from 452 to 551 px, -, + at 578 and 620, Fit to Navigator at 665, 3D
         // Preview for Binding at 712; the wedge ours as the canvas's)
         let wedge = R::new(foot.x + 6.0 / 1.5, foot.y + 6.0 / 1.5, 99.0 / 1.5, foot.h - 12.0 / 1.5);
-        out.rect(wedge, 0x222222);
+        out.rect(wedge, th.pick(0x222222, th.track));
         let k = ((w.zoom - PM_ZOOM.0) / (PM_ZOOM.1 - PM_ZOOM.0)).clamp(0.0, 1.0);
         out.rect(
             R::new(wedge.x + k * (wedge.w - 4.0 * px), wedge.y - 2.0 * px, 4.0 * px, wedge.h + 4.0 * px),
-            0x8A8A8A,
+            th.pick(0x8A8A8A, 0x6B6B6B),
         );
         for (x, icon, action, live) in [
             (578.0 - 440.0 + 6.0, Icon::ZoomOut, Some(StoryAction::Zoom(false)), true),
@@ -588,7 +616,7 @@ pub fn draw_manager(
         ] {
             let r = b(x);
             if action == Some(StoryAction::Fit) && w.fit {
-                out.rect(r.inset(-2.0), 0x677187);
+                out.rect(r.inset(-2.0), th.chosen);
             }
             out.icon(r, icon, 14.0, if live { th.icon } else { th.icon_disabled });
             if let Some(a) = action {

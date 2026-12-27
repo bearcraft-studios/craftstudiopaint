@@ -287,6 +287,7 @@ impl Shared {
         let shown = crate::paint::over::ShownInterface {
             field: frame.field.clone(),
             navigation_bar: frame.navigation_bar,
+            light: st.ui.theme() == crate::ui::ThemeKind::Light,
             later: false,
             revision: st.ui.shown_revision(&st.editor, &st.touches),
             asks: st.ui.asks(),

@@ -455,6 +455,8 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
     if crate::ui::docking::apply_tree(w, v) {
         return;
     }
+    // (a palette renamed since: under its name of now)
+    let name_now = |name: &str| Palette::named(name).map_or(name, |p| p.name()).to_owned();
     let apply_side = |cols: &mut [crate::ui::layout::Column], list: Option<&Vec<Value>>| {
         let Some(list) = list else { return };
         if list.len() != cols.len() {
@@ -473,7 +475,7 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
             let names = |bv: &Value, key: &str| -> Option<Vec<String>> {
                 bv.get(key)
                     .and_then(Value::as_array)
-                    .map(|t| t.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .map(|t| t.iter().filter_map(Value::as_str).map(name_now).collect())
             };
             // the same booths: each holding the same palettes (kept before palettes could be hidden,
             // the ones it shows at first; a palette hidden at first that came after the kept list

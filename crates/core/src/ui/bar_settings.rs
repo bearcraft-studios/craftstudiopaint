@@ -19,10 +19,7 @@
 //! it from 137 px in, 34 apart.
 
 use super::Ui;
-use super::dialog::{
-    ASK_BODY, ASK_BUTTON, ASK_DEFAULT, ASK_DEFAULT_TEXT, ASK_FRAME, ASK_RIM, ASK_TITLE, CLOSE_INK, TABLET_FRAME,
-    TABLET_TEXT,
-};
+use super::dialog::{CLOSE_INK, TABLET_FRAME, TABLET_TEXT, ask_look};
 use super::draw::{Align, GLYPH_SCALE, Out, R};
 use super::hits::{Action, ChoiceId, Hit, ScrollId};
 use super::icons::Icon;
@@ -103,10 +100,10 @@ pub const INFO_CORNER: f32 = 15.25;
 /// The info mark in the square `b` (measured 70 px at 2.5 a unit, `#B2B2B2`): an "i" cut out of it in
 /// `cut`, the dialog's grey under it: its dot 11 px round from 29.5 px in and 9.5 down, its stem 10 x
 /// 35 px from 30 in and 25 down.
-pub(crate) fn info_mark(out: &mut Out, b: R, cut: u32) {
+pub(crate) fn info_mark(out: &mut Out, b: R, cut: u32, th: &Theme) {
     let k = b.w / 70.0;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(b.x + x * k, b.y + y * k, w * k, h * k);
-    out.round(b, INFO, INFO_CORNER * k);
+    out.round(b, th.pick(INFO, th.icon), INFO_CORNER * k);
     out.round(at(29.5, 9.5, 11.0, 11.0), cut, 5.5 * k);
     out.rect(at(30.0, 25.0, 10.0, 35.0), cut);
 }
@@ -225,8 +222,9 @@ pub(crate) fn draw_question(out: &mut Out, r: R, lines: &[String], th: &Theme) {
     out.hit(r, Hit::Block);
     let (b, buttons) = restore_rects(r);
     out.rect_a(R::new(b.x + 3.0, b.y + 3.0, b.w, b.h), 0x5000_0000, 2.0);
-    out.rect(b, ASK_BODY);
-    out.outline(b, ASK_RIM, 1.0, 0.0);
+    let look = ask_look(th);
+    out.rect(b, look.body);
+    out.outline(b, look.rim, 1.0, 0.0);
     out.hit(b, Hit::Block);
     for (k, line) in lines.iter().enumerate() {
         out.text(R::new(b.x + 16.0, b.y + 14.0 + 22.0 * k as f32, b.w - 32.0, 20.0), line, TEXT, th.text, Align::Left);
@@ -234,8 +232,12 @@ pub(crate) fn draw_question(out: &mut Out, r: R, lines: &[String], th: &Theme) {
     for ((label, action, yes), at) in
         [("Yes", Action::DialogOk, true), ("No", Action::DialogCancel, false)].into_iter().zip(buttons)
     {
-        out.round(at, if yes { ASK_DEFAULT } else { ASK_BUTTON }, 2.0);
-        out.text(at, label, TEXT, if yes { ASK_DEFAULT_TEXT } else { th.text }, Align::Centre);
+        out.round(at, if yes { look.default } else { look.button }, 2.0);
+        if th.is_light() {
+            // (white on the light grey: its rim tells it is a button)
+            out.outline(at, look.rim, 1.0, 2.0);
+        }
+        out.text(at, label, TEXT, if yes { look.default_text } else { th.text }, Align::Centre);
         out.hit(at, Hit::Act(action));
     }
 }
@@ -524,11 +526,12 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     let l = if tablet { DEVICE_LINE } else { 1.0 / 1.5 };
     let ts = if tablet { TABLET_TEXT } else { TEXT };
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
-    out.rect(r, ASK_FRAME);
+    let colours = ask_look(th);
+    out.rect(r, colours.frame);
     let frame = if tablet { TABLET_FRAME } else { 1.0 };
-    out.rect(R::new(r.x + frame, r.y + u(60.0), r.w - 2.0 * frame, r.h - u(60.0) - frame), ASK_BODY);
+    out.rect(R::new(r.x + frame, r.y + u(60.0), r.w - 2.0 * frame, r.h - u(60.0) - frame), colours.body);
     // the title once, lighter than the other dialogs' bold ones (measured)
-    out.text(at(0.0, 0.0, SIZE.0, 60.0), d.bar.title(), TITLE_TEXT, ASK_TITLE, Align::Centre);
+    out.text(at(0.0, 0.0, SIZE.0, 60.0), d.bar.title(), TITLE_TEXT, colours.title, Align::Centre);
     // the close mark (measured: 23 px of ink)
     let close = at(SIZE.0 - CLOSE_MID.0 - 30.0, CLOSE_MID.1 - 25.0, 60.0, 50.0);
     out.icon(close, Icon::Close, u(23.0) / (GLYPH_SCALE * CLOSE_INK), th.icon);
@@ -538,16 +541,22 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     let listing = ui.popup.as_ref().is_some_and(|p| p.choice == ChoiceId::BarSource);
     // (the fill's corners in the rim: the tablet's as measured, the desktop's the rim's less its width)
     let inner = if tablet { u(CORNER_IN) } else { u(CORNER) - l };
-    out.round(source, ASK_RIM, u(CORNER));
+    out.round(source, colours.rim, u(CORNER));
     // (the tablet's lit while listing by `build::light_list_box`, as measured)
-    out.round(source.inset(l), if listing && !tablet { th.chosen } else { ASK_BUTTON }, inner);
+    out.round(source.inset(l), if listing && !tablet { th.chosen } else { colours.button }, inner);
     let name = SOURCES.get(d.source).copied().unwrap_or(SOURCES[0]);
     out.text(at(38.0, 85.0, 464.0, 63.0), name, ts, th.text, Align::Centre);
     if tablet {
-        list_chevron(out, source.right() - u(LIST_CHEVRON_BOX[1]), source.y + source.h / 2.0, 1.0, 0xBFBFBF);
+        list_chevron(
+            out,
+            source.right() - u(LIST_CHEVRON_BOX[1]),
+            source.y + source.h / 2.0,
+            1.0,
+            th.pick(0xBFBFBF, th.icon),
+        );
     } else {
         let mark = at(538.0 - 22.5 - 20.0, 85.0, 40.0, 63.0);
-        out.icon(mark, Icon::ChevronDown, u(27.0) / (GLYPH_SCALE * 9.6 / 24.0), 0xBFBFBF);
+        out.icon(mark, Icon::ChevronDown, u(27.0) / (GLYPH_SCALE * 9.6 / 24.0), th.pick(0xBFBFBF, th.icon));
     }
     out.hit(source, Hit::Choice(ChoiceId::BarSource));
     button(out, at(788.0, 85.0, 400.0, 63.0), "Close", Look::Default, Some(Action::DialogCancel), ts, (l, inner), th);
@@ -586,7 +595,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
         // already in by its lines' 47 px; a menu's own line right across)
         let next = rows.get(i + 1).map_or(row.depth, |n| n.depth);
         let line_in = if next == 0 { 0.0 } else { u(LINE_IN + INDENT * f32::from(next)) };
-        out.rect(R::new(view.x + line_in, y + u(ROW), width - line_in, l), TREE_LINE);
+        out.rect(R::new(view.x + line_in, y + u(ROW), width - line_in, l), th.pick(TREE_LINE, th.divider));
         out.hit(box_, Hit::BarRow(u16::try_from(i).unwrap_or(u16::MAX)));
     }
     out.unclip();
@@ -622,7 +631,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
         th,
     );
     // the note: an "i" cut out of a rounded square, three lines after it
-    info_mark(out, at(43.0, 1178.0, 70.0, 70.0), ASK_BODY);
+    info_mark(out, at(43.0, 1178.0, 70.0, 70.0), colours.body, th);
     let note = match d.bar {
         Bar::Launcher => &LAUNCHER_NOTE,
         Bar::QuickAccess => &QUICK_NOTE,
@@ -670,17 +679,18 @@ pub(crate) fn list_chevron(out: &mut Out, cx: f32, cy: f32, scale: f32, ink: u32
 fn button(out: &mut Out, b: R, label: &str, look: Look, action: Option<Action>, ts: f32, line: (f32, f32), th: &Theme) {
     let corner = CORNER / 2.5;
     let (l, inner) = line;
+    let colours = ask_look(th);
     match look {
-        Look::Greyed => out.round(b, GREYED, corner),
+        Look::Greyed => out.round(b, th.pick(GREYED, th.tablet_greyed), corner),
         Look::Default | Look::Lit => {
-            out.round(b, ASK_RIM, corner);
-            out.round(b.inset(l), if look == Look::Default { ASK_DEFAULT } else { ASK_BUTTON }, inner);
+            out.round(b, colours.rim, corner);
+            out.round(b.inset(l), if look == Look::Default { colours.default } else { colours.button }, inner);
         }
     }
     let ink = match look {
-        Look::Default => ASK_DEFAULT_TEXT,
+        Look::Default => colours.default_text,
         Look::Lit => th.text,
-        Look::Greyed => GREYED_TEXT,
+        Look::Greyed => th.pick(GREYED_TEXT, th.text_disabled),
     };
     out.text(b, label, ts, ink, Align::Centre);
     if let Some(a) = action {
