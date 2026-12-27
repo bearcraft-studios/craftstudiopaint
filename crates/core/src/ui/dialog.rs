@@ -3056,6 +3056,12 @@ impl Dialog {
     pub fn rect_on(&self, area: R, lift: f32, tablet: bool) -> R {
         let (w, h) = match self {
             Dialog::Preferences { .. } if tablet && prefs_narrow(area.w) => PREFS_NARROW,
+            // (a line longer than the box goes on under it, the box as much taller)
+            Dialog::Message(m) => {
+                let (w, h) = self.size();
+                let w = w.min(area.w);
+                (w, h + (message_lines(m, w, tablet).len() - 1) as f32 * LINE)
+            }
             _ => self.size_on(tablet),
         };
         let r = area.centred(w.min(area.w), h.min(area.h));
@@ -3951,7 +3957,7 @@ impl Dialog {
                 // the tablet's words and default button as its questions' (measured: 200 x 50 px,
                 // rimmed, rounded, the default's blue)
                 let (foot, text) = body.split_bottom(28.0);
-                out.text(text, m.clone(), TABLET_TEXT, th.text, Align::Centre);
+                lines(out, text, &message_lines(m, r.w, true), TABLET_TEXT, th.text, Align::Centre);
                 let ok = foot.centred(TABLET_ASK_BUTTON.0, TABLET_ASK_BUTTON.1);
                 // (on whole pixels, its rim crisp)
                 let l = super::layout::DEVICE_LINE;
@@ -3962,10 +3968,28 @@ impl Dialog {
             }
             Dialog::Message(m) => {
                 let (foot, text) = body.split_bottom(28.0);
-                out.text(text, m.clone(), TEXT, th.text, Align::Centre);
+                lines(out, text, &message_lines(m, r.w, false), TEXT, th.text, Align::Centre);
                 button(out, foot.centred(88.0, 26.0), "OK", Action::DialogOk, true);
             }
         }
+    }
+}
+
+/// How far under one another a text's lines are.
+const LINE: f32 = 15.0;
+
+/// A notice's text in the lines it takes in a box `w` units wide.
+fn message_lines(text: &str, w: f32, tablet: bool) -> Vec<String> {
+    let size = if tablet { TABLET_TEXT } else { TEXT };
+    // (the box's body's margins, and some room)
+    super::mobile::form::wrapped_at(text, size, w - 40.0)
+}
+
+/// `text`'s lines about the middle of `r`.
+fn lines(out: &mut Out, r: R, text: &[String], size: f32, colour: u32, align: Align) {
+    let up = (text.len().max(1) - 1) as f32 * LINE / 2.0;
+    for (i, line) in text.iter().enumerate() {
+        out.text(R::new(r.x, r.y - up + i as f32 * LINE, r.w, r.h), line.clone(), size, colour, align);
     }
 }
 
@@ -4082,7 +4106,7 @@ fn prompt_buttons(out: &mut Out, r: R, line: &str, buttons: &[(&str, Action, boo
     let icon = R::new(r.x + ix, body.y + iy, is, is);
     out.icon(icon, super::icons::Icon::Question, is, th.icon);
     let line_r = R::new(r.x + PROMPT_TEXT_X, icon.y, body.right() - r.x - PROMPT_TEXT_X, is);
-    out.text(line_r, line, TEXT, th.text, Align::Left);
+    lines(out, line_r, &super::mobile::form::wrapped_at(line, TEXT, line_r.w), TEXT, th.text, Align::Left);
     let (bw, bh) = PROMPT_BUTTON;
     let n = buttons.len() as f32;
     let mut x = body.right() - PROMPT_MARGIN - n * bw - (n - 1.0).max(0.0) * PROMPT_GAP;
@@ -4286,7 +4310,9 @@ fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<Never>, buttons: &[
     out.hit(close, Hit::Act(Action::DialogCancel));
     out.rect(at(3.0, 60.0, w - 6.0, h - 63.0), ASK_BODY);
     out.icon(at(67.5 - 37.0, 126.5 - 37.0, 74.0, 74.0), super::icons::Icon::Question, u(74.0), th.icon);
-    out.text(at(135.0, 104.0, w - 150.0, 40.0), line, TABLET_TEXT, th.text, Align::Left);
+    // (a line longer than the screen is wide goes on under it)
+    let words = at(135.0, 104.0, w - 150.0, 40.0);
+    lines(out, words, &super::mobile::form::wrapped_at(line, TABLET_TEXT, words.w), TABLET_TEXT, th.text, Align::Left);
     let tick = at(28.0, 195.0, 40.0, 40.0);
     let words = at(74.0, 195.0, 250.0, 40.0);
     match never {

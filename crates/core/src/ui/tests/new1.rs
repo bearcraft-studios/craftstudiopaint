@@ -366,3 +366,39 @@ fn new_keeps_all_its_rows_on_a_low_screen() {
         }
     }
 }
+
+/// A notice or a question longer than the screen is wide is read whole: it goes on in more lines, all
+/// inside its box and clear of its buttons.
+#[test]
+fn a_long_notice_is_read_whole() {
+    let long = opening::unopened("A drawing with a rather long name, kept twice (2).craft", "", true);
+    for (tablet, w, h) in [(true, 1138.0, 711.0), (true, 640.0, 1024.0), (false, 1280.0, 672.0)] {
+        let mut r = if tablet { Rig::tablet(w, h) } else { Rig::new(LayoutKind::Desktop) };
+        r.ui.set_window(&mut r.e, w, h, 1.0, [0.0; 4]);
+        for d in [Dialog::Message(long.clone()), Dialog::ChangedOutside { why: long.clone(), work: false }] {
+            let button = if matches!(d, Dialog::Message(_)) { Action::DialogOk } else { Action::DialogDiscard };
+            r.ui.dialog = Some(d.clone());
+            let foot = r.rect(Hit::Act(button));
+            let bounds = d.rect_on(r.ui.area, r.ui.dialog_lift(), tablet);
+            let (mut said, mut low) = (Vec::new(), 0.0_f32);
+            for s in r.frame().shapes {
+                if let Shape::Text { x, y, w, h, text, size, align, .. } = s
+                    && !text.is_empty()
+                    && long.contains(&text)
+                {
+                    let wide = build::text_width(&text, size);
+                    let left = if align == Align::Centre { x + (w - wide) / 2.0 } else { x };
+                    assert!(left >= bounds.x && left + wide <= bounds.right(), "{w}: {text} is cut off");
+                    low = low.max(y + h / 2.0 + size / 2.0);
+                    said.push(text);
+                }
+            }
+            assert_eq!(said.join(" "), long, "{w}, tablet {tablet}");
+            assert!(low <= foot.y, "{w}, tablet {tablet}: {low} runs into {foot:?}");
+        }
+    }
+    // a short one as it was: one line
+    let d = Dialog::Message("Saved.".to_owned());
+    let area = R::new(0.0, 0.0, 1138.0, 711.0);
+    assert_eq!((d.rect_on(area, 0.0, true).w, d.rect_on(area, 0.0, true).h), (380.0, 150.0));
+}
