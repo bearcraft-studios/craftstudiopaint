@@ -1093,6 +1093,14 @@ fn onion_form(
 
 /// New's animation work's size (measured: 1359 x 1297 px at 150 %).
 pub const NEW_ANIMATION_SIZE: (f32, f32) = (1359.0 / 1.5, 1297.0 / 1.5);
+/// Its form's top and foot, 150 % pixels from the dialog's top.
+const NEW_WORK: (f32, f32) = (270.0, 1236.0);
+
+/// The form's height and as much of it as shows in a dialog `h` units tall.
+pub(crate) fn new_work_scroll(h: f32) -> (f32, f32) {
+    let all = (NEW_WORK.1 - NEW_WORK.0) / 1.5;
+    (all, (all - (NEW_ANIMATION_SIZE.1 - h).max(0.0)).max(0.0))
+}
 
 /// The preset list's names (measured), Custom last.
 pub fn preset_names() -> Vec<String> {
@@ -1242,7 +1250,17 @@ pub fn draw_new(
     let unit = at(1262.0, 224.0, 74.0, 38.0);
     out.round(unit, th.field, 2.0);
     out.text(unit, "px".to_owned(), TEXT, th.text, Align::Centre);
-    draw_work(out, r, w, th, typing);
+    // on a screen lower than the dialog the form scrolls, and what is under it stays in the dialog
+    let low = (NEW_ANIMATION_SIZE.1 - r.h).max(0.0);
+    let at = |x: f32, y: f32, ww: f32, h: f32| R::new(r.x + u(x), r.y + u(y) - low, u(ww), u(h));
+    let (_, view) = new_work_scroll(r.h);
+    let form = R::new(r.x, r.y + u(NEW_WORK.0), r.w, view);
+    if low > 0.0 {
+        out.hit(form, Hit::Scroll(super::ScrollId::StoryDialog));
+    }
+    out.clip(form);
+    draw_work(out, R::new(r.x, r.y - if low > 0.0 { n.scroll } else { 0.0 }, r.w, r.h), w, th, typing);
+    out.unclip();
     out.text(at(23.0, 1252.0, 300.0, 26.0), "Record timelapse:".to_owned(), TEXT, th.text, Align::Left);
     let lapse = at(338.0, 1249.0, 269.0, 30.0);
     out.round(lapse, th.field, 2.0);

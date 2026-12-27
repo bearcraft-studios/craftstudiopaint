@@ -639,6 +639,20 @@ pub fn setup_for(trim: (f64, f64), bleed: f64, dpi: u32, expression: usize) -> P
 /// px, the view 967 px tall), units.
 pub const NEW_BODY: (f32, f32) = (1031.0 / 1.5, 967.0 / 1.5);
 
+/// How much a dialog of New's comic page (or Change project settings, `project`) `h` units tall lacks
+/// of its own height.
+fn new_low(project: bool, h: f32) -> f32 {
+    (if project { NEW_TALL[1] } else { NEW_TALL[0] } - h).max(0.0)
+}
+
+/// Their heights (measured), units.
+const NEW_TALL: [f32; 2] = [1297.0 / 1.5, 1264.0 / 1.5];
+
+/// The body's height and as much of it as shows in a dialog `h` units tall.
+pub(crate) fn new_body(project: bool, h: f32) -> (f32, f32) {
+    (NEW_BODY.0, (NEW_BODY.1 - new_low(project, h)).max(0.0))
+}
+
 pub const SIZE_LIST: u8 = 140;
 pub const BLEED_LIST: u8 = 141;
 pub const DPI_LIST: u8 = 142;
@@ -1133,7 +1147,10 @@ fn new_comic(out: &mut Out, r: R, n: &NewComic, th: &Theme, field: Option<FieldI
     }
     out.text(at(1217.0, 229.0 - up, 120.0, 30.0), "Unit:  mm", TEXT, th.text, Align::Left);
     // the body: two columns, scrolled
+    // (on a screen lower than the dialog less of it shows, and what is under it stays in the dialog)
+    let low = new_low(project, r.h);
     let body = at(23.0, 269.0 - up, 1313.0, 967.0 + if project { 42.0 } else { 0.0 });
+    let body = R::new(body.x, body.y, body.w, (body.h - low).max(0.0));
     out.rect(body, th.list);
     out.hit(body, Hit::Scroll(ScrollId::StoryDialog));
     out.clip(body);
@@ -1229,7 +1246,7 @@ fn new_comic(out: &mut Out, r: R, n: &NewComic, th: &Theme, field: Option<FieldI
     folio::rows(out, n, at, field, th);
     out.unclip();
     // Record timelapse under the body (not built)
-    let foot = if project { 1231.0 } else { 1264.0 };
+    let foot = if project { 1231.0 } else { 1264.0 } - low * 1.5;
     let name = R::new(r.x + 23.0 / 1.5, r.y + (foot - 15.0) / 1.5, 200.0 / 1.5, 20.0);
     out.text(name, "Record timelapse:", TEXT, th.text, Align::Left);
     let off = R::new(r.x + 338.0 / 1.5, r.y + (foot - 14.0) / 1.5, 269.0 / 1.5, 28.0 / 1.5);

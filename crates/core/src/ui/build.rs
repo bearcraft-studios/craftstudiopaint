@@ -561,10 +561,25 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 // New's comic page's body scrolled as the wheel or a drag left it
                 let mut s = (**s).clone();
                 if let super::story::StoryDialog::New(n) = &mut s {
-                    n.scroll = ui.scroll.get(&super::ScrollId::StoryDialog).copied().unwrap_or(0.0);
+                    let h = d.rect_on(ui.area, ui.dialog_lift(), !ui.desktop).h;
+                    let (all, view) = super::story::new_body(n.project.is_some(), h);
+                    ui.extents.insert(super::ScrollId::StoryDialog, (all, view));
+                    let at = ui.scroll.entry(super::ScrollId::StoryDialog).or_insert(0.0);
+                    // (a screen turned may show more of it)
+                    *at = at.clamp(0.0, (all - view).max(0.0));
+                    n.scroll = *at;
                 }
-                ui.extents.insert(super::ScrollId::StoryDialog, super::story::NEW_BODY);
                 super::Dialog::Story(Box::new(s)).draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop);
+            }
+            // New's animation form, on a screen lower than the dialog, the same way
+            super::Dialog::NewCanvas(n) if n.animation.is_some() => {
+                let h = d.rect_on(ui.area, ui.dialog_lift(), !ui.desktop).h;
+                let (all, view) = super::animation::new_work_scroll(h);
+                ui.extents.insert(super::ScrollId::StoryDialog, (all, view));
+                let at = ui.scroll.entry(super::ScrollId::StoryDialog).or_insert(0.0);
+                *at = at.clamp(0.0, (all - view).max(0.0));
+                let n = super::NewCanvas { scroll: *at, ..n.clone() };
+                super::Dialog::NewCanvas(n).draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop);
             }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }

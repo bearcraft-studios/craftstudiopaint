@@ -1509,6 +1509,7 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
             user: Default::default(),
             animation: None,
             phone: false,
+            scroll: 0.0,
         };
         // (a unit kept without its lengths shows the pixels in it)
         last.set_unit(unit);
@@ -1685,6 +1686,7 @@ mod tests {
                 user: Default::default(),
                 animation: None,
                 phone: false,
+                scroll: 0.0,
             });
             if let Some(c) = ui.work.column_mut(crate::ui::Side::Left, 1) {
                 c.width = 250.0;

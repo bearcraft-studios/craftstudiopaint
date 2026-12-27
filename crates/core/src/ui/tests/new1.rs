@@ -315,3 +315,54 @@ fn a_canvas_too_large_for_the_device_is_told_and_not_made() {
     ok(&mut r);
     assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m.contains("12000 x 17000")), "{:?}", r.ui.dialog);
 }
+
+/// New on a screen lower than it is (a tablet on its side, a laptop): Record timelapse stays in the
+/// dialog, under everything else, and what doesn't fit of the comic's and the animation's form scrolls
+/// into it.
+#[test]
+fn new_keeps_all_its_rows_on_a_low_screen() {
+    let lapse = Hit::Choice(ChoiceId::NewTimelapse);
+    for (tablet, w, h) in [(true, 1138.0, 711.0), (true, 1024.0, 640.0), (false, 1280.0, 672.0), (false, 1366.0, 728.0)]
+    {
+        let mut r = if tablet { Rig::tablet(w, h) } else { Rig::new(LayoutKind::Desktop) };
+        r.ui.set_window(&mut r.e, w, h, 1.0, [0.0; 4]);
+        for properties in [false, true] {
+            let what = format!("{w} x {h}, tablet {tablet}, properties {properties}");
+            let d =
+                if properties { Dialog::canvas_properties(r.e.document(), 0) } else { Dialog::new_canvas("x", None) };
+            r.ui.dialog = Some(d);
+            let row = r.rect(lapse);
+            assert!(row.h > 17.0 && row.bottom() <= h - 2.0, "{what}: {row:?}");
+            let foot = dialog::NEW_ANIMATION_NOTE[1];
+            let shapes = r.frame().shapes;
+            let at = |words: &str| {
+                let found = shapes.iter().find_map(|s| match s {
+                    Shape::Text { text, y, h, .. } if text == words => Some((*y, *y + *h)),
+                    _ => None,
+                });
+                found.unwrap_or_else(|| panic!("{what}: no {words}"))
+            };
+            assert!(at(foot).1 < row.y, "{what}: the note runs into the timelapse's row");
+            let order = ["Embedded profile:", "About color profiles", "Create animated illustration", foot];
+            for pair in order.windows(2) {
+                assert!(at(pair[0]).0 + 10.0 < at(pair[1]).0, "{what}: {pair:?}");
+            }
+        }
+        // the animation's and the comic's forms: all of them comes up by the wheel
+        r.ui.dialog = Some(Dialog::new_canvas("x", None));
+        r.ui.act(&mut r.e, &mut r.t, Action::Anim(animation::AnimAction::NewKind(5)));
+        assert!(r.rect(lapse).bottom() <= h - 2.0, "{w} x {h}: the animation's timelapse");
+        for comic in [false, true] {
+            if comic {
+                r.ui.act(&mut r.e, &mut r.t, Action::Story(story::StoryAction::Kind(2)));
+            }
+            r.frame();
+            for _ in 0..40 {
+                r.ui.wheel(w / 2.0, h / 2.0, -1.0);
+            }
+            let (all, view) = r.ui.extents[&ScrollId::StoryDialog];
+            let gone = r.ui.scroll[&ScrollId::StoryDialog];
+            assert!((gone - (all - view)).abs() < 0.5 && gone > 100.0, "{w} x {h}, comic {comic}: {gone}");
+        }
+    }
+}

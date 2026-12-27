@@ -139,6 +139,8 @@ pub struct NewCanvas {
     pub animation: Option<crate::editor::animating::AnimationWork>,
     /// Opened in the phone layout: the Preset list holds the phone's stock presets ([`PHONE_PRESETS`]).
     pub phone: bool,
+    /// How far the animation's form is scrolled on a screen lower than the dialog, units (as it is drawn).
+    pub scroll: f32,
 }
 
 /// A length to hundredths, as the dialog shows it (read: its messages give the range in other
@@ -175,6 +177,7 @@ impl NewCanvas {
             user: super::new_presets::UserPresets::default(),
             animation: None,
             phone: false,
+            scroll: 0.0,
         }
     }
 
@@ -4579,6 +4582,16 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let heading_room = |text: &str| super::build::text_width(text, ts) * if tablet { 1.0 } else { NEW_HEADING_FIT };
     // what the dialog lacks of its measured width, in the 150 % pixels `at` takes
     let short = (NEW_SIZE.0 - r.w).max(0.0) * 1.5;
+    // and of its height (ours: a screen lower than it is tall): the block's empty foot goes first, then
+    // room between its groups, so that Record timelapse stays in the dialog
+    let low = ((if tablet { TABLET_NEW_HEIGHT } else { NEW_SIZE.1 }) - r.h).max(0.0);
+    let spare = NEW_FOOT_ROOM + if props { PROPERTIES_UP[1] } else { 0.0 };
+    let closer = std::cell::Cell::new((low - spare).max(0.0));
+    let close_up = |most: f32| {
+        let by = closer.get().min(most);
+        closer.set(closer.get() - by);
+        lift.set(lift.get() + by);
+    };
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.bar);
     out.outline(r, th.menu_rim, if tablet { TABLET_FRAME } else { 1.0 }, 0.0);
@@ -4824,10 +4837,10 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let block = if tablet {
         let (top, foot) = TABLET_NEW_BLOCK;
         let x = TABLET_NEW_BLOCK_IN;
-        R::new(r.x + x, r.y + top - block_up, r.w - 2.0 * x, foot - top + block_up)
+        R::new(r.x + x, r.y + top - block_up, r.w - 2.0 * x, foot - top + block_up - low)
     } else {
         let b = at(22.0, 274.0, 960.0 - short, 732.0);
-        R::new(b.x, b.y, b.w, b.h + block_up)
+        R::new(b.x, b.y, b.w, b.h + block_up - low)
     };
     out.rect(block, th.list);
     let track = R::new(block.right() - NEW_TRACK, block.y, NEW_TRACK, block.h);
@@ -4936,6 +4949,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     if !props {
         check(out, 46.0, 595.5, false, "Template", not_yet, TABLET_NEW_CHECKS[1]);
     }
+    close_up(10.0);
     // the colour profile (ours sRGB: shown, not changeable)
     check(out, 31.0, 643.5, true, "Color profile", not_yet, TABLET_NEW_CHECKS[2]);
     rule(out, 160.0, 954.0 - short, 643.0);
@@ -4957,6 +4971,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.text(b, embed, ets, th.text, Align::Right);
     let value = at(300.0, 716.0 - embed_up * 1.5, 286.0, 24.0);
     out.text(value, "sRGB IEC61966-2.1", ts * embed_value_fit, th.text, Align::Centre);
+    close_up(20.0);
     // the link (the tablet's: blue, underlined, measured); it would go online: not built
     let link_up = if tablet { TABLET_NEW_LINK[0] * 1.5 } else { 0.0 };
     let link = at(46.0, 787.0 - link_up, 200.0, 24.0);
@@ -4970,6 +4985,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         out.rect(R::new(link.x, link.bottom() - 2.0, link_w, 1.0 / 1.5), NEW_LINK);
     }
     out.hit(R::new(link.x, link.y, link_w, link.h), Hit::Act(Action::NotYet));
+    close_up(12.0);
     // the animated illustration and its note (our words)
     check(out, 31.0, 843.5, false, "Create animated illustration", not_yet, TABLET_NEW_CHECKS[3]);
     rule(out, 265.0, 954.0 - short, 843.0);
@@ -4989,10 +5005,11 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     // the timelapse: its list lit, Off ours (no recording yet: the others say so); the tablet's words
     // at the block's left and the list 20 units tall, both measured (read: where New's stands in
     // Canvas Properties too)
-    lift.set(0.0);
+    lift.set(low);
     let timelapse = Some(Hit::Choice(ChoiceId::NewTimelapse));
     if tablet {
         let (y, h) = TABLET_NEW_TIMELAPSE;
+        let y = y - low;
         let words = R::new(block.x, r.y + y, px(337.0) - (block.x - r.x), h);
         out.text(words, "Record timelapse:", ts, th.text, Align::Left);
         dropdown(
@@ -5024,6 +5041,8 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
 /// units, the scroll tracks' grey).
 pub const NEW_SIZE: (f32, f32) = (1006.0 / 1.5, 1066.0 / 1.5);
 const NEW_TRACK: f32 = 5.2;
+/// The empty room under the animated illustration's note, but for a margin.
+const NEW_FOOT_ROOM: f32 = 60.0;
 /// How wide its groups' headings are set on the desktop, of their own width.
 pub(crate) const NEW_HEADING_FIT: f32 = 0.875;
 
