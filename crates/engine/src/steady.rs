@@ -1,31 +1,37 @@
-//! Stabilization on a tablet, where a pen's strokes are steadied as they come: each point of the
-//! line is the mean of the newest samples, their places and their pressures alike, so the line
-//! trails the pen by half that window.
+//! Stabilization, which steadies a stroke as it comes: each point of the line is the mean of the
+//! newest samples, their places and their pressures alike, so the line trails the pen by half that
+//! window.
 //!
-//! - **The window** counts samples, not time: 1.3 a level with a pen, 0.4 with a finger. A stroke
-//!   doesn't start with all of it but with half, 15 samples at most, and a sample widens it by half
-//!   a sample at most: a short quick stroke keeps the hand's corners at any level. A sample
-//!   older than a second no longer counts (a pen's).
+//! - **The window** counts samples, not time: one a level with a pen at a desk (measured), 1.3 with a
+//!   tablet's pen, 0.4 with its finger. A stroke doesn't start with all of it: at a desk with 2 samples
+//!   (measured), on a tablet with half the window, 15 at most. A sample widens it by half a sample at
+//!   most: a short quick stroke keeps the hand's corners at any level. A sample older than a second no
+//!   longer counts (a pen's).
 //! - **Adjust by speed**, "less when fast": the window widens more slowly the further the pen moves
 //!   from sample to sample, and narrows past a distance the level sets. "More when slow": low
 //!   levels go by the last 30 samples, from none, and widen up to 50 where they lie less than
 //!   2.5 screen pixels apart and run straight.
-//! - **While the pen is held** a thin line stabilized little is shown on to it, its end as wide as the
-//!   rest ([`Steady::trail`]); any other ends where it got to, half a window behind the pen.
 //! - **When a pen lifts** it counts as staying where it is without pressure: the line runs on to it
 //!   while the mean pressure falls to nothing. So the end thins as far as the sub tool's size
-//!   follows the pressure, and not at all where it doesn't. A finger has no pressure to lose: its
-//!   line runs on at its full width.
+//!   follows the pressure (measured at a desk: as the square root of what is left of half the window),
+//!   and not at all where it doesn't. A finger has no pressure to lose: its line runs on at its full
+//!   width.
+//! - **While the pen is held** at a desk, the line is shown on to it as the lift would lay it
+//!   (measured: the lift changes nothing). On a tablet a thin line stabilized little is shown on to it,
+//!   its end as wide as the rest ([`Steady::trail`]); any other ends where it got to, half a window
+//!   behind the pen.
 
 use std::collections::VecDeque;
 
 use crate::stroke::PathPoint;
 use crate::subtool::{Correction, StabilizationMode};
 
-/// Samples a level: a pen's, a finger's.
+/// Samples a level: those of a pen at a desk (measured), of a tablet's pen and of its finger.
+pub const DESK_SHARE: f32 = 1.0;
 pub const PEN_SHARE: f32 = 1.3;
 pub const FINGER_SHARE: f32 = 0.4;
-/// The widest window a stroke starts with, samples.
+/// The widest window a stroke starts with, samples: at a desk (measured), on a tablet.
+pub const DESK_FIRST_WINDOW: f32 = 2.0;
 pub const FIRST_WINDOW: f32 = 15.0;
 /// How much a sample widens the window, samples: at most; and in "more when slow" once more.
 const WIDENS: f32 = 0.5;
@@ -44,6 +50,35 @@ const LOWEST: f32 = -0.2;
 /// How far the line, shown on to a held pen, first goes on its own way: a share of the distance.
 const OWN_WAY: f32 = 0.67;
 
+/// What draws the stroke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    /// A pen at a desk.
+    DeskPen,
+    /// A tablet's pen.
+    Pen,
+    /// A finger on a tablet.
+    Finger,
+}
+
+impl Hand {
+    /// The samples of `level`'s window.
+    fn whole(self, level: u8) -> f32 {
+        let share = match self {
+            Hand::DeskPen => DESK_SHARE,
+            Hand::Pen => PEN_SHARE,
+            Hand::Finger => FINGER_SHARE,
+        };
+        (f32::from(level.min(100)) * share).round()
+    }
+
+    /// The window a stroke starts with, of the level's `whole`.
+    fn first_window(self, whole: f32) -> f32 {
+        let widest = if self == Hand::DeskPen { DESK_FIRST_WINDOW } else { FIRST_WINDOW };
+        if whole < 3.0 { whole } else { (whole / 2.0).floor().clamp(2.0, widest) }
+    }
+}
+
 /// How the window goes with the pen's speed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Goes {
@@ -52,10 +87,10 @@ enum Goes {
     MoreWhenSlow,
 }
 
-/// One stroke's stabilization on a tablet.
+/// One stroke's stabilization.
 #[derive(Clone, Debug)]
 pub struct Steady {
-    pen: bool,
+    hand: Hand,
     /// Screen pixels a canvas pixel.
     zoom: f32,
     goes: Goes,
@@ -70,16 +105,26 @@ pub struct Steady {
 }
 
 impl Steady {
-    pub fn new(c: &Correction, pen: bool, zoom: f32) -> Steady {
-        let whole = (f32::from(c.stabilization.min(100)) * if pen { PEN_SHARE } else { FINGER_SHARE }).round();
+    pub fn new(c: &Correction, hand: Hand, zoom: f32) -> Steady {
+        let whole = hand.whole(c.stabilization);
         let goes = match c.mode {
             _ if !c.by_speed => Goes::Whatever,
             StabilizationMode::LessWhenFast if whole >= 3.0 => Goes::LessWhenFast,
             StabilizationMode::MoreWhenSlow if whole <= SLOW_LOOKS_AT as f32 => Goes::MoreWhenSlow,
             _ => Goes::Whatever,
         };
-        let window = first_window(whole);
-        Steady { pen, zoom, goes, whole, window, samples: VecDeque::new(), before: None, at: None }
+        let window = hand.first_window(whole);
+        Steady { hand, zoom, goes, whole, window, samples: VecDeque::new(), before: None, at: None }
+    }
+
+    /// Whether it is a stroke at a desk.
+    pub fn at_desk(&self) -> bool {
+        self.hand == Hand::DeskPen
+    }
+
+    /// Whether a pen draws it, which has a pressure to lose.
+    pub fn by_pen(&self) -> bool {
+        self.hand != Hand::Finger
     }
 
     /// The window in use, samples.
@@ -169,7 +214,7 @@ impl Steady {
     /// The oldest sample that still counts within `window`, by its place back from the newest.
     fn oldest(&self, window: f32) -> usize {
         let Some(newest) = self.samples.back() else { return 0 };
-        let counts = |s: &&PathPoint| !self.pen || newest.time - s.time <= COUNTS_FOR;
+        let counts = |s: &&PathPoint| !self.by_pen() || newest.time - s.time <= COUNTS_FOR;
         let reach = (window.ceil() as usize).min(self.samples.len());
         self.samples.iter().rev().take(reach).take_while(counts).count().saturating_sub(1)
     }
@@ -198,7 +243,7 @@ impl Steady {
         if self.window < 1.0 || self.samples.len() < 2 {
             return Vec::new();
         }
-        let count = if self.pen {
+        let count = if self.by_pen() {
             // those of the window's newer half, by their times
             let first = self.samples.iter().rev().nth(self.oldest(self.window)).map_or(newest.time, |s| s.time);
             let middle = (first + newest.time) / 2.0;
@@ -237,7 +282,7 @@ impl Steady {
         if let Some(corner) = self.samples.back().copied() {
             self.samples.clear();
             self.samples.push_back(corner);
-            self.window = first_window(self.whole);
+            self.window = self.hand.first_window(self.whole);
             (self.before, self.at) = (None, Some(corner));
         }
         out
@@ -250,10 +295,10 @@ impl Steady {
         for _ in 0..2 * self.samples.len().max(self.window.ceil() as usize) {
             let Some(last) = self.at else { break };
             let there = last.distance(&end) < 1e-3;
-            if there || (self.pen && last.pressure <= 0.0) {
+            if there || (self.by_pen() && last.pressure <= 0.0) {
                 break;
             }
-            let p = self.next(PathPoint { pressure: if self.pen { 0.0 } else { end.pressure }, ..end });
+            let p = self.next(PathPoint { pressure: if self.by_pen() { 0.0 } else { end.pressure }, ..end });
             if p.pressure > 0.0 {
                 out.push(p);
                 continue;
@@ -265,11 +310,6 @@ impl Steady {
         }
         out
     }
-}
-
-/// The window a stroke starts with, of the level's `whole`.
-fn first_window(whole: f32) -> f32 {
-    if whole < 3.0 { whole } else { (whole / 2.0).floor().clamp(2.0, FIRST_WINDOW) }
 }
 
 #[cfg(test)]
@@ -299,8 +339,8 @@ mod tests {
     }
 
     /// The window after 1, 25, 121 and 600 samples 2 px apart, at `zoom`.
-    fn windows_at(s: &BrushSettings, pen: bool, zoom: f32) -> [f32; 4] {
-        let mut st = Steady::new(&s.correction, pen, zoom);
+    fn windows_at(s: &BrushSettings, hand: Hand, zoom: f32) -> [f32; 4] {
+        let mut st = Steady::new(&s.correction, hand, zoom);
         let mut after = Vec::new();
         for i in 0..600 {
             st.push(PathPoint {
@@ -320,8 +360,8 @@ mod tests {
         [0, 24, 120, 599].map(|i| after[i])
     }
 
-    fn windows(s: &BrushSettings, pen: bool) -> [f32; 4] {
-        windows_at(s, pen, 1.0)
+    fn windows(s: &BrushSettings, hand: Hand) -> [f32; 4] {
+        windows_at(s, hand, 1.0)
     }
 
     #[test]
@@ -330,23 +370,26 @@ mod tests {
             assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.02), "{got:?}, not {want:?}");
         };
         // 1.3 samples a level with a pen, 0.4 with a finger
-        near(windows(&pen(78), true), [15.0, 27.0, 70.36, 101.0]);
-        near(windows(&pen(78), false), [15.0, 24.21, 31.0, 31.0]);
-        near(windows(&pen(6), true), [4.0, 8.0, 8.0, 8.0]);
-        near(windows(&pen(0), true), [0.0; 4]);
+        near(windows(&pen(78), Hand::Pen), [15.0, 27.0, 70.36, 101.0]);
+        near(windows(&pen(78), Hand::Finger), [15.0, 24.21, 31.0, 31.0]);
+        near(windows(&pen(6), Hand::Pen), [4.0, 8.0, 8.0, 8.0]);
+        // one with a pen at a desk, from 2
+        near(windows(&pen(78), Hand::DeskPen), [2.0, 14.0, 56.89, 78.0]);
+        near(windows(&pen(2), Hand::DeskPen), [2.0; 4]);
+        near(windows(&pen(0), Hand::Pen), [0.0; 4]);
         // more when slow: 2 px apart and straight, half a pixel below 2.5, asks for 10
         let mut slow = pen(6);
         slow.correction.by_speed = true;
         slow.correction.mode = StabilizationMode::MoreWhenSlow;
-        near(windows(&slow, true), [4.0, 7.75, 10.0, 10.0]);
+        near(windows(&slow, Hand::Pen), [4.0, 7.75, 10.0, 10.0]);
         // (on the screen: zoomed out to a quarter they lie half a pixel apart, which asks for 40)
-        near(windows_at(&slow, true, 0.25), [4.0, 7.75, 30.0, 30.0]);
+        near(windows_at(&slow, Hand::Pen, 0.25), [4.0, 7.75, 30.0, 30.0]);
         // less when fast: past 302 px from sample to sample (level 78) it narrows
         let mut fast = pen(78);
         fast.correction.by_speed = true;
         fast.correction.mode = StabilizationMode::LessWhenFast;
-        near(windows(&fast, true), [15.0, 26.92, 74.6, 101.0]);
-        near(windows_at(&fast, true, 200.0), [15.0, 7.21, 2.0, 2.0]);
+        near(windows(&fast, Hand::Pen), [15.0, 26.92, 74.6, 101.0]);
+        near(windows_at(&fast, Hand::Pen, 200.0), [15.0, 7.21, 2.0, 2.0]);
     }
 
     #[test]
@@ -364,7 +407,7 @@ mod tests {
             end.path.iter().map(|p| p.x).fold(0.0f32, f32::max)
         };
         let (tablet, desk) = (reach(&pen(78), true), reach(&pen(78), false));
-        assert!((tablet - 74.0).abs() < 1.5 && (desk - 59.0).abs() < 1.5, "{tablet} on a tablet, {desk} at a desk");
+        assert!((tablet - 74.0).abs() < 1.5 && (desk - 82.6).abs() < 1.5, "{tablet} on a tablet, {desk} at a desk");
         // with sharp angles kept, all the way
         let mut sharp = pen(78);
         sharp.correction.sharp_corners = true;

@@ -347,12 +347,15 @@ impl Area {
 }
 
 /// Where in the window (pixels) a packet puts the pen, from where it is `on_screen` and the
-/// window's top left on the screen; none if that isn't within [`FINE_REACH`] of `pointer`, where
-/// the driver put the mouse pointer for it.
-fn fine_in_window(on_screen: (f64, f64), window: (i32, i32), pointer: (f32, f32)) -> Option<(f32, f32)> {
-    let fine = ((on_screen.0 - f64::from(window.0)) as f32, (on_screen.1 - f64::from(window.1)) as f32);
-    let near = (fine.0 - pointer.0).abs() <= FINE_REACH && (fine.1 - pointer.1).abs() <= FINE_REACH;
-    near.then_some(fine)
+/// window's top left on the screen.
+fn in_window(on_screen: (f64, f64), window: (i32, i32)) -> (f32, f32) {
+    ((on_screen.0 - f64::from(window.0)) as f32, (on_screen.1 - f64::from(window.1)) as f32)
+}
+
+/// Whether a packet's `place` is within [`FINE_REACH`] of `pointer`, where the driver put the mouse
+/// pointer for it.
+fn is_pointers(place: (f32, f32), pointer: (f32, f32)) -> bool {
+    (place.0 - pointer.0).abs() <= FINE_REACH && (place.1 - pointer.1).abs() <= FINE_REACH
 }
 
 type WtInfo = unsafe extern "system" fn(u32, u32, *mut c_void) -> u32;
@@ -902,11 +905,14 @@ pub fn message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
                 // the window's top left on the screen, for where in it the packet puts the pen
                 let mut window = POINT::default();
                 // SAFETY: a point to fill, the window's own
-                let fine = (unsafe { ClientToScreen(hwnd, &mut window) }.as_bool())
+                let place = (unsafe { ClientToScreen(hwnd, &mut window) }.as_bool())
                     .then_some(t.area.zip(p.x.zip(p.y)))
                     .flatten()
-                    .and_then(|(a, (x, y))| fine_in_window(a.on_screen(x, y), (window.x, window.y), pointer));
+                    .map(|(a, (x, y))| in_window(a.on_screen(x, y), (window.x, window.y)));
+                let fine = place.filter(|at| is_pointers(*at, pointer));
                 super::keep_fine_mouse_pen_at(pointer, pen.0, fine);
+                // (read after a slow frame, the pointer is already ahead of all but the last packets)
+                super::pen_was_at(place, fine.is_some());
             }
             true
         }
@@ -1216,10 +1222,11 @@ mod tests {
         let (x, y) = area.on_screen(7601, 4750);
         assert!((x - 2880.126).abs() < 1e-3 && (y - 600.0).abs() < 1e-9, "{x} {y}");
         // in a window at (2000, 100), the driver having put the pointer on the pixel there
-        assert_eq!(fine_in_window((x, y), (2000, 100), (880.0, 500.0)), Some(((x - 2000.0) as f32, 500.0)));
-        // the tablet mapped otherwise than its context says (the pointer far off): none
-        assert_eq!(fine_in_window((x, y), (2000, 100), (870.0, 500.0)), None);
-        assert_eq!(fine_in_window((x, y), (2000, 100), (880.0, 502.0)), None);
+        let place = in_window((x, y), (2000, 100));
+        assert_eq!(place, ((x - 2000.0) as f32, 500.0));
+        assert!(is_pointers(place, (880.0, 500.0)));
+        // the tablet mapped otherwise than its context says (the pointer far off): not the pointer's
+        assert!(!is_pointers(place, (870.0, 500.0)) && !is_pointers(place, (880.0, 502.0)));
         // a context that says nothing of the tablet or the screen gives no area
         assert_eq!(Area::of(&LogContext { sys_ext: [0, 0], ..context }), None);
         assert_eq!(Area::of(&LogContext { in_ext: [0, 9500, 0], ..context }), None);

@@ -76,6 +76,36 @@ struct Reading {
 /// How many readings the trail keeps: more than come in while a slow frame is drawn.
 const TRAIL: usize = 64;
 
+/// The places a tablet's driver put the pen at since the mouse pointer's last event, oldest first. The
+/// system tells the pointer's moves no oftener than they are taken, once a frame, where the pen is read
+/// hundreds of times a second: these stand between two of them.
+static BETWEEN: Mutex<Between> = Mutex::new(Between { read: VecDeque::new(), agreed: 0, last: None });
+
+struct Between {
+    /// The pen's pose at each place; none: it didn't press.
+    read: VecDeque<Option<Pose>>,
+    /// Whether each of the last 32 packets put the pen where the pointer was, the newest the lowest bit.
+    agreed: u32,
+    /// Where the pointer's last event was.
+    last: Option<(f32, f32)>,
+}
+
+/// The most places kept between two of the pointer's events: half a second of a pen read 500 times a second.
+const MOST_BETWEEN: usize = 256;
+/// How many of the last 32 packets are to agree with the pointer for the places to be taken (a driver may map
+/// its tablet otherwise than it says, or move the pointer as a mouse does).
+const AGREED: u32 = 4;
+/// How near (pixels) a place is to the pointer's last event to be that event's own, read after it.
+const SAME_PLACE: f32 = 1.5;
+
+/// What the mouse pointer did in one of its events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerDid {
+    Move,
+    Press,
+    Lift,
+}
+
 /// The mouse pointer's id among the pens: a pen moving it keeps its lean, turn and flags there.
 const MOUSE: u64 = u64::MAX;
 
@@ -103,8 +133,10 @@ pub struct Pose {
 }
 
 /// What was read of the pen as one of the window's events came, kept with it until its frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Told {
+    /// Where the pen, pressing, was between the event before and this one, each with its place.
+    earlier: Vec<Pose>,
     /// Where the mouse pointer was, for one of the mouse's events whose own reading wasn't in yet.
     waits_at: Option<(f32, f32)>,
     pose: Option<Pose>,
@@ -120,14 +152,15 @@ impl Told {
             fine: None,
             ..held(id)
         });
-        Told { waits_at: None, pose }
+        Told { pose, ..Told::default() }
     }
 
     /// Of the mouse pointer at `at` (window pixels): what the tablet pen moving it said there, else
-    /// what it said last.
-    pub fn mouse(at: (f32, f32)) -> Told {
+    /// what it said last; and where it has been since the pointer's event before.
+    pub fn mouse(at: (f32, f32), did: PointerDid) -> Told {
+        let earlier = places_between(at, did);
         match read_at(at) {
-            Some(pose) => Told { waits_at: None, pose: Some(pose) },
+            Some(pose) => Told { earlier, waits_at: None, pose: Some(pose) },
             None => {
                 let pose = mouse_pen().map(|pen| Pose {
                     pressure: Some(pen.pressure),
@@ -137,7 +170,7 @@ impl Told {
                     fine: None,
                     ..held(MOUSE)
                 });
-                Told { waits_at: Some(at), pose }
+                Told { earlier, waits_at: Some(at), pose }
             }
         }
     }
@@ -145,7 +178,18 @@ impl Told {
     /// The pen having said `pose`, for tests.
     #[cfg(test)]
     pub fn of(pose: Option<Pose>) -> Told {
-        Told { waits_at: None, pose }
+        Told { pose, ..Told::default() }
+    }
+
+    /// The pen having been at the places of `earlier` before, for tests.
+    #[cfg(test)]
+    pub fn after(self, earlier: Vec<Pose>) -> Told {
+        Told { earlier, ..self }
+    }
+
+    /// Where the pen, pressing, was since the event before (each pose has its place).
+    pub fn earlier(&self) -> &[Pose] {
+        &self.earlier
     }
 
     /// What the pen said (none: no pen's event). A reading that came after its event (the tablet's
@@ -179,6 +223,65 @@ fn held(id: u64) -> Pose {
         sides: [flags & FLAG_BARREL != 0, flags & FLAG_SECOND_BARREL != 0],
         ..Pose::default()
     }
+}
+
+/// A tablet's driver put the pen at `place` (window pixels; none: it doesn't say), held as
+/// [`set_mouse_pen`] last said; whether that is where the pointer was then (`agrees`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pen_was_at(place: Option<(f32, f32)>, agrees: bool) {
+    let Some(pen) = mouse_pen() else { return };
+    let pose = place.filter(|_| pen.pressure > 0.0).map(|at| Pose {
+        pressure: Some(pen.pressure),
+        lean: of(&LEANS, MOUSE),
+        roll: of(&ROLLS, MOUSE),
+        eraser: pen.eraser,
+        fine: Some(at),
+        ..held(MOUSE)
+    });
+    if let Ok(mut between) = BETWEEN.lock() {
+        between.agreed = between.agreed << 1 | u32::from(agrees);
+        if between.read.len() >= MOST_BETWEEN {
+            between.read.pop_front();
+        }
+        between.read.push_back(pose);
+    }
+}
+
+/// Where the pen, pressing, was since the pointer's event before this one at `at`, whose own place is left
+/// out. A lift takes the places up to it and a press leaves those of its own stroke for its next move, for
+/// the driver's packets are read before the pointer's events of the same frame.
+fn places_between(at: (f32, f32), did: PointerDid) -> Vec<Pose> {
+    let Ok(mut between) = BETWEEN.lock() else { return Vec::new() };
+    let last = between.last.replace(at);
+    let agreed = between.agreed.count_ones() >= AGREED;
+    let read = &mut between.read;
+    let taken: Vec<Option<Pose>> = match did {
+        PointerDid::Move => read.drain(..).collect(),
+        PointerDid::Lift => {
+            let to = read.iter().position(Option::is_none).map_or(read.len(), |up| up + 1);
+            read.drain(..to).collect()
+        }
+        PointerDid::Press => {
+            let own = read.iter().rposition(Option::is_none).map_or(0, |up| up + 1);
+            read.drain(..own);
+            Vec::new()
+        }
+    };
+    if !agreed {
+        return Vec::new();
+    }
+    let is_at = |p: &Pose, at: (f32, f32)| {
+        p.fine.is_some_and(|(x, y)| (x - at.0).abs() <= SAME_PLACE && (y - at.1).abs() <= SAME_PLACE)
+    };
+    let mut places: Vec<Pose> = taken.into_iter().flatten().collect();
+    // the event before may have come ahead of its own packet
+    if let Some(own) = last.and_then(|last| places.iter().take(2).rposition(|p| is_at(p, last))) {
+        places.drain(..=own);
+    }
+    if places.last().is_some_and(|p| is_at(p, at)) {
+        places.pop();
+    }
+    places
 }
 
 /// The pose of the pen moving the mouse pointer as it was read with the pointer at `at`, if it was lately.
@@ -272,6 +375,9 @@ fn set_mouse_pen(pen: Option<(MousePen, Option<(f32, f32)>)>) {
         && let Ok(mut trail) = MOUSE_PEN_TRAIL.lock()
     {
         trail.clear();
+        if let Ok(mut between) = BETWEEN.lock() {
+            between.read.clear();
+        }
     }
     keep(&LEANS, MOUSE, pen.and_then(|(_, lean)| lean));
     // no pen moving it: no turn either
@@ -708,6 +814,8 @@ mod tablet_events {
     }
 
     pub fn watch() {
+        // each of the pen's moves, not the last of them once a frame: stabilization counts them
+        NSEvent::setMouseCoalescingEnabled(false);
         let mask = NSEventMask::LeftMouseDown
             | NSEventMask::LeftMouseUp
             | NSEventMask::LeftMouseDragged
@@ -1396,7 +1504,7 @@ pub(crate) mod tests {
     fn the_mouse_pointer_takes_the_pens_reading_made_where_it_is() {
         let _one = mouse_pointer_tests();
         let pen = |pressure| MousePen { pressure, eraser: false };
-        let told = |x: f32| Told::mouse((x, 20.0)).pose();
+        let told = |x: f32| Told::mouse((x, 20.0), PointerDid::Move).pose();
         let pressure = |x: f32| told(x).and_then(|p| p.pressure);
         set_mouse_pen(None);
         keep_fine_mouse_pen_at((10.0, 20.0), pen(0.2), None);
@@ -1427,6 +1535,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_places_a_pen_was_at_between_two_of_the_pointers_moves_come_with_the_second() {
+        let _one = mouse_pointer_tests();
+        let read = |x: f32, pressure: f32, agrees| {
+            set_mouse_pen(Some((MousePen { pressure, eraser: false }, None)));
+            pen_was_at(Some((x, 5.0)), agrees);
+        };
+        let told = |x: f32, did| {
+            let told = Told::mouse((x, 5.0), did);
+            told.earlier().iter().filter_map(|p| Some((p.fine?.0, p.pressure?))).collect::<Vec<_>>()
+        };
+        set_mouse_pen(None);
+        BETWEEN.lock().unwrap().agreed = 0;
+        // four packets a frame, the pointer told once: where the driver's places aren't the pointer's, nothing
+        (1..=4).for_each(|k| read(k as f32 * 10.0, 0.5, false));
+        assert_eq!(told(40.0, PointerDid::Move), []);
+        // over the tablet, not pressing: nothing either, and its places are known for the pointer's
+        (1..=8).for_each(|_| read(50.0, 0.0, true));
+        assert_eq!(told(50.0, PointerDid::Move), []);
+        // pressed and moved on within a frame: the press leaves its stroke's places for the move after it
+        read(52.0, 0.0, false);
+        (6..=9).for_each(|k| read(k as f32 * 10.0, k as f32 / 10.0, k == 9));
+        assert_eq!(told(60.0, PointerDid::Press), []);
+        assert_eq!(told(90.0, PointerDid::Move), [(70.0, 0.7), (80.0, 0.8)]);
+        // the pointer ahead of its packet: that packet, read after it, isn't told again
+        read(100.0, 0.5, false);
+        assert_eq!(told(110.0, PointerDid::Move), [(100.0, 0.5)]);
+        (11..=13).for_each(|k| read(k as f32 * 10.0, 0.5, k == 13));
+        assert_eq!(told(130.0, PointerDid::Move), [(120.0, 0.5)]);
+        // lifted and pressed again within a frame: each stroke has its own
+        for (x, pressure) in [(140.0, 0.4), (150.0, 0.2), (151.0, 0.0), (200.0, 0.3), (210.0, 0.3), (220.0, 0.3)] {
+            read(x, pressure, false);
+        }
+        assert_eq!(told(151.0, PointerDid::Lift), [(140.0, 0.4)]);
+        assert_eq!(told(200.0, PointerDid::Press), []);
+        assert_eq!(told(220.0, PointerDid::Move), [(210.0, 0.3)]);
+        // the mouse moves it: the pen's places are past
+        read(230.0, 0.5, true);
+        set_mouse_pen(None);
+        assert_eq!(told(240.0, PointerDid::Move), []);
+    }
+
+    #[test]
     fn a_reading_that_comes_after_its_event_is_taken_and_one_in_time_stays() {
         let _one = mouse_pointer_tests();
         let read = |x: f32, pressure| {
@@ -1436,16 +1586,16 @@ pub(crate) mod tests {
         };
         set_mouse_pen(None);
         // the press comes before anything was read of the pen that made it
-        let press = Told::mouse((40.0, 5.0));
+        let press = Told::mouse((40.0, 5.0), PointerDid::Move);
         assert_eq!(press.pose(), None);
         read(40.0, 0.25);
         assert_eq!(press.pose().and_then(|p| p.pressure), Some(0.25));
         // read in time: what the pen does there afterwards is another event's
-        let in_time = Told::mouse((40.0, 5.0));
+        let in_time = Told::mouse((40.0, 5.0), PointerDid::Move);
         read(40.0, 0.75);
         assert_eq!(in_time.pose().and_then(|p| p.pressure), Some(0.25));
         // a move whose reading never comes keeps what the pen last said as it came
-        let unread = Told::mouse((41.5, 5.0));
+        let unread = Told::mouse((41.5, 5.0), PointerDid::Move);
         read(43.0, 0.5);
         assert_eq!(unread.pose().and_then(|p| p.pressure), Some(0.75));
         set_mouse_pen(None);

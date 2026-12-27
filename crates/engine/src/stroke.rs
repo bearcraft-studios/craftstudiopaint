@@ -1,16 +1,9 @@
 //! A stroke: the pen's samples turned into dabs, as a sub tool's settings say.
 //!
-//! - **Stabilization** smooths the pen's path (measured): each point becomes the average of the
-//!   samples round it, as many samples as the level (more when drawing slowly or less when fast,
-//!   as the mode says), the window narrowing at the stroke's two ends so it starts and ends where
-//!   the pen did; its pressure is averaged with its place. A point is laid once the samples after
-//!   it have come; over the last half-window's points (those still waiting) the pressure fades to
-//!   nothing at the pen, times the square root of the samples left over half the window (measured
-//!   on a pen whose size follows the pressure from nothing: it tapers to a point; one whose size
-//!   doesn't follow it stays as wide). That tail is shown while the pen is held
-//!   ([`StrokeEngine::tail`]) and laid as it is when the pen lifts. A mouse isn't stabilized at all
-//!   (measured; [`StrokeEngine::unstabilized`]), and a tablet's pen and finger have a stabilization
-//!   of their own ([`crate::steady`]).
+//! - **Stabilization** ([`crate::steady`]) smooths the pen's path as it comes: each point is the mean
+//!   of the newest samples, so what is laid stays as it is and only the end, shown on to the held pen
+//!   ([`StrokeEngine::tail`]), changes as the pen goes on. A mouse isn't stabilized at all (measured;
+//!   [`StrokeEngine::unstabilized`]).
 //! - **The line** runs along a curve through the smoothed points ([`Curve`]), so a quick stroke whose
 //!   samples lie far apart comes out as round as a slow one's. A piece waits for the sample after it,
 //!   which says how it bends at its end; until then the tail shows it. Points close together, and a
@@ -35,10 +28,10 @@ use crate::geom::Vec2;
 use crate::materials::tip_image;
 use crate::random::Random;
 use crate::rulers::{Ruler, nearest_on};
-use crate::steady::Steady;
+use crate::steady::{Hand, Steady};
 use crate::subtool::{
     AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, Gap, InOutKind, JitterTarget, Repeat,
-    Spray, StabilizationMode, StrokeSettings, direction, soft_density_share, soft_gap_factor, target,
+    Spray, StrokeSettings, direction, soft_density_share, soft_gap_factor, target,
 };
 use crate::tip::Strip;
 use std::f32::consts::{PI, TAU};
@@ -252,41 +245,6 @@ pub const CURVE_TOLERANCE: f32 = 0.04;
 /// The line bends round a point where it turns by up to the first angle, comes to a corner there from
 /// the second on, and goes from one to the other between them (degrees). (GUESS)
 pub const CORNER_TURN: (f32, f32) = (75.0, 120.0);
-/// How long the pen's speed is averaged over for "adjust by speed", seconds: the window would else
-/// jump from sample to sample with the jitter of their times, and the smoothed line with it. (GUESS;
-/// a steady speed's window is as measured.)
-pub const PACE_TIME: f32 = 0.05;
-
-/// How many samples stabilization at `level` (0..100) averages, at the pen's `speed` (canvas
-/// pixels a second): the level itself (measured), at least one. "Adjust by speed" in the "more when
-/// slow" mode raises a low level when drawing slowly (measured at 200 and 400 px/s: about 18 and 7;
-/// nothing from 30 up or past 520 px/s); "less when fast" takes about three quarters of the level,
-/// a little less the faster the pen goes (measured at levels 6, 20 and 50 from 100 to 1600 px/s:
-/// the level times 0.75 less the speed over 16000).
-pub fn stabilization_window(level: u8, by_speed: bool, mode: StabilizationMode, speed: f32) -> f32 {
-    let level = f32::from(level.min(100));
-    let speed = if speed.is_finite() { speed.max(0.0) } else { 0.0 };
-    let k = if !by_speed {
-        level
-    } else {
-        match mode {
-            StabilizationMode::MoreWhenSlow => level.max(SLOW_STABILIZATION * (1.0 - speed / SLOW_SPEED)),
-            StabilizationMode::LessWhenFast => level * (FAST_SHARE - speed / FAST_SPEED).max(0.25),
-        }
-    };
-    k.max(1.0)
-}
-
-/// "Less when fast": the share of the level a slow pen is smoothed at, and the speed (canvas pixels
-/// a second) that takes a whole level off. (Fitted to the measured windows.)
-pub const FAST_SHARE: f32 = 0.75;
-pub const FAST_SPEED: f32 = 16000.0;
-
-/// "More when slow": the level a still pen is smoothed at, and the speed (canvas pixels a second)
-/// from which it adds nothing. (Fitted to two measured speeds.)
-pub const SLOW_STABILIZATION: f32 = 30.0;
-pub const SLOW_SPEED: f32 = 520.0;
-
 /// Every dab of `settings` along a whole `path` (its length known), in the colours `main` and `sub`
 /// (jitter already applied), at `zoom`, its random values seeded by `seed`: a stroke laid again
 /// from what a vector layer keeps.
@@ -424,19 +382,11 @@ pub struct StrokeEngine {
     zoom: f32,
     seed: u64,
     last_raw: Option<Sample>,
-    /// The pen's samples so far (with their speeds) and each one's stabilization half-window.
-    raw: Vec<(PathPoint, f32)>,
-    /// Samples where the pen turned sharply (windows don't reach across them).
-    corners: Vec<usize>,
-    /// How many samples have been smoothed into the path.
-    smoothed: usize,
-    /// The sample the pen's heading is taken from (sharp angles).
-    heading_from: usize,
+    /// Where the pen's heading is taken from (sharp angles).
+    heading_from: Option<(f32, f32)>,
     /// The raw direction last moved (sharp angles).
     raw_heading: Option<(f32, f32)>,
     speed: f32,
-    /// The speed "adjust by speed" goes by: averaged over [`PACE_TIME`].
-    pace: Option<f32>,
     /// The smoothed points.
     points: Vec<PathPoint>,
     curve: Curve,
@@ -448,9 +398,7 @@ pub struct StrokeEngine {
     sprayed: f64,
     /// The path of the curved or cornered ruler the stroke keeps to.
     ruler: Option<Vec<Vec2>>,
-    /// A mouse's stroke: not stabilized.
-    mouse: bool,
-    /// A stroke on a tablet, stabilized as there.
+    /// Its stabilization (none: a mouse's stroke).
     steady: Option<Steady>,
 }
 
@@ -476,13 +424,9 @@ impl StrokeEngine {
             zoom,
             seed,
             last_raw: None,
-            raw: Vec::new(),
-            corners: Vec::new(),
-            smoothed: 0,
-            heading_from: 0,
+            heading_from: None,
             raw_heading: None,
             speed: 0.0,
-            pace: None,
             points: Vec::new(),
             curve: Curve::default(),
             path: Vec::new(),
@@ -490,22 +434,20 @@ impl StrokeEngine {
             dual_walker: settings.dual.on.then(|| Walker::new(true, seed.wrapping_add(0xD0A1))),
             sprayed: 0.0,
             ruler: None,
-            mouse: false,
-            steady: None,
+            steady: Some(Steady::new(&settings.correction, Hand::DeskPen, zoom)),
         }
     }
 
     /// The same stroke drawn with a mouse: no stabilization (measured: the mouse's strokes are
     /// laid as it moved at every level, with no taper at the end).
     pub fn unstabilized(mut self) -> StrokeEngine {
-        self.mouse = true;
         self.steady = None;
         self
     }
 
     /// The same stroke drawn on a tablet, with a pen or a finger: stabilized as there.
     pub fn on_tablet(mut self, pen: bool) -> StrokeEngine {
-        self.steady = Some(Steady::new(&self.s.correction, pen, self.zoom));
+        self.steady = Some(Steady::new(&self.s.correction, if pen { Hand::Pen } else { Hand::Finger }, self.zoom));
         self
     }
 
@@ -549,10 +491,9 @@ impl StrokeEngine {
         // (measured: 20 samples a dab each, however fast they come)
         let still = self.s.stroke.continuous && self.last_raw.is_some_and(|l| l.x == s.x && l.y == s.y);
         let speed = self.measure_speed(&s);
-        let turned = self.stabilize(&s, speed, self.pace.unwrap_or(0.0));
         self.last_raw = Some(s);
         let before = self.path.len();
-        let mut out = if self.steady.is_some() { self.steady_on(turned) } else { self.smooth(false) };
+        let mut out = self.stabilize(&s, speed);
         if self.s.stroke.continuous {
             if still {
                 out.extend(self.spray_still());
@@ -595,14 +536,15 @@ impl StrokeEngine {
     }
 
     /// The stroke's end as it would be laid were the pen lifted now: the line's piece still waiting
-    /// for the next sample, and the points waiting for their stabilization windows, tapering to the
-    /// pen. Shown while the pen is held and laid afresh each time (nothing here is kept);
-    /// [`StrokeEngine::finish`] lays the same.
+    /// for the next sample, and what the stabilization keeps back, tapering to the pen. Shown while
+    /// the pen is held and laid afresh each time (nothing here is kept); [`StrokeEngine::finish`] lays
+    /// the same (but on a tablet: [`crate::steady`]).
     pub fn tail(&self) -> Vec<Dab> {
         let waiting: Vec<PathPoint> = match &self.steady {
+            // at a desk, as it will be once the pen lifts (measured: the lift changes nothing)
+            Some(steady) if steady.at_desk() => steady.clone().lift(),
             Some(steady) if self.shows_to_pen() => steady.trail(),
-            Some(_) => Vec::new(),
-            None => (self.smoothed..self.raw.len()).filter_map(|i| self.smoothed_point(i, true)).collect(),
+            _ => Vec::new(),
         };
         let first = self.main_walker.first.is_some() || self.dual_walker.as_ref().is_some_and(|w| w.first.is_some());
         if waiting.is_empty() && self.curve.held.is_none() && !first {
@@ -653,14 +595,14 @@ impl StrokeEngine {
 
     /// The stroke ends (see [`Finished`]).
     pub fn finish(&mut self) -> Finished {
-        // the stabilized stroke catches up with the pen: the last samples' windows narrow to it
-        let mut more = match self.steady.as_mut().map(Steady::lift) {
-            Some(last) => self.through(last),
-            None => self.smooth(true),
-        };
+        // the stabilized stroke catches up with the pen
+        let last = self.steady.as_mut().map(Steady::lift).unwrap_or_default();
+        let faded = !last.is_empty() && self.steady.as_ref().is_some_and(Steady::by_pen);
+        let mut more = self.through(last);
         more.extend(self.settle());
-        // the taper carries the line on
-        let tail = taper_tail(&self.points, self.s.correction.taper, self.s.size_px());
+        // the taper carries the line on, unless the stabilization ran a pen's pressure out already
+        let taper = if faded { 0.0 } else { self.s.correction.taper };
+        let tail = taper_tail(&self.points, taper, self.s.size_px());
         let redo = self.s.correction.post || self.ending_needs_length();
         if !redo {
             for p in tail {
@@ -743,14 +685,12 @@ impl StrokeEngine {
         let k = 1.0 - (-dt / tau).exp();
         let raw = raw.min(FULL_VELOCITY * 4.0);
         self.speed += (raw - self.speed) * k;
-        self.pace = Some(self.pace.map_or(raw, |p| p + (raw - p) * (1.0 - (-dt / PACE_TIME).exp())));
         self.speed
     }
 
-    /// Takes a sample into the stabilization: its window (by the pen's `pace`) and whether the pen
-    /// turned sharply at the one before it (given back too).
-    fn stabilize(&mut self, s: &Sample, speed: f32, pace: f32) -> bool {
-        let raw = PathPoint {
+    /// Takes a sample into the stabilization; returns the dabs of the line's piece it settles.
+    fn stabilize(&mut self, s: &Sample, speed: f32) -> Vec<Dab> {
+        let sample = PathPoint {
             x: s.x,
             y: s.y,
             pressure: s.pressure,
@@ -762,35 +702,15 @@ impl StrokeEngine {
             scale: 1.0,
             opacity: 1.0,
         };
-        let c = &self.s.correction;
-        let window = if self.mouse { 1.0 } else { stabilization_window(c.stabilization, c.by_speed, c.mode, pace) };
-        let (sharp, half) = (c.sharp_corners, (window - 1.0) / 2.0);
-        let turned = sharp && self.turned_sharply(s);
-        if turned {
-            self.corners.push(self.raw.len().saturating_sub(1));
-        }
-        self.raw.push((raw, half));
-        turned
-    }
-
-    /// The newest sample taken into a tablet's stabilization (`turned`: the pen turned sharply at
-    /// the one before it); returns the dabs of the line's piece it settles.
-    fn steady_on(&mut self, turned: bool) -> Vec<Dab> {
-        let (Some(steady), Some((sample, _))) = (self.steady.as_mut(), self.raw.last()) else { return Vec::new() };
-        let mut points = if turned { steady.turn() } else { Vec::new() };
-        points.push(steady.push(*sample));
-        self.through(points)
-    }
-
-    /// Lays the line through the points whose windows are whole (`end`: all of them, the windows
-    /// narrowing to the last sample and the pressure fading to it), but for its piece still
-    /// waiting; returns their dabs.
-    fn smooth(&mut self, end: bool) -> Vec<Dab> {
-        let mut points = Vec::new();
-        while let Some(p) = self.smoothed_point(self.smoothed, end) {
-            self.smoothed += 1;
-            points.push(p);
-        }
+        let turned = self.s.correction.sharp_corners && self.turned_sharply(s);
+        let points = match self.steady.as_mut() {
+            Some(steady) => {
+                let mut points = if turned { steady.turn() } else { Vec::new() };
+                points.push(steady.push(sample));
+                points
+            }
+            None => vec![sample],
+        };
         self.through(points)
     }
 
@@ -812,61 +732,16 @@ impl StrokeEngine {
         out
     }
 
-    /// Sample `i` smoothed; none while its window isn't whole yet (`end`: it narrows to the last
-    /// sample instead, the pressure fading).
-    fn smoothed_point(&self, i: usize, end: bool) -> Option<PathPoint> {
-        let n = self.raw.len();
-        let &(centre, half) = self.raw.get(i)?;
-        // the window narrows at the start, at sharp corners and (at the end) at the last sample
-        let mut h = half.min(i as f32);
-        for &c in &self.corners {
-            h = h.min((i as f32 - c as f32).abs());
-        }
-        let mut kept = 1.0;
-        if i + h.ceil() as usize >= n {
-            if !end {
-                return None;
-            }
-            let left = (n - 1 - i) as f32;
-            h = h.min(left);
-            if half > 0.0 && left < half {
-                kept = (left / half).sqrt();
-            }
-        }
-        let p = self.average(i, h, centre);
-        Some(PathPoint { pressure: p.pressure * kept, ..p })
-    }
-
-    /// The raw samples round `i` averaged over the half-window `h` (the outermost ones weighed by
-    /// what of them the window covers); the rest of the point is the sample's own.
-    fn average(&self, i: usize, h: f32, centre: PathPoint) -> PathPoint {
-        if h <= 0.0 {
-            return centre;
-        }
-        let reach = h.ceil() as usize;
-        let (mut x, mut y, mut pressure, mut w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for j in i.saturating_sub(reach)..=i + reach {
-            let weight = (h + 1.0 - (j as f32 - i as f32).abs()).clamp(0.0, 1.0);
-            if let Some((p, _)) = self.raw.get(j).filter(|_| weight > 0.0) {
-                x += p.x * weight;
-                y += p.y * weight;
-                pressure += p.pressure * weight;
-                w += weight;
-            }
-        }
-        if w > 0.0 { PathPoint { x: x / w, y: y / w, pressure: pressure / w, ..centre } } else { centre }
-    }
-
     /// Whether the raw pen just turned by more than a right angle (its heading taken over steps of
     /// at least 2 px).
     fn turned_sharply(&mut self, s: &Sample) -> bool {
-        let Some((from, _)) = self.raw.get(self.heading_from) else { return false };
-        let (dx, dy) = (s.x - from.x, s.y - from.y);
+        let (fx, fy) = *self.heading_from.get_or_insert((s.x, s.y));
+        let (dx, dy) = (s.x - fx, s.y - fy);
         let len = dx.hypot(dy);
         if len < 2.0 {
             return false;
         }
-        self.heading_from = self.raw.len();
+        self.heading_from = Some((s.x, s.y));
         let heading = (dx / len, dy / len);
         let turned = self.raw_heading.is_some_and(|(hx, hy)| hx * heading.0 + hy * heading.1 < 0.0);
         self.raw_heading = Some(heading);
@@ -1954,7 +1829,7 @@ fn catmull_rom(points: &[PathPoint]) -> Vec<PathPoint> {
 mod tests {
     use super::*;
     use crate::dynamics::{Effector, RANDOM};
-    use crate::subtool::{AntiAliasing, BrushSettings, Direction, Gap, Length};
+    use crate::subtool::{AntiAliasing, BrushSettings, Direction, Gap, Length, StabilizationMode};
 
     #[test]
     fn a_fixed_gap_lays_its_dabs_a_pixel_apart_at_least() {
@@ -2101,9 +1976,10 @@ mod tests {
     }
 
     /// The pen's zigzag as the measurement drew it: amplitude 10, period 40 px from x = 100, a
-    /// whole-pixel sample every `step` px, 200 samples a second.
-    fn zigzag(e: &mut StrokeEngine, step: f32) {
+    /// sample every `step` px (on `whole` pixels), 200 samples a second.
+    fn zigzag(e: &mut StrokeEngine, step: f32, whole: bool) {
         let vertex = |k: usize| (100.0 + 20.0 * k as f32, if k % 2 == 1 { 10.0 } else { -10.0 });
+        let put = |v: f32| if whole { v.round() } else { v };
         let mut t = 0.0;
         e.add(Sample::new(100.0, -10.0, 1.0, t));
         for k in 0..40 {
@@ -2112,9 +1988,15 @@ mod tests {
             for i in 1..=n {
                 let f = i as f32 / n as f32;
                 t += 1.0 / 200.0;
-                e.add(Sample::new((x0 + (x1 - x0) * f).round(), (y0 + (y1 - y0) * f).round(), 1.0, t));
+                e.add(Sample::new(put(x0 + (x1 - x0) * f), put(y0 + (y1 - y0) * f), 1.0, t));
             }
         }
+    }
+
+    /// The height of `path` at `x`.
+    fn height(path: &[PathPoint], x: f32) -> Option<f32> {
+        let w = path.windows(2).find(|w| w[0].x <= x && x <= w[1].x && w[1].x > w[0].x)?;
+        Some(w[0].y + (w[1].y - w[0].y) * (x - w[0].x) / (w[1].x - w[0].x))
     }
 
     /// The zigzag's fundamental in `path` between x = 300 and 700, as a share of the raw
@@ -2123,8 +2005,7 @@ mod tests {
         let (mut a, mut n) = (0.0f32, 0.0f32);
         for x in 300..700 {
             let xc = x as f32 + 0.5;
-            if let Some(w) = path.windows(2).find(|w| w[0].x <= xc && xc <= w[1].x && w[1].x > w[0].x) {
-                let y = w[0].y + (w[1].y - w[0].y) * (xc - w[0].x) / (w[1].x - w[0].x);
+            if let Some(y) = height(path, xc) {
                 a += y * (std::f32::consts::TAU * (xc - 120.0) / 40.0).cos();
                 n += 1.0;
             }
@@ -2132,31 +2013,171 @@ mod tests {
         a * 2.0 / n / (80.0 / std::f32::consts::PI.powi(2))
     }
 
+    /// The pen's zigzag, a sample every `step` px, stabilized at `level`, adjusted by speed as `by` says.
+    fn steadied(level: u8, by: Option<StabilizationMode>, step: f32, whole: bool) -> Vec<PathPoint> {
+        let mut s = flat(4.0);
+        s.correction.stabilization = level;
+        s.correction.by_speed = by.is_some();
+        s.correction.mode = by.unwrap_or(s.correction.mode);
+        let mut e = engine(&s);
+        zigzag(&mut e, step, whole);
+        e.finish();
+        e.path().to_vec()
+    }
+
     #[test]
     fn stabilization_averages_as_many_samples_as_its_level() {
-        // the measured zigzags (adjust by speed off): level, sample step, what was left of them
-        for (level, step, measured) in [
-            (6, 1.0, 0.970),
-            (6, 2.0, 0.925),
-            (6, 4.0, 0.701),
-            (20, 1.0, 0.792),
-            (20, 2.0, 0.349),
-            (50, 1.0, 0.108),
-            (50, 2.0, -0.106),
+        use StabilizationMode::{LessWhenFast, MoreWhenSlow};
+        // the measured zigzags: level, adjusted by speed how, sample step, what was left of them
+        for (level, by, step, measured) in [
+            (6, None, 1.0, 0.970),
+            (6, None, 2.0, 0.925),
+            (6, None, 4.0, 0.701),
+            (20, None, 1.0, 0.792),
+            (20, None, 2.0, 0.349),
+            (20, None, 4.0, -0.209),
+            (50, None, 1.0, 0.108),
+            (50, None, 2.0, -0.106),
+            (50, None, 4.0, -0.070),
+            (100, None, 2.0, -0.055),
+            // (more when slow: a low level goes by how far apart the samples lie)
+            (0, Some(MoreWhenSlow), 2.0, 0.902),
+            (6, Some(MoreWhenSlow), 2.0, 0.895),
+            (6, Some(MoreWhenSlow), 1.0, 0.815),
+            (20, Some(MoreWhenSlow), 1.0, 0.795),
+            // (less when fast: the whole level all the same at these speeds, 100 to 1600 px a second)
+            (20, Some(LessWhenFast), 0.5, 0.943),
+            (20, Some(LessWhenFast), 2.0, 0.335),
+            (20, Some(LessWhenFast), 8.0, 0.126),
+            (50, Some(LessWhenFast), 0.5, 0.697),
+            (50, Some(LessWhenFast), 2.0, -0.101),
+            (6, Some(LessWhenFast), 8.0, 0.299),
         ] {
-            let mut s = flat(4.0);
-            s.correction.stabilization = level;
-            s.correction.by_speed = false;
-            let mut e = engine(&s);
-            zigzag(&mut e, step);
-            e.finish();
-            let got = zigzag_gain(e.path());
-            assert!((got - measured).abs() < 0.03, "level {level} step {step}: {got} (measured {measured})");
+            let got = zigzag_gain(&steadied(level, by, step, by != Some(LessWhenFast)));
+            assert!((got - measured).abs() < 0.03, "level {level} {by:?} step {step}: {got} (measured {measured})");
         }
         // none: the pen's own path
-        let mut e = engine(&flat(4.0));
-        zigzag(&mut e, 2.0);
-        assert!((zigzag_gain(e.path()) - 1.0).abs() < 0.02);
+        assert!((zigzag_gain(&steadied(0, None, 2.0, true)) - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn a_stabilized_strokes_start_and_end_run_as_measured() {
+        // the zigzags' heights every 8 px at their first 13 places (from 104) and their last 13 (to 888):
+        // the window widens from 2 samples by half a sample each, so the first swings stay; the end runs on
+        // to the pen in one sweep
+        type Heights = [f32; 13];
+        let measured: [(u8, f32, Heights, Heights); 4] = [
+            (
+                50,
+                1.0,
+                [-5.5, 2.5, 6.1, 1.3, -3.4, -2.4, 0.9, 2.3, 0.4, -1.4, -1.0, 0.4, 1.3],
+                [0.3, 1.1, 0.2, -0.8, -0.6, 0.3, 1.1, 0.2, -0.8, -0.6, 0.3, 1.1, -0.6],
+            ),
+            (
+                50,
+                2.0,
+                [-5.5, 2.5, 5.8, 1.2, -2.6, -1.2, 0.1, -0.6, -0.2, 1.3, 1.3, -0.7, -1.7],
+                [-0.3, -0.9, -0.2, 0.8, 0.6, -0.3, -1.0, -0.2, 0.8, 0.6, -0.8, -3.2, -4.3],
+            ),
+            (
+                50,
+                4.0,
+                [-5.5, 2.4, 4.7, 0.9, -1.8, -0.5, -0.1, -1.3, -0.3, 1.5, 1.2, -0.4, -0.7],
+                [-0.3, -0.6, -0.2, 0.5, 0.5, -0.4, -1.3, -1.6, -1.9, -3.0, -4.1, -4.5, -6.2],
+            ),
+            (
+                100,
+                2.0,
+                [-5.5, 2.5, 6.0, 1.3, -2.9, -1.3, 0.2, -0.6, -0.3, 1.4, 1.4, -0.6, -0.8],
+                [-0.3, -0.6, -0.2, 0.6, 0.5, -0.4, -1.3, -1.6, -1.8, -2.9, -4.1, -4.4, -6.1],
+            ),
+        ];
+        for (level, step, start, end) in measured {
+            let path = steadied(level, None, step, true);
+            for (from, heights) in [(104.5, start), (792.5, end)] {
+                for (k, want) in heights.into_iter().enumerate() {
+                    let x = from + 8.0 * k as f32;
+                    let got = height(&path, x).expect("the line passes there");
+                    assert!((got - want).abs() < 0.5, "level {level} step {step} at {x}: {got} (measured {want})");
+                }
+            }
+        }
+    }
+
+    /// Down the canvas in swings `wide` px across, `swing` seconds each, told `hz` times a second.
+    fn swings(wide: f64, swing: f64, count: usize, hz: f64) -> Vec<Sample> {
+        let at = move |t: f64| (wide / 2.0 * (1.0 - (t / swing * std::f64::consts::PI).cos()), t * 100.0);
+        samples(&at, swing * count as f64, hz)
+    }
+
+    #[test]
+    fn a_strongly_stabilized_line_keeps_what_it_has_laid_and_sweeps_once_to_the_held_pen() {
+        for (level, hz) in [30, 60, 100].into_iter().flat_map(|l| [60.0, 133.0, 240.0, 360.0].map(|hz| (l, hz))) {
+            for (wide, swing) in [(300.0, 0.4), (40.0, 0.15)] {
+                let mut s = flat(4.0);
+                s.correction.stabilization = level;
+                let mut e = engine(&s);
+                let (mut kept, mut furthest) = (Vec::new(), 0.0f32);
+                for p in swings(wide, swing, 9, hz) {
+                    e.add(p);
+                    let path = e.path();
+                    assert_eq!(&path[..kept.len()], &kept[..], "what was laid changed");
+                    kept = path.to_vec();
+                    // with the pen where a swing turns, the line shown goes on to it one way only
+                    let turn = p.time / swing;
+                    if p.time > swing * 1.5 && (turn - turn.round()).abs() < 0.5 / (hz * swing) {
+                        let to = if turn.round() as i64 % 2 == 1 { 1.0 } else { -1.0 };
+                        let tail = e.tail();
+                        let back = tail.windows(2).map(|w| (w[0].x - w[1].x) * to).fold(0.0f32, f32::max);
+                        furthest = furthest.max(back);
+                        let last = tail.last().expect("shown on to the pen");
+                        assert!((last.x - p.x).hypot(last.y - p.y) < 1.0, "{last:?}, the pen at {}, {}", p.x, p.y);
+                    }
+                }
+                assert!(furthest < 0.2, "level {level}, {hz} a second, {wide} px: the end shown turns back {furthest}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_quick_figure_keeps_its_shape_at_every_level_and_rate() {
+        // a ring 40 px across drawn in 0.3 s: how high the line laid is
+        let ring = |t: f64| {
+            let a = t / 0.3 * std::f64::consts::TAU;
+            (100.0 + 20.0 * a.sin(), 100.0 - 20.0 * a.cos())
+        };
+        for hz in [60.0, 133.0, 240.0] {
+            for level in [30, 60, 100] {
+                let mut s = flat(4.0);
+                s.correction.stabilization = level;
+                let mut e = engine(&s);
+                for p in samples(&ring, 0.3, hz) {
+                    e.add(p);
+                }
+                let end = e.finish();
+                let (low, high) = end.path.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+                let left = (high - low) / 40.0;
+                println!("level {level}, {hz} a second: {left:.2} of the ring's height");
+                assert!(left > 0.6, "level {level}, {hz} a second: {left}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_counts_samples_not_time() {
+        // the same places at 100 and 200 samples a second are the same line (measured)
+        let path = |hz: f64| {
+            let mut s = flat(4.0);
+            s.correction.stabilization = 50;
+            s.correction.by_speed = false;
+            let mut e = engine(&s);
+            for i in 0..300 {
+                let t = f64::from(i);
+                e.add(Sample::new(t as f32 * 2.0, (t as f32 * 0.3).sin() * 10.0, 1.0, t / hz));
+            }
+            e.finish().path.iter().map(|p| (p.x, p.y, p.pressure)).collect::<Vec<_>>()
+        };
+        assert!(path(100.0) == path(200.0));
     }
 
     #[test]
@@ -2166,10 +2187,10 @@ mod tests {
         s.correction.stabilization = 40;
         s.correction.by_speed = false;
         let mut e = engine(&s);
-        // a 200 px line, a sample every 2 px: laid points trail by half the window (20 samples)
+        // a 200 px line, a sample every 2 px: laid points trail by half the window, by then 37 samples wide
         let dabs = line(&mut e, 0.0, 200.0, 0.0, 2.0, 1000.0, 1.0);
         let trail = 200.0 - dabs.last().unwrap().x;
-        assert!((trail - 40.0).abs() < 3.0, "{trail}");
+        assert!((trail - 36.0).abs() < 1.5, "{trail}");
         // while the pen is held the tail is shown: up to the pen, thinning to nothing there
         let tail = e.tail();
         let last = tail.last().unwrap();
@@ -2188,22 +2209,6 @@ mod tests {
         let mut plain = engine(&flat(4.0));
         let d = line(&mut plain, 0.0, 50.0, 0.0, 2.0, 1000.0, 1.0);
         assert!(d.last().unwrap().x > 49.0);
-        // more when slow: a low level smooths as about 18 samples at 200 px/s, 7 at 400, nothing
-        // added from 520 px/s or at a level of 30
-        let k = |level, speed| stabilization_window(level, true, StabilizationMode::MoreWhenSlow, speed);
-        assert!((k(6, 200.0) - 18.5).abs() < 1.0 && (k(0, 400.0) - 6.9).abs() < 1.0);
-        assert_eq!((k(6, 600.0), k(30, 0.0), k(0, 1000.0)), (6.0, 30.0, 1.0));
-        assert_eq!(stabilization_window(20, false, StabilizationMode::MoreWhenSlow, 0.0), 20.0);
-        // less when fast: about three quarters of the level, less as the pen speeds up (measured
-        // windows: level 20 15.0 / 14.5 / 13.0 at 100 / 400 / 1600 px/s, level 50 33 at 800, level
-        // 6 4.0 at 400)
-        let f = |level, speed| stabilization_window(level, true, StabilizationMode::LessWhenFast, speed);
-        for (level, speed, measured) in
-            [(20, 100.0, 15.0), (20, 400.0, 14.5), (20, 1600.0, 13.0), (50, 800.0, 33.2), (6, 400.0, 4.0)]
-        {
-            let ours = f(level, speed);
-            assert!((ours - measured).abs() < 2.0, "{level} at {speed}: {ours} vs {measured}");
-        }
         // a sharp corner isn't rounded: the window stops at it
         let mut sharp = flat(4.0);
         sharp.correction.stabilization = 20;
@@ -2258,7 +2263,7 @@ mod tests {
                 let p = if i % 2 == 0 { 0.2 } else { 1.0 };
                 e.add(Sample::new(i as f32 * 2.0, 0.0, p, f64::from(i) / 200.0));
             }
-            let middle: Vec<f32> = e.points.iter().skip(40).take(80).map(|p| p.pressure).collect();
+            let middle: Vec<f32> = e.points.iter().skip(100).take(80).map(|p| p.pressure).collect();
             let (low, high) = middle.iter().fold((f32::MAX, 0.0f32), |(l, h), p| (l.min(*p), h.max(*p)));
             assert!((high - low - spread).abs() < 0.03, "level {level}: {low} to {high}");
         }

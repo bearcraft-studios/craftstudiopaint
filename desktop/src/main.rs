@@ -330,9 +330,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_at = (position.x as f32, position.y as f32);
-                self.ui.pen_told(place, pen::Told::mouse(self.pointer_at));
+                self.ui.pen_told(place, pen::Told::mouse(self.pointer_at, pen::PointerDid::Move));
             }
-            WindowEvent::MouseInput { .. } => self.ui.pen_told(place, pen::Told::mouse(self.pointer_at)),
+            WindowEvent::MouseInput { state, .. } => {
+                let did = if state.is_pressed() { pen::PointerDid::Press } else { pen::PointerDid::Lift };
+                self.ui.pen_told(place, pen::Told::mouse(self.pointer_at, did));
+            }
             _ => {}
         }
         let response = screen.egui.on_window_event(&screen.window, &event);

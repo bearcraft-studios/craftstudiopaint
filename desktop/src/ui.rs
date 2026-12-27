@@ -453,12 +453,25 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
     let now = session.now();
     #[cfg(test)]
     let now = state.clock.unwrap_or(now);
-    let mut left = events.iter().filter(|e| is_sample(e)).count();
+    let told = std::mem::take(&mut state.told);
+    // (a tablet pen's places since the event before come with it, each a sample of its own)
+    let earlier = |place: usize| told.get(&place).map_or(&[][..], Told::earlier);
+    let samples = events.iter().enumerate().filter(|(_, e)| is_sample(e));
+    let mut left: usize = samples.map(|(place, _)| 1 + earlier(place).len()).sum();
     let apart = samples_apart(now - state.read_at, left);
     state.read_at = now;
     let px = |p: Pos2| ((p.x - origin.x) * ppp, (p.y - origin.y) * ppp);
-    let told = std::mem::take(&mut state.told);
     for (place, event) in events.into_iter().enumerate() {
+        for pose in earlier(place) {
+            left -= 1;
+            let Some(at) = pose.fine.filter(|_| state.mouse_down && state.touches.is_empty()) else { continue };
+            let (x, y) = px(pos2(at.0 / ppp, at.1 / ppp));
+            let (kind, pressure) = mouse_or_pen(&mut state.mouse_pen, Some(pose));
+            let mut ev = PointerEvent::new(0, Phase::Move, kind, x, y, pressure, 0.0, now - left as f64 * apart);
+            posed(&mut ev, pose);
+            session.pointer(ev);
+            state.strokes.sample(0, Some(pose));
+        }
         if is_sample(&event) {
             left -= 1;
         }
@@ -872,6 +885,33 @@ mod tests {
         };
         let (full, light) = (mouse(None), mouse(Some(0.2)));
         assert!(light > 0 && light * 10 < full * 8, "a light pen {light}, the mouse {full}");
+    }
+
+    #[test]
+    fn a_tablet_pens_places_between_the_pointers_moves_are_drawn_through() {
+        // a pen going up and down 60 px between two moves of the pointer along a level line
+        let mut p = Played::new();
+        let told = |at: Pos2, earlier: Vec<Pos2>| {
+            let there = |p: Pos2| Pose { fine: Some((p.x, p.y)), ..pose(1.0) };
+            Told::of(Some(there(at))).after(earlier.into_iter().map(there).collect())
+        };
+        let (from, to) = (MIDDLE, MIDDLE + vec2(80.0, 0.0));
+        p.posed(
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+            vec![told(from, vec![]), told(from, vec![])],
+        );
+        let way = (1..8).map(|k| MIDDLE + vec2(k as f32 * 10.0, -60.0 * (k as f32 / 4.0 * 1.57).sin().abs())).collect();
+        p.posed(vec![egui::Event::PointerMoved(to)], vec![told(to, way)]);
+        // (not pressing, its places are no stroke's)
+        p.posed(vec![button(to, false)], vec![told(to, vec![])]);
+        let was = ink(&p);
+        p.posed(vec![egui::Event::PointerMoved(from)], vec![told(from, vec![MIDDLE, to])]);
+        assert_eq!(ink(&p), was);
+        let px = painted(&p);
+        let wide = p.session.with_editor(|e| e.document().width as usize);
+        let rows = px.chunks(wide).filter(|r| r.iter().any(|c| c[3] > 0)).count();
+        let across = (0..wide).filter(|x| px.iter().skip(*x).step_by(wide).any(|c| c[3] > 0)).count();
+        assert!(rows * 3 > across, "{rows} rows, {across} columns");
     }
 
     /// A pen's stroke of 80 points as touch `id`, its samples `apart` seconds from `from` on by the test's

@@ -232,7 +232,7 @@ fn a_pointer_whose_lift_never_came_keeps_its_stroke_and_starts_afresh() {
 
 #[test]
 fn a_pen_lifting_with_no_pressure_leaves_no_blot() {
-    let ends = |last: f32| {
+    let ends = |last: f32, x: f32| {
         let mut r = Replay::tablet();
         // a pen whose size follows the pressure (a pencil's grain leaves a few specks at any)
         assert!(r.s.with_editor(|e| e.select_tool_named("Pen")));
@@ -241,11 +241,14 @@ fn a_pen_lifting_with_no_pressure_leaves_no_blot() {
         r.send((Pen, 9, Move, r.on(50.0, 0.0)), 0.1, 0.0);
         r.send((Pen, 9, Up, r.on(60.0, 0.0)), last, 0.0);
         // (added up: the thinnest line touches as many pixels as one twice as wide)
-        r.painted(r.on(60.0, 0.0)).iter().map(|v| f32::from(*v) / 255.0).sum::<f32>()
+        r.painted(r.on(x, 0.0)).iter().map(|v| f32::from(*v) / 255.0).sum::<f32>()
     };
-    // the line reaches the pen's last point, the thinner the lighter it lifted: 2.3, 2.8 and 8 pixels' ink
-    let (none, light, full) = (ends(0.0), ends(0.1), ends(1.0));
-    assert!(none > 0.0 && none <= light && light * 2.0 < full, "{none} {light} {full}");
+    // the line reaches the pen's last point, the thinner the lighter it lifted: 2.9 and 25 pixels' ink; with
+    // no pressure left it ends where the mean pressure does, short of a sample that had none
+    let (none, light, full) = (ends(0.0, 60.0), ends(0.1, 60.0), ends(1.0, 60.0));
+    assert!(none <= light && light > 0.0 && light * 2.0 < full, "{none} {light} {full}");
+    let before = ends(0.0, 40.0);
+    assert!(before > 0.0, "{before}");
 }
 
 #[test]
