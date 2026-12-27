@@ -115,14 +115,13 @@ impl Editor {
     /// Begins a new correction layer set in its dialog: the layer made above the chosen one (in
     /// its folder) and chosen, working `correction` on what is under it (measured).
     pub fn correction_layer_begin(&mut self, correction: Correction) -> bool {
-        if self.on_mask || self.document.layer(self.layer).is_none() {
-            return false;
-        }
         self.end_work();
         let before = self.snapshot();
         let was = self.layer;
         let id = self.document.add_correction(Some(was), correction);
         self.layer = id;
+        // (the chosen layer's mask being worked on, or the paper chosen, doesn't stand in its way)
+        self.on_mask = false;
         self.preview = Some(Preview { before, layer: id, on: Vec::new(), correction_layer: Some(was), editing: None });
         self.changed();
         true
@@ -321,6 +320,7 @@ impl Editor {
             // the new correction layer goes again
             self.document.remove(p.layer);
             self.layer = was;
+            self.on_mask = p.before.on_mask;
             self.changed();
             return;
         }
@@ -430,6 +430,27 @@ mod tests {
         let f = e.add_folder();
         assert!(e.select_layer(f));
         assert!(!e.can_adjust() && !e.adjust_begin());
+    }
+
+    #[test]
+    fn a_correction_layer_is_made_with_a_mask_or_the_paper_chosen() {
+        let fifty = Correction::BrightnessContrast { brightness: 50.0, contrast: 0.0 };
+        for paper in [false, true] {
+            let mut e = Editor::new(Document::new(64, 64, 72));
+            if paper {
+                assert!(e.select_paper());
+            } else {
+                assert!(e.add_mask() && e.on_mask());
+            }
+            // called off: as it was
+            assert!(e.correction_layer_begin(fifty.clone()), "paper {paper}");
+            e.adjust_cancel();
+            assert_eq!((e.document().layers.len(), e.on_mask()), (1, !paper));
+            assert!(e.correction_layer_begin(fifty.clone()));
+            e.adjust_keep(&Change::Correction(fifty.clone()));
+            assert_eq!(e.document().layers.len(), 2);
+            assert_eq!(e.document().layer(e.layer()).map(|l| l.kind), Some(LayerKind::Correction));
+        }
     }
 
     #[test]
