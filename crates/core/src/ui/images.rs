@@ -1115,6 +1115,9 @@ enum Pressed {
     /// Ours, for a brush that lays next to nothing so: hard for most of its way, the pen leaning as a hand
     /// holds it and the paper as small as the brush, so that the row shows what the brush lays when it does.
     Hard,
+    /// The same at the brush's own size, cut out by the row: for a brush of fine specks that drawn small
+    /// are too faint for its paper.
+    OwnSize,
 }
 
 /// Less paint than this for each pixel of a preview's way, in pixels at one pixel a unit, is next to
@@ -1126,8 +1129,9 @@ fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32, pres
     // a brush wider than the cap is drawn as if zoomed out to it, everything about it smaller
     // alike (measured: the droplet spray's 250 px brush shows its 20 px drops as specks); a spray
     // spreads as if capped at `spray_cap` (measured: twice the plain cap)
-    let plain = (shape.cap * d / settings.size_px()).min(1.0);
-    let k = if settings.spray.on { (shape.spray_cap * d / settings.size_px()).min(1.0) } else { plain };
+    let capped = |cap: f32| if pressed == Pressed::OwnSize { 1.0 } else { (cap * d / settings.size_px()).min(1.0) };
+    let plain = capped(shape.cap);
+    let k = if settings.spray.on { capped(shape.spray_cap) } else { plain };
     let mut s = settings.zoomed(k);
     if settings.spray.on {
         // a spray's own particle size (not linked to the brush's) keeps the plain cap's scale
@@ -1187,12 +1191,18 @@ pub fn stroke_preview(
         return first;
     }
     let ink = |px: &[u8]| px.iter().skip(3).step_by(4).map(|a| f32::from(*a)).sum::<f32>() / 255.0;
-    let laid = ink(&first);
-    if laid >= FAINT * d * 2.0 * shape.half * d {
-        return first;
+    let mut most = (ink(&first), first);
+    for pressed in [Pressed::Hard, Pressed::OwnSize] {
+        if most.0 >= FAINT * d * 2.0 * shape.half * d {
+            break;
+        }
+        let again = draw(pressed);
+        let laid = ink(&again);
+        if laid > most.0 {
+            most = (laid, again);
+        }
     }
-    let hard = draw(Pressed::Hard);
-    if ink(&hard) > laid { hard } else { first }
+    most.1
 }
 
 /// [`stroke_preview`]'s stroke `pressed` so, `d` pixels a unit.
@@ -1208,7 +1218,7 @@ fn preview_once(
     let s = preview_settings(settings, shape, d, pressed);
     let (power, tilt) = match pressed {
         Pressed::AsMeasured => (shape.pressure_power, 1.0),
-        Pressed::Hard => (0.3, 0.6),
+        Pressed::Hard | Pressed::OwnSize => (0.3, 0.6),
     };
     let (w, h) = (width as f32, height as f32);
     let mid_x = if shape.mid_x < 0.0 { w / 2.0 } else { shape.mid_x * d };
@@ -1716,6 +1726,24 @@ mod tests {
             stroke_preview(&s, 191, 35, 1.5, first, 0xFFFFFF, None),
             stroke_preview(&s, 191, 35, 1.5, ROW_STROKE, 0xFFFFFF, None)
         );
+    }
+
+    #[test]
+    fn a_wide_brush_of_fine_specks_shows_in_its_row_at_its_own_size() {
+        // specks of 2 x 2 pixels, one in 8 each way, over an even paper that takes four fifths of each dab:
+        // drawn 18 px wide no pixel of the row is all speck
+        let tip = (0..96 * 96).map(|i| if i / 96 % 8 < 2 && i % 8 < 2 { 255 } else { 0 }).collect();
+        let mut s = BrushSettings::round(96.0);
+        s.anti_aliasing = craftstudiopaint_engine::subtool::AntiAliasing::Weak;
+        s.tip.pictures = vec![craftstudiopaint_engine::materials::add_tip(tip, "Fine specks").unwrap()];
+        s.stroke.gap = craftstudiopaint_engine::subtool::Gap::Narrow;
+        s.texture.paper = craftstudiopaint_engine::materials::add_paper(vec![51; 32 * 32], "Even paper");
+        s.texture.mode = craftstudiopaint_engine::subtool::TextureMode::Subtract;
+        (s.texture.density, s.texture.per_dab) = (100.0, true);
+        let ink = |px: Vec<u8>| px.iter().skip(3).step_by(4).map(|a| f32::from(*a)).sum::<f32>() / 255.0;
+        let small = ink(preview_once(&s, (191, 35), 1.5, &ROW_STROKE, 0xFFFFFF, None, Pressed::Hard));
+        let row = ink(stroke_preview(&s, 191, 35, 1.5, ROW_STROKE, 0xFFFFFF, None));
+        assert!(small < 1.0 && row > 20.0, "{small}, {row}");
     }
 
     #[test]
