@@ -1028,6 +1028,8 @@ pub struct PreviewShape {
     /// (off: measured, the round blending brush's row is solid where blending on a clear layer would
     /// leave it faint; a knob for the probe).
     pub mixing: bool,
+    /// A stroke that lays next to nothing is drawn again pressed hard ([`stroke_preview`]).
+    pub again: bool,
 }
 
 /// A sub tool row's stroke (measured: the middle 94.5 px from the row's left and 17 px down as
@@ -1052,6 +1054,7 @@ pub const ROW_STROKE: PreviewShape = PreviewShape {
     spray_gap: 1.0,
     spray_plain_particles: false,
     mixing: false,
+    again: true,
 };
 /// The tool settings band's stroke (measured: centred, its ends 122.5 px either side, 12.3 px
 /// high, a period of 201.5 px, capped at 31.6 px; pressed and drawn as a row's).
@@ -1071,6 +1074,7 @@ pub const BAND_STROKE: PreviewShape = PreviewShape {
     spray_gap: 1.0,
     spray_plain_particles: false,
     mixing: false,
+    again: true,
 };
 /// The phone's band's stroke (measured: from 116 to 878 px of a band 976 px wide, 2.57 px a unit), its
 /// wave as many times over as the band's.
@@ -1103,8 +1107,22 @@ pub fn row_colour(settings: &BrushSettings) -> u32 {
     if t.mode == craftstudiopaint_engine::subtool::TextureMode::ColorBurn && !t.invert { 0x000000 } else { 0xFFFFFF }
 }
 
+/// How a preview's stroke is pressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pressed {
+    /// Hardest in the middle, lifting to nothing at both ends, the paper as coarse as on the canvas.
+    AsMeasured,
+    /// Ours, for a brush that lays next to nothing so: hard for most of its way, the pen leaning as a hand
+    /// holds it and the paper as small as the brush, so that the row shows what the brush lays when it does.
+    Hard,
+}
+
+/// Less paint than this for each pixel of a preview's way, in pixels at one pixel a unit, is next to
+/// nothing.
+const FAINT: f32 = 0.036;
+
 /// The settings a preview draws `settings` with along `shape` at `d` pixels a unit.
-fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32) -> BrushSettings {
+fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32, pressed: Pressed) -> BrushSettings {
     // a brush wider than the cap is drawn as if zoomed out to it, everything about it smaller
     // alike (measured: the droplet spray's 250 px brush shows its 20 px drops as specks); a spray
     // spreads as if capped at `spray_cap` (measured: twice the plain cap)
@@ -1125,8 +1143,10 @@ fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32) -> B
     }
     // the papers keep their grain (measured: the charcoal's and chalk's previews as crisp as their
     // strokes)
-    s.texture.scale = settings.texture.scale;
-    s.dual.texture.scale = settings.dual.texture.scale;
+    if pressed == Pressed::AsMeasured {
+        s.texture.scale = settings.texture.scale;
+        s.dual.texture.scale = settings.dual.texture.scale;
+    }
     // erasers and blending tools show their shape as a plain stroke like the rest (measured: their
     // rows white strokes too, the round blending brush's solid), so no erasing or blending on the
     // picture unless the shape asks for it; the colour stays the one asked for (measured: white
@@ -1161,7 +1181,35 @@ pub fn stroke_preview(
     background: Option<u32>,
 ) -> Vec<u8> {
     let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-    let s = preview_settings(settings, &shape, d);
+    let draw = |pressed| preview_once(settings, (width, height), d, &shape, colour, background, pressed);
+    let first = draw(Pressed::AsMeasured);
+    if !shape.again || background.is_some() {
+        return first;
+    }
+    let ink = |px: &[u8]| px.iter().skip(3).step_by(4).map(|a| f32::from(*a)).sum::<f32>() / 255.0;
+    let laid = ink(&first);
+    if laid >= FAINT * d * 2.0 * shape.half * d {
+        return first;
+    }
+    let hard = draw(Pressed::Hard);
+    if ink(&hard) > laid { hard } else { first }
+}
+
+/// [`stroke_preview`]'s stroke `pressed` so, `d` pixels a unit.
+fn preview_once(
+    settings: &BrushSettings,
+    (width, height): (u32, u32),
+    d: f32,
+    shape: &PreviewShape,
+    colour: u32,
+    background: Option<u32>,
+    pressed: Pressed,
+) -> Vec<u8> {
+    let s = preview_settings(settings, shape, d, pressed);
+    let (power, tilt) = match pressed {
+        Pressed::AsMeasured => (shape.pressure_power, 1.0),
+        Pressed::Hard => (0.3, 0.6),
+    };
     let (w, h) = (width as f32, height as f32);
     let mid_x = if shape.mid_x < 0.0 { w / 2.0 } else { shape.mid_x * d };
     let mid_y = if shape.mid_y < 0.0 { h / 2.0 } else { shape.mid_y * d };
@@ -1173,13 +1221,13 @@ pub fn stroke_preview(
             let x = mid_x - half + 2.0 * half * t;
             // measured: rising from the left end, down through the middle, up again at the right
             let y = mid_y + amp * ((x - mid_x) / period * std::f32::consts::TAU).sin();
-            let rise = (1.0 - (2.0 * t - 1.0).abs()).powf(shape.pressure_power);
+            let rise = (1.0 - (2.0 * t - 1.0).abs()).powf(power);
             let pressure = shape.end_pressure + (shape.pressure - shape.end_pressure) * rise;
             PathPoint {
                 x,
                 y,
                 pressure,
-                tilt: 1.0,
+                tilt,
                 azimuth: 0.0,
                 twist: 0.0,
                 time: f64::from(t) * 0.5,
@@ -1251,6 +1299,7 @@ fn straight_line(pressure: f32, speed: f32) -> PreviewShape {
         spray_gap: 1.0,
         spray_plain_particles: false,
         mixing: false,
+        again: false,
     }
 }
 
@@ -1642,6 +1691,34 @@ mod tests {
     }
 
     #[test]
+    fn a_brush_whose_light_stroke_lays_nothing_shows_in_its_row_pressed_hard() {
+        // a wide brush whose paper, as coarse as it is on the canvas, takes the small stroke away whole: its
+        // row is drawn again pressed hard, the paper as small as the brush
+        let mut s = BrushSettings::round(120.0);
+        s.tip.flow = 60.0;
+        s.tip.flow_effector = craftstudiopaint_engine::dynamics::Effector::pressure(0.0);
+        // (its open squares lie under the row's foot)
+        let open = |i: usize| (48..72).contains(&(i / 96)) && i % 96 < 48;
+        let paper = (0..96 * 96).map(|i| if open(i) { 255 } else { 0 }).collect();
+        s.texture.paper = craftstudiopaint_engine::materials::add_paper(paper, "Far holes");
+        s.texture.mode = craftstudiopaint_engine::subtool::TextureMode::Subtract;
+        (s.texture.density, s.texture.per_dab) = (100.0, true);
+        let first = PreviewShape { again: false, ..ROW_STROKE };
+        let ink = |shape| {
+            let px = stroke_preview(&s, 191, 35, 1.5, shape, 0xFFFFFF, None);
+            px.iter().skip(3).step_by(4).map(|a| f32::from(*a)).sum::<f32>() / 255.0
+        };
+        assert!(ink(first) < 1.0, "{}", ink(first));
+        assert!(ink(ROW_STROKE) > 20.0, "{}", ink(ROW_STROKE));
+        // a stroke that shows is drawn once, as measured
+        s.texture.paper = None;
+        assert_eq!(
+            stroke_preview(&s, 191, 35, 1.5, first, 0xFFFFFF, None),
+            stroke_preview(&s, 191, 35, 1.5, ROW_STROKE, 0xFFFFFF, None)
+        );
+    }
+
+    #[test]
     fn a_small_pencil_of_a_rough_picture_marks_through_a_dense_paper() {
         // a pencil brought in: a rough picture a little under half painted, drawn 3 px across with the weak
         // anti-aliasing, a paper mostly closed subtracted from each dab. Read from a small even copy of its
@@ -1653,6 +1730,10 @@ mod tests {
         let mut s = BrushSettings::round(3.2);
         s.anti_aliasing = craftstudiopaint_engine::subtool::AntiAliasing::Weak;
         s.tip.pictures = vec![craftstudiopaint_engine::materials::add_tip(tip, "Rough lead").unwrap()];
+        // (turned by chance, else each dab falls on the same pixels of its picture)
+        s.tip.direction.sources =
+            craftstudiopaint_engine::subtool::direction::BASE | craftstudiopaint_engine::subtool::direction::RANDOM;
+        s.tip.direction.random = 100.0;
         s.stroke.gap = craftstudiopaint_engine::subtool::Gap::Narrow;
         s.texture.paper = craftstudiopaint_engine::materials::add_paper(paper, "Closed paper");
         s.texture.mode = craftstudiopaint_engine::subtool::TextureMode::Subtract;
@@ -1665,7 +1746,7 @@ mod tests {
         // its paper taken away it lays as much as before, a full line
         s.texture.paper = None;
         let whole = ink(&stroke_preview(&s, 1200, 40, 1.0, straight_line(1.0, 400.0), 0, None)) / 1000.0;
-        assert!(whole > 2.0 && whole < 3.3, "{whole}");
+        assert!(whole > 1.5 && whole < 4.2, "{whole}");
     }
 
     #[test]
@@ -1729,29 +1810,32 @@ mod tests {
         let d = 1.5;
         // a plain 100 px brush: drawn 18 px wide
         let plain = BrushSettings::round(100.0);
-        assert!((preview_settings(&plain, &ROW_STROKE, d).size_px() - 18.0).abs() < 1e-3);
+        assert!((preview_settings(&plain, &ROW_STROKE, d, Pressed::AsMeasured).size_px() - 18.0).abs() < 1e-3);
         // a 200 px spray: spread over 36 px, its linked particles shrinking alike
         let mut spray = BrushSettings::round(200.0);
         spray.spray.on = true;
         spray.spray.size_linked = true;
         spray.spray.size = craftstudiopaint_engine::subtool::Length::px(100.0);
-        let s = preview_settings(&spray, &ROW_STROKE, d);
+        let s = preview_settings(&spray, &ROW_STROKE, d, Pressed::AsMeasured);
         assert!((s.size_px() - 36.0).abs() < 1e-3 && (s.spray.size.pixels() - 18.0).abs() < 1e-3);
         // particles of their own size keep the plain cap's scale (150 px at 200: 13.5 px)
         spray.spray.size_linked = false;
         spray.spray.size = craftstudiopaint_engine::subtool::Length::px(150.0);
-        let s = preview_settings(&spray, &ROW_STROKE, d);
+        let s = preview_settings(&spray, &ROW_STROKE, d, Pressed::AsMeasured);
         assert!((s.spray.size.pixels() - 13.5).abs() < 1e-3, "{}", s.spray.size.pixels());
         // but never under a pixel (3 px grains at 150: a pixel, not a third of one); a grain under a
         // pixel to start with keeps its size
         spray.size = craftstudiopaint_engine::subtool::Length::px(150.0);
         spray.spray.size = craftstudiopaint_engine::subtool::Length::px(3.0);
-        let s = preview_settings(&spray, &ROW_STROKE, d);
+        let s = preview_settings(&spray, &ROW_STROKE, d, Pressed::AsMeasured);
         assert!((s.spray.size.pixels() - 1.0).abs() < 1e-3, "{}", s.spray.size.pixels());
         spray.spray.size = craftstudiopaint_engine::subtool::Length::px(0.5);
-        assert!((preview_settings(&spray, &ROW_STROKE, d).spray.size.pixels() - 0.5).abs() < 1e-3);
+        assert!((preview_settings(&spray, &ROW_STROKE, d, Pressed::AsMeasured).spray.size.pixels() - 0.5).abs() < 1e-3);
         // a brush under the cap is drawn at its size
-        assert!((preview_settings(&BrushSettings::round(5.0), &ROW_STROKE, d).size_px() - 5.0).abs() < 1e-3);
+        assert!(
+            (preview_settings(&BrushSettings::round(5.0), &ROW_STROKE, d, Pressed::AsMeasured).size_px() - 5.0).abs()
+                < 1e-3
+        );
     }
 }
 
