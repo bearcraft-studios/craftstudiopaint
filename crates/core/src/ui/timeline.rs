@@ -181,7 +181,11 @@ fn buttons(e: &Editor, playing: bool) -> Vec<Button> {
         Button { x: at(975.0), icon: Icon::TlLoop, action: some(AnimAction::PlaySetting(2), anim) },
         Button { x: at(1033.0), icon: Icon::TlNewFolder, action: some(AnimAction::NewFolder, anim) },
         Button { x: at(1076.0), icon: Icon::TlNewCel, action: some(AnimAction::NewCel, e.can_new_cel()) },
-        Button { x: at(1118.0), icon: Icon::TlAssignCel, action: some(AnimAction::AssignCelDialog, e.can_new_cel()) },
+        Button {
+            x: at(1118.0),
+            icon: Icon::TlAssignCel,
+            action: some(AnimAction::AssignCelDialog, anim && e.chosen_anim_folder().is_some()),
+        },
         Button { x: at(1160.0), icon: Icon::TlRemoveCel, action: some(AnimAction::RemoveCel, e.key_here().is_some()) },
         Button { x: at(1215.0), icon: Icon::TlOnion, action: some(AnimAction::Onion, anim) },
         Button { x: at(1272.0), icon: Icon::TlAddKey, action: some(AnimAction::AddKeyframe, e.can_add_keyframe()) },

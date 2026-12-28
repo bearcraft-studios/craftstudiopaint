@@ -36,6 +36,10 @@ pub struct AnimExport {
     pub loops: Option<u32>,
     pub dither: bool,
     pub transparency: bool,
+    /// The APNG's Delete blank spaces: only as much of the pictures as is drawn on goes out, and its
+    /// Color reduction: 256 colours, a clear one among them (the official help; both measured on).
+    pub trim: bool,
+    pub reduce: bool,
     /// The sequence's names: prefix, separator, start number, suffix.
     pub prefix: String,
     pub separator: String,
@@ -69,6 +73,8 @@ impl AnimExport {
             loops,
             dither: false,
             transparency: matches!(format, AnimFormat::Apng | AnimFormat::Webp),
+            trim: format == AnimFormat::Apng,
+            reduce: format == AnimFormat::Apng,
             prefix: t.map_or_else(|| "Frame".to_owned(), |t| t.name.clone()),
             separator: "_".into(),
             start: 0,
@@ -180,10 +186,15 @@ fn palette(pictures: &[Vec<u8>], most: usize) -> Vec<[u8; 3]> {
             k += 1;
         }
     }
+    median_cut(sample, most)
+}
+
+/// `sample` as at most `most` colours (its boxes' means), by median cut; one of zeros without any.
+fn median_cut<const N: usize>(sample: Vec<[u8; N]>, most: usize) -> Vec<[u8; N]> {
     if sample.is_empty() {
-        return vec![[0, 0, 0]];
+        return vec![[0; N]];
     }
-    let mut boxes: Vec<Vec<[u8; 3]>> = vec![sample];
+    let mut boxes: Vec<Vec<[u8; N]>> = vec![sample];
     while boxes.len() < most {
         // the box with the widest channel spread splits at its median
         let mut best: Option<(usize, usize, u8)> = None;
@@ -191,7 +202,7 @@ fn palette(pictures: &[Vec<u8>], most: usize) -> Vec<[u8; 3]> {
             if b.len() < 2 {
                 continue;
             }
-            for c in 0..3 {
+            for c in 0..N {
                 let (lo, hi) =
                     b.iter().fold((255u8, 0u8), |(lo, hi), p| (lo.min(channel(p, c)), hi.max(channel(p, c))));
                 let spread = hi - lo;
@@ -212,16 +223,13 @@ fn palette(pictures: &[Vec<u8>], most: usize) -> Vec<[u8; 3]> {
         .filter(|b| !b.is_empty())
         .map(|b| {
             let n = b.len() as u64;
-            let sum = b
-                .iter()
-                .fold([0u64; 3], |s, p| [s[0] + u64::from(p[0]), s[1] + u64::from(p[1]), s[2] + u64::from(p[2])]);
-            [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8]
+            std::array::from_fn(|c| (b.iter().map(|p| u64::from(channel(p, c))).sum::<u64>() / n) as u8)
         })
         .collect()
 }
 
-/// A colour's channel `c` (none past blue: 0).
-fn channel(p: &[u8; 3], c: usize) -> u8 {
+/// A colour's channel `c` (none past its last: 0).
+fn channel<const N: usize>(p: &[u8; N], c: usize) -> u8 {
     p.get(c).copied().unwrap_or(0)
 }
 
@@ -412,13 +420,94 @@ pub fn gif(
 
 // ---- APNG ----
 
+/// The part drawn on in any of `pictures` (straight RGBA, `w` pixels across): its left, its top, its
+/// width and its height; none when nothing is.
+fn drawn_part(pictures: &[Vec<u8>], w: u32) -> Option<[usize; 4]> {
+    let across = w.max(1) as usize;
+    let mut part: Option<[usize; 4]> = None;
+    for p in pictures {
+        for (y, row) in p.chunks(across * 4).enumerate() {
+            let mut drawn = row.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0).map(|(x, _)| x);
+            let Some(first) = drawn.next() else { continue };
+            let last = drawn.last().unwrap_or(first);
+            let [x0, y0, x1, y1] = part.unwrap_or([first, y, last, y]);
+            part = Some([x0.min(first), y0.min(y), x1.max(last), y1.max(y)]);
+        }
+    }
+    part.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0 + 1, y1 - y0 + 1])
+}
+
+/// `pictures` (`w` x `h`) cut to the part drawn on in any of them, one size for all; as they are when
+/// nothing is.
+fn trimmed(pictures: Vec<Vec<u8>>, w: u32, h: u32) -> (Vec<Vec<u8>>, u32, u32) {
+    let Some([x, y, tw, th]) = drawn_part(&pictures, w) else { return (pictures, w, h) };
+    if (tw, th) == (w as usize, h as usize) {
+        return (pictures, w, h);
+    }
+    let cut = |p: &Vec<u8>| -> Vec<u8> {
+        let rows = p.chunks(w.max(1) as usize * 4).skip(y).take(th);
+        rows.filter_map(|row| row.get(x * 4..(x + tw) * 4)).flatten().copied().collect()
+    };
+    (pictures.iter().map(cut).collect(), tw as u32, th as u32)
+}
+
+/// `pictures` (straight RGBA) in 256 colours, how clear a pixel is counted with its colour (GUESS: so
+/// soft edges stay soft): the colours, and each picture's places among them. Fewer colours than that
+/// are kept as they are.
+fn reduced(pictures: &[Vec<u8>]) -> (Vec<[u8; 4]>, Vec<Vec<u8>>) {
+    // (what is wholly clear has no colour)
+    let colour = |px: &[u8; 4]| if px[3] == 0 { [0; 4] } else { *px };
+    let all = || pictures.iter().flat_map(|p| p.as_chunks::<4>().0).map(colour);
+    let mut few: std::collections::BTreeSet<[u8; 4]> = std::collections::BTreeSet::from([[0; 4]]);
+    for c in all() {
+        few.insert(c);
+        if few.len() > 256 {
+            break;
+        }
+    }
+    let colours: Vec<[u8; 4]> = if few.len() <= 256 {
+        few.into_iter().collect()
+    } else {
+        let step = (all().count() / 200_000).max(1);
+        let sample = all().step_by(step).filter(|c| c[3] > 0).collect();
+        std::iter::once([0; 4]).chain(median_cut(sample, 255)).collect()
+    };
+    let mut known: std::collections::HashMap<[u8; 4], u8> = std::collections::HashMap::new();
+    let mut place = |c: [u8; 4]| {
+        *known.entry(c).or_insert_with(|| {
+            let far = |p: &[u8; 4]| p.iter().zip(c).map(|(a, b)| u32::from(a.abs_diff(b)).pow(2)).sum::<u32>();
+            // (a clear pixel stays clear, and nothing drawn becomes so)
+            let near = colours.iter().enumerate().filter(|(i, _)| (*i == 0) == (c[3] == 0)).min_by_key(|(_, p)| far(p));
+            near.map_or(0, |(i, _)| i as u8)
+        })
+    };
+    let places = pictures.iter().map(|p| p.as_chunks::<4>().0.iter().map(|px| place(colour(px))).collect()).collect();
+    (colours, places)
+}
+
 /// An animated PNG of `pictures` (straight RGBA), each shown 1 / `fps` s, played `loops` times
-/// (none: for ever).
-pub fn apng(pictures: &[Vec<u8>], w: u32, h: u32, fps: u32, loops: Option<u32>) -> Result<Vec<u8>, String> {
+/// (none: for ever); `reduce`: in 256 colours.
+pub fn apng(
+    pictures: &[Vec<u8>],
+    w: u32,
+    h: u32,
+    fps: u32,
+    loops: Option<u32>,
+    reduce: bool,
+) -> Result<Vec<u8>, String> {
+    let few = reduce.then(|| reduced(pictures));
+    let pictures = few.as_ref().map_or(pictures, |(_, p)| p.as_slice());
     let mut out = Vec::new();
     {
         let mut e = png::Encoder::new(&mut out, w.max(1), h.max(1));
-        e.set_color(png::ColorType::Rgba);
+        match &few {
+            Some((colours, _)) => {
+                e.set_color(png::ColorType::Indexed);
+                e.set_palette(colours.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<u8>>());
+                e.set_trns(colours.iter().map(|c| c[3]).collect::<Vec<u8>>());
+            }
+            None => e.set_color(png::ColorType::Rgba),
+        }
         e.set_depth(png::BitDepth::Eight);
         e.set_animated(pictures.len().max(1) as u32, loops.unwrap_or(0)).map_err(|e| e.to_string())?;
         e.set_frame_delay(1, fps.clamp(1, 65535) as u16).map_err(|e| e.to_string())?;
@@ -570,7 +659,11 @@ pub fn file(doc: &Document, s: &AnimExport) -> Result<Vec<u8>, String> {
     let pictures: Vec<Vec<u8>> = crate::par::map(&frames, |f| pixels(&frame_picture(doc, *f, s.width, s.height), keep));
     match s.format {
         AnimFormat::Gif => Ok(gif(&pictures, s.width, s.height, s.fps, s.loops, s.transparency, s.dither)),
-        AnimFormat::Apng => apng(&pictures, s.width, s.height, s.fps, s.loops),
+        AnimFormat::Apng => {
+            let (pictures, w, h) =
+                if s.trim { trimmed(pictures, s.width, s.height) } else { (pictures, s.width, s.height) };
+            apng(&pictures, w, h, s.fps, s.loops, s.reduce)
+        }
         AnimFormat::Webp => webp(&pictures, s.width, s.height, s.fps, s.loops),
         AnimFormat::Avi => Ok(avi(&pictures, s.width, s.height, s.fps)),
         AnimFormat::Sequence => Err("one picture at a time".into()),
@@ -629,6 +722,55 @@ mod tests {
         assert_eq!(png.playback(30).1, 80);
         assert_eq!(&gif.frames(30)[..4], [0, 3, 7, 11], "the frame each picture's time has reached (measured)");
         assert_eq!(gif_delays(4, 8), [12, 13, 12, 13], "measured 120 and 130 ms in turn");
+    }
+
+    #[test]
+    fn an_apng_keeps_what_is_drawn_on_alone_and_256_colours_as_its_checks_say() {
+        let mut e = work();
+        // no paper, one dot at (80, 60) of the canvas on cel 1, one at (300, 200) on cel 3
+        e.document_for_test().paper.visible = false;
+        let three = e.document().all().iter().find(|l| l.name == "3").unwrap().id;
+        e.document_for_test().layer_mut(three).unwrap().pixels.set_pixel(300, 200, [128, 0, 0, 128]);
+        let mut s = AnimExport::first(AnimFormat::Apng, e.document());
+        assert!(s.trim && s.reduce, "both measured on");
+        (s.width, s.height, s.to, s.fps) = (720, 540, 8, 30);
+        let read = |s: &AnimExport| {
+            let bytes = file(e.document(), s).unwrap();
+            let mut r = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+            let i = r.info();
+            let (size, colour) = ((i.width, i.height), i.color_type);
+            let clear = i.trns.as_ref().map(|t| t.to_vec());
+            let mut first = vec![0; r.output_buffer_size().unwrap()];
+            r.next_frame(&mut first).unwrap();
+            (size, colour, clear, first)
+        };
+        let (size, colour, clear, first) = read(&s);
+        // from (8, 6) to (228, 146) of the frame, both cels' parts in one size
+        assert_eq!(size, (221, 141), "as much as any picture is drawn on");
+        assert_eq!(colour, png::ColorType::Indexed);
+        let clear = clear.expect("how clear each colour is");
+        assert_eq!(clear, [0, 255, 128], "clear, black, half of red: as they were");
+        assert_eq!((first[0], first[1]), (1, 0), "cel 1's dot in the corner, nothing beside it");
+        s.trim = false;
+        s.reduce = false;
+        let (size, colour, _, first) = read(&s);
+        assert_eq!((size, colour), ((720, 540), png::ColorType::Rgba));
+        assert_eq!(&first[(6 * 720 + 8) * 4..][..8], [0, 0, 0, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn many_colours_become_256_with_clear_pixels_clear_and_soft_edges_soft() {
+        let picture: Vec<u8> = (0..64u32 * 64)
+            .flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 90, if i % 64 < 8 { 0 } else { (i / 64 * 4) as u8 }])
+            .collect();
+        let (colours, places) = reduced(std::slice::from_ref(&picture));
+        assert!(colours.len() <= 256, "{}", colours.len());
+        for (px, place) in picture.as_chunks::<4>().0.iter().zip(&places[0]) {
+            let c = colours[usize::from(*place)];
+            assert_eq!(px[3] == 0, c[3] == 0, "{px:?} became {c:?}");
+            assert!(px[3] == 0 || px[3].abs_diff(c[3]) < 40, "{px:?} became {c:?}");
+        }
+        assert_eq!(trimmed(vec![vec![0; 16]], 2, 2), (vec![vec![0; 16]], 2, 2), "nothing drawn: as it is");
     }
 
     #[test]

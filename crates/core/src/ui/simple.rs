@@ -242,7 +242,8 @@ pub fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
         ("Export timelapse", Some(Action::LapseExport), false),
         ("Flip Horizontal View", Some(Action::Cmd(Command::FlipHorizontal)), true),
         ("See reference images", None, false),
-        ("Create animation", None, true),
+        // (ours: to Studio Mode's timeline; a strip of frames of its own, as the reference has, isn't built)
+        ("Create animation", Some(Action::SimpleAnimation), true),
         ("Canvas setting", None, true),
         ("Preferences", Some(Action::Preferences), false),
         ("Switch to Studio Mode", Some(Action::SimpleSwitch), false),

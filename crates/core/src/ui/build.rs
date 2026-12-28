@@ -2507,7 +2507,11 @@ pub(super) fn list_headings(choice: super::hits::ChoiceId, rows: usize, stock: u
 fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     use super::dialog::TABLET_TEXT;
     let l = layout::DEVICE_LINE;
-    let headings = list_headings(p.choice, p.items.len(), super::dialog::NEW_PRESETS.len());
+    let stock = match &ui.dialog {
+        Some(super::Dialog::NewCanvas(n)) => n.listed_stock(),
+        _ => super::dialog::NEW_PRESETS.len(),
+    };
+    let headings = list_headings(p.choice, p.items.len(), stock);
     let profiles = p.choice == super::hits::ChoiceId::WorkingProfile;
     let pictures = p.choice == super::hits::ChoiceId::NewExpression;
     let [pitch, top, lit_in, lit_down] = TABLET_PROFILE_ROWS.map(|v| v * l);

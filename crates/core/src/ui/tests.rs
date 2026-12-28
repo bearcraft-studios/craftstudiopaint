@@ -8,6 +8,7 @@ use crate::touch::PointerKind;
 mod align1;
 mod anim1;
 mod anim2;
+mod anim3;
 mod auto1;
 mod bar1;
 mod brushes1;
@@ -9277,7 +9278,7 @@ fn the_tablet_apps_new_dialogs_template_profile_and_animation_rows_are_lit_as_me
     // 57 x 1438, corners 15.25 px, an "i" cut out) and two lines; the working profile list rimmed at
     // 427 and 1050; "Working profile:" a pixel higher than ours stood, "Embedded profile:" and its value
     // three (ink from 1121, 1196, 1197), set to the measured widths (225 and 218 px of ink; ours 235,
-    // 239). What isn't built (templates, other profiles, the link, animation) says so over the dialog.
+    // 239). What isn't built (templates, other profiles, the link) says so over the dialog.
     let mut r = Rig::tablet(640.0, 984.8);
     r.ui.dialog = Some(Dialog::new_canvas("x", None));
     let shapes = r.frame().shapes;
@@ -9354,7 +9355,7 @@ fn the_tablet_apps_new_dialogs_template_profile_and_animation_rows_are_lit_as_me
     // (the dialog's own: its hits from its name field on; the screen behind has such parts too)
     let first = r.ui.hits.iter().position(|(_, h)| *h == Hit::Field(FieldId::DialogName)).expect("the name");
     let presses = r.ui.hits[first..].iter().filter(|(_, h)| *h == Hit::Act(Action::NotYet)).count();
-    assert_eq!(presses, 4, "Template, Color profile, the link, animation (the working profile has its list)");
+    assert_eq!(presses, 3, "Template, Color profile, the link (the working profile has its list)");
     // (the dialog named as a new canvas is: `new_canvas`'s first word isn't its name)
     let before = format!("{:?}", r.ui.dialog);
     let [bx, by] = dialog::TABLET_NEW_CHECKS[1].map(|v| v / 2.5);

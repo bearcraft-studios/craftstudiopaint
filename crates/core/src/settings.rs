@@ -1524,6 +1524,7 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
             properties: false,
             user: Default::default(),
             animation: None,
+            illustrated: Default::default(),
             phone: false,
             scroll: 0.0,
         };
@@ -1701,6 +1702,7 @@ mod tests {
                 properties: false,
                 user: Default::default(),
                 animation: None,
+                illustrated: Default::default(),
                 phone: false,
                 scroll: 0.0,
             });
@@ -2057,15 +2059,20 @@ mod tests {
 
     #[test]
     fn new_presets_are_kept_between_launches() {
-        use crate::ui::new_presets::{CanvasPreset, NewPresets};
+        use crate::editor::animating::{AnimatedIllustration, AnimationWork};
+        use crate::ui::new_presets::{CanvasPreset, NewPresets, WorkPreset};
         let dir = temp("new-presets");
         let _ = std::fs::remove_dir_all(&dir);
         let s = Session::new();
         s.set_settings_folder(dir.to_string_lossy().into_owned());
-        let n = NewCanvas::sized(String::new(), 1000, 500, 300);
+        let mut n = NewCanvas::sized(String::new(), 1000, 500, 300);
+        n.illustrated = AnimatedIllustration { on: true, cels: 12, fps: 24 };
+        let w = AnimationWork { width: 640, height: 360, blank: [10, 20, 30, 40], fps: 12, ..Default::default() };
         let kept = NewPresets {
-            list: vec![CanvasPreset::of("Mine".into(), [true, true, false, false, false, false], &n)],
+            list: vec![CanvasPreset::of("Mine".into(), [true, true, false, false, false, true], &n)],
             ticks: [true, true, false, false, false, false],
+            works: vec![WorkPreset::of("Shots".into(), [true, false, true, false, false, false], &w)],
+            work_ticks: [true, false, true, false, false, false],
         };
         s.with_ui(|ui, _, _| ui.new_presets = kept.clone());
         s.keep_settings();

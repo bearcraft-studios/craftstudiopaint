@@ -66,11 +66,10 @@ const PANEL_END: f32 = px(106.0);
 /// A comic page's blue lines: round the bleed, and round the trim and the inner border.
 const TRIM_LINES: [u32; 2] = [0x4040FF, 0x8080FF];
 
-/// How many of New's presets stand before the added ones in the dialog shown (the animation's are all
-/// its own).
+/// How many of New's presets stand before the added ones in the dialog shown.
 pub(super) fn listed_presets(ui: &Ui) -> usize {
     match &ui.dialog {
-        Some(Dialog::NewCanvas(n)) if n.animation.is_none() => n.stock_len(),
+        Some(Dialog::NewCanvas(n)) => n.listed_stock(),
         _ => usize::MAX,
     }
 }
@@ -350,25 +349,42 @@ pub(super) fn illustration(f: &mut Form<'_>, n: &NewCanvas) {
         return;
     }
     f.lead = px(50.0);
-    section(f, "Create animated illustration", Some((false, not_yet)));
-    f.x0 -= HEADING_OUT.0;
-    f.lead = TIGHT;
-    f.note(&dialog::NEW_ANIMATION_NOTE);
-    f.x0 += HEADING_OUT.0;
+    let a = n.illustrated;
+    let tick = Some(Hit::Toggle(ToggleId::Anim(animation::T_ILLUSTRATED)));
+    section(f, "Create animated illustration", Some((a.on, tick)));
+    if a.on {
+        let list = |k: u8| ChoiceId::Anim(k);
+        let cels = FieldId::Anim(animation::F_CELS);
+        number_listed(f, "Number of cels:", &a.cels.to_string(), cels, list(animation::NEW_CELS));
+        let r = f.place(ROW);
+        let (x, mid) = (column(f), r.y + r.h / 2.0);
+        f.label(mid, x - TIGHT, "Playback time:", true);
+        let ink = f.th.text;
+        f.words(R::new(x, r.y, r.right() - x, r.h), &format!("{:.1} seconds", a.seconds()), ink, Align::Left);
+        f.lead = ROWS;
+        listed(f, "Frame rate:", &format!("{} fps", a.fps), Some(list(animation::NEW_FPS)));
+    } else {
+        f.x0 -= HEADING_OUT.0;
+        f.lead = TIGHT;
+        f.note(&dialog::NEW_ANIMATION_NOTE);
+        f.x0 += HEADING_OUT.0;
+    }
     f.end_group(PANEL_IN, PANEL_END);
 }
 
 /// Add to presets (measured): the name over its box, the canvas's settings' checks 51 px in under their
-/// words, the other two.
-pub(super) fn add_preset(f: &mut Form<'_>, add: &AddPreset) {
+/// words, the other two; an `animation`'s are all of one kind.
+pub(super) fn add_preset(f: &mut Form<'_>, add: &AddPreset, animation: bool) {
     f.caption("Preset name:");
     let r = f.place(ROW);
     f.field_at(r, &add.name, Some(FieldId::DialogName));
     f.heading("Items to be included in preset");
     f.lead = px(23.0);
-    f.text_row("Canvas setting", None);
-    for (k, name) in new_presets::ITEM_NAMES.iter().enumerate() {
-        let inset = if k < new_presets::PROFILE { px(51.0) } else { 0.0 };
+    if !animation {
+        f.text_row("Canvas setting", None);
+    }
+    for (k, name) in new_presets::item_names(animation).iter().enumerate() {
+        let inset = if k < new_presets::PROFILE && !animation { px(51.0) } else { 0.0 };
         let on = add.items.get(k).copied().unwrap_or(false);
         f.check_row(inset, on, name, Some(Hit::Toggle(ToggleId::NewPreset(new_presets::TICK + k as u8))));
     }
@@ -531,10 +547,17 @@ pub(super) fn animation(f: &mut Form<'_>, n: &NewCanvas, w: &AnimationWork) {
     kinds_row(f, ANIMATION);
     timelapse_row(f, n.timelapse, true);
     f.value_row("Unit:", "px");
-    name_rows(f, &n.name);
-    let names = animation::preset_names();
-    let preset = animation::preset_of(w).and_then(|i| names.get(i)).or(names.last()).cloned().unwrap_or_default();
-    preset_rows(f, &preset, Some(ChoiceId::NewPreset), None, None);
+    if w.auto_file {
+        f.caption("File name:");
+        let r = f.place(ROW);
+        f.field_at(r, &n.file_name(), None);
+    } else {
+        name_rows(f, &n.name);
+    }
+    let preset = n.work_presets().into_iter().nth(n.shown_work()).unwrap_or_default();
+    let add = Some(Hit::Toggle(ToggleId::NewPreset(new_presets::ADD)));
+    let delete = n.shown_user().map(|_| Hit::Toggle(ToggleId::NewPreset(new_presets::DELETE)));
+    preset_rows(f, &preset, Some(ChoiceId::NewPreset), add, delete);
     f.begin_group(PANEL_IN);
     f.lead = HEADING_DOWN;
     section(f, "Size of output frame", None);
@@ -567,7 +590,8 @@ pub(super) fn animation(f: &mut Form<'_>, n: &NewCanvas, w: &AnimationWork) {
     f.lead = ROWS;
     number(f, 0.0, "Number:", "1", None, false);
     f.lead = GAP;
-    f.check_row(0.0, false, "Set file name automatically", None);
+    let check = |k: u8| Some(Hit::Toggle(ToggleId::Anim(k)));
+    f.check_row(0.0, w.auto_file, "Set file name automatically", check(animation::T_AUTO_FILE));
     f.lead = ROWS;
     listed(f, "File name:", "C- + Scenes + Shots", None);
     f.lead = GAP;
@@ -577,7 +601,7 @@ pub(super) fn animation(f: &mut Form<'_>, n: &NewCanvas, w: &AnimationWork) {
     f.lead = ROWS;
     f.caption("Timeline name:");
     let r = f.place(ROW);
-    f.field_at(r, &shown(animation::F_NAME), field(animation::F_NAME));
+    f.field_at(r, &shown(animation::F_NAME), field(animation::F_NAME).filter(|_| !w.auto_name));
     f.lead = ROWS;
     let rates = ChoiceId::Anim(animation::NEW_FPS);
     number_listed(f, "Frame rate:", &shown(animation::F_FPS), FieldId::Anim(animation::F_FPS), rates);
@@ -589,7 +613,7 @@ pub(super) fn animation(f: &mut Form<'_>, n: &NewCanvas, w: &AnimationWork) {
     number(f, 0.0, "Shot number:", &shown(animation::F_SHOT), field(animation::F_SHOT), true);
     number(f, 0.0, "Division line:", &shown(animation::F_DIVISION), field(animation::F_DIVISION), true);
     f.lead = GAP;
-    f.check_row(0.0, false, "Set timeline name automatically", None);
+    f.check_row(0.0, w.auto_name, "Set timeline name automatically", check(animation::T_AUTO_NAME));
     f.lead = ROWS;
     listed(f, "Timeline name:", "C- + Scenes + Shots", None);
     listed(f, "Image interpolation:", "Smooth edges (bilinear)", None);

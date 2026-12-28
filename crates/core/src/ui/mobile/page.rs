@@ -124,7 +124,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, d: &Dialog, th: &Theme) {
                 let buttons: Vec<Button<'_>> = buttons.iter().map(|(words, a, _)| (*words, Hit::Act(*a))).collect();
                 form::question(out, ui, crate::APP_NAME, &line, &buttons, th);
             } else if let Some(add) = &n.user.add {
-                let rows = |f: &mut Form<'_>| new_page::add_preset(f, add);
+                let rows = |f: &mut Form<'_>| new_page::add_preset(f, add, n.animation.is_some());
                 form::page(out, ui, d, "Add to presets", ScrollId::Page(SUB), &CANCEL_OK, th, &rows);
             } else if let Some(w) = &n.animation {
                 let rows = |f: &mut Form<'_>| new_page::animation(f, n, w);

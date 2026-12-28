@@ -110,7 +110,7 @@ fn a_preset_that_holds_the_paper_holds_its_colour() {
     m.paper_colour = MINT;
     assert!(!with.agrees(&m));
     // read back as kept; one kept before there was a colour is white
-    let kept = new_presets::NewPresets { list: vec![with], ticks: [true; 6] };
+    let kept = new_presets::NewPresets { list: vec![with], ticks: [true; 6], ..Default::default() };
     let mut json = new_presets::presets_json(&kept).expect("kept");
     assert_eq!(new_presets::presets_of(&json), kept);
     let text = json.to_string().replace(&format!("\"paperColour\":{CREAM}"), "\"was\":1");

@@ -14,7 +14,9 @@ use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
 use crate::editor::Editor;
-use crate::editor::animating::{ANIMATION_PRESETS, AnimationWork, PlaySettings, preset_blank};
+use crate::editor::animating::{
+    ANIMATION_PRESETS, AnimatedIllustration, AnimationWork, FramesChange, MOST_CELS, PlaySettings, preset_blank,
+};
 
 /// What the animation's buttons and menu lines do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +117,20 @@ pub const F_BLANK: u8 = 23;
 
 /// The checks: Change frame rate's Change total number of frames.
 pub const T_KEEP_TIME: u8 = 0;
+/// Insert frame's and Delete frame's: Selected layers only, Preview.
+pub const T_SELECTED: u8 = 4;
+pub const T_PREVIEW: u8 = 5;
+/// The APNG export's: Delete blank spaces, Color reduction.
+pub const T_TRIM: u8 = 6;
+pub const T_REDUCE: u8 = 7;
+/// New's: Create animated illustration; an animation's Set timeline name automatically and Set file
+/// name automatically.
+pub const T_ILLUSTRATED: u8 = 10;
+pub const T_AUTO_NAME: u8 = 11;
+pub const T_AUTO_FILE: u8 = 12;
+/// New's animated illustration: its number of cels and that box's list.
+pub const F_CELS: u8 = 50;
+pub const NEW_CELS: u8 = 9;
 
 /// An animation dialog.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,10 +168,11 @@ pub enum AnimDialog {
         cels: Vec<String>,
         name: String,
     },
-    /// Insert frame / Delete frame: how many at the frame shown.
+    /// Insert frame / Delete frame: how many at the frame shown, on the chosen layers' tracks alone or
+    /// on all, and whether what it does shows before OK.
     Frames {
-        insert: bool,
-        count: u32,
+        change: FramesChange,
+        preview: bool,
     },
     /// An animated GIF's, animated PNG's or movie's settings, its file chosen (`fps`: the
     /// timeline's, for the playback line).
@@ -239,8 +256,8 @@ impl AnimDialog {
             AnimDialog::GoTo { .. } => "Go to specified frame",
             // measured: the assign dialog is titled so
             AnimDialog::Assign { .. } => "Select layer",
-            AnimDialog::Frames { insert: true, .. } => "Insert frame",
-            AnimDialog::Frames { insert: false, .. } => "Delete frame",
+            AnimDialog::Frames { change, .. } if change.insert => "Insert frame",
+            AnimDialog::Frames { .. } => "Delete frame",
             AnimDialog::Export { kind: super::FileKind::Gif, .. } => "Animated GIF export settings",
             AnimDialog::Export { kind: super::FileKind::Apng, .. } => "Animated sticker (APNG) export settings",
             // measured in title case
@@ -289,7 +306,7 @@ impl AnimDialog {
             (AnimDialog::FrameRate { fps, .. } | AnimDialog::NewTimeline { fps, .. }, F_FPS) => fps.to_string(),
             (AnimDialog::NewTimeline { frames, .. }, F_FRAMES) => frames.to_string(),
             (AnimDialog::GoTo { frame }, F_COUNT) => frame.to_string(),
-            (AnimDialog::Frames { count, .. }, F_COUNT) => count.to_string(),
+            (AnimDialog::Frames { change, .. }, F_COUNT) => change.count.to_string(),
             (AnimDialog::Assign { name, .. }, F_CEL) => name.clone(),
             (AnimDialog::Export { settings: x, .. } | AnimDialog::Sequence { settings: x, .. }, k) => {
                 export_field(x, k)
@@ -348,9 +365,9 @@ impl AnimDialog {
                     *frame = v.clamp(1, MAX_FRAMES);
                 }
             }
-            (AnimDialog::Frames { count, .. }, F_COUNT) => {
+            (AnimDialog::Frames { change, .. }, F_COUNT) => {
                 if let Some(v) = n {
-                    *count = v.clamp(1, MAX_FRAMES);
+                    change.count = v.clamp(1, MAX_FRAMES);
                 }
             }
             (AnimDialog::Assign { name, .. }, F_CEL) => *name = clean,
@@ -369,6 +386,10 @@ impl AnimDialog {
     pub fn toggle(&mut self, k: u8) {
         match (self, k) {
             (AnimDialog::FrameRate { keep_time, .. }, T_KEEP_TIME) => *keep_time = !*keep_time,
+            (AnimDialog::Frames { change, .. }, T_SELECTED) => change.selected = !change.selected,
+            (AnimDialog::Frames { preview, .. }, T_PREVIEW) => *preview = !*preview,
+            (AnimDialog::Export { settings: x, .. }, T_TRIM) => x.trim = !x.trim,
+            (AnimDialog::Export { settings: x, .. }, T_REDUCE) => x.reduce = !x.reduce,
             (AnimDialog::Export { settings: x, .. }, T_DITHER) => x.dither = !x.dither,
             (AnimDialog::Export { settings: x, .. }, T_TRANSPARENCY) => x.transparency = !x.transparency,
             (AnimDialog::Onion(o), T_ONION_OPACITY) => o.use_opacity = !o.use_opacity,
@@ -451,12 +472,8 @@ impl AnimDialog {
                     e.assign_cel(*folder, *frame, Some(cel));
                 }
             }
-            AnimDialog::Frames { insert, count } => {
-                if *insert {
-                    e.insert_frames(*count);
-                } else {
-                    e.delete_frames(*count);
-                }
+            AnimDialog::Frames { change, .. } => {
+                e.change_frames(*change);
             }
             // (the exports' OK goes through the interface: `Ui::anim_ok`)
             AnimDialog::Export { .. } | AnimDialog::Sequence { .. } => {}
@@ -530,28 +547,30 @@ impl AnimDialog {
                 value_field(out, at(244.0, 52.0, 104.0, 37.0), self.field(F_COUNT), FieldId::Anim(F_COUNT), typing, th);
                 out.text(at(356.0, 57.0, 120.0, 26.0), "(Frame)".to_owned(), TEXT, th.text, Align::Left);
             }
-            AnimDialog::Frames { .. } => {
+            AnimDialog::Frames { change, preview } => {
                 // measured: the label from 22 px, its box 96 px wide from 176 with its ">", the checks
-                // Selected layers only and Split clip(D) under it, Preview under Cancel (not built:
-                // greyed)
+                // Selected layers only and Split clip(D) under it, Preview under Cancel (ours has no
+                // clips along its tracks to split: that one greyed)
                 out.text(at(22.0, 57.0, 160.0, 26.0), "Number of frames:".to_owned(), TEXT, th.text, Align::Left);
                 value_field(out, at(176.0, 52.0, 96.0, 36.0), self.field(F_COUNT), FieldId::Anim(F_COUNT), typing, th);
                 out.icon(at(285.0, 57.0, 24.0, 26.0), Icon::ChevronRight, 14.0, th.text);
-                for (x, y, text) in
-                    [(19.0, 97.0, "Selected layers only"), (19.0, 127.0, "Split clip(D)"), (333.0, 127.0, "Preview")]
-                {
-                    let b = at(x, y, 22.0, 22.0);
-                    out.rect(b, th.field);
-                    out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
-                    out.text(
-                        R::new(b.right() + 4.0, b.y - 2.0, 180.0, b.h + 4.0),
-                        text.to_owned(),
-                        TEXT,
-                        th.text_disabled,
-                        Align::Left,
-                    );
-                    out.hit(b, Hit::Act(Action::NotYet));
+                for (x, y, on, text, id) in [
+                    (19.0, 97.0, change.selected, "Selected layers only", T_SELECTED),
+                    (333.0, 127.0, *preview, "Preview", T_PREVIEW),
+                ] {
+                    check(out, at(x, y, 22.0, 22.0), on, text, ToggleId::Anim(id), th);
                 }
+                let b = at(19.0, 127.0, 22.0, 22.0);
+                out.rect(b, th.field);
+                out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+                out.text(
+                    R::new(b.right() + 4.0, b.y, 180.0, b.h),
+                    "Split clip(D)".to_owned(),
+                    TEXT,
+                    th.text_disabled,
+                    Align::Left,
+                );
+                out.hit(b, Hit::Act(Action::NotYet));
             }
             AnimDialog::Export { settings: x, kind, fps, .. } => export_form(out, r, x, *kind, *fps, th, typing),
             AnimDialog::Onion(o) => onion_form(out, r, o, th, typing),
@@ -625,6 +644,12 @@ fn value_field(out: &mut Out, b: R, text: String, id: FieldId, typing: Option<Fi
         out.unclip();
     }
     out.hit(b, Hit::Field(id));
+}
+
+/// A field that can't be typed in now.
+fn greyed_field(out: &mut Out, b: R, text: String, th: &Theme) {
+    out.rect(b, th.field);
+    out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, th.text_disabled, Align::Left);
 }
 
 fn check(out: &mut Out, b: R, on: bool, label: &str, id: ToggleId, th: &Theme) {
@@ -838,12 +863,10 @@ fn export_form(
         out.text(R::new(q.x + 6.0, q.y, q.w - 6.0, q.h), "100".to_owned(), TEXT, th.text_disabled, Align::Left);
         out.icon(at(310.0, 470.0, 24.0, 36.0), Icon::ChevronRight, 14.0, th.icon_disabled);
     } else {
-        // measured on; ours keeps each frame whole in full colour (not built: greyed)
-        for (y, text) in [(313.0, "Delete blank spaces(R)"), (351.0, "Color reduction")] {
-            let b = at(47.0, y, 24.0, 24.0);
-            out.rect(b, th.field);
-            out.text(R::new(b.right() + 4.0, b.y, 260.0, b.h), text.to_owned(), TEXT, th.text_disabled, Align::Left);
-            out.hit(b, Hit::Act(Action::NotYet));
+        for (y, on, text, id) in
+            [(313.0, x.trim, "Delete blank spaces(R)", T_TRIM), (351.0, x.reduce, "Color reduction", T_REDUCE)]
+        {
+            check(out, at(47.0, y, 24.0, 24.0), on, text, ToggleId::Anim(id), th);
         }
     }
 }
@@ -951,7 +974,46 @@ impl Ui {
                 self.anim_queue = frames.into_iter().collect();
                 self.anim_export = Some(settings);
             }
-            other => other.apply(e),
+            other => {
+                let made = matches!(other, AnimDialog::NewTimeline { .. });
+                other.apply(e);
+                if made {
+                    self.timeline_up(e);
+                }
+            }
+        }
+    }
+
+    /// A timeline was made: the palette it is worked on with shows (ours: one put away left nothing to see
+    /// of it). Simple Mode has no palettes.
+    pub(crate) fn timeline_up(&mut self, e: &mut Editor) {
+        if !self.simple {
+            self.show_palette(e, super::layout::Palette::Timeline);
+        }
+    }
+
+    /// The canvas shown to be animated: its timeline shows, or a new one's settings.
+    pub(crate) fn animate_shown(&mut self, e: &mut Editor) {
+        if e.timeline().is_some() {
+            self.timeline_up(e);
+        } else {
+            self.anim_act(e, AnimAction::NewTimelineDialog);
+        }
+    }
+
+    /// Insert frame's and Delete frame's Preview: what the dialog says shown on the timeline while it is
+    /// ticked, and taken back when it goes off or the dialog closes without OK.
+    pub(crate) fn frames_sync(&mut self, e: &mut Editor) {
+        let want = match &self.dialog {
+            Some(Dialog::Anim(d)) => match &**d {
+                AnimDialog::Frames { change, preview: true } => Some(*change),
+                _ => None,
+            },
+            _ => None,
+        };
+        if want != self.frames_shown {
+            e.frames_show(want);
+            self.frames_shown = want;
         }
     }
 
@@ -1135,7 +1197,7 @@ pub fn work_field(w: &AnimationWork, k: u8) -> Option<String> {
         F_OUT_W => w.width.to_string(),
         F_OUT_H => w.height.to_string(),
         F_DPI => w.dpi.to_string(),
-        F_NAME => w.timeline.clone(),
+        F_NAME => w.timeline_name(),
         F_FPS => w.fps.to_string(),
         F_FRAMES => w.frames.to_string(),
         F_SCENE => w.scene.to_string(),
@@ -1171,6 +1233,55 @@ pub fn set_work_field(w: &mut AnimationWork, k: u8, text: &str) {
     }
 }
 
+/// New's animation fields' text: an animation's, or the animated illustration's.
+pub fn new_field(n: &super::dialog::NewCanvas, k: u8) -> Option<String> {
+    match &n.animation {
+        Some(w) => work_field(w, k),
+        None => (k == F_CELS).then(|| n.illustrated.cels.to_string()),
+    }
+}
+
+/// New's animation field `k` typed.
+pub fn set_new_field(n: &mut super::dialog::NewCanvas, k: u8, text: &str) {
+    match n.animation.as_mut() {
+        Some(w) => set_work_field(w, k, text),
+        None if k == F_CELS => {
+            if let Some(v) = number(text) {
+                n.illustrated.cels = v.clamp(1, MOST_CELS);
+            }
+        }
+        None => {}
+    }
+}
+
+/// New's animation checks pressed.
+pub fn toggle_new(n: &mut super::dialog::NewCanvas, k: u8) {
+    match (k, n.animation.as_mut()) {
+        (T_ILLUSTRATED, None) => n.illustrated.on = !n.illustrated.on,
+        (T_AUTO_NAME, Some(w)) => w.auto_name = !w.auto_name,
+        (T_AUTO_FILE, Some(w)) => w.auto_file = !w.auto_file,
+        _ => {}
+    }
+}
+
+/// The numbers of cels the animated illustration's list offers, by how long they play at `fps` (the
+/// official help: its list goes by the playback time; GUESS: these times), the most last.
+pub fn cel_counts(fps: u32) -> Vec<u32> {
+    let mut counts: Vec<u32> = [0.5, 1.0, 1.5, 2.0, 3.0]
+        .map(|s: f64| AnimatedIllustration::cels_for(s, fps))
+        .into_iter()
+        .filter(|c| (1..MOST_CELS).contains(c))
+        .collect();
+    counts.push(MOST_CELS);
+    counts.dedup();
+    counts
+}
+
+/// A line of that list.
+pub fn cel_count_name(cels: u32, fps: u32) -> String {
+    format!("{cels} ({:.1} seconds)", AnimatedIllustration { on: true, cels, fps }.seconds())
+}
+
 /// The New dialog with the animation kind chosen (measured: 1359 x 1297 px at 150 %): the project
 /// row with the animation lit, the file name, the preset list (the animation presets) and the unit
 /// (px), the work's form, Record timelapse at the foot, OK and Cancel at the top right.
@@ -1182,6 +1293,8 @@ pub fn draw_new(
     th: &Theme,
     typing: Option<FieldId>,
 ) {
+    // (with Add to presets open the field typed is its name)
+    let typing = typing.filter(|_| n.user.add.is_none());
     let u = |px: f32| px / 1.5;
     let at = |x: f32, y: f32, ww: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(ww), u(h));
     frame(out, r, "New", th);
@@ -1231,20 +1344,31 @@ pub fn draw_new(
         }
     }
     label(out, 127.0, 153.0, "File name:");
-    value_field(out, at(143.0, 134.0, 1012.0, 37.0), n.name.clone(), FieldId::DialogName, typing, th);
+    // (GUESS: a name set by the scene and shot is shown greyed, and isn't typed over)
+    let name = at(143.0, 134.0, 1012.0, 37.0);
+    if w.auto_file {
+        greyed_field(out, name, n.file_name(), th);
+    } else {
+        value_field(out, name, n.name.clone(), FieldId::DialogName, typing, th);
+    }
     label(out, 127.0, 243.0, "Preset:");
     let preset = at(143.0, 224.0, 906.0, 38.0);
     out.round(preset, th.field, 2.0);
-    let names = preset_names();
-    let shown = preset_of(w).and_then(|i| names.get(i)).or(names.last()).cloned().unwrap_or_default();
+    let shown = n.work_presets().into_iter().nth(n.shown_work()).unwrap_or_default();
     out.text(R::new(preset.x, preset.y, preset.w - 20.0, preset.h), shown, TEXT, th.text, Align::Centre);
     out.icon(R::new(preset.right() - 20.0, preset.y, 18.0, preset.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(preset, Hit::Choice(ChoiceId::NewPreset));
-    for (x, icon) in [(1058.0, Icon::Save), (1104.0, Icon::Delete)] {
+    // Add to presets, and the delete button (lit while the box names a preset added)
+    let added = n.shown_user().is_some();
+    for (x, icon, k, live) in
+        [(1058.0, Icon::Save, super::new_presets::ADD, true), (1104.0, Icon::Delete, super::new_presets::DELETE, added)]
+    {
         let b = at(x, 224.0, 37.0, 38.0);
         out.round(b, th.field, 2.0);
-        out.icon(b, icon, 14.0, th.icon_disabled);
-        out.hit(b, Hit::Act(Action::NotYet));
+        out.icon(b, icon, 14.0, if live { th.icon } else { th.icon_disabled });
+        if live {
+            out.hit(b, Hit::Toggle(ToggleId::NewPreset(k)));
+        }
     }
     label(out, 1253.0, 243.0, "Unit:");
     let unit = at(1262.0, 224.0, 74.0, 38.0);
@@ -1300,14 +1424,7 @@ pub fn draw_work(out: &mut Out, r: R, w: &AnimationWork, th: &Theme, typing: Opt
         if live {
             value_field(out, b, work_field(w, k).unwrap_or_default(), FieldId::Anim(k), typing, th);
         } else {
-            out.rect(b, th.field);
-            out.text(
-                R::new(b.x + 4.0, b.y, b.w - 6.0, b.h),
-                work_field(w, k).unwrap_or_default(),
-                TEXT,
-                th.text_disabled,
-                Align::Left,
-            );
+            greyed_field(out, b, work_field(w, k).unwrap_or_default(), th);
         }
     };
     let more = |out: &mut Out, x: f32, y: f32| out.icon(at(x, y, 24.0, 36.0), Icon::ChevronRight, 14.0, th.text);
@@ -1355,7 +1472,7 @@ pub fn draw_work(out: &mut Out, r: R, w: &AnimationWork, th: &Theme, typing: Opt
         field(out, at(x_box, y - 18.0, 96.0, 36.0), F_BLANK + k as u8, true);
         more(out, x_box + 114.0, y - 18.0);
     }
-    // the story's settings (not built: shown greyed as measured)
+    // the story's settings (not built but for the file's name by scene and shot: shown greyed as measured)
     heading(out, 689.0, 289.0, 1308.0, "Story Information");
     label(out, 876.0, 325.0, "Story name:", false);
     out.rect(at(884.0, 307.0, 288.0, 36.0), th.field);
@@ -1372,14 +1489,8 @@ pub fn draw_work(out: &mut Out, r: R, w: &AnimationWork, th: &Theme, typing: Opt
     greyed_list(out, at(952.0, 397.0, 362.0, 36.0), "C- + Scenes + Shots");
     check_off(out, at(690.0, 358.0, 22.0, 22.0), true, th);
     out.text(at(717.0, 356.0, 200.0, 26.0), "Number of stories".to_owned(), TEXT, th.text_disabled, Align::Left);
-    check_off(out, at(690.0, 403.0, 22.0, 22.0), false, th);
-    out.text(
-        at(717.0, 401.0, 260.0, 26.0),
-        "Set file name automatically".to_owned(),
-        TEXT,
-        th.text_disabled,
-        Align::Left,
-    );
+    let auto_file = ToggleId::Anim(T_AUTO_FILE);
+    check(out, at(690.0, 403.0, 22.0, 22.0), w.auto_file, "Set file name automatically", auto_file, th);
     check_off(out, at(690.0, 448.0, 22.0, 22.0), false, th);
     out.text(
         at(717.0, 446.0, 260.0, 26.0),
@@ -1391,7 +1502,7 @@ pub fn draw_work(out: &mut Out, r: R, w: &AnimationWork, th: &Theme, typing: Opt
     // the timeline (measured rows from 534 px, 45 apart)
     heading(out, 689.0, 497.0, 1308.0, "Timeline");
     label(out, 884.0, 534.0, "Timeline name:", true);
-    field(out, at(892.0, 516.0, 370.0, 36.0), F_NAME, true);
+    field(out, at(892.0, 516.0, 370.0, 36.0), F_NAME, !w.auto_name);
     label(out, 884.0, 579.0, "Frame rate:", true);
     field(out, at(892.0, 561.0, 96.0, 36.0), F_FPS, true);
     let list = at(997.0, 561.0, 36.0, 36.0);
@@ -1419,16 +1530,10 @@ pub fn draw_work(out: &mut Out, r: R, w: &AnimationWork, th: &Theme, typing: Opt
         Align::Centre,
     );
     out.icon(R::new(numbering.right() - 18.0, numbering.y, 16.0, numbering.h), Icon::ChevronDown, 12.0, th.icon);
-    // Set timeline name automatically (measured under Division line, its naming list beside it;
-    // not built: greyed)
-    check_off(out, at(704.0, 791.0, 22.0, 22.0), false, th);
-    out.text(
-        at(732.0, 789.0, 300.0, 26.0),
-        "Set timeline name automatically".to_owned(),
-        TEXT,
-        th.text_disabled,
-        Align::Left,
-    );
+    // Set timeline name automatically (measured under Division line, its naming list beside it: the
+    // list's other ways not built: greyed)
+    let auto_name = ToggleId::Anim(T_AUTO_NAME);
+    check(out, at(704.0, 791.0, 22.0, 22.0), w.auto_name, "Set timeline name automatically", auto_name, th);
     greyed_list(out, at(1006.0, 785.0, 308.0, 36.0), "C- + Scenes + Shots");
     label(out, 884.0, 849.0, "Image interpolation:", false);
     let interp = at(892.0, 831.0, 329.0, 36.0);
@@ -1551,7 +1656,8 @@ impl Ui {
             }
             AnimAction::InsertFramesDialog | AnimAction::DeleteFramesDialog => {
                 let insert = a == AnimAction::InsertFramesDialog;
-                self.dialog = Some(Dialog::Anim(Box::new(AnimDialog::Frames { insert, count: 1 })));
+                let change = FramesChange { insert, count: 1, selected: false };
+                self.dialog = Some(Dialog::Anim(Box::new(AnimDialog::Frames { change, preview: false })));
             }
             AnimAction::RenameTimelineOrder => {
                 e.rename_cels_in_timeline_order();
@@ -1650,6 +1756,8 @@ impl Ui {
             AnimAction::NewKind(k) => {
                 if let Some(Dialog::NewCanvas(n)) = self.dialog.as_mut() {
                     let date = super::dialog::today();
+                    // (each kind has its own presets)
+                    n.user.chosen = None;
                     if k == 5 {
                         n.animation.get_or_insert_with(AnimationWork::default);
                         n.name = format!("Animation {date}");
@@ -1791,9 +1899,11 @@ mod tests {
         };
         let go = AnimDialog::GoTo { frame: 1 };
         assert_eq!((go.title(), px(&go)), ("Go to specified frame", (689, 152)));
-        let ins = AnimDialog::Frames { insert: true, count: 1 };
+        let frames =
+            |insert| AnimDialog::Frames { change: FramesChange { insert, count: 1, selected: false }, preview: false };
+        let ins = frames(true);
         assert_eq!((ins.title(), px(&ins)), ("Insert frame", (471, 167)));
-        let del = AnimDialog::Frames { insert: false, count: 1 };
+        let del = frames(false);
         assert_eq!((del.title(), px(&del)), ("Delete frame", (471, 167)));
         let mut e = Editor::new(AnimationWork::default().document());
         let mut ui = Ui::new(super::super::LayoutKind::Desktop, true);

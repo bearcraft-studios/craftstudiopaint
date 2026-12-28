@@ -631,7 +631,7 @@ impl Editor {
     /// undo step.
     pub fn lines_and_tones_show(&mut self, s: Option<&craftstudiopaint_engine::linetone::LineTone>) {
         self.end_stroke();
-        if let Some(before) = self.line_tone_before.take() {
+        if let Some(before) = self.shown_before.take() {
             self.restore(before);
         }
         if let Some(s) = s {
@@ -640,7 +640,7 @@ impl Editor {
             if let Some(id) = self.document.add_lines_and_tones(self.layer, s) {
                 self.layer = id;
                 self.on_mask = false;
-                self.line_tone_before = Some(before);
+                self.shown_before = Some(before);
             }
         }
         self.changed();
@@ -649,7 +649,7 @@ impl Editor {
     pub fn convert_to_lines_and_tones(&mut self, s: &craftstudiopaint_engine::linetone::LineTone) -> bool {
         self.end_work();
         // a preview shown is taken back first: the conversion is made from the layers as they were
-        if let Some(shown) = self.line_tone_before.take() {
+        if let Some(shown) = self.shown_before.take() {
             self.restore(shown);
         }
         let before = self.snapshot();

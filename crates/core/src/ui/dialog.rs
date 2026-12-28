@@ -137,6 +137,8 @@ pub struct NewCanvas {
     pub user: super::new_presets::UserPresets,
     /// The project kind Animation chosen: the animation work's settings (none: an illustration).
     pub animation: Option<crate::editor::animating::AnimationWork>,
+    /// Create animated illustration and what it makes (an illustration's alone).
+    pub illustrated: crate::editor::animating::AnimatedIllustration,
     /// Opened in the phone layout: the Preset list holds the phone's stock presets ([`PHONE_PRESETS`]).
     pub phone: bool,
     /// How far the animation's form is scrolled on a screen lower than the dialog, units (as it is drawn).
@@ -176,8 +178,18 @@ impl NewCanvas {
             properties: false,
             user: super::new_presets::UserPresets::default(),
             animation: None,
+            illustrated: Default::default(),
             phone: false,
             scroll: 0.0,
+        }
+    }
+
+    /// The name the canvas gets: typed, or an animation's own by its scene and shot (Set file name
+    /// automatically).
+    pub fn file_name(&self) -> String {
+        match &self.animation {
+            Some(w) if w.auto_file => w.code(),
+            _ => self.name.clone(),
         }
     }
 
@@ -1873,7 +1885,7 @@ impl Dialog {
         match (self, id) {
             (Dialog::Anim(d), FieldId::Anim(k)) => return d.field(k),
             (Dialog::NewCanvas(n), FieldId::Anim(k)) => {
-                return n.animation.as_ref().and_then(|w| super::animation::work_field(w, k)).unwrap_or_default();
+                return super::animation::new_field(n, k).unwrap_or_default();
             }
             _ => {}
         }
@@ -1901,7 +1913,7 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, FieldId::Pref(id)) => live.prefs.more.number(id).unwrap_or_default(),
             // (Add to presets open: its name)
             (Dialog::NewCanvas(n), FieldId::DialogName) => {
-                n.user.add.as_ref().map_or(n.name.clone(), |a| a.name.clone())
+                n.user.add.as_ref().map_or_else(|| n.file_name(), |a| a.name.clone())
             }
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.shown(0),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.shown(1),
@@ -1987,9 +1999,7 @@ impl Dialog {
         match (&mut *self, id) {
             (Dialog::Anim(d), FieldId::Anim(k)) => return d.set_field(k, text),
             (Dialog::NewCanvas(n), FieldId::Anim(k)) => {
-                if let Some(w) = n.animation.as_mut() {
-                    super::animation::set_work_field(w, k, text);
-                }
+                super::animation::set_new_field(n, k, text);
                 return;
             }
             _ => {}
@@ -2331,6 +2341,7 @@ impl Dialog {
             return;
         }
         match (self, id) {
+            (Dialog::NewCanvas(n), ToggleId::Anim(k)) => super::animation::toggle_new(n, k),
             (Dialog::NewCanvas(n), ToggleId::DialogPaper) => n.paper = !n.paper,
             (Dialog::Workspace(d), ToggleId::Workspace(k)) => d.toggle(k),
             (Dialog::DeleteLayerAsk { never }, ToggleId::DoNotAsk) => *never = !*never,
@@ -2489,15 +2500,17 @@ impl Dialog {
         match (self, id) {
             (Dialog::Anim(d), ChoiceId::Anim(k)) => return d.choices(k),
             (Dialog::NewCanvas(n), ChoiceId::Anim(super::animation::NEW_FPS)) => {
-                let fps = n.animation.as_ref().map_or(0, |w| w.fps);
+                let fps = n.animation.as_ref().map_or(n.illustrated.fps, |w| w.fps);
                 let list = craftstudiopaint_engine::animation::FPS_LIST;
                 return (list.iter().map(|f| format!("{f} fps")).collect(), list.iter().position(|f| *f == fps));
             }
+            (Dialog::NewCanvas(n), ChoiceId::Anim(super::animation::NEW_CELS)) => {
+                let list = super::animation::cel_counts(n.illustrated.fps);
+                let at = list.iter().position(|c| *c == n.illustrated.cels);
+                return (list.iter().map(|c| super::animation::cel_count_name(*c, n.illustrated.fps)).collect(), at);
+            }
             (Dialog::NewCanvas(n), ChoiceId::NewPreset) if n.animation.is_some() => {
-                let chosen = n.animation.as_ref().and_then(super::animation::preset_of);
-                let names = super::animation::preset_names();
-                let custom = names.len() - 1;
-                return (names, Some(chosen.unwrap_or(custom)));
+                return (n.work_presets(), Some(n.shown_work()));
             }
             _ => {}
         }
@@ -2643,18 +2656,18 @@ impl Dialog {
         match (&mut *self, id) {
             (Dialog::Anim(d), ChoiceId::Anim(k)) => return d.choose(k, i),
             (Dialog::NewCanvas(n), ChoiceId::Anim(super::animation::NEW_FPS)) => {
-                if let (Some(w), Some(f)) = (n.animation.as_mut(), craftstudiopaint_engine::animation::FPS_LIST.get(i))
-                {
-                    w.fps = *f;
+                if let Some(f) = craftstudiopaint_engine::animation::FPS_LIST.get(i) {
+                    *n.animation.as_mut().map_or(&mut n.illustrated.fps, |w| &mut w.fps) = *f;
                 }
                 return;
             }
-            (Dialog::NewCanvas(n), ChoiceId::NewPreset) if n.animation.is_some() => {
-                if let Some(w) = n.animation.as_mut() {
-                    super::animation::set_preset(w, i);
+            (Dialog::NewCanvas(n), ChoiceId::Anim(super::animation::NEW_CELS)) => {
+                if let Some(c) = super::animation::cel_counts(n.illustrated.fps).get(i) {
+                    n.illustrated.cels = *c;
                 }
                 return;
             }
+            (Dialog::NewCanvas(n), ChoiceId::NewPreset) if n.animation.is_some() => return n.set_work_preset(i),
             _ => {}
         }
         if let Dialog::Story(d) = self {
@@ -3124,18 +3137,13 @@ impl Dialog {
             d.draw(out, r, th, field);
             return;
         }
-        if let Dialog::NewCanvas(n) = self
-            && let Some(w) = &n.animation
-        {
-            super::animation::draw_new(out, r, n, w, th, field);
-            return;
-        }
         if let Dialog::NewCanvas(n) = self {
-            new_canvas(out, r, n, th, field, tablet);
-            // Add to presets and the questions over it
-            if let Some(add) = &n.user.add {
-                super::new_presets::draw_page(out, area, r, add, th, field, tablet);
+            match &n.animation {
+                Some(w) => super::animation::draw_new(out, r, n, w, th, field),
+                None => new_canvas(out, r, n, th, field, tablet),
             }
+            // Add to presets and the questions over it
+            super::new_presets::draw_page(out, area, r, n, th, field, tablet);
             if let Some((line, buttons)) = n.preset_question() {
                 out.hit(area, Hit::Block);
                 let q = question_rect(area, lift, &line, tablet, buttons.len());
@@ -4998,8 +5006,8 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         out.rect(swatch.inset(px(6.0)), n.paper_colour);
     }
     out.hit(swatch, Hit::Act(Action::NewPaperColour));
-    // the template, the colour profile and the animated illustration lit, as measured; what they do
-    // isn't built (no templates, sRGB only, no animation): a press on one says so. Canvas Properties
+    // the template and the colour profile lit, as measured; what they do isn't built (no templates, sRGB
+    // only): a press on one says so. Canvas Properties
     // hides the template's row (read: the canvas panel hides it when changing a project), its room
     // left empty (GUESS)
     if !props {
@@ -5043,10 +5051,34 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     }
     out.hit(R::new(link.x, link.y, link_w, link.h), Hit::Act(Action::NotYet));
     close_up(12.0);
-    // the animated illustration and its note (our words)
-    check(out, 31.0, 843.5, false, "Create animated illustration", not_yet, TABLET_NEW_CHECKS[3]);
+    // the animated illustration: its note (our words), or while it is ticked its settings (GUESS: greyed
+    // for a canvas made already)
+    let tick = (!props).then_some(Hit::Toggle(ToggleId::Anim(super::animation::T_ILLUSTRATED)));
+    let on = n.illustrated.on && !props;
+    check(out, 31.0, 843.5, on, "Create animated illustration", tick, TABLET_NEW_CHECKS[3]);
     rule(out, 265.0, 954.0 - short, 843.0);
-    if tablet {
+    if on {
+        // (from the official help's picture: rows 45 px apart, the labels ending at 218 px, the number's
+        // box and its list, the time, the rate's list; on a screen too low for them, one row in the
+        // note's room: ours)
+        let roomy = low <= NEW_CELS_LOW;
+        let [cels, time, rate] = if roomy { [880.5, 925.5, 970.5] } else { [888.0; 3] };
+        let a = n.illustrated;
+        label(out, 218.0, cels, "Number of cels:", true);
+        let id = FieldId::Anim(super::animation::F_CELS);
+        value_box(out, at(226.0, cels - 18.5, 98.0, 37.0), a.cels.to_string(), Some(id), block_field);
+        let list = |k: u8| Some(Hit::Choice(ChoiceId::Anim(k)));
+        dropdown(out, at(332.0, cels - 18.5, 37.0, 37.0), "", list(super::animation::NEW_CELS), block_field, mark);
+        let seconds = format!("{:.1} seconds", a.seconds());
+        let (rate_x, time_x) = if roomy { (226.0, 226.0) } else { (500.0, 658.0) };
+        if roomy {
+            label(out, 218.0, time, "Playback time:", true);
+        }
+        out.text(at(time_x, time - 13.0, 200.0, 26.0), seconds, ts, th.text, Align::Left);
+        label(out, rate_x - 8.0, rate, "Frame rate:", true);
+        let fps = format!("{} fps", a.fps);
+        dropdown(out, at(rate_x, rate - 18.5, 143.0, 37.0), &fps, list(super::animation::NEW_FPS), block_field, mark);
+    } else if tablet {
         let [left, top, size, words, first, pitch] = TABLET_NEW_NOTE.map(|v| v / 2.5);
         super::bar_settings::info_mark(out, R::new(r.x + left, r.y + top - lift.get(), size, size), th.list, th);
         for (k, line) in NEW_ANIMATION_NOTE.iter().enumerate() {
@@ -5100,6 +5132,8 @@ pub const NEW_SIZE: (f32, f32) = (1006.0 / 1.5, 1066.0 / 1.5);
 const NEW_TRACK: f32 = 5.2;
 /// The empty room under the animated illustration's note, but for a margin.
 const NEW_FOOT_ROOM: f32 = 60.0;
+/// How much lower than the dialog a screen may be for the animated illustration's three rows to show.
+const NEW_CELS_LOW: f32 = 8.0;
 /// How wide its groups' headings are set on the desktop, of their own width.
 pub(crate) const NEW_HEADING_FIT: f32 = 0.875;
 
@@ -5226,8 +5260,7 @@ pub const NEW_LINK_LIGHT: u32 = 0x139AE5;
 /// Settings' note: their last x-height rows 1902 and 1936 with the dialog at 443).
 pub const TABLET_NEW_NOTE: [f32; 6] = [57.0, 1438.0, 70.0, 138.0, 1433.5, 34.0];
 /// The animated illustration's note, in our words.
-pub const NEW_ANIMATION_NOTE: [&str; 2] =
-    ["Tick this box to draw an animated illustration", "of up to 24 cels (not available yet)."];
+pub const NEW_ANIMATION_NOTE: [&str; 2] = ["Tick this box to draw an animated illustration", "of up to 24 cels."];
 const TABLET_NEW_BLOCK: (f32, f32) = (179.2, 668.8);
 const TABLET_NEW_BLOCK_IN: f32 = 15.2;
 const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);

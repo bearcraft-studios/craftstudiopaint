@@ -17,6 +17,8 @@ pub enum Action {
     /// question's "do not show again" switch.
     SimpleSwitch,
     SimpleNeverAsk,
+    /// Simple Mode's Create animation.
+    SimpleAnimation,
     /// Simple Mode's menu, its layer strip's list, its tool bar's button `n`, its main, sub or
     /// clear colour, a brush category of its brush list, closing its card, folding its layers.
     SimpleMenu,

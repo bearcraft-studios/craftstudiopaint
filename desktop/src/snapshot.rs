@@ -751,6 +751,15 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             match page {
                 "new" => {}
+                // Create animated illustration ticked, its settings under it
+                "new-animated" => {
+                    use craftstudiopaint_core::ui::animation::T_ILLUSTRATED;
+                    session.with_ui(|ui, e, t| {
+                        ui.frame(e, t);
+                        ui.scroll_to(ScrollId::Page(0), 1e6);
+                    });
+                    tap(Hit::Toggle(ToggleId::Anim(T_ILLUSTRATED)));
+                }
                 "new-comic" => act(Action::Story(craftstudiopaint_core::ui::story::StoryAction::Kind(2))),
                 "new-anim" => act(Action::Anim(craftstudiopaint_core::ui::animation::AnimAction::NewKind(5))),
                 "new-list" => list(ChoiceId::NewPreset),
@@ -843,6 +852,20 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             if scene == "anim-keys-edit" {
                 act(Action::Anim(A::EditKeyed));
             }
+            return;
+        }
+        // a timeline added to an ordinary picture, with two cels, each drawn on
+        "anim-added" => {
+            use craftstudiopaint_core::ui::animation::AnimAction as A;
+            act(Action::Anim(A::NewTimelineDialog));
+            act(Action::DialogOk);
+            for k in 0..2 {
+                act(Action::Anim(A::NewCel));
+                let (x, y) = (screen.0 * (0.3 + 0.2 * k as f32), screen.1 * 0.4);
+                mouse(x, y, x + screen.0 * 0.2, y + screen.1 * 0.08);
+            }
+            // (the phone's goes away as the canvas is pressed)
+            session.with_ui(|ui, e, _| ui.show_palette(e, Palette::Timeline));
             return;
         }
         // an animation work: New with the animation kind (its dialog left open for `new-anim`), three

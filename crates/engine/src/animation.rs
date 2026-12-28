@@ -276,32 +276,35 @@ impl Timeline {
         self.clamp_current();
     }
 
-    /// Frames inserted before `at` (keys from there move later), or taken away from `at` on
-    /// (keys inside go, later ones move earlier).
-    pub fn insert_frames(&mut self, at: u32, count: u32) {
+    /// Frames inserted after `at`: what is set at `at` stays and goes on through them, the keys after
+    /// it move later (the official help), and the timeline is as much longer. `only`: on these layers'
+    /// tracks alone, the timeline as long as it was (the official help).
+    pub fn insert_frames(&mut self, at: u32, count: u32, only: Option<&[LayerId]>) {
+        let on = |id: LayerId| only.is_none_or(|o| o.contains(&id));
         let count = count.min(MAX_FRAMES.saturating_sub(self.end));
-        for k in &mut self.keyed {
-            k.move_frames(|f| Some(if f >= at { f + count } else { f }));
+        for k in self.keyed.iter_mut().filter(|k| on(k.layer)) {
+            k.move_frames(|f| Some(if f > at { f.saturating_add(count) } else { f }));
         }
-        for t in &mut self.tracks {
-            for k in &mut t.keys {
-                if k.frame >= at {
-                    k.frame += count;
-                }
+        for t in self.tracks.iter_mut().filter(|t| on(t.folder)) {
+            for k in t.keys.iter_mut().filter(|k| k.frame > at) {
+                k.frame = k.frame.saturating_add(count);
             }
         }
-        if self.end > at {
+        if only.is_none() && self.end > at {
             self.end += count;
         }
         self.biggest_end = self.biggest_end.max(self.end);
     }
 
-    pub fn delete_frames(&mut self, at: u32, count: u32) {
+    /// Frames taken away from `at` on: keys inside go, later ones move earlier; `only` as with
+    /// [`Timeline::insert_frames`].
+    pub fn delete_frames(&mut self, at: u32, count: u32, only: Option<&[LayerId]>) {
+        let on = |id: LayerId| only.is_none_or(|o| o.contains(&id));
         let gone = at..at.saturating_add(count);
-        for k in &mut self.keyed {
+        for k in self.keyed.iter_mut().filter(|k| on(k.layer)) {
             k.move_frames(|f| (!gone.contains(&f)).then(|| if f >= gone.end { f - count } else { f }));
         }
-        for t in &mut self.tracks {
+        for t in self.tracks.iter_mut().filter(|t| on(t.folder)) {
             // the cel showing at the first frame after the cut carries on from `at`
             let carried = t.cel_at(gone.end).map(str::to_owned);
             let had_key_after = t.key_at(gone.end).is_some();
@@ -315,7 +318,7 @@ impl Timeline {
                 t.set(at, carried);
             }
         }
-        if self.end > at {
+        if only.is_none() && self.end > at {
             self.end = self.end.saturating_sub(count.min(self.end - at)).max(self.start + 1);
         }
         self.clamp_current();
@@ -992,14 +995,34 @@ mod tests {
         tr.set(0, Some("1".into()));
         tr.set(4, Some("2".into()));
         tr.set(6, Some("3".into()));
-        t.insert_frames(3, 2);
+        t.insert_frames(3, 2, None);
         assert_eq!(t.tracks[0].keys.iter().map(|k| k.frame).collect::<Vec<_>>(), [0, 6, 8]);
         assert_eq!(t.end, 12);
-        t.delete_frames(5, 2);
+        t.delete_frames(5, 2, None);
         // frames 5 and 6 go: the key at 6 (cel 2) goes, cel 2 carrying on from 5; 8 moves to 6
         let keys: Vec<(u32, Option<&str>)> = t.tracks[0].keys.iter().map(|k| (k.frame, k.cel.as_deref())).collect();
         assert_eq!(keys, [(0, Some("1")), (5, Some("2")), (6, Some("3"))]);
         assert_eq!(t.end, 10);
+    }
+
+    #[test]
+    fn frames_inserted_at_a_cel_come_after_it_and_make_it_last_longer() {
+        let mut t = Timeline::new("T", 24, 10);
+        for folder in [1, 2] {
+            let tr = t.track_mut(folder).unwrap();
+            tr.set(0, Some("1".into()));
+            tr.set(3, Some("2".into()));
+        }
+        t.insert_frames(0, 2, None);
+        let frames = |t: &Timeline, k: usize| t.tracks[k].keys.iter().map(|k| k.frame).collect::<Vec<_>>();
+        assert_eq!(frames(&t, 0), [0, 5], "the cel at the frame shown stays there, held two frames more");
+        assert_eq!(t.tracks[0].cel_at(4), Some("1"));
+        assert_eq!(t.end, 12);
+        // one track alone: the other's keys and the timeline's end stay
+        t.insert_frames(0, 3, Some(&[2]));
+        assert_eq!((frames(&t, 0), frames(&t, 1), t.end), (vec![0, 5], vec![0, 8], 12));
+        t.delete_frames(1, 3, Some(&[2]));
+        assert_eq!((frames(&t, 0), frames(&t, 1), t.end), (vec![0, 5], vec![0, 5], 12));
     }
 
     #[test]

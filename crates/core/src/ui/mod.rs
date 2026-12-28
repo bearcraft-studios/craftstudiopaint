@@ -727,6 +727,8 @@ pub struct Ui {
     /// "do not show again" switch.
     pub(crate) simple_switch_asks: bool,
     pub(crate) simple_never_ask: bool,
+    /// The question before Studio Mode was asked for Create animation: a timeline comes next.
+    simple_animates: bool,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
     /// The tool in hand as the app started (the first frame's, or the one the kept settings put
@@ -908,6 +910,8 @@ pub struct Ui {
     line_tone: craftstudiopaint_engine::linetone::LineTone,
     /// The settings its Preview shows on the canvas (none: no preview shown).
     line_tone_shown: Option<craftstudiopaint_engine::linetone::LineTone>,
+    /// What Insert frame's or Delete frame's Preview shows now.
+    frames_shown: Option<crate::editor::animating::FramesChange>,
     /// Lines and tones' presets (kept in the settings).
     pub(crate) line_tone_presets: Vec<linetone::Preset>,
     /// The export settings' presets (Add to presets), kept between launches.
@@ -1088,6 +1092,7 @@ impl Ui {
             simple_start_tab: 0,
             simple_switch_asks: true,
             simple_never_ask: false,
+            simple_animates: false,
             now: 0.0,
             tip: None,
             clock: 0.0,
@@ -1204,6 +1209,7 @@ impl Ui {
             shrink: None,
             line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
             line_tone_shown: None,
+            frames_shown: None,
             line_tone_presets: linetone::stock_presets(),
             export_presets: Vec::new(),
             new_presets: new_presets::NewPresets::default(),
@@ -2013,6 +2019,8 @@ impl Ui {
                 let mut d = self.new_dialog();
                 if let Dialog::NewCanvas(n) = &mut d {
                     n.name = self.fresh_name();
+                    // (Simple Mode has no timeline to play it by)
+                    n.illustrated.on = false;
                     if n.timelapse == LapseMode::Off.index() {
                         n.timelapse = LapseMode::Size.index();
                     }
@@ -3646,6 +3654,7 @@ impl Ui {
                     d.set_field(id, &text);
                 }
                 self.adjust_preview(e);
+                self.line_tone_sync(e);
             }
             FieldId::LayerProp(i) => {
                 if let Some(v) = number {
@@ -4309,6 +4318,7 @@ impl Ui {
     /// Preview on, made again when a setting changes, taken back when Preview goes off or the
     /// dialog closes without OK (OK makes it for good).
     fn line_tone_sync(&mut self, e: &mut Editor) {
+        self.frames_sync(e);
         let want = match &self.dialog {
             Some(Dialog::LinesTones(d)) if d.preview => Some(d.s),
             _ => None,
@@ -4874,21 +4884,29 @@ impl Ui {
                 self.switch_layout(e, k, true);
             }
             Action::SimpleMode(on) => {
+                let animates = self.simple_animates && self.card == simple::Card::SwitchAsk;
                 self.keep_never_ask();
                 self.set_simple(e, on);
+                if animates && !on {
+                    self.animate_shown(e);
+                }
                 // the edge keyboard's keys let go with it (ours)
                 if on {
                     self.edge.clear();
                     t.set_edge_keys(e, crate::touch::HeldKeys::default());
                 }
             }
-            Action::SimpleSwitch => {
+            Action::SimpleSwitch | Action::SimpleAnimation => {
                 self.menu = None;
+                self.simple_animates = a == Action::SimpleAnimation;
                 if self.simple_switch_asks {
                     self.simple_never_ask = false;
                     self.card = simple::Card::SwitchAsk;
                 } else {
                     self.set_simple(e, false);
+                    if self.simple_animates {
+                        self.animate_shown(e);
+                    }
                 }
             }
             Action::SimpleNeverAsk => self.simple_never_ask = !self.simple_never_ask,
@@ -5907,15 +5925,22 @@ impl Ui {
             Dialog::NewCanvas(n) if n.animation.is_some() => {
                 // an animation work: its canvas, folder, first cel and timeline (measured)
                 self.last_new = Some(dialog::NewCanvas { animation: None, ..n.clone() });
+                if let Some(l) = self.last_new.as_mut() {
+                    l.user.chosen = None;
+                }
                 let mut w = n.animation.clone().unwrap_or_default();
                 w.paper = n.paper;
                 w.expression = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
                 let doc = w.document();
-                self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
+                self.add_doc(e, doc, &n.file_name(), false, None, FileKind::Project);
                 e.lapse_mut().set_mode(LapseMode::from_index(n.timelapse));
                 // it starts with its cel 1 chosen (measured)
                 if let Some(cel) = crate::editor::animating::first_cel(e.document()) {
                     e.select_layer(cel);
+                }
+                // (hidden as shipped beside the docks: measured; the phone has nothing else to show it by)
+                if self.mobile_shown() {
+                    self.timeline_up(e);
                 }
             }
             Dialog::NewCanvas(n) => {
@@ -5925,8 +5950,18 @@ impl Ui {
                 let mut doc = craftstudiopaint_engine::document::Document::expressed(n.width, n.height, n.dpi, basic);
                 doc.paper.visible = n.paper;
                 doc.paper.colour = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(n.paper_colour);
+                if n.illustrated.on {
+                    n.illustrated.animate(&mut doc);
+                }
                 self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
                 e.lapse_mut().set_mode(LapseMode::from_index(n.timelapse));
+                if n.illustrated.on {
+                    // its cel 1 chosen, the timeline to go on with shown
+                    if let Some(cel) = crate::editor::animating::first_cel(e.document()) {
+                        e.select_layer(cel);
+                    }
+                    self.timeline_up(e);
+                }
             }
             Dialog::Preferences { theme, size, scaling, live, .. } => {
                 self.theme = theme;

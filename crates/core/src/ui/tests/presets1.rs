@@ -352,11 +352,12 @@ fn new_presets_first_name_counts_up_and_kept_presets_read_back() {
     let n = dialog::NewCanvas::sized("x".into(), 640, 480, 150);
     let p = |name: &str| CanvasPreset::of(name.into(), new_presets::FIRST_TICKS, &n);
     assert_eq!(new_presets::first_name(&[]), "Preset");
-    assert_eq!(new_presets::first_name(&[p("Preset")]), "Preset 2");
-    assert_eq!(new_presets::first_name(&[p("Preset"), p("Preset 2"), p("Preset 4")]), "Preset 3");
+    assert_eq!(new_presets::first_name(&["Preset"]), "Preset 2");
+    assert_eq!(new_presets::first_name(&["Preset", "Preset 2", "Preset 4"]), "Preset 3");
     let kept = new_presets::NewPresets {
         list: vec![p("A"), CanvasPreset { unit: 0, lengths: Some([5.5, 4.25]), ..p("B") }],
         ticks: [true, false, true, false, false, true],
+        ..Default::default()
     };
     let json = new_presets::presets_json(&kept).expect("kept");
     assert_eq!(new_presets::presets_of(&json), kept);

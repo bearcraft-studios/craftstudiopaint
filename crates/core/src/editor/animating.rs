@@ -29,6 +29,10 @@ pub struct AnimationWork {
     pub division: u32,
     pub paper: bool,
     pub expression: Expression,
+    /// Set timeline name automatically and Set file name automatically: named by the scene and the shot
+    /// ([`AnimationWork::code`]) instead of as typed.
+    pub auto_name: bool,
+    pub auto_file: bool,
     /// The preset last picked from New's list (none: "Custom", as the dialog opens: measured with
     /// the first preset's numbers in it).
     pub preset: Option<usize>,
@@ -49,6 +53,8 @@ impl Default for AnimationWork {
             division: DEFAULT_DIVISION,
             paper: true,
             expression: Expression::Colour,
+            auto_name: false,
+            auto_file: false,
             preset: None,
         }
     }
@@ -72,6 +78,17 @@ pub fn preset_blank(width: u32, height: u32) -> [u32; 4] {
 }
 
 impl AnimationWork {
+    /// The name by scene and shot, "C-001-0001" (the official help's example of the first of its ways,
+    /// the one New shows chosen: C-, three digits of the scene, four of the shot).
+    pub fn code(&self) -> String {
+        format!("C-{:03}-{:04}", self.scene, self.shot)
+    }
+
+    /// The timeline's name: typed, or by its scene and shot.
+    pub fn timeline_name(&self) -> String {
+        if self.auto_name { self.code() } else { self.timeline.clone() }
+    }
+
     /// The canvas: the output frame with its blank space.
     pub fn canvas(&self) -> (u32, u32) {
         let [t, b, l, r] = self.blank;
@@ -84,43 +101,92 @@ impl AnimationWork {
         let (w, h) = self.canvas();
         let mut doc = Document::expressed(w, h, self.dpi, self.expression);
         doc.paper.visible = self.paper;
-        // the first layer becomes cel 1 inside a new animation folder
-        let first = doc.layers.first().map(|l| l.id);
-        let folder = doc.add_above(first, LayerKind::Folder);
-        if let Some(f) = doc.layer_mut(folder) {
-            f.name = FOLDER_NAME.into();
-            f.anim_folder = true;
-        }
-        if let Some(id) = first {
-            if let Some(l) = doc.layer_mut(id) {
-                l.name = FIRST_CEL.into();
-            }
-            doc.move_to(id, folder, Drop::Into);
-        }
-        let mut t = Timeline::new(&self.timeline, self.fps, self.frames);
+        let mut t = Timeline::new(&self.timeline_name(), self.fps, self.frames);
         t.division = self.division.max(1);
         t.scene = self.scene;
         t.shot = self.shot;
-        if let Some(track) = t.track_mut(folder) {
-            track.set(0, Some(FIRST_CEL.into()));
-        }
         let [top, _, left, _] = self.blank;
-        let mut a = Animation::with(t);
-        a.frame = Some(IRect {
-            x0: left as i32,
-            y0: top as i32,
-            x1: (left + self.width) as i32,
-            y1: (top + self.height) as i32,
-        });
-        doc.animation = Some(a);
-        doc.show_frame();
+        let frame =
+            IRect { x0: left as i32, y0: top as i32, x1: (left + self.width) as i32, y1: (top + self.height) as i32 };
+        animated_from(&mut doc, t, frame);
         doc
+    }
+}
+
+/// `doc`'s first layer made cel 1 of a new animation folder, set at the first frame of timeline `t`,
+/// which plays `frame`.
+fn animated_from(doc: &mut Document, mut t: Timeline, frame: IRect) {
+    let first = doc.layers.first().map(|l| l.id);
+    let folder = doc.add_above(first, LayerKind::Folder);
+    if let Some(f) = doc.layer_mut(folder) {
+        f.name = FOLDER_NAME.into();
+        f.anim_folder = true;
+    }
+    if let Some(id) = first {
+        if let Some(l) = doc.layer_mut(id) {
+            l.name = FIRST_CEL.into();
+        }
+        doc.move_to(id, folder, Drop::Into);
+    }
+    if let Some(track) = t.track_mut(folder) {
+        track.set(0, Some(FIRST_CEL.into()));
+    }
+    let mut a = Animation::with(t);
+    a.frame = Some(frame);
+    doc.animation = Some(a);
+    doc.show_frame();
+}
+
+/// The most cels an animated illustration has (the official help: 24 for the illustration kind).
+pub const MOST_CELS: u32 = 24;
+
+/// New's Create animated illustration: whether it is ticked, how many cels and how many of them play in
+/// a second (the official help's picture: 8 cels at 8 fps at first, playing 1.0 seconds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnimatedIllustration {
+    pub on: bool,
+    pub cels: u32,
+    pub fps: u32,
+}
+
+impl Default for AnimatedIllustration {
+    fn default() -> Self {
+        AnimatedIllustration { on: false, cels: 8, fps: 8 }
+    }
+}
+
+impl AnimatedIllustration {
+    /// How long its cels play, seconds.
+    pub fn seconds(self) -> f64 {
+        f64::from(self.cels) / f64::from(self.fps.max(1))
+    }
+
+    /// How many cels play `seconds` at `fps`.
+    pub fn cels_for(seconds: f64, fps: u32) -> u32 {
+        (seconds * f64::from(fps)).round().max(1.0) as u32
+    }
+
+    /// `doc`, the canvas New makes, made one: a timeline as many frames long as it has cels, the canvas's
+    /// layer its cel 1 in an animation folder (the official help), all of the canvas played.
+    pub fn animate(self, doc: &mut Document) {
+        let t = Timeline::new("Timeline 1", self.fps, self.cels.clamp(1, MOST_CELS));
+        let frame = IRect::from_size(doc.width, doc.height);
+        animated_from(doc, t, frame);
     }
 }
 
 /// The cel a new animation work starts with chosen (measured: cel 1, inside its animation folder).
 pub fn first_cel(doc: &Document) -> Option<LayerId> {
     doc.layers.iter().find(|l| l.anim_folder).and_then(|f| f.children.first()).map(|l| l.id)
+}
+
+/// What Insert frame and Delete frame do: `count` frames at the frame shown; `selected`: on the chosen
+/// layers' tracks alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FramesChange {
+    pub insert: bool,
+    pub count: u32,
+    pub selected: bool,
 }
 
 /// Playback under way: when it began (the session's clock) and from which frame.
@@ -227,41 +293,50 @@ impl Editor {
         if !self.document.animated() {
             return None;
         }
-        // never inside another animation folder: above the folder holding the chosen layer
-        let above = self.document.anim_folder_of(self.layer).unwrap_or(self.layer);
-        let taken: Vec<String> = self.document.all().iter().map(|l| l.name.clone()).collect();
-        let name = folder_name(&taken);
         self.name_step("New animation folder");
         let mut made = None;
         self.edit_document(None, |e| {
-            let id = e.document.add_above(Some(above), LayerKind::Folder);
-            if let Some(f) = e.document.layer_mut(id) {
-                f.name = name;
-                f.anim_folder = true;
-            }
-            if let Some(t) = e.document.animation.as_mut().and_then(Animation::timeline_mut) {
-                t.track_mut(id);
-            }
-            e.layer = id;
-            e.others.clear();
-            e.on_mask = false;
-            made = Some(id);
+            made = Some(e.add_animation_folder());
             true
         });
         made
     }
 
+    /// An empty animation folder with its track put above the chosen layer, never inside another
+    /// animation folder (above the one holding it), and chosen.
+    fn add_animation_folder(&mut self) -> LayerId {
+        let above = self.document.anim_folder_of(self.layer).unwrap_or(self.layer);
+        let taken: Vec<String> = self.document.all().iter().map(|l| l.name.clone()).collect();
+        let id = self.document.add_above(Some(above), LayerKind::Folder);
+        if let Some(f) = self.document.layer_mut(id) {
+            f.name = folder_name(&taken);
+            f.anim_folder = true;
+        }
+        if let Some(t) = self.document.animation.as_mut().and_then(Animation::timeline_mut) {
+            t.track_mut(id);
+        }
+        self.layer = id;
+        self.others.clear();
+        self.on_mask = false;
+        id
+    }
+
     /// Whether Animation › New animation cel can go: a timeline and an animation folder chosen (or a
-    /// layer in one).
+    /// layer in one), or no animation folder yet (ours: the first cel brings its own, where the
+    /// reference's stays greyed until one is made and chosen).
     pub fn can_new_cel(&self) -> bool {
-        self.document.animated() && self.chosen_anim_folder().is_some()
+        self.document.animated()
+            && (self.chosen_anim_folder().is_some() || !self.document.all().iter().any(|l| l.anim_folder))
     }
 
     /// Animation › New animation cel: a new raster layer in the chosen animation folder, set to the
     /// frame shown (the next frame when a cel is set there already), named after the cel before it
     /// (official help: 2 after 1, 1a between 1 and 2), chosen; the frame it went to shown.
     pub fn new_animation_cel(&mut self) -> Option<LayerId> {
-        let folder = self.chosen_anim_folder()?;
+        if !self.can_new_cel() {
+            return None;
+        }
+        let Some(folder) = self.chosen_anim_folder() else { return self.first_animation_cel() };
         let t = self.timeline()?;
         let track = t.track(folder);
         let mut frame = t.current;
@@ -307,6 +382,31 @@ impl Editor {
             e.layer = id;
             e.others.clear();
             e.on_mask = false;
+            made = Some(id);
+            true
+        });
+        made
+    }
+
+    /// The first cel where there is no animation folder yet: a folder above the chosen layer with cel 1 in
+    /// it, set to the frame shown, in one step.
+    fn first_animation_cel(&mut self) -> Option<LayerId> {
+        self.name_step("New animation cel");
+        let mut made = None;
+        self.edit_document(None, |e| {
+            let folder = e.add_animation_folder();
+            let id = e.document.add_above(Some(folder), LayerKind::Raster);
+            e.document.move_to(id, folder, Drop::Into);
+            if let Some(l) = e.document.layer_mut(id) {
+                l.name = FIRST_CEL.into();
+            }
+            if let Some(t) = e.document.animation.as_mut().and_then(Animation::timeline_mut) {
+                let frame = t.current;
+                if let Some(tr) = t.track_mut(folder) {
+                    tr.set(frame, Some(FIRST_CEL.into()));
+                }
+            }
+            e.layer = id;
             made = Some(id);
             true
         });
@@ -470,31 +570,52 @@ impl Editor {
         })
     }
 
-    /// Animation › Timeline › Insert frame / Delete frame: `count` frames at the frame shown.
-    pub fn insert_frames(&mut self, count: u32) -> bool {
-        let Some(at) = self.current_frame() else { return false };
-        if count == 0 {
-            return false;
-        }
-        self.name_step("Insert frame");
-        self.edit_document(None, |e| {
-            let Some(t) = e.document.animation.as_mut().and_then(Animation::timeline_mut) else { return false };
-            t.insert_frames(at, count);
-            true
-        })
+    /// Animation › Timeline › Insert frame or Delete frame, as `f` says, at the frame shown.
+    pub fn change_frames(&mut self, f: FramesChange) -> bool {
+        // (made from the timeline as it was, not from what Preview shows)
+        self.frames_show(None);
+        self.name_step(if f.insert { "Insert frame" } else { "Delete frame" });
+        self.edit_document(None, |e| e.frames_changed(f))
     }
 
-    pub fn delete_frames(&mut self, count: u32) -> bool {
-        let Some(at) = self.current_frame() else { return false };
-        if count == 0 {
-            return false;
+    /// Insert frame's or Delete frame's Preview: the change `f` shown on the timeline as it was before
+    /// it (none: as it was); no undo step.
+    pub fn frames_show(&mut self, f: Option<FramesChange>) {
+        let put_back = self.shown_before.take();
+        if f.is_none() && put_back.is_none() {
+            return;
         }
-        self.name_step("Delete frame");
-        self.edit_document(None, |e| {
-            let Some(t) = e.document.animation.as_mut().and_then(Animation::timeline_mut) else { return false };
-            t.delete_frames(at, count);
-            true
-        })
+        if let Some(before) = put_back {
+            self.restore(before);
+        }
+        if let Some(f) = f {
+            self.end_work();
+            let before = self.snapshot();
+            if self.frames_changed(f) {
+                self.shown_before = Some(before);
+            }
+        }
+        self.changed();
+    }
+
+    /// `f` done to the document; whether anything changed.
+    fn frames_changed(&mut self, f: FramesChange) -> bool {
+        let Some(at) = self.current_frame() else { return false };
+        // the chosen layers' tracks: their animation folders', and their own
+        let only: Option<Vec<LayerId>> = f.selected.then(|| {
+            let layers = std::iter::once(self.layer).chain(self.others.iter().copied());
+            layers.flat_map(|l| [Some(l), self.document.anim_folder_of(l)]).flatten().collect()
+        });
+        let Some(t) = self.document.animation.as_mut().and_then(Animation::timeline_mut) else { return false };
+        let was = t.clone();
+        if f.insert {
+            t.insert_frames(at, f.count, only.as_deref());
+        } else {
+            t.delete_frames(at, f.count, only.as_deref());
+        }
+        let changed = *t != was;
+        self.document.show_frame();
+        changed
     }
 
     /// Edit track › Set as first / last displayed frame: the playback range starts at, or ends

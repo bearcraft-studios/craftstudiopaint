@@ -387,8 +387,9 @@ pub struct Editor {
     text_select_version: u64,
     /// A colour correction or filter being set in its dialog.
     preview: Option<adjusting::Preview>,
-    /// Convert to lines and tones' Preview: the layers as they were under the conversion shown.
-    line_tone_before: Option<Snapshot>,
+    /// The Preview of Convert to lines and tones, or of Insert and Delete frame: the layers and the
+    /// timelines as they were under what is shown.
+    shown_before: Option<Snapshot>,
     /// A transform under way.
     transform: Option<transforming::Transforming>,
     /// Mesh Transformation's selection modes for a tap and a drag, and its drag mode; Puppet
@@ -543,7 +544,7 @@ impl Editor {
             text_edit: None,
             text_select_version: 0,
             preview: None,
-            line_tone_before: None,
+            shown_before: None,
             transform: None,
             mesh_modes: [0; 5],
             snapping: Default::default(),
@@ -676,13 +677,13 @@ impl Editor {
 
     /// Whether a dialog's change is shown on the canvas without being made yet.
     pub fn previewing(&self) -> bool {
-        self.preview.is_some() || self.line_tone_before.is_some()
+        self.preview.is_some() || self.shown_before.is_some()
     }
 
     /// A change a dialog shows but that wasn't kept is taken back.
     fn call_off_preview(&mut self) {
         self.adjust_cancel();
-        if self.line_tone_before.is_some() {
+        if self.shown_before.is_some() {
             self.lines_and_tones_show(None);
         }
     }
@@ -1900,7 +1901,7 @@ impl Editor {
         let f = &mut |r: &mut Raster| f(r, false);
         self.document.each_picture(f);
         self.history.each_snapshot(|s| s.document.each_picture(f));
-        if let Some(s) = &mut self.line_tone_before {
+        if let Some(s) = &mut self.shown_before {
             s.document.each_picture(f);
         }
         if let Some(l) = &mut self.clipboard {
