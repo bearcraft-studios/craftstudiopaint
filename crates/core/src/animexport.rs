@@ -1,11 +1,16 @@
 //! File › Export animation: the timeline's frames as pictures (the output frame, scaled), written
-//! as an image sequence, an animated GIF, an animated PNG or an uncompressed AVI movie, each by the
-//! measured settings (the output size, the range of frames, the frame rate, the loops).
+//! as an image sequence, an animated GIF, an animated PNG, an animated WebP or an uncompressed AVI movie, each
+//! by the measured settings (the output size, the range of frames, the frame rate, the loops). The pictures are
+//! made a few at a time and written as they are made: a long animation takes no more memory than a short one.
 
 use craftstudiopaint_engine::animation::Animation;
 use craftstudiopaint_engine::document::Document;
 use craftstudiopaint_engine::geom::IRect;
 use craftstudiopaint_engine::raster::Raster;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+
+#[cfg(test)]
+mod at_once;
 
 /// What goes out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,24 +174,83 @@ fn pixels(r: &Raster, transparency: bool) -> Vec<u8> {
     px
 }
 
+// ---- the pictures, a few at a time ----
+
+/// Where an export is written: a file, or bytes in memory.
+pub trait Out: Write + Seek {}
+
+impl<T: Write + Seek + ?Sized> Out for T {}
+
+/// The pictures made at once hold at most this many bytes (one is always made), and are at most this many:
+/// what an export holds doesn't grow with its length.
+const HELD: usize = 96 << 20;
+const AT_ONCE: usize = 8;
+
+/// What an export's pictures are made of: each is made when it is its turn, and let go once it is written.
+struct Pictures<'a> {
+    doc: &'a Document,
+    frames: Vec<(usize, u32)>,
+    w: u32,
+    h: u32,
+    transparency: bool,
+}
+
+impl Pictures<'_> {
+    /// `make` of each picture (which one, its straight RGBA), several on as many threads, handed to `take` in
+    /// their order.
+    fn each<R: Send>(
+        &self,
+        make: impl Fn(usize, Vec<u8>) -> R + Sync,
+        mut take: impl FnMut(R) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let one = self.w as usize * self.h as usize * 4;
+        for some in self.frames.chunks((HELD / one.max(1)).clamp(1, AT_ONCE)) {
+            let made = crate::par::map(some, |(k, f)| {
+                make(*k, pixels(&frame_picture(self.doc, *f, self.w, self.h), self.transparency))
+            });
+            made.into_iter().try_for_each(&mut take)?;
+        }
+        Ok(())
+    }
+}
+
+fn told(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// A size as the 32 bits RIFF files keep it in; beyond them there is no such file.
+fn riff_size(n: u64) -> Result<u32, String> {
+    let large = "The file would be larger than 4 GB, the most its format holds. Make it smaller or shorter.";
+    u32::try_from(n).map_err(|_| large.to_owned())
+}
+
 // ---- GIF ----
 
-/// A palette of up to `most` colours for `pictures` (straight RGBA, clear pixels left out), by
-/// median cut over a sample.
-fn palette(pictures: &[Vec<u8>], most: usize) -> Vec<[u8; 3]> {
+/// Every how many pixels of `total` one is looked at for a palette.
+fn sample_step(total: usize) -> usize {
+    (total / 200_000).max(1)
+}
+
+/// Every `step`-th pixel of picture `k` (all of one size, counted through all of them).
+fn sampled(px: &[u8], k: usize, step: usize) -> impl Iterator<Item = &[u8; 4]> {
+    let px = px.as_chunks::<4>().0;
+    let before = k * px.len();
+    px.iter().skip(before.next_multiple_of(step) - before).step_by(step)
+}
+
+/// A palette of up to `most` colours for the pictures (clear pixels left out), by median cut over a
+/// sample.
+fn palette(pictures: &Pictures, most: usize) -> Result<Vec<[u8; 3]>, String> {
+    let step = sample_step(pictures.frames.len() * pictures.w as usize * pictures.h as usize);
     let mut sample: Vec<[u8; 3]> = Vec::new();
-    let total: usize = pictures.iter().map(|p| p.len() / 4).sum();
-    let step = (total / 200_000).max(1);
-    let mut k = 0usize;
-    for p in pictures {
-        for px in p.as_chunks::<4>().0 {
-            if k.is_multiple_of(step) && px[3] >= 128 {
-                sample.push([px[0], px[1], px[2]]);
-            }
-            k += 1;
-        }
-    }
-    median_cut(sample, most)
+    let some = |k: usize, px: Vec<u8>| -> Vec<[u8; 3]> {
+        sampled(&px, k, step).filter(|p| p[3] >= 128).map(|p| [p[0], p[1], p[2]]).collect()
+    };
+    pictures.each(some, |s| {
+        sample.extend(s);
+        Ok(())
+    })?;
+    Ok(median_cut(sample, most))
 }
 
 /// `sample` as at most `most` colours (its boxes' means), by median cut; one of zeros without any.
@@ -363,115 +427,145 @@ pub fn gif_delays(n: usize, fps: u32) -> Vec<u16> {
     (0..n).map(|k| (at(k + 1) - at(k)).min(u64::from(u16::MAX)) as u16).collect()
 }
 
-/// An animated GIF of `pictures` (straight RGBA, `w` x `h` each).
-pub fn gif(
-    pictures: &[Vec<u8>],
-    w: u32,
-    h: u32,
-    fps: u32,
-    loops: Option<u32>,
-    transparency: bool,
-    dither: bool,
-) -> Vec<u8> {
-    let clear = transparency.then_some(255u8);
-    let pal = palette(pictures, if transparency { 255 } else { 256 });
+/// An animated GIF of the pictures.
+fn gif(out: &mut dyn Out, pictures: &Pictures, x: &AnimExport) -> Result<(), String> {
+    let clear = x.transparency.then_some(255u8);
+    let pal = palette(pictures, if x.transparency { 255 } else { 256 })?;
     let mut table = [[0u8; 3]; 256];
     for (slot, c) in table.iter_mut().zip(&pal) {
         *slot = *c;
     }
-    let mut out = b"GIF89a".to_vec();
-    out.extend_from_slice(&(w.min(65535) as u16).to_le_bytes());
-    out.extend_from_slice(&(h.min(65535) as u16).to_le_bytes());
-    out.extend_from_slice(&[0xF7, 0, 0]);
-    for c in &table {
-        out.extend_from_slice(c);
-    }
+    let (w, h) = (pictures.w, pictures.h);
+    let size = [(w.min(65535) as u16).to_le_bytes(), (h.min(65535) as u16).to_le_bytes()].concat();
+    let mut head = b"GIF89a".to_vec();
+    head.extend_from_slice(&size);
+    head.extend_from_slice(&[0xF7, 0, 0]);
+    head.extend(table.iter().flatten());
     // loops: NETSCAPE2.0 (0: for ever; GIF counts repeats after the first)
-    let repeats = loops.map_or(0, |n| n.saturating_sub(1).max(1)).min(65535) as u16;
-    if loops != Some(1) {
-        out.extend_from_slice(&[0x21, 0xFF, 0x0B]);
-        out.extend_from_slice(b"NETSCAPE2.0");
-        out.extend_from_slice(&[0x03, 0x01]);
-        out.extend_from_slice(&repeats.to_le_bytes());
-        out.push(0);
+    let repeats = x.loops.map_or(0, |n| n.saturating_sub(1).max(1)).min(65535) as u16;
+    if x.loops != Some(1) {
+        head.extend_from_slice(&[0x21, 0xFF, 0x0B]);
+        head.extend_from_slice(b"NETSCAPE2.0");
+        head.extend_from_slice(&[0x03, 0x01]);
+        head.extend_from_slice(&repeats.to_le_bytes());
+        head.push(0);
     }
-    let delays = gif_delays(pictures.len(), fps);
-    for (px, delay) in pictures.iter().zip(delays) {
+    out.write_all(&head).map_err(told)?;
+    let delays = gif_delays(pictures.frames.len(), x.fps);
+    let one = |k: usize, px: Vec<u8>| {
         let packed = if clear.is_some() { 0x09 } else { 0x04 };
-        out.extend_from_slice(&[0x21, 0xF9, 0x04, packed]);
-        out.extend_from_slice(&delay.to_le_bytes());
+        let mut out = vec![0x21, 0xF9, 0x04, packed];
+        out.extend_from_slice(&delays.get(k).copied().unwrap_or(0).to_le_bytes());
         out.extend_from_slice(&[clear.unwrap_or(0), 0]);
         out.push(0x2C);
         out.extend_from_slice(&[0, 0, 0, 0]);
-        out.extend_from_slice(&(w.min(65535) as u16).to_le_bytes());
-        out.extend_from_slice(&(h.min(65535) as u16).to_le_bytes());
+        out.extend_from_slice(&size);
         out.push(0);
-        let idx = indices(px, w as usize, h as usize, &pal, clear, dither);
+        let idx = indices(&px, w as usize, h as usize, &pal, clear, x.dither);
         out.push(8);
         for block in lzw(&idx, 8).chunks(255) {
             out.push(block.len() as u8);
             out.extend_from_slice(block);
         }
         out.push(0);
-    }
-    out.push(0x3B);
-    out
+        out
+    };
+    pictures.each(one, |b| out.write_all(&b).map_err(told))?;
+    out.write_all(&[0x3B]).map_err(told)
 }
 
 // ---- APNG ----
 
-/// The part drawn on in any of `pictures` (straight RGBA, `w` pixels across): its left, its top, its
-/// width and its height; none when nothing is.
-fn drawn_part(pictures: &[Vec<u8>], w: u32) -> Option<[usize; 4]> {
-    let across = w.max(1) as usize;
-    let mut part: Option<[usize; 4]> = None;
-    for p in pictures {
-        for (y, row) in p.chunks(across * 4).enumerate() {
-            let mut drawn = row.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0).map(|(x, _)| x);
-            let Some(first) = drawn.next() else { continue };
-            let last = drawn.last().unwrap_or(first);
-            let [x0, y0, x1, y1] = part.unwrap_or([first, y, last, y]);
-            part = Some([x0.min(first), y0.min(y), x1.max(last), y1.max(y)]);
-        }
-    }
-    part.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0 + 1, y1 - y0 + 1])
+/// A colour as the APNG's 256 count it: what is wholly clear has none.
+fn counted(px: &[u8; 4]) -> [u8; 4] {
+    if px[3] == 0 { [0; 4] } else { *px }
 }
 
-/// `pictures` (`w` x `h`) cut to the part drawn on in any of them, one size for all; as they are when
-/// nothing is.
-fn trimmed(pictures: Vec<Vec<u8>>, w: u32, h: u32) -> (Vec<Vec<u8>>, u32, u32) {
-    let Some([x, y, tw, th]) = drawn_part(&pictures, w) else { return (pictures, w, h) };
-    if (tw, th) == (w as usize, h as usize) {
-        return (pictures, w, h);
-    }
-    let cut = |p: &Vec<u8>| -> Vec<u8> {
-        let rows = p.chunks(w.max(1) as usize * 4).skip(y).take(th);
-        rows.filter_map(|row| row.get(x * 4..(x + tw) * 4)).flatten().copied().collect()
-    };
-    (pictures.iter().map(cut).collect(), tw as u32, th as u32)
+/// A part of a picture: its left, its top, its width and its height.
+type Part = [usize; 4];
+
+/// What the APNG's checks need to know of all the pictures before the first is written.
+#[derive(Default)]
+struct Looked {
+    /// The part drawn on in any of them (its left, its top, its last column and row); none when nothing is.
+    drawn: Option<[usize; 4]>,
+    /// Their colours while they are 256 or fewer (one more: there are more).
+    few: std::collections::BTreeSet<[u8; 4]>,
 }
 
-/// `pictures` (straight RGBA) in 256 colours, how clear a pixel is counted with its colour (GUESS: so
-/// soft edges stay soft): the colours, and each picture's places among them. Fewer colours than that
-/// are kept as they are.
-fn reduced(pictures: &[Vec<u8>]) -> (Vec<[u8; 4]>, Vec<Vec<u8>>) {
-    // (what is wholly clear has no colour)
-    let colour = |px: &[u8; 4]| if px[3] == 0 { [0; 4] } else { *px };
-    let all = || pictures.iter().flat_map(|p| p.as_chunks::<4>().0).map(colour);
-    let mut few: std::collections::BTreeSet<[u8; 4]> = std::collections::BTreeSet::from([[0; 4]]);
-    for c in all() {
-        few.insert(c);
-        if few.len() > 256 {
-            break;
+impl Looked {
+    /// One picture `across` pixels wide.
+    fn at(px: &[u8], across: usize, colours: bool) -> Looked {
+        let mut l = Looked { drawn: None, few: std::collections::BTreeSet::from([[0; 4]]) };
+        for (y, row) in px.chunks(across.max(1) * 4).enumerate() {
+            let row = row.as_chunks::<4>().0;
+            let Some(first) = row.iter().position(|p| p[3] > 0) else { continue };
+            let last = row.iter().rposition(|p| p[3] > 0).unwrap_or(first);
+            l.reach([first, y, last, y]);
+            let mut before = [0; 4];
+            for p in row {
+                let c = counted(p);
+                if colours && c != before && l.few.len() <= 256 {
+                    l.few.insert(c);
+                }
+                before = c;
+            }
+        }
+        l
+    }
+
+    fn reach(&mut self, [a, b, c, d]: [usize; 4]) {
+        let [x0, y0, x1, y1] = self.drawn.unwrap_or([a, b, c, d]);
+        self.drawn = Some([x0.min(a), y0.min(b), x1.max(c), y1.max(d)]);
+    }
+
+    fn add(&mut self, other: Looked) {
+        if let Some(d) = other.drawn {
+            self.reach(d);
+        }
+        for c in other.few {
+            if self.few.len() > 256 {
+                break;
+            }
+            self.few.insert(c);
         }
     }
-    let colours: Vec<[u8; 4]> = if few.len() <= 256 {
-        few.into_iter().collect()
-    } else {
-        let step = (all().count() / 200_000).max(1);
-        let sample = all().step_by(step).filter(|c| c[3] > 0).collect();
-        std::iter::once([0; 4]).chain(median_cut(sample, 255)).collect()
+}
+
+/// The `part` of a picture `across` pixels wide.
+fn cut_to(px: Vec<u8>, across: usize, [x, y, w, h]: Part) -> Vec<u8> {
+    if x == 0 && w == across && y == 0 && px.len() == w * h * 4 {
+        return px;
+    }
+    let rows = px.chunks(across.max(1) * 4).skip(y).take(h);
+    rows.filter_map(|row| row.get(x * 4..(x + w) * 4)).flatten().copied().collect()
+}
+
+/// At most 256 colours for the pictures' `part` (`few`: theirs, kept as they are while there are no more),
+/// how clear a pixel is counted with its colour (GUESS: so soft edges stay soft); clear is the first.
+fn colours_of(
+    pictures: &Pictures,
+    few: std::collections::BTreeSet<[u8; 4]>,
+    part: Part,
+) -> Result<Vec<[u8; 4]>, String> {
+    if few.len() <= 256 {
+        return Ok(few.into_iter().collect());
+    }
+    let step = sample_step(pictures.frames.len() * part[2] * part[3]);
+    let mut sample: Vec<[u8; 4]> = Vec::new();
+    let some = |k: usize, px: Vec<u8>| -> Vec<[u8; 4]> {
+        let px = cut_to(px, pictures.w as usize, part);
+        sampled(&px, k, step).filter(|p| p[3] > 0).copied().collect()
     };
+    pictures.each(some, |s| {
+        sample.extend(s);
+        Ok(())
+    })?;
+    Ok(std::iter::once([0; 4]).chain(median_cut(sample, 255)).collect())
+}
+
+/// Each pixel's place among `colours`.
+fn places(px: &[u8], colours: &[[u8; 4]]) -> Vec<u8> {
     let mut known: std::collections::HashMap<[u8; 4], u8> = std::collections::HashMap::new();
     let mut place = |c: [u8; 4]| {
         *known.entry(c).or_insert_with(|| {
@@ -481,43 +575,50 @@ fn reduced(pictures: &[Vec<u8>]) -> (Vec<[u8; 4]>, Vec<Vec<u8>>) {
             near.map_or(0, |(i, _)| i as u8)
         })
     };
-    let places = pictures.iter().map(|p| p.as_chunks::<4>().0.iter().map(|px| place(colour(px))).collect()).collect();
-    (colours, places)
+    px.as_chunks::<4>().0.iter().map(|p| place(counted(p))).collect()
 }
 
-/// An animated PNG of `pictures` (straight RGBA), each shown 1 / `fps` s, played `loops` times
-/// (none: for ever); `reduce`: in 256 colours.
-pub fn apng(
-    pictures: &[Vec<u8>],
-    w: u32,
-    h: u32,
-    fps: u32,
-    loops: Option<u32>,
-    reduce: bool,
-) -> Result<Vec<u8>, String> {
-    let few = reduce.then(|| reduced(pictures));
-    let pictures = few.as_ref().map_or(pictures, |(_, p)| p.as_slice());
-    let mut out = Vec::new();
-    {
-        let mut e = png::Encoder::new(&mut out, w.max(1), h.max(1));
-        match &few {
-            Some((colours, _)) => {
-                e.set_color(png::ColorType::Indexed);
-                e.set_palette(colours.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<u8>>());
-                e.set_trns(colours.iter().map(|c| c[3]).collect::<Vec<u8>>());
-            }
-            None => e.set_color(png::ColorType::Rgba),
-        }
-        e.set_depth(png::BitDepth::Eight);
-        e.set_animated(pictures.len().max(1) as u32, loops.unwrap_or(0)).map_err(|e| e.to_string())?;
-        e.set_frame_delay(1, fps.clamp(1, 65535) as u16).map_err(|e| e.to_string())?;
-        let mut wr = e.write_header().map_err(|e| e.to_string())?;
-        for px in pictures {
-            wr.write_image_data(px).map_err(|e| e.to_string())?;
-        }
-        wr.finish().map_err(|e| e.to_string())?;
+/// An animated PNG of the pictures, each shown 1 / fps s; cut to what is drawn on in any of them, and in 256
+/// colours, as its checks say.
+fn apng(out: &mut dyn Out, pictures: &Pictures, x: &AnimExport) -> Result<(), String> {
+    let across = pictures.w as usize;
+    let mut looked = Looked::default();
+    if x.trim || x.reduce {
+        pictures.each(
+            |_, px| Looked::at(&px, across, x.reduce),
+            |l| {
+                looked.add(l);
+                Ok(())
+            },
+        )?;
     }
-    Ok(out)
+    let part = match looked.drawn {
+        Some([x0, y0, x1, y1]) if x.trim => [x0, y0, x1 - x0 + 1, y1 - y0 + 1],
+        _ => [0, 0, across, pictures.h as usize],
+    };
+    let colours = if x.reduce { Some(colours_of(pictures, looked.few, part)?) } else { None };
+    let mut e = png::Encoder::new(out, (part[2] as u32).max(1), (part[3] as u32).max(1));
+    match &colours {
+        Some(colours) => {
+            e.set_color(png::ColorType::Indexed);
+            e.set_palette(colours.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<u8>>());
+            e.set_trns(colours.iter().map(|c| c[3]).collect::<Vec<u8>>());
+        }
+        None => e.set_color(png::ColorType::Rgba),
+    }
+    e.set_depth(png::BitDepth::Eight);
+    e.set_animated(pictures.frames.len().max(1) as u32, x.loops.unwrap_or(0)).map_err(told)?;
+    e.set_frame_delay(1, x.fps.clamp(1, 65535) as u16).map_err(told)?;
+    let mut wr = e.write_header().map_err(told)?;
+    let one = |_: usize, px: Vec<u8>| {
+        let px = cut_to(px, across, part);
+        match &colours {
+            Some(c) => places(&px, c),
+            None => px,
+        }
+    };
+    pictures.each(one, |px| wr.write_image_data(&px).map_err(told))?;
+    wr.finish().map_err(told)
 }
 
 // ---- WebP ----
@@ -529,49 +630,55 @@ pub fn webp_durations(n: usize, fps: u32) -> Vec<u32> {
     (0..n).map(|k| (at(k + 1) - at(k)).min(0xFF_FFFF) as u32).collect()
 }
 
-/// An animated WebP of `pictures` (straight RGBA), each shown for its turn at `fps`, played `loops`
-/// times (none: for ever): each picture encoded lossless on its own, its bitstream chunks wrapped as
-/// a frame of the animation (the format's extended container: VP8X, ANIM, one ANMF a picture).
-pub fn webp(pictures: &[Vec<u8>], w: u32, h: u32, fps: u32, loops: Option<u32>) -> Result<Vec<u8>, String> {
-    let (w, h) = (w.clamp(1, 1 << 24), h.clamp(1, 1 << 24));
+/// An animated WebP of the pictures, each shown for its turn: each picture encoded lossless on its own, its
+/// bitstream chunks wrapped as a frame of the animation (the format's extended container: VP8X, ANIM, one
+/// ANMF a picture). The file's size, in its head, is written last.
+fn webp(out: &mut dyn Out, pictures: &Pictures, x: &AnimExport) -> Result<(), String> {
+    let (w, h) = (pictures.w.clamp(1, 1 << 24), pictures.h.clamp(1, 1 << 24));
     let le24 = |v: u32| v.to_le_bytes()[..3].to_vec();
     let mut vp8x = vec![0x10 | 0x02, 0, 0, 0];
     vp8x.extend(le24(w - 1));
     vp8x.extend(le24(h - 1));
     let mut anim = vec![0u8; 4];
-    anim.extend_from_slice(&(loops.unwrap_or(0).min(65535) as u16).to_le_bytes());
-    let mut body = b"WEBP".to_vec();
-    body.extend(chunk(b"VP8X", &vp8x));
-    body.extend(chunk(b"ANIM", &anim));
-    for (px, ms) in pictures.iter().zip(webp_durations(pictures.len(), fps)) {
+    anim.extend_from_slice(&(x.loops.unwrap_or(0).min(65535) as u16).to_le_bytes());
+    let mut head = b"RIFF\0\0\0\0WEBP".to_vec();
+    head.extend(chunk(b"VP8X", &vp8x));
+    head.extend(chunk(b"ANIM", &anim));
+    out.write_all(&head).map_err(told)?;
+    let mut size = head.len() as u64 - 8;
+    let turns = webp_durations(pictures.frames.len(), x.fps);
+    let frame = |k: usize, px: Vec<u8>| -> Result<Vec<u8>, String> {
         let mut one = Vec::new();
-        image_webp::WebPEncoder::new(&mut one)
-            .encode(px, w, h, image_webp::ColorType::Rgba8)
-            .map_err(|e| e.to_string())?;
+        image_webp::WebPEncoder::new(&mut one).encode(&px, w, h, image_webp::ColorType::Rgba8).map_err(told)?;
+        let mut frame = Vec::new();
+        frame.extend(le24(0));
+        frame.extend(le24(0));
+        frame.extend(le24(w - 1));
+        frame.extend(le24(h - 1));
+        frame.extend(le24(turns.get(k).copied().unwrap_or(0)));
+        // drawn over nothing (no blending), the canvas left as it is after
+        frame.push(0x02);
         // the picture's bitstream chunks (its alpha's, its lossy or lossless data), as written
-        let mut data = Vec::new();
         let mut at = 12usize;
         while let Some(head) = one.get(at..at + 8) {
             let id = head.get(..4).unwrap_or(&[]);
             let len = head.get(4..8).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) as usize;
             let end = (at + 8 + len + (len & 1)).min(one.len());
             if matches!(id, b"ALPH" | b"VP8 " | b"VP8L") {
-                data.extend_from_slice(one.get(at..end).unwrap_or(&[]));
+                frame.extend_from_slice(one.get(at..end).unwrap_or(&[]));
             }
             at = end;
         }
-        let mut frame = Vec::new();
-        frame.extend(le24(0));
-        frame.extend(le24(0));
-        frame.extend(le24(w - 1));
-        frame.extend(le24(h - 1));
-        frame.extend(le24(ms));
-        // drawn over nothing (no blending), the canvas left as it is after
-        frame.push(0x02);
-        frame.extend(data);
-        body.extend(chunk(b"ANMF", &frame));
-    }
-    Ok(chunk(b"RIFF", &body))
+        Ok(chunk(b"ANMF", &frame))
+    };
+    pictures.each(frame, |f| {
+        let f = f?;
+        size += f.len() as u64;
+        riff_size(size)?;
+        out.write_all(&f).map_err(told)
+    })?;
+    out.seek(SeekFrom::Start(4)).map_err(told)?;
+    out.write_all(&riff_size(size)?.to_le_bytes()).map_err(told)
 }
 
 // ---- AVI ----
@@ -592,21 +699,27 @@ fn list(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     chunk(b"LIST", &b)
 }
 
-/// An uncompressed AVI (version 1.0) of `pictures` (straight RGBA) at `fps` (measured: RIFF AVI, a
-/// video stream of full frames, "DIB " 24-bit rows bottom up, its frames "00db" with an index; the
-/// stream's rate over a scale of 10000, the frames' data from 2048 bytes in).
-pub fn avi(pictures: &[Vec<u8>], w: u32, h: u32, fps: u32) -> Vec<u8> {
-    let row = ((w * 3).div_ceil(4) * 4) as usize;
+/// An uncompressed AVI (version 1.0) of the pictures (measured: RIFF AVI, a video stream of full frames,
+/// "DIB " 24-bit rows bottom up, its frames "00db" with an index; the stream's rate over a scale of 10000, the
+/// frames' data from 2048 bytes in).
+fn avi(out: &mut dyn Out, pictures: &Pictures, x: &AnimExport) -> Result<(), String> {
+    let (w, h) = (pictures.w, pictures.h);
+    let row = (w as usize * 3).next_multiple_of(4);
     let size = row * h as usize;
-    let n = pictures.len() as u32;
-    let fps = fps.max(1);
+    let n = pictures.frames.len() as u32;
+    // each frame with its head (its size is even: nothing pads it), all of them behind "movi", and the index
+    let one = size as u64 + 8;
+    let (movi, index) = (4 + u64::from(n) * one, u64::from(n) * 16);
+    let whole = riff_size(2044 - 8 + movi + 8 + index)?;
+    let size32 = riff_size(size as u64)?;
+    let fps = x.fps.max(1);
     let le = |v: u32| v.to_le_bytes();
     let mut avih = Vec::new();
-    for v in [1_000_000 / fps, size as u32 * fps, 0, 0x10 | 0x800, n, 0, 1, size as u32, w, h, 0, 0, 0, 0] {
+    for v in [1_000_000 / fps, size32.saturating_mul(fps), 0, 0x10 | 0x800, n, 0, 1, size32, w, h, 0, 0, 0, 0] {
         avih.extend_from_slice(&le(v));
     }
     let mut strh = b"vidsDIB ".to_vec();
-    for v in [0, 0, 0, 10_000, fps * 10_000, 0, n, size as u32, u32::MAX, 0] {
+    for v in [0, 0, 0, 10_000, fps.saturating_mul(10_000), 0, n, size32, u32::MAX, 0] {
         strh.extend_from_slice(&le(v));
     }
     strh.extend_from_slice(&[0u8; 8]);
@@ -623,51 +736,61 @@ pub fn avi(pictures: &[Vec<u8>], w: u32, h: u32, fps: u32) -> Vec<u8> {
     let hdrl = list(b"hdrl", &[chunk(b"avih", &avih), strl].concat());
     // padded so the frames' list starts 2048 bytes in, its "movi" at 2044 (measured)
     let junk = chunk(b"JUNK", &vec![0u8; 2016usize.saturating_sub(hdrl.len())]);
-    let mut movi = b"movi".to_vec();
-    let mut index = Vec::new();
-    for px in pictures {
-        let mut body = vec![0u8; size];
-        for y in 0..h as usize {
-            let src_row = (h as usize - 1 - y) * w as usize * 4;
-            for x in 0..w as usize {
-                let (Some(&[r, g, b]), Some(d)) =
-                    (px.get(src_row + x * 4..src_row + x * 4 + 3), body.get_mut(y * row + x * 3..y * row + x * 3 + 3))
-                else {
-                    continue;
-                };
-                d.copy_from_slice(&[b, g, r]);
+    let head = [b"RIFF", &le(whole)[..], b"AVI ", &hdrl, &junk, b"LIST", &le(riff_size(movi)?), b"movi"].concat();
+    debug_assert_eq!(head.len(), 2048);
+    out.write_all(&head).map_err(told)?;
+    let frame = |_: usize, px: Vec<u8>| {
+        let mut body = b"00db".to_vec();
+        body.extend_from_slice(&le(size32));
+        body.resize(8 + size, 0);
+        let rows = px.chunks_exact(w.max(1) as usize * 4).rev();
+        for (to, from) in body.get_mut(8..).unwrap_or(&mut []).chunks_exact_mut(row.max(1)).zip(rows) {
+            for (d, p) in to.as_chunks_mut::<3>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+                *d = [p[2], p[1], p[0]];
             }
         }
-        let offset = movi.len() as u32;
-        index.extend_from_slice(b"00db");
-        index.extend_from_slice(&le(0x10));
-        index.extend_from_slice(&le(offset));
-        index.extend_from_slice(&le(size as u32));
-        movi.extend(chunk(b"00db", &body));
+        body
+    };
+    pictures.each(frame, |b| out.write_all(&b).map_err(told))?;
+    let mut idx = b"idx1".to_vec();
+    idx.extend_from_slice(&le(riff_size(index)?));
+    for k in 0..u64::from(n) {
+        idx.extend_from_slice(b"00db");
+        idx.extend_from_slice(&le(0x10));
+        idx.extend_from_slice(&le(riff_size(4 + k * one)?));
+        idx.extend_from_slice(&le(size32));
     }
-    let movi = chunk(b"LIST", &movi);
-    let body = [b"AVI ".to_vec(), hdrl, junk, movi, chunk(b"idx1", &index)].concat();
-    chunk(b"RIFF", &body)
+    out.write_all(&idx).map_err(told)
 }
 
-/// The export's file: the pictures (frames from the shown timeline) written as its format says
-/// (the sequence's one picture at a time: [`frame_file`]).
-pub fn file(doc: &Document, s: &AnimExport) -> Result<Vec<u8>, String> {
+/// The export written to `out` (from its start): the pictures (frames from the shown timeline) as its format
+/// says, a few held at a time however many there are; the sequence's one picture at a time: [`frame_file`].
+pub fn write_file(doc: &Document, s: &AnimExport, out: &mut dyn Out) -> Result<(), String> {
     let fps = doc.animation.as_ref().and_then(Animation::timeline).map_or(30, |t| t.fps);
-    let frames = s.frames(fps);
-    let keep = s.transparency && s.format != AnimFormat::Avi;
-    let pictures: Vec<Vec<u8>> = crate::par::map(&frames, |f| pixels(&frame_picture(doc, *f, s.width, s.height), keep));
+    let pictures = Pictures {
+        doc,
+        frames: s.frames(fps).into_iter().enumerate().collect(),
+        w: s.width.max(1),
+        h: s.height.max(1),
+        transparency: s.transparency && s.format != AnimFormat::Avi,
+    };
+    let mut out = BufWriter::new(out);
     match s.format {
-        AnimFormat::Gif => Ok(gif(&pictures, s.width, s.height, s.fps, s.loops, s.transparency, s.dither)),
-        AnimFormat::Apng => {
-            let (pictures, w, h) =
-                if s.trim { trimmed(pictures, s.width, s.height) } else { (pictures, s.width, s.height) };
-            apng(&pictures, w, h, s.fps, s.loops, s.reduce)
-        }
-        AnimFormat::Webp => webp(&pictures, s.width, s.height, s.fps, s.loops),
-        AnimFormat::Avi => Ok(avi(&pictures, s.width, s.height, s.fps)),
-        AnimFormat::Sequence => Err("one picture at a time".into()),
+        AnimFormat::Gif => gif(&mut out, &pictures, s)?,
+        AnimFormat::Apng => apng(&mut out, &pictures, s)?,
+        AnimFormat::Webp => webp(&mut out, &pictures, s)?,
+        AnimFormat::Avi => avi(&mut out, &pictures, s)?,
+        AnimFormat::Sequence => return Err("one picture at a time".into()),
     }
+    out.flush().map_err(told)
+}
+
+/// [`write_file`]'s bytes.
+#[cfg(test)]
+pub fn file(doc: &Document, s: &AnimExport) -> Result<Vec<u8>, String> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    write_file(doc, s, &mut out)?;
+    Ok(out.into_inner())
 }
 
 /// The image sequence's picture for frame `frame` as a picture file of `kind`.
@@ -763,14 +886,60 @@ mod tests {
         let picture: Vec<u8> = (0..64u32 * 64)
             .flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 90, if i % 64 < 8 { 0 } else { (i / 64 * 4) as u8 }])
             .collect();
-        let (colours, places) = reduced(std::slice::from_ref(&picture));
+        let mut looked = Looked::at(&picture, 64, true);
+        assert!(looked.few.len() > 256);
+        let sample = picture.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).copied().collect();
+        let colours: Vec<[u8; 4]> = std::iter::once([0; 4]).chain(median_cut(sample, 255)).collect();
+        let placed = places(&picture, &colours);
         assert!(colours.len() <= 256, "{}", colours.len());
-        for (px, place) in picture.as_chunks::<4>().0.iter().zip(&places[0]) {
+        for (px, place) in picture.as_chunks::<4>().0.iter().zip(&placed) {
             let c = colours[usize::from(*place)];
             assert_eq!(px[3] == 0, c[3] == 0, "{px:?} became {c:?}");
             assert!(px[3] == 0 || px[3].abs_diff(c[3]) < 40, "{px:?} became {c:?}");
         }
-        assert_eq!(trimmed(vec![vec![0; 16]], 2, 2), (vec![vec![0; 16]], 2, 2), "nothing drawn: as it is");
+        looked.add(Looked::at(&[0; 16], 2, true));
+        assert_eq!((looked.drawn, Looked::at(&[0; 16], 2, true).drawn), (Some([8, 1, 63, 63]), None));
+    }
+
+    /// `work` with a hundred steps of colour, soft and hard, on cel 3 and the paper hidden.
+    fn colourful() -> Editor {
+        let mut e = work();
+        e.document_for_test().paper.visible = false;
+        let three = e.document().all().iter().find(|l| l.name == "3").unwrap().id;
+        let doc = e.document_for_test();
+        for (x, y) in (0..90u32).flat_map(|x| (0..70u32).map(move |y| (x, y))) {
+            let a = if x < 45 { 255 } else { 255 - (x * 2) as u8 };
+            let c = |v: u32| (v * u32::from(a) / 255) as u8;
+            doc.layer_mut(three).unwrap().pixels.set_pixel(200 + x, 150 + y, [c(x * 2), c(y * 3), c(x + y), a]);
+        }
+        e
+    }
+
+    #[test]
+    fn the_files_written_picture_by_picture_are_those_of_all_at_once() {
+        let e = colourful();
+        for format in [AnimFormat::Gif, AnimFormat::Apng, AnimFormat::Webp, AnimFormat::Avi] {
+            let mut x = AnimExport::first(format, e.document());
+            // more pictures than are held at once, an odd width
+            (x.width, x.height, x.to, x.fps) = (181, 137, 21, 30);
+            assert!(x.frames(30).len() > AT_ONCE * 2);
+            for k in 0..8 {
+                (x.transparency, x.dither, x.loops) = (k & 1 > 0, k & 2 > 0, [None, Some(1), Some(3)][k % 3]);
+                (x.trim, x.reduce) = (k & 2 > 0, k & 4 > 0);
+                let (now, all) = (file(e.document(), &x).unwrap(), at_once::file(e.document(), &x).unwrap());
+                assert!(now == all, "{x:?}: {} bytes for {}", now.len(), all.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_movie_past_what_its_format_holds_is_refused_before_anything_is_written() {
+        let e = work();
+        let mut x = AnimExport::first(AnimFormat::Avi, e.document());
+        (x.width, x.height) = (20_000, 20_000);
+        let mut out = std::io::Cursor::new(Vec::new());
+        assert!(write_file(e.document(), &x, &mut out).is_err_and(|e| e.contains("4 GB")));
+        assert!(out.into_inner().is_empty());
     }
 
     #[test]

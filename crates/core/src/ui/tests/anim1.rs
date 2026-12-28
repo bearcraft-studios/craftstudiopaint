@@ -166,8 +166,15 @@ fn an_animated_gif_is_asked_where_then_its_settings_then_written() {
     r.ui.requests.clear();
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert!(r.ui.requests.iter().any(|q| matches!(q, UiRequest::Save { kind: FileKind::Gif, ask: false, .. })));
-    let bytes = r.ui.anim_file(&r.e, FileKind::Gif).unwrap()().unwrap();
+    let bytes = made(&mut r, FileKind::Gif);
     assert_eq!(&bytes[..6], b"GIF89a");
+}
+
+/// The animation's file as it is written.
+fn made(r: &mut Rig, kind: FileKind) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    r.ui.anim_file(&r.e, kind).unwrap()(&mut out).unwrap();
+    out.into_inner()
 }
 
 #[test]
@@ -192,7 +199,7 @@ fn an_image_sequence_writes_one_picture_a_frame_into_its_folder() {
             .collect();
     assert_eq!(names, ["Timeline 1_0000.bmp", "Timeline 1_0001.bmp", "Timeline 1_0002.bmp"], "measured naming");
     for _ in 0..3 {
-        let bmp = r.ui.anim_file(&r.e, FileKind::Bmp).unwrap()().unwrap();
+        let bmp = made(&mut r, FileKind::Bmp);
         assert_eq!(&bmp[..2], b"BM");
         r.ui.saved_in_folder(true);
     }

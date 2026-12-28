@@ -208,12 +208,11 @@ fn save(session: &Session, path: &Path, what: Saved) {
     if own && changed_outside(session, path, Own::Document(doc)) {
         return;
     }
-    let bytes = match session.document_bytes(doc, kind) {
-        Ok(b) => b,
-        Err(e) => return session.save_failed(doc, file_name(path), place(path), e.to_string(), false),
-    };
-    match write_document(session, path, &bytes) {
-        Ok(()) => session.saved_at(file_name(path), place(path), kind),
+    match session.write_document(doc, kind, path) {
+        Ok(()) => {
+            session.file_time(std::fs::metadata(path).ok().as_ref().and_then(changed_at));
+            session.saved_at(file_name(path), place(path), kind);
+        }
         Err(e) => {
             // (its folder gone: the next save asks where)
             let gone = e.kind() == std::io::ErrorKind::NotFound;

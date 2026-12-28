@@ -470,6 +470,9 @@ pub struct UiFrame {
 /// held.
 pub(crate) type Making = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
 
+/// The same, written as it is made: an animation's file, too large to be held in one piece.
+pub(crate) type MakingInto = Box<dyn FnOnce(&mut dyn crate::animexport::Out) -> Result<(), String> + Send>;
+
 /// The selection's border as it shows now, to be painted in place of the frame's shapes from
 /// `border_from` up to `border_to`, under the clip in force there.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]

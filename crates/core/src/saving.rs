@@ -105,8 +105,12 @@ fn tidy(dir: &Path, in_hand: &[(PathBuf, u64)]) -> Vec<KeptSave> {
         let id = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok());
         match id {
             Some(id) if ext == COPY || ext == RECORD => ids.push(id),
+            // (one of this run's may be under way: an animation's takes its time)
             _ if entry.file_name().to_string_lossy().ends_with(BESIDE) => {
-                let _ = std::fs::remove_file(&path);
+                let of = entry.file_name().to_string_lossy().split('.').next().and_then(|s| s.parse::<u64>().ok());
+                if !in_hand.iter().any(|(d, i)| d == dir && Some(*i) == of) {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
             _ => {}
         }
@@ -125,13 +129,30 @@ fn tidy(dir: &Path, in_hand: &[(PathBuf, u64)]) -> Vec<KeptSave> {
 }
 
 fn keep(dir: &Path, location: &str, name: &str, document: bool, bytes: &[u8]) -> std::io::Result<u64> {
+    keep_as(dir, location, name, document, |f| f.write_all(bytes))
+}
+
+/// The contents written by `write`, which may take long: the other saves go on meanwhile.
+fn keep_as(
+    dir: &Path,
+    location: &str,
+    name: &str,
+    document: bool,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
+    let id = {
+        let mut in_hand = IN_HAND.lock();
+        std::fs::create_dir_all(dir)?;
+        let kept = tidy(dir, &in_hand);
+        let held = in_hand.iter().filter(|(d, _)| d == dir).map(|(_, i)| *i);
+        let id = kept.iter().map(|k| k.id).chain(held).max().map_or(1, |m| m + 1);
+        in_hand.push((dir.to_owned(), id));
+        id
+    };
+    let copied = write_whole_with(&copy_path(dir, id), write);
     let mut in_hand = IN_HAND.lock();
-    std::fs::create_dir_all(dir)?;
     let before = tidy(dir, &in_hand);
-    let held = in_hand.iter().filter(|(d, _)| d == dir).map(|(_, i)| *i);
-    let id = before.iter().map(|k| k.id).chain(held).max().map_or(1, |m| m + 1);
-    in_hand.push((dir.to_owned(), id));
-    let written = write_whole(&copy_path(dir, id), bytes).and_then(|()| {
+    let written = copied.and_then(|()| {
         let record = json!({ "location": location, "name": name, "document": document });
         write_whole(&record_path(dir, id), record.to_string().as_bytes())
     });
@@ -141,7 +162,7 @@ fn keep(dir: &Path, location: &str, name: &str, document: bool, bytes: &[u8]) ->
         return Err(e);
     }
     // the newest whole copy for a place is the one that counts
-    for old in before.iter().filter(|k| k.location == location) {
+    for old in before.iter().filter(|k| k.location == location && k.id < id) {
         remove(dir, old.id);
         in_hand.retain(|(d, i)| !(d == dir && *i == old.id));
     }
@@ -188,6 +209,18 @@ pub fn keep_save(
         log::warn!("keeping a save's copy: {e}");
         SessionError::File { reason: e.to_string() }
     })
+}
+
+/// [`keep_save`] of contents `write` writes.
+pub(crate) fn keep_with(
+    folder: &str,
+    location: &str,
+    name: &str,
+    document: bool,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
+    keep_as(Path::new(folder), location, name, document, write)
+        .inspect_err(|e| log::warn!("keeping a save's copy: {e}"))
 }
 
 /// Kept save `id` in `folder` is where it was going (or never left): its copy is dropped.
@@ -289,6 +322,29 @@ mod tests {
         assert_eq!(kept, s.file_bytes(crate::FileKind::Png).unwrap());
         assert!(record(&dir, id).is_some_and(|k| !k.document && k.location == "content://b/1"));
         save_done(folder, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One that takes long (an animation's) holds up no other, whose tidying leaves it alone; one that fails
+    /// leaves nothing.
+    #[test]
+    fn a_save_goes_on_while_another_is_still_being_written() {
+        let dir = temp("two");
+        let long = keep_as(&dir, "content://a/1", "a.avi", false, |f| {
+            f.write_all(b"beginning")?;
+            assert_eq!(keep(&dir, "content://a/2", "b", true, b"meanwhile").unwrap(), 2);
+            f.write_all(b" and end")
+        });
+        assert_eq!(std::fs::read(copy_path(&dir, long.unwrap())).unwrap(), b"beginning and end");
+        assert_eq!(names(&dir), ["1.copy", "1.json", "2.copy", "2.json"]);
+        let failed = keep_as(&dir, "content://a/1", "a.avi", false, |f| {
+            f.write_all(b"beginning")?;
+            Err(std::io::Error::other("no room"))
+        });
+        assert!(failed.is_err_and(|e| e.to_string() == "no room"));
+        assert_eq!(names(&dir), ["1.copy", "1.json", "2.copy", "2.json"], "what was kept before stays");
+        done(&dir, 1);
+        done(&dir, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

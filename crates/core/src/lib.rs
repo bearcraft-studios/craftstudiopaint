@@ -94,6 +94,7 @@ mod window;
 #[cfg(all(target_os = "ios", not(feature = "paint")))]
 compile_error!("the iPad's app is built with the feature `paint` (see ios/build-rust.sh)");
 
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -161,6 +162,29 @@ impl std::fmt::Display for SessionError {
             SessionError::Window { reason } => write!(f, "window: {reason}"),
             SessionError::File { reason } => write!(f, "file: {reason}"),
         }
+    }
+}
+
+impl SessionError {
+    fn reason(&self) -> &str {
+        match self {
+            SessionError::Window { reason } | SessionError::File { reason } => reason,
+        }
+    }
+}
+
+/// A document's file: made, or to be written as it is made.
+enum Made {
+    Bytes(Vec<u8>),
+    Into(ui::MakingInto),
+}
+
+/// The log's line of a file made since `began` (its bytes), or why it wasn't.
+fn file_told(kind: FileKind, began: Instant, made: &Result<u64, String>) {
+    let took = applog::short(began.elapsed().as_secs_f64() * 1000.0);
+    match made {
+        Ok(size) => applog::tell("save", &format!("a {kind:?} file of {} KB made in {took} ms", size >> 10)),
+        Err(e) => applog::tell("save", &format!("a {kind:?} file couldn't be made ({took} ms): {e}")),
     }
 }
 
@@ -265,9 +289,9 @@ pub struct PointerReport {
     pub wake_after: f64,
 }
 
-/// `made` (a file's bytes), unless a part of a picture kept packed couldn't be unpacked any more: what is made
+/// `made` (a file's bytes, or what was written of them), unless a part of a picture kept packed couldn't be unpacked any more: what is made
 /// then misses it. Everything that writes a picture of an open document goes through here.
-pub(crate) fn whole(made: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn whole<T>(made: T) -> Result<T, String> {
     #[cfg(test)]
     let lost = engine::raster::lost_tiles() + tests::LOST.get();
     #[cfg(not(test))]
@@ -657,16 +681,55 @@ impl Session {
     /// a file without holding up the canvas or the interface: a large one takes seconds.
     fn file_of(&self, kind: FileKind, doc: Option<u64>) -> Result<Vec<u8>, SessionError> {
         let began = Instant::now();
-        let made = self.file_made(kind, doc);
-        let took = applog::short(began.elapsed().as_secs_f64() * 1000.0);
-        match &made {
-            Ok(b) => applog::tell("save", &format!("a {kind:?} file of {} KB made in {took} ms", b.len() >> 10)),
-            Err(e) => applog::tell("save", &format!("a {kind:?} file couldn't be made ({took} ms): {e}")),
-        }
+        let made = self.file_made(kind, doc).and_then(|m| match m {
+            Made::Bytes(b) => Ok(b),
+            Made::Into(making) => {
+                let mut out = std::io::Cursor::new(Vec::new());
+                self.make_into(making, &mut out).map_err(|reason| SessionError::File { reason })?;
+                Ok(out.into_inner())
+            }
+        });
+        file_told(kind, began, &made.as_ref().map(|b| b.len() as u64).map_err(ToString::to_string));
         made
     }
 
-    fn file_made(&self, kind: FileKind, doc: Option<u64>) -> Result<Vec<u8>, SessionError> {
+    /// The same for a file `write` writes whole or not at all (as `saving::write_whole_with`): an animation's
+    /// is written as it is made and never held in one piece.
+    fn file_into<T>(
+        &self,
+        kind: FileKind,
+        doc: Option<u64>,
+        write: impl FnOnce(&mut dyn FnMut(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let began = Instant::now();
+        let made = match self.file_made(kind, doc) {
+            Ok(m) => m,
+            Err(e) => {
+                file_told(kind, began, &Err(e.to_string()));
+                return Err(std::io::Error::other(e.reason().to_owned()));
+            }
+        };
+        let mut made = Some(made);
+        write(&mut |f| {
+            let (size, written) = match made.take() {
+                Some(Made::Bytes(b)) => (b.len() as u64, f.write_all(&b)),
+                Some(Made::Into(making)) => {
+                    let made = self.make_into(making, f);
+                    (f.metadata().map_or(0, |m| m.len()), made.map_err(std::io::Error::other))
+                }
+                None => (0, Err(std::io::Error::other("nothing left to write"))),
+            };
+            file_told(kind, began, &written.as_ref().map(|()| size).map_err(ToString::to_string));
+            written
+        })
+    }
+
+    /// Document `doc` written as a file of `kind` at `path`, whole or not at all.
+    pub fn write_document(&self, doc: u64, kind: FileKind, path: &std::path::Path) -> std::io::Result<()> {
+        self.file_into(kind, Some(doc), |write| saving::write_whole_with(path, |f| write(f)))
+    }
+
+    fn file_made(&self, kind: FileKind, doc: Option<u64>) -> Result<Made, SessionError> {
         struct Taken {
             doc: u64,
             edits: u64,
@@ -708,7 +771,7 @@ impl Session {
         });
         let t = match taken {
             Ok(t) => t,
-            Err(Ok(made)) => return whole(self.make(made)?).map_err(failed),
+            Err(Ok(making)) => return Ok(Made::Into(making)),
             Err(Err(e)) => return Err(e),
         };
         let made = match kind {
@@ -729,11 +792,11 @@ impl Session {
         // (never a file that misses a part of the picture, over a good one least of all)
         let bytes = whole(made).map_err(failed)?;
         if !matches!(kind, FileKind::Project | FileKind::Clip) {
-            return Ok(bytes);
+            return Ok(Made::Bytes(bytes));
         }
         let writing = ui::Writing::of(t.doc, t.edits, &t.document, kind, &bytes);
         self.with(|st| st.ui.writing(writing));
-        Ok(bytes)
+        Ok(Made::Bytes(bytes))
     }
 }
 
@@ -853,12 +916,22 @@ impl Session {
 impl Session {
     /// Makes the file `making` took: the canvas and the interface go on meanwhile.
     fn make(&self, making: ui::Making) -> Result<Vec<u8>, SessionError> {
+        self.check_not_held();
+        making().map_err(|reason| SessionError::File { reason })
+    }
+
+    /// The same for one written to `out` as it is made, refused when it misses a part of the picture.
+    fn make_into(&self, making: ui::MakingInto, out: &mut dyn animexport::Out) -> Result<(), String> {
+        self.check_not_held();
+        making(out).and_then(whole)
+    }
+
+    fn check_not_held(&self) {
         #[cfg(test)]
         assert!(
             self.shared.state.try_lock_for(std::time::Duration::from_secs(5)).is_some(),
             "a file is made with the session held"
         );
-        making().map_err(|reason| SessionError::File { reason })
     }
 
     /// A page's file `bytes`, taken in without the session held (see `pagefile`).
@@ -1746,7 +1819,9 @@ impl Session {
         kind: FileKind,
         doc: u64,
     ) -> Result<u64, SessionError> {
-        saving::keep_save(folder, location, name, kind.is_document(), self.file_of(kind, Some(doc))?)
+        let document = kind.is_document();
+        self.file_into(kind, Some(doc), |write| saving::keep_with(&folder, &location, &name, document, |f| write(f)))
+            .map_err(|e| SessionError::File { reason: e.to_string() })
     }
 
     /// The export of `kind` a batch asks for (`UiRequest::SaveInFolder`) kept in `folder` the same way before it
@@ -1758,7 +1833,8 @@ impl Session {
         name: String,
         kind: FileKind,
     ) -> Result<u64, SessionError> {
-        saving::keep_save(folder, location, name, false, self.file_of(kind, None)?)
+        self.file_into(kind, None, |write| saving::keep_with(&folder, &location, &name, false, |f| write(f)))
+            .map_err(|e| SessionError::File { reason: e.to_string() })
     }
 
     /// `folder_bytes(file)` kept in `folder` the same way before it is written to the document at
