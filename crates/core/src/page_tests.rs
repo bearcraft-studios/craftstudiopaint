@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use craftstudiopaint_engine::document::{Document, LayerKind};
 use craftstudiopaint_engine::raster::{TILE, TILE_BYTES, Tile, next_version};
 
-use crate::pagefile::{PageFile, Store};
+use crate::pagefile::{PageFile, Store, removed};
 use crate::story::{Binding, PageSetup, Side, Work};
 use crate::ui::layout::LayoutKind;
 use crate::ui::story::{StoryAction, TabKind};
@@ -127,6 +127,7 @@ fn the_files_of_forty_pages_are_not_all_in_memory() {
     assert_eq!(left(&run), PAGES as usize + 1, "a run still open keeps its own");
     drop(other);
     drop(s);
+    removed();
     let _next = Store::new(&dir).unwrap();
     assert_eq!(left(&pages), 1);
     drop(_next);
@@ -218,6 +219,7 @@ fn a_page_is_opened_and_saved_without_holding_the_interface_up() {
     let held = in_memory(&s);
     assert!(held < bytes.len() / 2, "{held}");
     drop(s);
+    removed();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -251,6 +253,7 @@ fn a_page_whose_file_cant_be_read_any_more_is_told_and_nothing_opens() {
     assert!(s.import_page("Page.clip".into(), bytes));
     assert_eq!(in_memory(&s), before);
     drop(s);
+    removed();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -265,6 +268,7 @@ fn a_small_page_stays_in_memory_and_one_without_a_folder_too() {
     let stored = PageFile::taken(large.clone(), Some(store.folder()));
     assert_eq!((stored.in_memory(), stored.seen(Some(3))), (0, crate::ui::Seen::of(&large, Some(3))));
     drop(stored);
+    removed();
     assert_eq!(std::fs::read_dir(store.folder()).unwrap().count(), 1, "its file is gone with it");
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);

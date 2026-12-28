@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use craftstudiopaint_engine::document::{Document, LayerId};
+use parking_lot::{Condvar, Mutex};
 
 use crate::clip;
 use crate::clip::losses;
@@ -50,9 +51,60 @@ struct Stored(PathBuf);
 
 impl Drop for Stored {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_file(&self.0) {
+        remove_soon(std::mem::take(&mut self.0));
+    }
+}
+
+/// Stored files on their way out.
+struct Removing {
+    waiting: Vec<PathBuf>,
+    on: bool,
+}
+
+static REMOVING: (Mutex<Removing>, Condvar) =
+    (parking_lot::const_mutex(Removing { waiting: Vec::new(), on: false }), Condvar::new());
+
+/// Removes a stored file on a thread of its own: the storage can take seconds over it, and a page is replaced
+/// with the session held. (What the app's end leaves here, the next start removes.)
+fn remove_soon(path: PathBuf) {
+    let mut r = REMOVING.0.lock();
+    r.waiting.push(path);
+    if r.on {
+        return;
+    }
+    r.on = true;
+    drop(r);
+    if let Err(e) = std::thread::Builder::new().name("pages gone".into()).spawn(remove_waiting) {
+        log::warn!("no thread to remove the pages' files: {e}");
+        remove_waiting();
+    }
+}
+
+fn remove_waiting() {
+    loop {
+        let mut r = REMOVING.0.lock();
+        let Some(path) = r.waiting.pop() else {
+            r.on = false;
+            REMOVING.1.notify_all();
+            return;
+        };
+        drop(r);
+        #[cfg(test)]
+        tests::hold(&path);
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
             log::warn!("a page's stored file: {e}");
         }
+    }
+}
+
+/// Waits until no stored file is on its way out.
+#[cfg(test)]
+pub(crate) fn removed() {
+    let mut r = REMOVING.0.lock();
+    while r.on {
+        REMOVING.1.wait(&mut r);
     }
 }
 
@@ -349,5 +401,45 @@ impl Store {
 
     pub(crate) fn folder(&self) -> &Path {
         &self.folder
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The folder whose files the storage is slow to remove.
+    static SLOW: Mutex<Option<PathBuf>> = parking_lot::const_mutex(None);
+
+    /// Stands in for a storage that takes its time over `path`.
+    pub(super) fn hold(path: &Path) {
+        while SLOW.lock().as_deref().is_some_and(|d| path.starts_with(d)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_page_let_go_doesnt_wait_for_its_file_to_be_removed() {
+        let dir = std::env::temp_dir().join(format!("craftstudiopaint-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stored = Stored::put(&dir, &[1; 64]).unwrap();
+        let path = stored.0.clone();
+        *SLOW.lock() = Some(dir.clone());
+        // (let go on a thread of its own, so that one that waits is told and not waited for)
+        let (told, hears) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(stored);
+            let _ = told.send(());
+        });
+        let went_on = hears.recv_timeout(Duration::from_secs(5)).is_ok();
+        let there = path.exists();
+        *SLOW.lock() = None;
+        removed();
+        assert!(went_on, "it waited for the storage");
+        assert!(there, "the storage wasn't slow");
+        assert!(!path.exists(), "its file is gone in the end");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
