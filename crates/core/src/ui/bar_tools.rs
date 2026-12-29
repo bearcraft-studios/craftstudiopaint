@@ -297,6 +297,7 @@ pub(crate) fn follow_names(e: &mut Editor, before: &[String; 3]) {
     let p = e.prefs();
     let next = crate::prefs::Prefs {
         command_bar: bar(&p.command_bar),
+        phone_bar: bar(&p.phone_bar),
         selection_launcher: bar(&p.selection_launcher),
         shortcuts: p.shortcuts.renamed(now),
         ..p.clone()

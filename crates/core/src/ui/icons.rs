@@ -48,11 +48,16 @@ fn at(v: &[f32], i: usize) -> f32 {
 }
 
 fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    segment_distance2(px, py, ax, ay, bx, by).sqrt()
+}
+
+/// [`segment_distance`] squared.
+fn segment_distance2(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (dx, dy) = (bx - ax, by - ay);
     let len2 = dx * dx + dy * dy;
     let t = if len2 > 0.0 { (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
     let (cx, cy) = (ax + dx * t - px, ay + dy * t - py);
-    (cx * cx + cy * cy).sqrt()
+    cx * cx + cy * cy
 }
 
 /// The signed distance from (x, y) to the shape's edge (negative inside), grid units.
@@ -101,11 +106,12 @@ fn polygon_distance(v: &[f32], x: f32, y: f32) -> f32 {
     for i in 0..n {
         let j = (i + n - 1) % n;
         let (xi, yi, xj, yj) = (at(v, 2 * i), at(v, 2 * i + 1), at(v, 2 * j), at(v, 2 * j + 1));
-        best = best.min(segment_distance(x, y, xj, yj, xi, yi));
+        best = best.min(segment_distance2(x, y, xj, yj, xi, yi));
         if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
             inside = !inside;
         }
     }
+    let best = best.sqrt();
     if inside { -best } else { best }
 }
 
@@ -122,15 +128,62 @@ fn shade(p: &Prim, x: f32, y: f32) -> f32 {
     (at(v, 2) + (at(v, 5) - at(v, 2)) * t).clamp(0.0, 1.0)
 }
 
-/// How much of a pixel (one pixel `px` grid units across) at (x, y) the icon covers, 0..1.
-fn coverage(shapes: &[Prim], x: f32, y: f32, px: f32) -> f32 {
-    let mut c = 0.0f32;
-    for p in shapes {
-        let d = distance(p, x, y);
-        let a = (0.5 - d / px).clamp(0.0, 1.0) * shade(p, x, y);
-        c = if p.cut { c.min(1.0 - a) } else { c.max(a) };
+/// The box a shape's ink stays in, grid units: left, top, right, bottom (an arc's: its whole ring's).
+fn extent(p: &Prim) -> [f32; 4] {
+    let v = p.v;
+    let around = |reach: f32| [at(v, 0) - reach, at(v, 1) - reach, at(v, 0) + reach, at(v, 1) + reach];
+    let corners = |v: &[f32]| {
+        let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for c in v.chunks_exact(2) {
+            let (x, y) = (at(c, 0), at(c, 1));
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+        [b[0] - p.r, b[1] - p.r, b[2] + p.r, b[3] + p.r]
+    };
+    match p.kind {
+        Kind::Disc => around(p.r),
+        Kind::Ring | Kind::Arc => around(at(v, 2) + p.r),
+        Kind::Cap => corners(v.get(..4).unwrap_or(&[])),
+        Kind::Poly => corners(v),
+        Kind::Ramp => corners(v.get(6..).unwrap_or(&[])),
     }
-    c
+}
+
+/// The pixels of a row or column `n` long, `px` grid units each and the grid starting `from` pixels in, whose
+/// middles are at most half a pixel past `lo`..`hi`.
+fn reached(lo: f32, hi: f32, from: f32, px: f32, n: u32) -> std::ops::Range<u32> {
+    // (a pixel more each way: roundings)
+    let first = (lo / px + from - 2.0).floor().clamp(0.0, n as f32) as u32;
+    let end = (hi / px + from + 2.0).ceil().clamp(0.0, n as f32) as u32;
+    first..end.max(first)
+}
+
+/// `shapes` as an alpha mask `width` x `height` pixels of `px` grid units, the grid starting (`ox`, `oy`)
+/// pixels in. Each shape is measured only where its ink can reach: measured all over, a menu's pictures held
+/// a slow phone's interface for a third of a second.
+fn raster(shapes: &[Prim], [width, height]: [u32; 2], (ox, oy): (f32, f32), px: f32) -> Vec<u8> {
+    let mut ink = vec![0.0f32; (width * height) as usize];
+    for p in shapes {
+        let [l, t, r, b] = extent(p);
+        let across = reached(l, r, ox, px, width);
+        for j in reached(t, b, oy, px, height) {
+            let y = (j as f32 + 0.5 - oy) * px;
+            let row = (j * width) as usize;
+            let of = row + across.start as usize..row + across.end as usize;
+            for (i, c) in across.clone().zip(ink.get_mut(of).unwrap_or_default()) {
+                let x = (i as f32 + 0.5 - ox) * px;
+                *c = laid(*c, p, x, y, px);
+            }
+        }
+    }
+    ink.into_iter().map(|c| (c * 255.0).round() as u8).collect()
+}
+
+/// How much of a pixel (one pixel `px` grid units across) at (x, y) is covered, 0..1, once `p` is drawn on or
+/// cut out of the `c` covered before it.
+fn laid(c: f32, p: &Prim, x: f32, y: f32, px: f32) -> f32 {
+    let a = (0.5 - distance(p, x, y) / px).clamp(0.0, 1.0) * shade(p, x, y);
+    if p.cut { c.min(1.0 - a) } else { c.max(a) }
 }
 
 /// `icon` as an alpha mask `size` × `size` pixels, row by row (0 clear, 255 solid), for an app to
@@ -143,16 +196,7 @@ pub fn icon_mask(icon: Icon, size: u32) -> Vec<u8> {
 /// `icon` as an alpha mask `size` × `size` pixels, row by row (0 clear, 255 solid).
 pub fn mask(icon: Icon, size: u32) -> Vec<u8> {
     let size = size.clamp(1, MAX_ICON_PX);
-    let shapes = super::icon_data::shapes(icon);
-    let px = 24.0 / size as f32;
-    let mut out = Vec::with_capacity((size * size) as usize);
-    for j in 0..size {
-        for i in 0..size {
-            let (x, y) = ((i as f32 + 0.5) * px, (j as f32 + 0.5) * px);
-            out.push((coverage(shapes, x, y, px) * 255.0).round() as u8);
-        }
-    }
-    out
+    raster(super::icon_data::shapes(icon), [size, size], (0.0, 0.0), 24.0 / size as f32)
 }
 
 /// An icon's mask for an app that sets its pictures on whole pixels: `width` x `height` pixels,
@@ -175,15 +219,7 @@ pub fn icon_mask_placed(icon: Icon, size8: u32, fx: u32, fy: u32) -> PlacedMask 
     let (ox, oy) = (fx.min(8) as f32 / 8.0, fy.min(8) as f32 / 8.0);
     let (width, height) =
         (((ox + side).ceil() as u32).min(MAX_ICON_PX + 1), ((oy + side).ceil() as u32).min(MAX_ICON_PX + 1));
-    let shapes = super::icon_data::shapes(icon);
-    let px = 24.0 / side;
-    let mut alpha = Vec::with_capacity((width * height) as usize);
-    for j in 0..height {
-        for i in 0..width {
-            let (x, y) = ((i as f32 + 0.5 - ox) * px, (j as f32 + 0.5 - oy) * px);
-            alpha.push((coverage(shapes, x, y, px) * 255.0).round() as u8);
-        }
-    }
+    let alpha = raster(super::icon_data::shapes(icon), [width, height], (ox, oy), 24.0 / side);
     PlacedMask { width, height, alpha }
 }
 
@@ -204,6 +240,39 @@ pub fn ink_box(icon: Icon) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How much of a pixel (one pixel `px` grid units across) at (x, y) all of `shapes` cover, 0..1.
+    fn coverage(shapes: &[Prim], x: f32, y: f32, px: f32) -> f32 {
+        shapes.iter().fold(0.0, |c, p| laid(c, p, x, y, px))
+    }
+
+    #[test]
+    fn a_picture_is_measured_only_where_its_ink_is_and_comes_out_the_same() {
+        // the pixels measured, of all there are for every shape
+        let (mut measured, mut all) = (0u64, 0u64);
+        for icon in Icon::ALL {
+            let shapes = super::super::icon_data::shapes(icon);
+            for (size8, fx, fy) in [(8 * 34, 3, 6), (8 * 13 + 5, 0, 1)] {
+                let m = icon_mask_placed(icon, size8, fx, fy);
+                let (ox, oy, px) = (fx as f32 / 8.0, fy as f32 / 8.0, 24.0 / (size8 as f32 / 8.0));
+                // every shape measured at every pixel, as it once was
+                for (k, got) in m.alpha.iter().enumerate() {
+                    let (i, j) = (k as u32 % m.width, k as u32 / m.width);
+                    let (x, y) = ((i as f32 + 0.5 - ox) * px, (j as f32 + 0.5 - oy) * px);
+                    let c = coverage(shapes, x, y, px);
+                    assert_eq!(*got, (c * 255.0).round() as u8, "{icon:?} at {size8} eighths, pixel {i}, {j}");
+                }
+                for p in shapes {
+                    let [l, t, r, b] = extent(p);
+                    let (w, h) = (reached(l, r, ox, px, m.width).len(), reached(t, b, oy, px, m.height).len());
+                    measured += (w * h) as u64;
+                    all += u64::from(m.width * m.height);
+                }
+            }
+        }
+        println!("measured {measured} of {all}");
+        assert!(measured * 2 < all, "{measured} of {all}");
+    }
 
     #[test]
     fn every_icon_crosses_to_the_apps_as_its_place_in_the_table_and_back() {

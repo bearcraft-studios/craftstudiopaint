@@ -293,6 +293,29 @@ fn groups(ui: &Ui) -> Vec<Vec<String>> {
     ui.quick.sets.get(ui.quick.current).map(|s| s.groups.clone()).unwrap_or_default()
 }
 
+/// The set shown's items for a strip of their pictures: each one's number, picture and what it does, and
+/// whether a group's line stands before it.
+pub(crate) fn shown_items(ui: &Ui, e: &Editor) -> Vec<(usize, Icon, Action, bool)> {
+    let mut n = 0;
+    let mut out = Vec::new();
+    for (g, group) in groups(ui).iter().enumerate() {
+        for (i, key) in group.iter().enumerate() {
+            if let Some((icon, action, _)) = item_of(ui, e, key) {
+                out.push((n, icon, action, g > 0 && i == 0));
+            }
+            n += 1;
+        }
+    }
+    out
+}
+
+/// How many items stand after the chosen one in its group (none: none is chosen).
+pub(crate) fn after_chosen(ui: &Ui) -> Option<usize> {
+    let set = ui.quick.sets.get(ui.quick.current)?;
+    let (g, i) = locate(&set.groups, ui.quick.chosen?)?;
+    set.groups.get(g)?.len().checked_sub(i + 1)
+}
+
 /// The commands whose words hold `words` (any case), as Search lists them: the menus' lines with a
 /// button of ours.
 fn found(ui: &Ui, e: &Editor, words: &str) -> Vec<(Icon, Action, String)> {

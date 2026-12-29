@@ -1102,6 +1102,10 @@ pub enum Hit {
     LayerFolder(u64),
     /// The bar between the split layer list's panes: dragged, it moves.
     LayerSplitBar,
+    /// A phone's popped up palette's strip with its grab bar: dragged, the palette grows or shrinks.
+    PaletteGrab,
+    /// A phone's Select tool's divider: dragged, the tools' column and the sub tools' list share the width anew.
+    ToolDivider,
     PaperEye,
     /// The paper's row: the paper chosen (nothing paints on it).
     PaperRow,
@@ -1166,6 +1170,8 @@ impl Hit {
                 | Hit::FloatEdge(..)
                 | Hit::MatSplit(_)
                 | Hit::LayerSplitBar
+                | Hit::PaletteGrab
+                | Hit::ToolDivider
                 | Hit::ColourRing
                 | Hit::ColourSquare
                 | Hit::NavPreview

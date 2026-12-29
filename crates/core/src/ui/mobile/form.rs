@@ -610,13 +610,27 @@ pub(super) fn ground(out: &mut Out, a: R, title: &str, close: Hit, th: &Theme) {
 
 /// The buttons across the page's foot, the last the default.
 pub(super) fn foot(out: &mut Out, a: R, buttons: &[Button<'_>], lk: &Look, th: &Theme) {
-    let (h, side, gap) = FOOT;
     let n = buttons.len().max(1);
-    let w = ((a.w - 2.0 * side - gap * (n - 1) as f32) / n as f32).max(1.0);
     for (k, (words, hit)) in buttons.iter().enumerate() {
-        let r = R::new(a.x + side + k as f32 * (w + gap), a.bottom() - side - h, w, h);
-        wide_button(out, r, words, *hit, k + 1 == n, lk, th);
+        wide_button(out, foot_button(a, n, k), words, *hit, k + 1 == n, lk, th);
     }
+}
+
+/// Button `k` of the `n` across the foot of page `a`.
+fn foot_button(a: R, n: usize, k: usize) -> R {
+    let (h, side, gap) = FOOT;
+    let w = ((a.w - 2.0 * side - gap * n.saturating_sub(1) as f32) / n.max(1) as f32).max(1.0);
+    R::new(a.x + side + k as f32 * (w + gap), a.bottom() - side - h, w, h)
+}
+
+/// The last of the foot's `buttons` greyed over what [`foot`] drew: nothing for it to keep yet.
+pub(super) fn greyed_ok(out: &mut Out, a: R, buttons: &[Button<'_>], lk: &Look) {
+    let n = buttons.len();
+    let Some((words, _)) = buttons.last() else { return };
+    let r = foot_button(a, n, n.saturating_sub(1));
+    out.round(r, lk.greyed, CORNER);
+    out.text_fitted(r, *words, WORDS, lk.greyed_words, Align::Centre, r.w);
+    out.hit(r, Hit::Block);
 }
 
 /// A page's large button: the default blue with white words.

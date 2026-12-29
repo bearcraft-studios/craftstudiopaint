@@ -1142,6 +1142,9 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("layerView".into(), ui.layer_view.to_json());
     // the layer list in two panes (kept, read): its lower pane's height with the bar
     m.insert("layerTwoPanes".into(), json!(ui.layer_split));
+    // a phone's popped up palettes' height and width, and its Select tool's column of tools
+    m.insert("phonePalettes".into(), json!(ui.mobile.popup));
+    m.insert("phoneTools".into(), json!(ui.mobile.tools));
     m.insert("selectionLauncher".into(), json!(ui.selection_launcher));
     m.insert("selectionBorder".into(), json!(ui.selection_border));
     m.insert("textLauncher".into(), json!(ui.text_launcher));
@@ -1440,6 +1443,16 @@ pub(crate) fn apply_all_but_tools(st: &mut State, v: &Value) {
     if let Some(h) = v.get("layerTwoPanes").and_then(Value::as_f64) {
         ui.two_panes_as_kept(h as f32);
     }
+    // (each held to its room where it is used)
+    let size = |v: &Value| v.as_f64().map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0);
+    if let Some([high, wide]) = v.get("phonePalettes").and_then(Value::as_array).map(Vec::as_slice)
+        && let (Some(high), Some(wide)) = (size(high), size(wide))
+    {
+        ui.mobile.popup = [high, wide];
+    }
+    if let Some(w) = v.get("phoneTools").and_then(size) {
+        ui.mobile.tools = w;
+    }
     if let Some(c) = colour_of(v.get("colour")) {
         e.set_colour(c);
     }
@@ -1710,6 +1723,8 @@ mod tests {
             // Simple Mode told not to ask before Studio Mode, its colour sliders red, green and blue
             ui.simple_switch_asks = false;
             ui.simple_rgb = true;
+            // a phone's palettes and tools as they were dragged
+            (ui.mobile.popup, ui.mobile.tools) = ([410.0, 330.0], 96.5);
             // layers made later left out of the layer comps
             e.set_comps_show_added(!e.comps_show_added());
         });
@@ -1724,6 +1739,7 @@ mod tests {
             assert_eq!(ui.theme(), ThemeKind::Light);
             assert_eq!((e.prefs().rotation_step, e.prefs().zoom_steps.clone()), (30.0, vec![0.25, 1.0, 5.0]));
             assert_eq!(e.prefs().undo_levels, 12);
+            assert_eq!((ui.mobile.popup, ui.mobile.tools), ([410.0, 330.0], 96.5));
             // View › Selection Launcher's tick kept, Text launcher's untouched
             assert!(!ui.selection_launcher && ui.text_launcher);
             // Object Launcher(3)'s, and how the object tool works on 3D layers

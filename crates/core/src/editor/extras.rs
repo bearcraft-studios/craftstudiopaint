@@ -446,35 +446,38 @@ mod tests {
 
     #[test]
     fn a_fills_shift_switches_referring_to_the_other_layers() {
-        let mut e = editor();
-        // a closed box drawn on the first layer, filled from inside on a second, empty one
-        let corners =
-            [Vec2::new(100.0, 100.0), Vec2::new(300.0, 100.0), Vec2::new(300.0, 200.0), Vec2::new(100.0, 200.0)];
-        let mut t = Touches::default();
-        for i in 0..4 {
-            stroke(&mut e, &mut t, PointerKind::Pen, corners[i], &[], corners[(i + 1) % 4]);
+        // (a finger's press as a pen's: the edge keyboard's keys)
+        for kind in [PointerKind::Pen, PointerKind::Touch, PointerKind::Mouse] {
+            let mut e = editor();
+            // a closed box drawn on the first layer, filled from inside on a second, empty one
+            let corners =
+                [Vec2::new(100.0, 100.0), Vec2::new(300.0, 100.0), Vec2::new(300.0, 200.0), Vec2::new(100.0, 200.0)];
+            let mut t = Touches::default();
+            for i in 0..4 {
+                stroke(&mut e, &mut t, kind, corners[i], &[], corners[(i + 1) % 4]);
+            }
+            e.add_layer();
+            assert!(e.select_tool_named("Fill"));
+            // "Refer only to editing layer": the empty layer fills everywhere
+            assert!(e.tools_mut().select_sub_tool(1));
+            let inside = Vec2::new(200.0, 150.0);
+            let fill = |e: &mut Editor, t: &mut Touches, shift: bool| {
+                t.set_keys(e, keys(shift, false));
+                stroke(e, t, kind, inside, &[], inside);
+            };
+            fill(&mut e, &mut t, false);
+            assert!(alpha(&e, 20, 20) > 0 && alpha(&e, 200, 150) > 0);
+            assert!(e.undo());
+            // with Shift (its extra "Switch referring multiple layers") the box stops it
+            fill(&mut e, &mut t, true);
+            assert!(alpha(&e, 200, 150) > 0);
+            assert_eq!(alpha(&e, 20, 20), 0);
+            // the setting itself unchanged
+            assert!(matches!(
+                e.tools().sub_tool().op,
+                Some(craftstudiopaint_engine::optools::OpSettings::Fill(ref f)) if !f.refer_multiple
+            ));
         }
-        e.add_layer();
-        assert!(e.select_tool_named("Fill"));
-        // "Refer only to editing layer": the empty layer fills everywhere
-        assert!(e.tools_mut().select_sub_tool(1));
-        let inside = Vec2::new(200.0, 150.0);
-        let fill = |e: &mut Editor, t: &mut Touches, shift: bool| {
-            t.set_keys(e, keys(shift, false));
-            stroke(e, t, PointerKind::Pen, inside, &[], inside);
-        };
-        fill(&mut e, &mut t, false);
-        assert!(alpha(&e, 20, 20) > 0 && alpha(&e, 200, 150) > 0);
-        assert!(e.undo());
-        // with Shift (its extra "Switch referring multiple layers") the box stops it
-        fill(&mut e, &mut t, true);
-        assert!(alpha(&e, 200, 150) > 0);
-        assert_eq!(alpha(&e, 20, 20), 0);
-        // the setting itself unchanged
-        assert!(matches!(
-            e.tools().sub_tool().op,
-            Some(craftstudiopaint_engine::optools::OpSettings::Fill(ref f)) if !f.refer_multiple
-        ));
     }
 
     #[test]

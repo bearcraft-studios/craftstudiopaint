@@ -1833,7 +1833,7 @@ impl Ui {
         } else if self.simple {
             self.whole_area_at(d)
         } else {
-            mobile::frame(self.whole_area_at(d), self.mobile.work_only, 1.0 / d, w > h).canvas
+            mobile::frame(self.whole_area_at(d), self.mobile.work_only, 1.0 / d, w > h, self.mobile.popup).canvas
         };
         let bar = if self.ruler_bar && !self.simple { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
@@ -3231,6 +3231,8 @@ impl Ui {
                     }
                 } else if matches!(p.hit, Hit::Slider(_)) {
                     self.drag_done();
+                } else if let Some(w) = self.mobile.tools_to.take() {
+                    self.mobile.tools = w;
                 }
                 self.sync_viewport(e);
                 self.bump();
@@ -3249,6 +3251,7 @@ impl Ui {
                     self.popup_press_done();
                     self.finger_tip_up(None);
                     self.press = None;
+                    self.mobile.tools_to = None;
                     self.spin_hold = None;
                     self.reorder = None;
                     self.bar_tool = None;
@@ -5680,6 +5683,8 @@ impl Ui {
             Action::BarSettings | Action::LauncherSettings => {
                 let bar = if a == Action::LauncherSettings {
                     bar_settings::Bar::Launcher
+                } else if self.on_phone() {
+                    bar_settings::Bar::Phone
                 } else {
                     bar_settings::Bar::Command
                 };
@@ -5780,8 +5785,8 @@ impl Ui {
             let bar = b.bar;
             if bar == bar_settings::Bar::QuickAccess {
                 self.quick.restore();
-            } else if bar.kept(e.prefs()).is_some() {
-                e.set_prefs(bar.keep(e.prefs(), None));
+            } else if let Some(p) = bar.restored(e.prefs()) {
+                e.set_prefs(p);
                 e.mark_settings_changed();
             }
             return;
@@ -6384,9 +6389,11 @@ impl Ui {
             Some(Dialog::Working(_)) => e.adjust_cancel(),
             // the colour settings dialog gives the dialog it came from back
             Some(Dialog::ColourPick(c)) => self.dialog = c.back.map(|b| *b),
-            // a detail dialog over Modifier Key Settings closes alone
-            Some(Dialog::ModifierKeys(mut m)) if m.detail.is_some() => {
-                m.detail_answer(false);
+            // a detail dialog or Reset's question over Modifier Key Settings closes alone
+            Some(Dialog::ModifierKeys(mut m)) if m.asking || m.detail.is_some() => {
+                if !std::mem::take(&mut m.asking) {
+                    m.detail_answer(false);
+                }
                 self.dialog = Some(Dialog::ModifierKeys(m));
             }
             // the presses' selections taken back
@@ -6909,6 +6916,10 @@ impl Ui {
     /// Command Bar Settings' tree line `i` dragged to (`x`, `y`): a command line our pictures draw and
     /// the bar lacks follows the pointer; false for any other line (it scrolls the tree instead).
     fn bar_drag_move(&mut self, e: &Editor, i: u16, x: f32, y: f32) -> bool {
+        // (the phone's page has no bar to drag it to: the tree scrolls)
+        if self.on_phone() {
+            return false;
+        }
         let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() else { return false };
         let picked = match &b.drag {
             Some(d) => Some((d.key, d.label.clone())),
@@ -7290,6 +7301,8 @@ impl Ui {
                 }
                 self.sync_viewport(e);
             }
+            Hit::PaletteGrab => self.popup_dragged(r, p.start, x, y),
+            Hit::ToolDivider => self.divider_dragged(p.start.0, x),
             // the split list's bar: dragged up, the lower pane opens (its room checked as it draws)
             Hit::LayerSplitBar => {
                 if let Some(h) = self.layer_split.as_mut() {

@@ -42,18 +42,29 @@ const ICON: f32 = px(48.0);
 /// The divider between the column and the sub tools (measured 51 px; its mark three dots in the
 /// middle: GUESS their size, 5 px dots 9 px apart).
 pub const DIVIDER: f32 = px(51.0);
+/// The divider while it is dragged (seen: a dark bar as wide as it over the panels, following the finger).
+const DRAGGED: u32 = 0x8000_0000;
+/// The least the divider leaves the sub tools (GUESS: one cell of them).
+const SUBS_LEAST: f32 = px(300.0);
 const DOT: f32 = px(5.0);
 const DOT_STEP: f32 = px(14.0);
 
-/// The page's parts in `a`: the tools' column, the sub tools' panel (or the settings' panel, the
-/// whole width inside the sides) and the divider between.
-pub fn panels(a: R) -> (R, R, R) {
+/// The tools' column's width in `a` where `w` is asked for: at least one cell (seen), at most what leaves the
+/// sub tools one of theirs.
+pub fn tools_width(a: R, w: f32) -> f32 {
+    let most = a.w - 2.0 * COLUMN.0 - DIVIDER - SUBS_LEAST;
+    w.min(most).max(CELL.0)
+}
+
+/// The page's parts in `a` with the tools' column `tools` wide: that column, the divider and the sub tools'
+/// panel (the settings' panel takes the whole width inside the sides).
+pub fn panels(a: R, tools: f32) -> (R, R, R) {
     let (close_h, side, _) = form::FOOT;
     let top = a.y + form::TITLE + TOP;
     let bottom = a.bottom() - side - close_h - OVER_CLOSE;
     let h = (bottom - top).max(1.0);
-    let (in_x, w) = COLUMN;
-    let column = R::new(a.x + in_x, top, w.min(a.w / 3.0), h);
+    let in_x = COLUMN.0;
+    let column = R::new(a.x + in_x, top, tools_width(a, tools), h);
     let divider = R::new(column.right(), top, DIVIDER, h);
     let subs = R::new(divider.right(), top, (a.right() - in_x - divider.right()).max(1.0), h);
     (column, divider, subs)
@@ -61,15 +72,23 @@ pub fn panels(a: R) -> (R, R, R) {
 
 /// The settings' panel of Edit tool properties.
 pub fn settings_panel(a: R) -> R {
-    let (column, _, subs) = panels(a);
+    let (column, _, subs) = panels(a, COLUMN.1);
     R::new(column.x, column.y, (subs.right() - column.x).max(1.0), column.h)
+}
+
+/// How many tools stand side by side in a column `w` wide, and how much larger than as shipped they are to
+/// fill it (seen: two across in one a little wider, a little larger; GUESS: a third once there is room).
+fn tools_across(w: f32) -> (usize, f32) {
+    let n = ((w / CELL.0 + 0.01) as usize).max(1);
+    (n, w / (n as f32 * CELL.0))
 }
 
 /// The cell of tool slot `i` in `column` (its row counted with the lines of the groups above it).
 pub fn cell(column: R, i: usize) -> R {
-    let (w, h) = CELL;
+    let (across, larger) = tools_across(column.w);
+    let (w, h) = (CELL.0 * larger, CELL.1 * larger);
     let mut y = column.y;
-    let mut k = 0;
+    let mut k = 0usize;
     for (j, s) in SLOTS.iter().enumerate() {
         if j == i {
             break;
@@ -77,17 +96,18 @@ pub fn cell(column: R, i: usize) -> R {
         k += 1;
         if s.group_end {
             // a group's odd last tool keeps its row to itself
-            y += (k as f32 / 2.0).ceil() * h + GROUP_LINE;
+            y += k.div_ceil(across) as f32 * h + GROUP_LINE;
             k = 0;
         }
     }
-    let row = (k / 2) as f32;
-    R::new(column.x + (k % 2) as f32 * w, y + row * h, w, h)
+    let row = (k / across) as f32;
+    R::new(column.x + (k % across) as f32 * w, y + row * h, w, h)
 }
 
-/// How many sub tools stand side by side in `w` (measured: two in 793 px, six in 1867).
+/// How many sub tools stand side by side in `w` (measured: two in 793 px, six in 1867; one where the divider
+/// leaves no room for two, GUESS).
 pub(crate) fn cells_across(w: f32) -> usize {
-    ((w / px(300.0)) as usize).max(2)
+    ((w / px(300.0)) as usize).max(if w < px(330.0) { 1 } else { 2 })
 }
 
 /// Draws the tool page shown, over everything under the main menu.
@@ -108,7 +128,9 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
         super::late_bars(out, ui);
         return;
     }
-    let (column, divider, subs) = panels(a);
+    let (whole, divider, subs) = panels(a, ui.mobile.tools);
+    let larger = tools_across(whole.w).1;
+    let column = whole;
     out.rect(column, th.list);
     // on the phone's side they don't fit: they scroll, a bar at the right (measured)
     let content = cell(column, SLOTS.len().saturating_sub(1)).bottom() - column.y;
@@ -123,12 +145,13 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
             out.rect(R::new(column.x, below.y - GROUP_LINE, column.w, GROUP_LINE), th.splitter);
         }
         if ui.slot == i as u8 {
-            let b = R::new(c.x + (c.w - CHOSEN) / 2.0, c.y + CHOSEN_DOWN, CHOSEN, CHOSEN.min(c.h));
+            let side = CHOSEN * larger;
+            let b = R::new(c.x + (c.w - side) / 2.0, c.y + CHOSEN_DOWN * larger, side, side.min(c.h));
             out.rimmed(b, CHOSEN_RIM, th.chosen_row, 1.0 / ui.density.max(0.01), 0.0, 0.0);
         }
         // (downloads isn't built: greyed, no press)
         let live = s.tool.is_some() || s.mode != ToolMode::Draw;
-        out.icon(c, s.icon, ICON, if live { th.icon } else { th.icon_disabled });
+        out.icon(c, s.icon, ICON * larger, if live { th.icon } else { th.icon_disabled });
         if live {
             out.hit(c, Hit::Tool(i as u8));
         }
@@ -138,8 +161,13 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, th: &The
     for k in [-1.0, 0.0, 1.0] {
         out.round(R::new(cx - DOT / 2.0, cy + k * DOT_STEP - DOT / 2.0, DOT, DOT), th.icon, DOT / 2.0);
     }
+    out.hit(divider, Hit::ToolDivider);
     palettes::draw(out, ui, e, t, Palette::ToolGroup, subs, th);
     super::late_bars(out, ui);
+    // dragged, a bar follows the finger; the panels take their new widths once it is let go (seen)
+    if let Some(w) = ui.mobile.tools_to {
+        out.rect_a(R::new(whole.x + tools_width(a, w), divider.y, divider.w, divider.h), DRAGGED, 0.0);
+    }
 }
 
 /// Where a sub tool dragged to `x`, `y` lands among the cells: before the one whose left half holds `x`
@@ -165,6 +193,12 @@ pub(crate) fn cell_slot(hits: &[(R, Hit)], x: f32, y: f32) -> usize {
 }
 
 impl Ui {
+    /// The divider, pressed at `from`, is dragged to `x`.
+    pub(crate) fn divider_dragged(&mut self, from: f32, x: f32) {
+        let was = tools_width(self.area, self.mobile.tools);
+        self.mobile.tools_to = Some(tools_width(self.area, was + x - from));
+    }
+
     /// The sub tools show in the phone's cells two across (Select tool: measured).
     pub(crate) fn tool_cells(&self) -> bool {
         self.mobile_shown() && self.mobile.tool_page == Some(ToolPage::Select)

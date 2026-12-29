@@ -419,6 +419,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         match &d {
             // Shortcut Settings' phone page reads the menus and the tools, as its window does
             super::Dialog::Shortcuts(s) if page => super::mobile::shortcut_page::draw(&mut out, ui, e, &d, s, th),
+            // and the bars' settings'
+            super::Dialog::BarSettings(b) if page => super::mobile::bar_page::draw(&mut out, ui, e, b, th),
             // the phone layout's full pages (the colour settings' with its pictures, under)
             _ if page && !matches!(d, super::Dialog::ColourPick(_)) => {
                 super::mobile::page::draw(&mut out, ui, &d, th);
@@ -2650,8 +2652,8 @@ fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
 pub(crate) struct CommandButton {
     /// Its name in the kept layout (`Prefs::command_bar`).
     pub key: &'static str,
-    icon: Icon,
-    action: Action,
+    pub icon: Icon,
+    pub action: Action,
     /// A narrow button opening a list (the save button's).
     list: Option<u8>,
 }
@@ -3141,17 +3143,32 @@ pub(crate) fn command_groups(desktop: bool, layout: Option<&[Vec<String>]>) -> V
         .collect()
 }
 
-/// The commands Command Bar Settings' Add put on the bar beyond its first layout, in the bar's
-/// order: each one's picture and what it runs (the phone's own bar shows them after its own).
-pub(crate) fn added_commands(ui: &Ui, e: &Editor) -> Vec<(Icon, Action)> {
-    let Some(kept) = e.prefs().command_bar.as_deref() else { return Vec::new() };
-    let first: Vec<&str> = default_groups(ui.desktop).iter().flatten().map(|b| b.key).collect();
-    command_groups(ui.desktop, Some(kept))
-        .into_iter()
-        .flatten()
-        .filter(|b| b.list.is_none() && !first.contains(&b.key))
-        .map(|b| (b.icon, b.action))
-        .collect()
+/// The phone's command bar as shipped, after the way back to the start screen, by its buttons' keys (measured:
+/// see `mobile::COMMAND_BUTTONS`, the same with the phone's pictures).
+pub(crate) const PHONE_KEYS: [&str; 8] = ["save", "undo", "redo", "clear", "scaleRotate", "copy", "cut", "paste"];
+
+/// The phone's command bar's groups: as changed on the phone (`kept`), else as shipped with the commands added
+/// to the other layouts' bar (`other`) after them, as before the phone's was changed by itself.
+pub(crate) fn phone_groups(
+    desktop: bool,
+    kept: Option<&[Vec<String>]>,
+    other: Option<&[Vec<String>]>,
+) -> Vec<Vec<CommandButton>> {
+    if let Some(kept) = kept {
+        let mut groups = command_groups(desktop, Some(kept));
+        for g in &mut groups {
+            g.retain(|b| b.list.is_none());
+        }
+        groups.retain(|g| !g.is_empty());
+        return groups;
+    }
+    let mut own: Vec<CommandButton> = PHONE_KEYS.iter().filter_map(|k| known_button(k)).collect();
+    if other.is_some() {
+        let first: Vec<&str> = default_groups(desktop).iter().flatten().map(|b| b.key).collect();
+        let added = command_groups(desktop, other).into_iter().flatten();
+        own.extend(added.filter(|b| b.list.is_none() && !first.contains(&b.key) && !PHONE_KEYS.contains(&b.key)));
+    }
+    vec![own]
 }
 
 /// The command bar laid out: each shown button's group, place in it and rectangle, the separators'
@@ -3364,7 +3381,11 @@ pub(super) fn button_lit(ui: &Ui, e: &Editor, t: &Touches, a: Action) -> bool {
 /// shows.
 fn settings_shown(ui: &Ui, a: Action) -> bool {
     use super::bar_settings::Bar;
-    let bar = if a == Action::LauncherSettings { Bar::Launcher } else { Bar::Command };
+    let bar = match a {
+        Action::LauncherSettings => Bar::Launcher,
+        _ if ui.on_phone() => Bar::Phone,
+        _ => Bar::Command,
+    };
     matches!(&ui.dialog, Some(super::Dialog::BarSettings(b)) if b.bar == bar)
 }
 
@@ -3475,7 +3496,8 @@ pub(crate) fn bar_rect(ui: &Ui, e: &Editor, of: super::bar_settings::Bar) -> Opt
     match of {
         super::bar_settings::Bar::Command => Some(ui.layout_frame().command_bar).filter(|r| r.h > 0.0),
         super::bar_settings::Bar::Launcher => launcher_rect(ui, e, ui.canvas_rect()),
-        super::bar_settings::Bar::QuickAccess => None,
+        // (the phone's page shows its bar's buttons itself; nothing is dragged there)
+        super::bar_settings::Bar::QuickAccess | super::bar_settings::Bar::Phone => None,
     }
 }
 

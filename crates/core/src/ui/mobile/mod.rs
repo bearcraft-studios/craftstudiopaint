@@ -8,11 +8,13 @@
 //! bubbles stand over the colour discs without their sliders, and a palette pops up at the canvas's
 //! right.
 
+pub(super) mod bar_page;
 pub(super) mod colour_page;
 mod export_page;
 pub(super) mod fade;
 pub(super) mod form;
 pub mod menu;
+mod modifier_page;
 pub(super) mod new_page;
 pub mod page;
 mod prefs_page;
@@ -21,6 +23,7 @@ pub(super) mod slider;
 pub(super) mod tool_page;
 
 use super::Ui;
+use super::bar_settings::Bar;
 use super::draw::{Align, Out, R, Shape};
 use super::hits::{Action, Hit, SliderId};
 use super::icons::Icon;
@@ -119,6 +122,9 @@ const SIDE_SHADOW: f32 = px(14.0);
 /// the palette bar; its strip 51 px: the menu mark's three 22 x 4 px bars 7 px apart, 25 px in; the
 /// grab bar 324 x 9 px in the middle; the pin's middle 50 px in from the right).
 pub const POPUP: f32 = px(769.0);
+/// The least of one its grab bar leaves (measured on a smaller phone: about 385 px; the most is the whole
+/// canvas window, GUESS).
+pub const POPUP_LEAST: f32 = px(385.0);
 pub const STRIP: f32 = px(51.0);
 pub const STRIP_MARK: [f32; 4] = [px(25.0), px(22.0), px(4.0), px(7.0)];
 pub const GRAB: (f32, f32) = (px(324.0), px(9.0));
@@ -168,7 +174,7 @@ pub const PALETTE_BUTTONS: [(Icon, BarButton); 8] = [
 
 /// The command bar as shipped, after the sub and clear colours (measured): back to the start
 /// screen (not built yet), save (lit on a new canvas too, measured), undo, redo, clear, transform,
-/// copy, cut, paste.
+/// copy, cut, paste. Command Bar Settings changes those after the first (`bar_settings::Bar::Phone`).
 pub const COMMAND_BUTTONS: [(Icon, Action); 9] = [
     (Icon::ChevronLeft, Action::NotYet),
     (Icon::SavePicture, Action::Save),
@@ -180,6 +186,11 @@ pub const COMMAND_BUTTONS: [(Icon, Action); 9] = [
     (Icon::Cut, Action::Cut),
     (Icon::Paste, Action::Paste),
 ];
+
+/// The phone's own picture of the command bar's button that does `a`, `icon` for one it doesn't come with.
+pub(super) fn phone_picture(icon: Icon, a: Action) -> Icon {
+    COMMAND_BUTTONS.iter().skip(1).find(|(_, own)| *own == a).map_or(icon, |(own, _)| *own)
+}
 
 /// The edit bar's two tools after the first, as shipped (measured: the selection's lasso, then the
 /// operation tool); the first holds the pen at first and then the last other tool taken (GUESS).
@@ -215,6 +226,12 @@ pub struct Mobile {
     pub fade: fade::Fade,
     /// The tool page shown over the whole screen (a press on the tool in hand opens it).
     pub tool_page: Option<tool_page::ToolPage>,
+    /// How large a palette pops up, as its grab bar was dragged: its height, and its width with the phone on
+    /// its side. The same for every palette (measured of two).
+    pub popup: [f32; 2],
+    /// The width of Select tool's column of tools, and where its divider being dragged would leave it.
+    pub tools: f32,
+    pub tools_to: Option<f32>,
 }
 
 impl Default for Mobile {
@@ -233,6 +250,9 @@ impl Default for Mobile {
             bubble: None,
             fade: fade::Fade::default(),
             tool_page: None,
+            popup: [POPUP; 2],
+            tools: tool_page::COLUMN.1,
+            tools_to: None,
         }
     }
 }
@@ -258,10 +278,15 @@ pub struct Frame {
 }
 
 /// The parts in `area`, its lines `line` thick (a device pixel); with the bars hidden by the work
-/// only button the canvas window takes the whole area; `side`: the phone is on its side.
-pub fn frame(area: R, work_only: bool, line: f32, side: bool) -> Frame {
+/// only button the canvas window takes the whole area; `side`: the phone is on its side; `popup`: how large
+/// a palette pops up ([`Mobile::popup`]).
+pub fn frame(area: R, work_only: bool, line: f32, side: bool, [high, wide]: [f32; 2]) -> Frame {
     let popped = |canvas: R| {
-        if side { canvas.split_right(POPUP.min(canvas.w)).0 } else { canvas.split_bottom(POPUP.min(canvas.h)).0 }
+        if side {
+            canvas.split_right(wide.max(POPUP_LEAST).min(canvas.w)).0
+        } else {
+            canvas.split_bottom(high.max(POPUP_LEAST).min(canvas.h)).0
+        }
     };
     if work_only {
         let none = R::new(area.x, area.bottom(), 0.0, 0.0);
@@ -306,7 +331,7 @@ pub(crate) fn line(ui: &Ui) -> f32 {
 
 /// The phone layout's frame as it stands.
 pub(crate) fn frame_of(ui: &Ui) -> Frame {
-    frame(ui.area, ui.mobile.work_only, line(ui), ui.on_its_side())
+    frame(ui.area, ui.mobile.work_only, line(ui), ui.on_its_side(), ui.mobile.popup)
 }
 
 /// The middle of the palette bar's button `i` (or the command bar's) in `bar`; down a bar on the phone's side.
@@ -694,12 +719,17 @@ fn palette_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
 fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
     out.rect(bar, th.bar);
     out.hit(bar, Hit::Block);
-    // the bar as shipped, then the commands Command Bar Settings' Add put on the bar (ours: after the
-    // phone's own, each lit while on as on the other layouts' bar, GUESS)
-    let added = super::build::added_commands(ui, e);
+    // the way back, then the bar as Command Bar Settings has it: those as shipped in the phone's own
+    // pictures, the others lit while on as on the other layouts' bar (GUESS), a line between the groups
+    let back = COMMAND_BUTTONS.iter().take(1).map(|(icon, a)| (*icon, *a, false));
+    let groups = Bar::Phone.groups(ui.desktop, true, e.prefs());
+    let buttons = groups.iter().enumerate().flat_map(|(g, group)| {
+        group.iter().enumerate().map(move |(i, b)| (phone_picture(b.icon, b.action), b.action, g > 0 && i == 0))
+    });
     // (while a transform is on its button is lit and all the others greyed: measured)
     let transforming = e.transforming();
-    for (i, (icon, a)) in COMMAND_BUTTONS.iter().chain(added.iter()).enumerate() {
+    for (i, (icon, a, line_before)) in back.chain(buttons).enumerate() {
+        let (icon, a) = (&icon, &a);
         let r = closer(bar, COMMAND_BUTTONS.len(), command_rect(bar, i));
         if r.x >= bar.right() || r.y >= bar.bottom() {
             break;
@@ -710,8 +740,19 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
             Action::Paste => e.can_paste(),
             _ => super::build::command_enabled(ui, e, *a),
         };
-        if i >= COMMAND_BUTTONS.len() && super::build::button_lit(ui, e, t, *a) {
+        if !COMMAND_BUTTONS.iter().any(|(_, own)| own == a) && super::build::button_lit(ui, e, t, *a) {
             out.rect(r, th.chosen);
+        }
+        if line_before {
+            let (l, short) = (line(ui), px(12.0));
+            out.rect(
+                if bar.h > bar.w {
+                    R::new(r.x + short, r.y, r.w - 2.0 * short, l)
+                } else {
+                    R::new(r.x, r.y + short, l, r.h - 2.0 * short)
+                },
+                th.separator,
+            );
         }
         let on = transforming && *a == Action::Transform(0);
         if on {
@@ -771,6 +812,8 @@ fn popup(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, b: BarButton, r: R
     let upright = !frame_of(ui).side;
     let (strip, body) = if upright { r.split_top(STRIP.min(r.h)) } else { r.split_left(STRIP.min(r.w)) };
     out.rect(strip, th.header);
+    // the strip drags the palette larger and smaller, under its marks' own presses
+    out.hit(strip, Hit::PaletteGrab);
     let [mx, mw, mh, gap] = STRIP_MARK;
     let mark = strip.split_top(STRIP.min(strip.h)).0;
     let cy = mark.y + mark.h / 2.0;
@@ -865,6 +908,19 @@ pub(super) fn late_bars(out: &mut Out, ui: &mut Ui) {
 }
 
 impl Ui {
+    /// The popped up palette's strip, pressed at `start` where it showed in `strip`, is dragged to (`x`, `y`):
+    /// the palette's edge follows it.
+    pub(crate) fn popup_dragged(&mut self, strip: R, start: (f32, f32), x: f32, y: f32) {
+        let f = frame_of(self);
+        let [high, wide] = &mut self.mobile.popup;
+        let (size, to, most) = if f.side {
+            (wide, f.canvas.right() - (strip.x + x - start.0), f.canvas.w)
+        } else {
+            (high, f.canvas.bottom() - (strip.y + y - start.1), f.canvas.h)
+        };
+        *size = to.min(most).max(POPUP_LEAST);
+    }
+
     /// The app is laid out for a phone, in Studio Mode or in Simple Mode.
     pub(crate) fn on_phone(&self) -> bool {
         self.work.kind == super::layout::LayoutKind::Mobile

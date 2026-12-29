@@ -743,25 +743,11 @@ impl Touches {
         if self.tool_job(e, ev, at) {
             return;
         }
-        // Shift and Alt (as the modifier keys give them) add to or take from a selection, and
-        // square a shape
-        let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
-        e.set_held(shift, alt);
+        self.tell_keys(e);
         e.set_finger(false);
         e.set_unpressed(ev.kind != PointerKind::Pen);
-        // Ctrl lets a transform's snapping go for the moment (read)
-        e.set_ctrl(self.keys.ctrl);
-        e.set_refer_switch(modkeys::switches_refer(e, self.mode, self.keys));
         match ev.phase {
-            Phase::Down
-                if self.mode == ToolMode::Draw
-                    && modkeys::held_by(e, self.mode, modkeys::mask(self.keys) | self.buttons)
-                        == Process::Tool(TempTool::Object) =>
-            {
-                // the object tool for the moment, on vector lines (measured with Ctrl)
-                self.operating = e.object_press_for_now(at).then_some(ev.id);
-                self.object_keys = if self.operating.is_some() { modkeys::mask(self.keys) } else { 0 };
-            }
+            Phase::Down if self.object_by_keys(e, &ev, at) => {}
             Phase::Down => {
                 // the pen takes over from a finger drawing
                 if self.drawing.is_some() {
@@ -792,6 +778,40 @@ impl Touches {
             self.erasing = None;
             e.tool_back(was);
         }
+    }
+
+    /// Tells the editor what the keys held mean to a stroke, a selection or a transform's box.
+    fn tell_keys(&self, e: &mut Editor) {
+        // Shift and Alt (as the modifier keys give them) add to or take from a selection, and
+        // square a shape
+        let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
+        e.set_held(shift, alt);
+        // Ctrl lets a transform's snapping go for the moment (read)
+        e.set_ctrl(self.keys.ctrl);
+        e.set_refer_switch(modkeys::switches_refer(e, self.mode, self.keys));
+    }
+
+    /// The object tool for the moment by the keys held, on vector lines (measured with Ctrl); true when
+    /// they give it, whether or not a line was there: the press draws nothing.
+    fn object_by_keys(&mut self, e: &mut Editor, ev: &PointerEvent, at: Vec2) -> bool {
+        let inputs = modkeys::mask(self.keys) | self.buttons;
+        if self.mode != ToolMode::Draw || modkeys::held_by(e, self.mode, inputs) != Process::Tool(TempTool::Object) {
+            return false;
+        }
+        self.operating = e.object_press_for_now(at).then_some(ev.id);
+        self.object_keys = if self.operating.is_some() { modkeys::mask(self.keys) } else { 0 };
+        true
+    }
+
+    /// What the keys held (the edge keyboard's, a keyboard's) make of a finger's press with a drawing tool in
+    /// hand, as of a pen's: the view moved, a colour or a layer picked, the brush sized, a straight line.
+    /// False when it starts a stroke after all: no key is held, or they only change the stroke.
+    fn keys_take(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) -> bool {
+        // (another tool taken for the moment by the press itself goes on to draw)
+        if modkeys::mask(self.keys) == 0 || self.erasing.is_some_and(|(id, _)| id == ev.id) {
+            return false;
+        }
+        self.tool_job(e, ev, at) || self.object_by_keys(e, &ev, at)
     }
 
     /// A view tool's or the eyedropper's part of the pointer (or the tool the keys held give for
@@ -1447,7 +1467,8 @@ impl Touches {
     /// wait for it to end).
     fn second_finger(&mut self, e: &mut Editor) {
         self.waiting = None;
-        let works = |id: u64| [self.drawing, self.ruling, self.operating, self.picking].contains(&Some(id));
+        let moving = self.interlocking.map(|i| i.0);
+        let works = |id: u64| [self.drawing, self.ruling, self.operating, self.picking, moving].contains(&Some(id));
         if self.fingers.iter().any(|f| works(f.id)) {
             self.spent = true;
             self.tap = None;
@@ -1456,6 +1477,7 @@ impl Touches {
         self.view_drag = None;
         self.refused = None;
         self.picking = None;
+        self.menu = None;
         // a ruler the pen drags out is called off
         if self.ruling.take().is_some() {
             e.ruler_cancel();
@@ -1494,21 +1516,28 @@ impl Touches {
         let Some(&first) = events.first() else { return };
         let from = Vec2::new(first.x, first.y);
         let slop = self.limits.slop(e.viewport().density);
-        if !events.iter().any(|ev| Vec2::new(ev.x, ev.y).distance(from) > slop) {
+        let moved = events.iter().any(|ev| Vec2::new(ev.x, ev.y).distance(from) > slop);
+        // (with keys held a tap does what they say: a zoom's step, a colour picked)
+        if !moved && modkeys::mask(self.keys) == 0 {
             return;
         }
-        let held = modkeys::held_by(e, self.mode, modkeys::mask(self.keys) | modkeys::SINGLE_SWIPE);
         let drawing = self.mode == ToolMode::Draw;
-        let works = match held {
+        let works = |held| match held {
             Process::Tool(TempTool::Object) => false,
             Process::Tool(TempTool::Eraser | TempTool::Named(_)) => drawing,
             Process::Tool(_) | Process::BrushSize => true,
             _ => false,
         };
-        if !works {
+        // keys held say what the finger does (GUESS), a swipe with them set to something of its own first
+        let keys = modkeys::mask(self.keys);
+        let swiped = if works(modkeys::held_by(e, self.mode, keys | modkeys::SINGLE_SWIPE)) {
+            modkeys::SINGLE_SWIPE
+        } else if keys != 0 && works(modkeys::held_by(e, self.mode, keys)) {
+            0
+        } else {
             return;
-        }
-        let buttons = std::mem::replace(&mut self.buttons, modkeys::SINGLE_SWIPE);
+        };
+        let buttons = std::mem::replace(&mut self.buttons, swiped);
         let taken = self.tool_job(e, first, from);
         self.buttons = buttons;
         // the eraser for the moment draws from where it landed
@@ -1520,16 +1549,22 @@ impl Touches {
         }
     }
 
-    /// A lone finger's part in what the tool in hand does.
     /// Whether the object tool is in hand with a transform under way: its presses are the box's.
     fn boxed(&self, e: &Editor) -> bool {
         self.mode == ToolMode::Operation(0) && e.transforming() && self.operating.is_none()
     }
 
+    /// A lone finger's part in what the tool in hand does, or what the keys held make of it.
     fn finger_job(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) {
         let draws = self.drawing == Some(ev.id);
+        let starts = ev.phase == Phase::Down && (self.mode == ToolMode::Draw || self.boxed(e));
+        if draws || starts {
+            self.tell_keys(e);
+            e.set_unpressed(true);
+        }
         match ev.phase {
-            Phase::Down if self.mode == ToolMode::Draw || self.boxed(e) => {
+            Phase::Down if starts && self.keys_take(e, ev, at) => {}
+            Phase::Down if starts => {
                 self.drawing = e.stroke_begin(at, ev.pen_state(1.0)).then_some(ev.id);
                 self.refused = (self.drawing.is_none() && e.refuses_strokes()).then_some((ev.id, at));
             }
@@ -1543,10 +1578,7 @@ impl Touches {
                 e.cancel_stroke();
                 self.drawing = None;
             }
-            _ if ev.phase == Phase::Down
-                || self.view_drag.is_some()
-                || [self.picking, self.ruling, self.operating].contains(&Some(ev.id)) =>
-            {
+            _ if ev.phase == Phase::Down || self.view_drag.is_some() || self.works(ev.id) => {
                 self.tool_job(e, ev, at);
             }
             _ => {}

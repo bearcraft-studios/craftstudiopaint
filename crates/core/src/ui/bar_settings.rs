@@ -136,6 +136,8 @@ pub enum Bar {
     #[default]
     Command,
     Launcher,
+    /// The phone's command bar, kept apart from the other layouts' (they come with other buttons).
+    Phone,
     /// The Quick Access palette's set shown (read: the same dialog, titled Quick Access Settings; its
     /// sets are the palette's own, `super::quick_access`).
     QuickAccess,
@@ -145,7 +147,7 @@ impl Bar {
     /// The dialog's title for this bar.
     pub fn title(self) -> &'static str {
         match self {
-            Bar::Command => "Command Bar Settings",
+            Bar::Command | Bar::Phone => "Command Bar Settings",
             Bar::Launcher => "Selection Launcher Settings",
             Bar::QuickAccess => "Quick Access Settings",
         }
@@ -155,6 +157,7 @@ impl Bar {
     pub fn kept(self, p: &crate::prefs::Prefs) -> Option<&[Vec<String>]> {
         match self {
             Bar::Command => p.command_bar.as_deref(),
+            Bar::Phone => p.phone_bar.as_deref(),
             Bar::Launcher => p.selection_launcher.as_deref(),
             Bar::QuickAccess => None,
         }
@@ -164,6 +167,7 @@ impl Bar {
     pub fn keep(self, p: &crate::prefs::Prefs, layout: Option<Vec<Vec<String>>>) -> crate::prefs::Prefs {
         match self {
             Bar::Command => crate::prefs::Prefs { command_bar: layout, ..p.clone() },
+            Bar::Phone => crate::prefs::Prefs { phone_bar: layout, ..p.clone() },
             Bar::Launcher => crate::prefs::Prefs { selection_launcher: layout, ..p.clone() },
             Bar::QuickAccess => p.clone(),
         }
@@ -178,6 +182,7 @@ impl Bar {
     ) -> Vec<Vec<super::build::CommandButton>> {
         match self {
             Bar::Command => super::build::command_groups(desktop, self.kept(p)),
+            Bar::Phone => super::build::phone_groups(desktop, self.kept(p), p.command_bar.as_deref()),
             Bar::Launcher => super::build::launcher_groups(self.kept(p), phone),
             // (a set may hold a command twice: nothing to leave out)
             Bar::QuickAccess => Vec::new(),
@@ -193,10 +198,20 @@ impl Bar {
     /// asks about).
     pub fn name(self) -> &'static str {
         match self {
-            Bar::Command => "Command Bar",
+            Bar::Command | Bar::Phone => "Command Bar",
             Bar::Launcher => "Selection Launcher",
             Bar::QuickAccess => "Quick Access",
         }
+    }
+
+    /// Preferences `p` with this bar back as it was at first (none: it is). The phone's is kept as shipped,
+    /// or what was added to the other layouts' bar would come back.
+    pub fn restored(self, p: &crate::prefs::Prefs) -> Option<crate::prefs::Prefs> {
+        if self == Bar::Phone {
+            let first = vec![super::build::PHONE_KEYS.iter().map(|k| (*k).to_owned()).collect()];
+            return (p.phone_bar.as_ref() != Some(&first)).then(|| self.keep(p, Some(first)));
+        }
+        self.kept(p).is_some().then(|| self.keep(p, None))
     }
 }
 
@@ -509,6 +524,19 @@ pub(crate) fn quick_adding(ui: &Ui, e: &Editor, d: &BarSettings) -> Option<Strin
     super::quick_access::source_lines(ui, e, d.source).into_iter().nth(at).map(|l| l.0)
 }
 
+/// What the dialog's buttons can do now: Add (a line chosen whose command our pictures draw and the bar
+/// lacks), Delete (one of the bar's buttons chosen), Add Separator (one that isn't its group's last).
+pub(crate) fn lit(ui: &Ui, e: &Editor, d: &BarSettings) -> [bool; 3] {
+    let adds = adding(ui, e, d).is_some() || quick_adding(ui, e, d).is_some() || super::bar_lists::chooses(d);
+    let after = if d.bar == Bar::QuickAccess {
+        super::quick_access::after_chosen(ui)
+    } else {
+        let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
+        d.button.and_then(|(g, i)| groups.get(usize::from(g))?.len().checked_sub(usize::from(i) + 1))
+    };
+    [adds, after.is_some(), after.is_some_and(|n| n > 0)]
+}
+
 /// How a button looks.
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
@@ -603,14 +631,11 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // the bar lacks; Delete and Add Separator lit with a bar button chosen (Add Separator not after a
     // group's last); the rest greyed (not built); Restore default layout lit (measured lit with the bar
     // as made)
-    let groups = d.bar.groups(ui.desktop, ui.mobile_shown(), e.prefs());
-    let adds = adding(ui, e, d).is_some() || quick_adding(ui, e, d).is_some() || super::bar_lists::chooses(d);
-    let chosen = d.button.filter(|(g, i)| groups.get(usize::from(*g)).is_some_and(|g| usize::from(*i) < g.len()));
-    let splits = chosen.is_some_and(|(g, i)| groups.get(usize::from(g)).is_some_and(|g| usize::from(i) + 1 < g.len()));
+    let [adds, deletes, splits] = lit(ui, e, d);
     let looks = [
         (Some(Action::BarAdd), adds),
         (None, false),
-        (Some(Action::BarDelete), chosen.is_some()),
+        (Some(Action::BarDelete), deletes),
         (Some(Action::BarSeparator), splits),
         (None, false),
     ];
@@ -635,7 +660,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     let note = match d.bar {
         Bar::Launcher => &LAUNCHER_NOTE,
         Bar::QuickAccess => &QUICK_NOTE,
-        Bar::Command => &NOTE,
+        Bar::Command | Bar::Phone => &NOTE,
     };
     for (k, line) in note.iter().enumerate() {
         out.text(at(137.0, NOTE_TOP + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);

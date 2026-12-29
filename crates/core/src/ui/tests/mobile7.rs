@@ -147,7 +147,7 @@ fn on_its_side_the_tools_scroll_clear_of_close_and_six_sub_tools_stand_side_by_s
     let mut r = phone(ThemeKind::Light);
     turn(&mut r, SIDE);
     act(&mut r, Action::ToolPage(1));
-    let (column, _, subs) = tool_page::panels(r.ui.area);
+    let (column, _, subs) = tool_page::panels(r.ui.area, r.ui.mobile.tools);
     // the last tool: out of sight, never over Close
     let last = Hit::Tool(SLOTS.len() as u8 - 1);
     r.frame();
@@ -160,7 +160,7 @@ fn on_its_side_the_tools_scroll_clear_of_close_and_six_sub_tools_stand_side_by_s
     assert!(r.ui.hit_pixels(last).is_some(), "the last tool can't be reached");
     assert_eq!(tool_page::cells_across(subs.w), 6);
     turn(&mut r, UPRIGHT);
-    assert_eq!(tool_page::cells_across(tool_page::panels(r.ui.area).2.w), 2);
+    assert_eq!(tool_page::cells_across(tool_page::panels(r.ui.area, r.ui.mobile.tools).2.w), 2);
 }
 
 #[test]

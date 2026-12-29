@@ -278,6 +278,9 @@ pub struct Prefs {
     /// The command bar as changed in Command Bar Settings: its groups of buttons, each button by its
     /// key, left to right (none: the bar as made).
     pub command_bar: Option<Vec<Vec<String>>>,
+    /// The phone layout's command bar as changed in Command Bar Settings there, kept the same way (none: as
+    /// made, after its way back to the start screen, which stays).
+    pub phone_bar: Option<Vec<Vec<String>>>,
     /// The selection launcher as changed in Selection Launcher Settings, kept as the command bar's
     /// (none: the launcher as made).
     pub selection_launcher: Option<Vec<Vec<String>>>,
@@ -330,6 +333,7 @@ impl Default for Prefs {
             copy_naming: CopyNaming::Copy,
             ask_delete_layer: true,
             command_bar: None,
+            phone_bar: None,
             selection_launcher: None,
             sub_tool_checks: false,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
@@ -448,6 +452,7 @@ impl Prefs {
             "copyNaming": copy_naming_index(self.copy_naming),
             "askDeleteLayer": self.ask_delete_layer,
             "commandBar": self.command_bar,
+            "phoneBar": self.phone_bar,
             "selectionLauncher": self.selection_launcher,
             "subToolChecks": self.sub_tool_checks,
             "lengthUnit": self.length_unit.index(),
@@ -551,6 +556,7 @@ impl Prefs {
             m.get(name).and_then(Value::as_array)?.iter().map(keys).collect()
         };
         p.command_bar = bar("commandBar");
+        p.phone_bar = bar("phoneBar");
         p.selection_launcher = bar("selectionLauncher");
         if let Some(on) = m.get("subToolChecks").and_then(Value::as_bool) {
             p.sub_tool_checks = on;
@@ -612,6 +618,7 @@ mod tests {
         assert_eq!(Prefs::default().command_bar, None);
         let p = Prefs {
             command_bar: Some(vec![vec!["menu".into(), "touch".into()], vec!["undo".into()]]),
+            phone_bar: Some(vec![vec!["save".into(), "new".into()], vec!["undo".into()]]),
             ..Prefs::default()
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
@@ -719,6 +726,7 @@ mod tests {
             display_dpi: Some(198.2),
             ask_delete_layer: false,
             command_bar: Some(vec![vec!["undo".into(), "redo".into()]]),
+            phone_bar: Some(vec![vec!["save".into()]]),
             selection_launcher: Some(vec![vec!["crop".into()]]),
             sub_tool_checks: true,
             modifier_keys: crate::modkeys::ModifierKeys::default(),

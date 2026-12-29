@@ -95,13 +95,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, dialog: &Dialog, d: &
     let label = super::super::build::text_width(name, WORDS) + GAP;
     out.text(R::new(l.source.x + RIM, l.source.y, label, l.source.h), name, WORDS, th.text, Align::Left);
     let list = R::new(l.source.x + label, l.source.y, l.source.w - label, l.source.h);
-    let open = ui.popup.as_ref().is_some_and(|p| p.choice == ChoiceId::BarSource);
-    let rim = if open { lk.lit_rim } else { lk.rim };
-    out.rimmed(list, rim, if open { lk.open } else { lk.fill }, RIM, form::CORNER, form::CORNER - RIM);
-    let shown = SOURCES.get(d.source).copied().unwrap_or_default();
-    out.text(R::new(list.x + 6.0, list.y, list.w - 28.0, list.h), shown, WORDS, th.text, Align::Left);
-    out.icon(R::new(list.right() - 22.0, list.y, 20.0, list.h), Icon::ChevronDown, 20.0, th.icon);
-    out.hit(list, Hit::Choice(ChoiceId::BarSource));
+    source_list(out, ui, list, SOURCES.get(d.source).copied().unwrap_or_default(), &lk, th);
     let lines = settings::lines(ui, e, d);
     rows(out, ui, l.list, &lines, d, th);
     // (while a key is waited for a press anywhere but a button takes it)
@@ -136,6 +130,17 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, dialog: &Dialog, d: &
         }
     }
     form::foot(out, a, &CANCEL_OK, &lk, th);
+}
+
+/// The list of the commands' kinds in `list`, `shown` the one chosen.
+pub(super) fn source_list(out: &mut Out, ui: &Ui, list: R, shown: &str, lk: &form::Look, th: &Theme) {
+    let open = ui.popup.as_ref().is_some_and(|p| p.choice == ChoiceId::BarSource);
+    let rim = if open { lk.lit_rim } else { lk.rim };
+    out.rimmed(list, rim, if open { lk.open } else { lk.fill }, RIM, form::CORNER, form::CORNER - RIM);
+    let words = R::new(list.x + 6.0, list.y, (list.w - 28.0).max(1.0), list.h);
+    out.text_fitted(words, shown, WORDS, th.text, Align::Left, words.w);
+    out.icon(R::new(list.right() - 22.0, list.y, 20.0, list.h), Icon::ChevronDown, 20.0, th.icon);
+    out.hit(list, Hit::Choice(ChoiceId::BarSource));
 }
 
 /// The commands' rows in `list`.
