@@ -51,10 +51,11 @@ object Input {
     }
 
     /**
-     * A pen's orientation as the system gives it (0 pointing up the screen, clockwise positive) as
-     * the core takes it: a screen angle (0 to the right, clockwise positive).
+     * The way a pen leans as the core takes it, a screen angle (0 to the right, clockwise positive),
+     * from its orientation as the system gives it: where its tip points (0 up the screen, clockwise
+     * positive), which is the opposite way.
      */
-    fun azimuth(orientation: Float): Float = if (orientation.isNaN()) Float.NaN else orientation - (PI / 2).toFloat()
+    fun azimuth(orientation: Float): Float = if (orientation.isNaN()) Float.NaN else orientation + (PI / 2).toFloat()
 
     /**
      * How long ago, in seconds, the system stamped a sample [at], [now] being its clock's time (both
