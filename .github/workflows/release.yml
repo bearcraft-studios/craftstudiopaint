@@ -884,13 +884,9 @@ jobs:
             *) mac= ;;
           esac
           if ! ls dist/*.dmg >/dev/null 2>&1; then mac=; fi
-          # and of the iPad's
-          ipad="The iPad and iPhone app isn't signed: it needs a sideloading app and your own Apple account."
-          if ! ls dist/*.ipa >/dev/null 2>&1; then ipad=; fi
           if [ "$NIGHTLY" = true ] || [ "${GITHUB_REF_NAME#test-release-}" != "$GITHUB_REF_NAME" ]; then
             bash packaging/nightly-notes.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" >"$notes"
             if [ -n "$mac" ]; then printf '\n%s\n' "$mac" >>"$notes"; fi
-            if [ -n "$ipad" ]; then printf '\n%s\n' "$ipad" >>"$notes"; fi
           else
             sed "s/VERSION/$VERSION/g" packaging/RELEASE_NOTES.md | while IFS= read -r line; do
               case "$line" in
@@ -901,10 +897,6 @@ jobs:
                   ;;
                 "- The Mac app "*)
                   [ -z "$mac" ] || printf -- '- %s\n' "$mac"
-                  continue
-                  ;;
-                "- The iPad and iPhone app "*)
-                  [ -z "$ipad" ] || printf -- '- %s\n' "$ipad"
                   continue
                   ;;
               esac

@@ -36,4 +36,3 @@
 - 3D isn't there yet.
 - Phones are less finished than tablets and computers.
 - The Mac app isn't signed: allow it in System Settings › Privacy & Security.
-- The iPad and iPhone app isn't signed: it needs a sideloading app and your own Apple account.
