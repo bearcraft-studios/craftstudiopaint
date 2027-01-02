@@ -134,7 +134,7 @@ fn extent(p: &Prim) -> [f32; 4] {
     let around = |reach: f32| [at(v, 0) - reach, at(v, 1) - reach, at(v, 0) + reach, at(v, 1) + reach];
     let corners = |v: &[f32]| {
         let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-        for c in v.chunks_exact(2) {
+        for c in v.as_chunks::<2>().0 {
             let (x, y) = (at(c, 0), at(c, 1));
             b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
         }
