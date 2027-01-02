@@ -832,6 +832,26 @@ impl Session {
         std::fs::read(path).map_err(failed).ok()
     }
 
+    /// A file that is no document but something the app keeps: a sub tool, tool group or brush file (or
+    /// an archive of them), a colour set, a workspace or an auto action set. Brought in, whichever way it
+    /// came (whether it could be); any other is given back.
+    fn brought_in(&self, name: String, bytes: Vec<u8>) -> Result<bool, (String, Vec<u8>)> {
+        // an archive of brush files (as brush sites hand out): opened, its tools taken
+        let archive = name.to_ascii_lowercase().ends_with(".zip") && zipread::looks_like_zip(&bytes);
+        let tools = subimport::is_tool_name(&name) || sut::is_sub_tool(&bytes) || sut::is_brush_file(&bytes);
+        Ok(if archive || tools {
+            self.import_sub_tool_files(vec![name], vec![bytes], Vec::new())
+        } else if cls::is_colour_file(&name, &bytes) {
+            self.import_colour_set(name, bytes)
+        } else if ui::workspaces::is_workspace_file(&name) {
+            self.import_workspace(name, bytes)
+        } else if ui::auto_action::files::is_set_file(&name) {
+            self.import_auto_actions(name, bytes)
+        } else {
+            return Err((name, bytes));
+        })
+    }
+
     /// `open_file_at`, refused when it takes more than `room` has.
     fn open_within(&self, name: String, location: String, bytes: Vec<u8>, room: &memory::Room) -> bool {
         // what kind of file and how big: never its name
@@ -844,6 +864,11 @@ impl Session {
             self.with(|st| st.ui.tell(ui::empty_file_said(&name)));
             return false;
         }
+        // brushes and the like picked in File › Open: brought in, as dropped on the window
+        let (name, bytes) = match self.brought_in(name, bytes) {
+            Ok(done) => return done,
+            Err(document) => document,
+        };
         // a work's management file: the work's pages read from its folder
         if story::is_cmc(&bytes) {
             self.with(|st| st.ui.open_work_file(&name, &location, &bytes));
@@ -2315,28 +2340,18 @@ impl Session {
     /// it; empty when unknown): a sub tool file, a colour set, a workspace or an auto action set is
     /// brought in, anything else opens as File › Open would.
     pub fn drop_file(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
-        // an archive of brush files (what testers and sites hand out): opened, its tools taken
-        if name.to_ascii_lowercase().ends_with(".zip") && zipread::looks_like_zip(&bytes) {
-            return self.import_sub_tool_files(vec![name], vec![bytes], Vec::new());
-        }
-        let sub_tool = subimport::is_tool_name(&name) || sut::is_sub_tool(&bytes) || sut::is_brush_file(&bytes);
-        if sub_tool {
-            self.import_sub_tool_files(vec![name], vec![bytes], Vec::new())
-        } else if cls::is_colour_file(&name, &bytes) {
-            self.import_colour_set(name, bytes)
-        } else if ui::workspaces::is_workspace_file(&name) {
-            self.import_workspace(name, bytes)
-        } else if ui::auto_action::files::is_set_file(&name) {
-            self.import_auto_actions(name, bytes)
-        } else {
-            self.open_file_at(name, location, bytes)
-        }
+        self.brought_in(name, bytes).unwrap_or_else(|(name, bytes)| self.open_file_at(name, location, bytes))
     }
 
     /// A picture picked (or taken) as `UiRequest::OpenPicture`, `OpenMatchPicture`, `PickPhoto` or
     /// `TakePhoto` asked: put on the canvas or on a new one, the watermark's, the Sub View's, or else one
-    /// of Color Match's sources.
+    /// of Color Match's sources. Brushes picked there (who looks for how to bring one in finds File ›
+    /// Import first) are brought in.
     pub fn add_picture(&self, name: String, bytes: Vec<u8>) -> bool {
+        let (name, bytes) = match self.brought_in(name, bytes) {
+            Ok(done) => return done,
+            Err(picture) => picture,
+        };
         if let Some(put) = self.picture_came(&name, &bytes) {
             return put;
         }

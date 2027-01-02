@@ -358,7 +358,7 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                 let picked = rfd::FileDialog::new()
                     .add_filter(
                         "All supported files",
-                        &[ext, old.as_str(), clip, "cmc", "png", "psd", "psb", "jpg", "jpeg"],
+                        &[ext, old.as_str(), clip, "cmc", "png", "psd", "psb", "jpg", "jpeg", "sut", "sutg", "abr"],
                     )
                     .add_filter(craftstudiopaint_core::APP_NAME, &[ext, old.as_str()])
                     .add_filter(".clip", &[clip])
@@ -367,6 +367,7 @@ pub fn requests(session: &Arc<Session>, state: &mut UiState) {
                     .add_filter("JPEG", &["jpg", "jpeg"])
                     .add_filter("Photoshop Document", &["psd"])
                     .add_filter("Photoshop Big Document", &["psb"])
+                    .add_filter("Brushes", &["sut", "sutg", "abr", "zip"])
                     // (one saved or sent on without its ending)
                     .add_filter("All files", &["*"])
                     .pick_file();

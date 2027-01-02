@@ -671,6 +671,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&parent);
     }
 
+    /// Both places in the File menu take a brush: Open told that the file couldn't be read, and Import took
+    /// pictures alone.
+    #[test]
+    fn a_brush_picked_in_file_open_or_file_import_comes_in_and_opens_no_document() {
+        let (s, parent, _) = pen_session("doors");
+        let before = group_names(&s).len();
+        let documents = || s.with(|st| st.ui.doc_count());
+        let was = (documents(), s.with_editor(|e| (e.edits(), e.document().layers.len())));
+        assert!(s.open_file("Opened.sut".into(), pen_file("Opened", 5.0)));
+        // (as the picker may hand it over: its name cut)
+        assert!(s.open_file_at("document:31".into(), "content://files/31".into(), pen_file("Cut", 6.0)));
+        let zip = make(&[("x/Zipped.sut", &pen_file("Zipped", 7.0), true)]);
+        assert!(s.open_file("Set.zip".into(), zip));
+        s.with_ui(|ui, e, t| ui.act(e, t, crate::ui::Action::Import(crate::ui::importing::ImportFrom::Image)));
+        assert!(s.add_picture("Imported.sut".into(), pen_file("Imported", 8.0)));
+        let names = group_names(&s);
+        assert_eq!(names.len(), before + 4, "{names:?}");
+        assert!(["Opened", "Zipped", "Imported"].iter().all(|n| names.iter().any(|have| have == n)), "{names:?}");
+        assert_eq!((documents(), s.with_editor(|e| (e.edits(), e.document().layers.len()))), was);
+        // a file named as a brush that is none is told of, and a document opens as ever
+        assert!(!s.open_file("Bad.sut".into(), b"nothing".to_vec()));
+        assert!(told(&s).is_some_and(|m| m.contains("Bad.sut")));
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
     #[test]
     fn one_file_is_told_and_what_cannot_be_read_is_told_never_a_crash() {
         let (s, parent, _) = pen_session("single");

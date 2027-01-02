@@ -269,8 +269,12 @@ fun EditorScreen(vm: CanvasViewModel) {
         for (r in vm.session.takeRequests()) {
             when (r) {
                 is UiRequest.Open -> open.launch(arrayOf("*/*"))
+                // (brushes too, which the system knows no type for: grey there, they seemed not to come in at all)
                 is UiRequest.OpenPicture -> openPicture.launch(
-                    arrayOf("image/png", "image/jpeg", "image/bmp", "image/x-tga", "image/tiff", "image/webp"),
+                    arrayOf(
+                        "image/png", "image/jpeg", "image/bmp", "image/x-tga", "image/tiff", "image/webp",
+                        "application/octet-stream", "application/zip",
+                    ),
                 )
                 // Color Match's sources also take .clip, PSD and PSB documents (flattened in core)
                 is UiRequest.OpenMatchPicture -> openPicture.launch(
