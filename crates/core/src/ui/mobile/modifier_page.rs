@@ -22,6 +22,8 @@ const SETTINGS: f32 = px(200.0);
 const LEVEL: f32 = 14.0;
 /// The opener before a tool's or a group's name: as wide as a finger needs.
 const OPENER: f32 = px(77.0);
+/// What a round button's or a check box's row has over and under its mark: the whole row is a finger's.
+const SPARE: f32 = (ROW - TICK) / 2.0;
 
 /// Draws the page over the whole area.
 pub(crate) fn draw(out: &mut Out, ui: &mut Ui, dialog: &Dialog, d: &ModifierKeysDialog, th: &Theme) {
@@ -53,11 +55,11 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, dialog: &Dialog, d: &ModifierKeys
 
 /// The page's rows.
 fn settings(f: &mut Form<'_>, d: &ModifierKeysDialog) {
+    f.lead = form::GAP - SPARE;
     for (name, tool) in [("General settings", false), ("Tool-specific settings", true)] {
-        f.radio_row(d.tool_page == tool, name, Some(Hit::Act(Action::ModifierKeysPage(tool))));
-        f.lead = STACKED;
+        mark_row(f, true, d.tool_page == tool, name, Hit::Act(Action::ModifierKeysPage(tool)));
     }
-    f.lead = form::GAP;
+    f.lead = form::GAP - SPARE;
     if d.tool_page {
         let shown = if d.tool.is_empty() { "---" } else { d.tool.as_str() };
         let r = f.place(ROW);
@@ -74,7 +76,7 @@ fn settings(f: &mut Form<'_>, d: &ModifierKeysDialog) {
     }
     f.plain_heading("Refine");
     refine(f, d);
-    f.y += form::GAP;
+    f.y += form::GAP - SPARE;
     f.out.rect(R::new(f.x0, f.y, f.x1 - f.x0, RIM), f.th.separator);
     f.lead = STACKED;
     let shown = d.rows();
@@ -91,11 +93,26 @@ fn settings(f: &mut Form<'_>, d: &ModifierKeysDialog) {
     f.note(&[help.as_str()]);
 }
 
-/// Refine's six boxes, three across.
+/// A round button's or a check box's row, all of it pressed: the mark alone is too low for a finger. The
+/// next comes straight under it.
+fn mark_row(f: &mut Form<'_>, round: bool, on: bool, name: &str, hit: Hit) {
+    let r = f.place(ROW);
+    if round {
+        f.radio_at(r.y + r.h / 2.0, r.right(), on, name, Some(hit));
+    } else {
+        f.check_at(R::new(r.x, r.y + SPARE, TICK, TICK), r.right(), on, name, Some(hit));
+    }
+    // (a long name's further lines are its row's too)
+    f.out.hit(R::new(r.x, r.y, r.w, (f.y - r.y).max(r.h)), hit);
+    f.lead = 0.0;
+}
+
+/// Refine's six boxes, three across, each with its share of the row to press.
 fn refine(f: &mut Form<'_>, d: &ModifierKeysDialog) {
     let boxes = modkeys::REFINE_BOXES;
+    f.lead = form::HEAD - SPARE;
     for line in boxes.chunks(3) {
-        let r = f.place(TICK);
+        let r = f.place(ROW);
         let w = r.w / 3.0;
         for (k, bits) in line.iter().copied().enumerate() {
             let name = match bits {
@@ -107,9 +124,10 @@ fn refine(f: &mut Form<'_>, d: &ModifierKeysDialog) {
             let hit =
                 (on || modkeys::refine_enabled(d.refine, bits)).then_some(Hit::Act(Action::ModifierKeysRefine(bits)));
             let x = r.x + k as f32 * w;
-            f.check_at(R::new(x, r.y, TICK, TICK), x + w - TIGHT, on, name, hit);
+            f.check_at(R::new(x, r.y + SPARE, TICK, TICK), x + w - TIGHT, on, name, hit);
+            f.out.hit(R::new(x, r.y, w, r.h), hit.unwrap_or(Hit::Block));
         }
-        f.lead = form::GAP / 2.0;
+        f.lead = 0.0;
     }
 }
 
@@ -151,13 +169,10 @@ fn item(i: usize) -> Hit {
 
 /// A row's extras as check boxes, or its view actions as round buttons.
 fn lines(f: &mut Form<'_>, d: &ModifierKeysDialog, detail: &Detail) {
+    f.lead = form::GAP - SPARE;
     for (i, name) in d.detail_lines().iter().enumerate() {
         let on = detail.ticked.get(i).copied().unwrap_or(false);
-        if detail.line.several() {
-            f.check_row(0.0, on, name, Some(item(i)));
-        } else {
-            f.radio_row(on, name, Some(item(i)));
-        }
+        mark_row(f, !detail.line.several(), on, name, item(i));
     }
 }
 

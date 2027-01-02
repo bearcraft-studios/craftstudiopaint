@@ -190,7 +190,9 @@ fn every_pair(new: &dyn Fn() -> Rig, press: &dyn Fn(&mut Rig, &[EdgeKey], bool),
     stroke(&mut r, kind, &[c]);
     assert_eq!((r.e.layer(), r.e.history_done()), (first, steps), "{what}: Ctrl + Shift picks the layer");
 
-    // Ctrl: the object tool on a vector line, which the drag moves; where there is none, nothing
+    // Ctrl: the object tool on a vector line. As with the tool itself the first press on it picks it, where
+    // it is, and a drag from inside its box moves it, as one step that Undo takes back; where there is
+    // none, nothing
     let mut r = new();
     r.e.add_vector_layer();
     stroke(&mut r, kind, &[c - v(100.0, 0.0), c + v(100.0, 0.0)]);
@@ -199,11 +201,22 @@ fn every_pair(new: &dyn Fn() -> Rig, press: &dyn Fn(&mut Rig, &[EdgeKey], bool),
     assert_eq!(lines(&r), 1);
     press(&mut r, &[Ctrl], true);
     stroke(&mut r, kind, &[c, c + v(0.0, 70.0)]);
+    assert!(r.e.picked().is_some_and(|p| p.layer == layer && p.lines == [0]), "{what}: Ctrl picks the line");
+    assert_eq!((lines(&r), r.e.history_done()), (1, steps), "{what}: picked, not changed");
+    assert!(ink(&r, c) > 0 && ink(&r, c + v(0.0, 70.0)) == 0, "{what}: picked where it is");
+    // (in the box, clear of the line's points and of the box's handles)
+    let inside = c + v(50.0, 15.0 * r.ui.density);
+    stroke(&mut r, kind, &[inside, inside + v(0.0, 70.0)]);
     assert_eq!((lines(&r), r.e.history_done()), (1, steps + 1), "{what}: Ctrl moves the line");
-    assert!(ink(&r, c) == 0 && ink(&r, c + v(0.0, 70.0)) > 0, "{what}: the line went with the drag");
-    let steps = r.e.history_done();
+    for x in [-80.0, 0.0, 80.0] {
+        let (was, is) = (ink(&r, c + v(x, 0.0)), ink(&r, c + v(x, 70.0)));
+        assert!(was == 0 && is > 0, "{what}: the whole line went with the drag: {was} and {is} at {x}");
+    }
     stroke(&mut r, kind, &[c - v(0.0, 150.0), c - v(40.0, 150.0)]);
-    assert_eq!((lines(&r), r.e.history_done()), (1, steps), "{what}: Ctrl beside the line draws nothing");
+    assert_eq!((lines(&r), r.e.history_done()), (1, steps + 1), "{what}: Ctrl beside the line draws nothing");
+    assert!(r.e.picked().is_none() && r.e.undo(), "{what}");
+    assert!(ink(&r, c) > 0 && ink(&r, c + v(0.0, 70.0)) == 0, "{what}: Undo takes the line back");
+    assert_eq!((lines(&r), r.e.history_done()), (1, steps), "{what}: in one step");
 }
 
 #[test]
@@ -242,6 +255,7 @@ fn a_keyboards_own_keys_do_the_same_on_the_desktop() {
             clock: 1.0,
         };
         r.ui.set_window(&mut r.e, 1707.0, 1019.0, 1.0, [0.0; 4]);
+        (r.ui.selection_launcher, r.ui.object_launcher) = (false, false);
         r.frame();
         r
     };
@@ -298,6 +312,8 @@ fn two_fingers_still_zoom_with_a_key_latched_and_leave_nothing_behind() {
             let by = v(10.0 * k as f32, 0.0);
             send(&mut r, 7, touch, Phase::Move, c - v(50.0, 0.0) - by);
             send(&mut r, 8, touch, Phase::Move, c + v(50.0, 0.0) + by);
+            // the canvas follows once both places are in, as the session has it before each frame
+            r.t.settle(&mut r.e);
         }
         send(&mut r, 7, touch, Phase::Up, c - v(150.0, 0.0));
         send(&mut r, 8, touch, Phase::Up, c + v(150.0, 0.0));
@@ -628,8 +644,7 @@ fn modifier_key_settings_is_a_page_a_finger_can_use_on_every_phone() {
             }
             for hit in want {
                 let b = have.iter().find(|(o, _)| *o == hit).unwrap_or_else(|| panic!("{w} x {h}: no {hit:?}")).1;
-                let least = if matches!(hit, Hit::Act(Action::ModifierKeysRefine(_))) { 20.0 } else { 24.0 };
-                assert!(b.h >= least && b.w >= 60.0, "{w} x {h}: {hit:?} only {b:?}");
+                assert!(b.h >= 24.0 && b.w >= 60.0, "{w} x {h}: {hit:?} only {b:?}");
                 assert!(b.x >= 0.0 && b.right() <= w + 0.5 && b.bottom() <= h + 0.5, "{w} x {h}: {hit:?} {b:?}");
             }
             // every one of the tablet's Settings buttons is there
@@ -639,10 +654,26 @@ fn modifier_key_settings_is_a_page_a_finger_can_use_on_every_phone() {
                 modkeys::ROWS.iter().enumerate().filter(|(_, k)| own(k)).map(|(i, _)| i as u8).collect()
             };
             assert!(!live.is_empty());
+            let mut lined = 0;
             for i in live {
                 let hit = Hit::Act(Action::ModifierKeysDetail(i));
                 assert!(have.iter().any(|(o, b)| *o == hit && b.h >= 24.0), "{w} x {h}: Settings of row {i}");
+                // and the lines it opens, where they aren't the tools' tree
+                r.ui.act(&mut r.e, &mut r.t, Action::ModifierKeysDetail(i));
+                let m = keys(&mut r);
+                let picker = m.detail.as_ref().expect("its page").picker();
+                let count = if picker { 0 } else { m.detail_lines().len() };
+                assert!(picker || count > 0, "{w} x {h}: row {i}");
+                let lines = if picker { Vec::new() } else { presses(&mut r, SUB) };
+                for k in 0..count {
+                    let hit = Hit::Act(Action::ModifierKeysDetailItem(k as u16));
+                    let tall = lines.iter().any(|(o, b)| *o == hit && b.h >= 24.0 && b.w >= 60.0);
+                    assert!(tall, "{w} x {h}: line {k} of row {i}: {lines:?}");
+                }
+                lined += usize::from(count > 0);
+                r.ui.act(&mut r.e, &mut r.t, Action::ModifierKeysDetailAnswer(false));
             }
+            assert!(tool || lined > 0, "{w} x {h}: a wheel's view action is one of several lines");
         }
     }
 }
