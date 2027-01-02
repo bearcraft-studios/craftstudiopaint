@@ -63,7 +63,8 @@ final class Files {
                 if let one = all.first { files.open(one) }
             })
         case .openPicture:
-            pick([.image], then: { files, all in
+            // (brushes too: grey there, they seemed not to come in at all)
+            pick([.image, .zip] + Files.brushes, then: { files, all in
                 if let one = all.first { files.inTurn { $0.addPicture(one) } }
             })
         case .openMatchPicture:
@@ -379,6 +380,11 @@ final class Files {
     }
 
     // MARK: the pickers
+
+    /// What the system calls files of brushes, here or by another app that knows them.
+    private static let brushes = ["sut", "sutg", "abr"].flatMap {
+        UTType.types(tag: $0, tagClass: .filenameExtension, conformingTo: nil)
+    }
 
     /// The system's picker for files of `kinds` (or a folder), left where they are: `then` with their
     /// addresses, `none` when nothing was picked.
