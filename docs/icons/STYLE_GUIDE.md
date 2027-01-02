@@ -83,7 +83,7 @@ was measured on that square, then scaled to the grid (`pic()` in the script). Wh
   their line, their corners rounded by 1.5.
 - **A lighter part** (a page's inside, a layer under another, a colour) is a ramp at its measured share of the ink.
 - **The badge** for new things: a disc at the lower right at 0.77 of the ink with a plus cut out of it. A layer
-  that keeps its settings (a gradient, a fill, a frame folder) has a small box seen from a corner there instead.
+  that keeps its settings (a gradient, a fill, a foil layer, a frame folder) has a small box seen from a corner there instead.
 - **A command without a picture of its own shows its menu's**, with a small solid triangle at its lower right.
 
 | Menu's own picture | Idea | Commands that show it |
@@ -124,7 +124,7 @@ was measured on that square, then scaled to the grid (`pic()` in the script). Wh
 | The corrections (and their new layers) | in a round-cornered frame: a sun half solid / three bars of shades, a mark on each / nine squares of shades / a disc over a diagonal, each half the other's / a histogram / a curve and its handles / three lines, a mark on each / steps / a fade over two marks / a lens over two pictures |
 | Mosaic | a frame of shaded tiles, a small wand over its corner |
 | Export (each format) | two pages one behind the other, the front one's right side open where the kind's letters run out over it (ours: a brush's stroke, `.clip`: three dots) |
-| New layers: gradient, fill, tone, frame folder, text | a fade in a frame / a disc / dots, staggered / a page cut into panels, with the box or the badge / a T with the badge |
+| New layers: gradient, fill, foil, tone, frame folder, text | a fade in a frame / a disc / the disc, a wide and a narrow gleam lying across it on the slant / dots, staggered / a page cut into panels, with the box or the badge / a T with the badge |
 | Group / Delete empty, hidden layers / Duplicate | a folder with the badge / a bin / two boxes, a plus in the front one |
 | Rasterize / Convert layer / Hide draft layers | a disc cut slantwise, its lower half in steps / a sheet with two arrows turning round each other / the Draft layer's nib and scribble, an eye struck through |
 | Mask outside, Mask selection, Link / Enable mask / Show mask area / Edit mask | a solid square with a round hole / it with a tick in a disc / with an eye / with a pencil |

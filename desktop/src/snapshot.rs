@@ -706,7 +706,24 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             return;
         }
         // a drawing's foil window: foil-<k> with the list's finish k, foil-<k>-lit turned to the light;
-        // foil-menu the menus down to it
+        // foil-menu the menus down to it; foil-bar its button among the other new layers' on the command
+        // bar; foil-sheet and foil-row the phone's (app-mobile-) menu down to New Layer's lines and to its own
+        "foil-bar" => {
+            let keys = ["newGradientLayer", "newFillLayer", "newFoilLayer", "newToneLayer", "newFrameFolder"];
+            session.with_editor(|e| {
+                let mut prefs = e.prefs().clone();
+                prefs.command_bar = Some(vec![keys.map(str::to_owned).to_vec()]);
+                e.set_prefs(prefs);
+            });
+            return;
+        }
+        "foil-sheet" | "foil-row" => {
+            act(Action::MainMenu);
+            for i in [8, 1, 10].into_iter().take(if scene == "foil-row" { 3 } else { 2 }) {
+                act(Action::MainMenuRow(i));
+            }
+            return;
+        }
         s if s.starts_with("foil-") => {
             use craftstudiopaint_core::ui::Hit;
             let mut words = s.split('-').skip(1);

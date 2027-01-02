@@ -2964,6 +2964,7 @@ const ADDABLE: &[CommandButton] = &[
     // Layer's last lines
     button("newGradientLayer", Icon::NewGradientLayer, Action::Layer(LayerAction::NewGradient)),
     button("newFillLayer", Icon::NewFillLayer, Action::Layer(LayerAction::NewFill)),
+    button("newFoilLayer", Icon::NewFoilLayer, Action::FoilLayer),
     button("newToneLayer", Icon::NewToneLayer, Action::Layer(LayerAction::NewTone)),
     button("newTextLayer", Icon::NewTextLayer, Action::Layer(LayerAction::NewText)),
     button("newFrameFolder", Icon::NewFrameFolder, Action::NewFrameFolder),

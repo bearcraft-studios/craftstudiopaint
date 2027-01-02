@@ -12313,8 +12313,8 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // Auto Action and Align/Distribute, and the 21 of Edit > Align/Distribute; two more: File > Shortcut
     // Settings and Pen Pressure Settings; nine more: File > Import's four pictures, Create new from photo
     // library, Export to photo library and Quick Share, Window > Search Layer and Layer Comps; two more: File >
-    // Timelapse's)
-    assert_eq!(addable.len(), 288);
+    // Timelapse's; one more: the foil layer)
+    assert_eq!(addable.len(), 289);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
@@ -12641,6 +12641,7 @@ fn every_edit_layer_select_and_view_line_in_the_bar_tree_has_a_picture() {
         Action::TransformCancel,
         Action::PickScreenColour,
         Action::Layer(LayerAction::NewTone),
+        Action::FoilLayer,
         Action::Layer(LayerAction::SelectionRemove),
         Action::Layer(LayerAction::OrderBottom),
         Action::LinesTones,

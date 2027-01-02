@@ -163,6 +163,7 @@ menu:ExportPsd
 menu:Fill
 menu:FitNavigator
 menu:FlipVertical
+menu:FoilLayer
 menu:Grid
 menu:GridSettings
 menu:HidePalettes

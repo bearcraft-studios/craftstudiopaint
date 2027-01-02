@@ -160,6 +160,54 @@ fn a_mouse_over_a_line_opens_its_submenus_submenu() {
     assert!(r.find(Hit::MenuDeep(new, share, 0)).is_none(), "and goes with its line");
 }
 
+/// The command's key among the command bar's buttons.
+const KEY: &str = "newFoilLayer";
+
+#[test]
+fn a_phones_menu_goes_down_to_it_with_its_own_picture_and_its_quick_access_mark() {
+    let mut r = phone();
+    select_half(&mut r);
+    act(&mut r, Action::MainMenu);
+    for label in ["Layer", "New Layer", "Share"] {
+        let sheet = r.ui.mobile.menu.clone().expect("the menu");
+        let (items, ..) = super::super::mobile::menu::shown(&r.ui, &r.e, &sheet);
+        act(&mut r, Action::MainMenuRow(line(&items, label)));
+    }
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::NewFoilLayer, .. })), "its picture");
+    let mark = Hit::Act(Action::Quick(super::super::quick_access::QuickAction::AddKey(KEY)));
+    assert!(r.find(mark).is_some(), "its mark puts it in Quick Access");
+    act(&mut r, Action::MainMenuRow(0));
+    assert!(r.ui.mobile.menu.is_none());
+    window(&r);
+}
+
+#[test]
+fn the_command_bar_and_quick_accesss_search_have_it() {
+    for mut r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1280.0, 800.0)] {
+        select_half(&mut r);
+        if !r.ui.work.shows(Palette::QuickAccess) {
+            act(&mut r, Action::TogglePalette(Palette::QuickAccess));
+        }
+        let glyph = |r: &mut Rig| {
+            let shapes = r.frame().shapes;
+            shapes.iter().filter(|s| matches!(s, Shape::Glyph { icon: Icon::NewFoilLayer, .. })).count()
+        };
+        assert_eq!(glyph(&mut r), 0, "on neither as shipped");
+        r.ui.quick.search = "foil".to_owned();
+        assert_eq!(glyph(&mut r), 1, "found by its name");
+        r.ui.quick.search.clear();
+        let mut prefs = r.e.prefs().clone();
+        prefs.command_bar = Some(vec![vec![KEY.to_owned()]]);
+        r.e.set_prefs(prefs);
+        assert_eq!(glyph(&mut r), 1, "on the bar");
+        assert_eq!(super::super::tips::text(&r.ui, &r.e, Hit::Act(Action::FoilLayer)).as_deref(), Some("Foil layer"));
+        let at = r.find(Hit::Act(Action::FoilLayer)).expect("its button");
+        r.click_at(at.0, at.1);
+        window(&r);
+    }
+}
+
 #[test]
 fn it_needs_a_selection_and_says_so() {
     for mut r in rigs() {

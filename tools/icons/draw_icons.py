@@ -2098,6 +2098,13 @@ def new_fill_layer():
     return pic([dot((12.0, 12.0), 9.05), cube()])
 
 
+def new_foil_layer():
+    """A fill layer's disc with light lying across it: a wide gleam and a narrow one, on the slant."""
+    def gleam(x, w):
+        return rod((x - 9, 21), (x + 9, 3), w)
+    return pic([dot((12.0, 12.0), 9.05), cut([gleam(8.5, 2.3), gleam(12.1, 1.0)]), cube()])
+
+
 def new_tone_layer():
     xs, ys = [4.95, 8.45, 12.0, 15.55, 19.05], [4.95, 8.45, 12.0, 15.55, 19.05]
     return pic([[dot((x, y), 1.4) for i, x in enumerate(xs) for j, y in enumerate(ys) if (i + j) % 2 == 0 and (i, j) != (4, 4)], plus_disc((18.55, 18.55), clear=1.02)])
@@ -4014,7 +4021,7 @@ ICONS = [
     ('BrightnessToOpacity', to_opacity), ('TransformOk', transform_ok),
     ('TransformCancel', transform_cancel), ('PickScreenColour', pick_screen),
     ('NewGradientLayer', new_gradient_layer), ('NewFillLayer', new_fill_layer),
-    ('NewToneLayer', new_tone_layer), ('NewTextLayer', new_text_layer),
+    ('NewFoilLayer', new_foil_layer), ('NewToneLayer', new_tone_layer), ('NewTextLayer', new_text_layer),
     ('NewFrameFolder', new_frame_folder), ('PerspectiveRuler', perspective_ruler),
     ('New3dLayer', new_3d_layer), ('Cube3d', cube_3d), ('Sphere3d', sphere_3d), ('Prism3d', prism_3d),
     ('Pyramid3d', pyramid_3d), ('Plane3d', plane_3d), ('Polygon3d', polygon_3d),
