@@ -42,7 +42,7 @@ fn make(film: &TimelapseFilm, path: &Path) -> Result<(), String> {
     let part = path.with_file_name(format!(".{stem}.part.mp4"));
     let made = write(film, &part).and_then(|()| match film.stopped() {
         true => Err("stopped".to_owned()),
-        false => std::fs::rename(&part, path).map_err(|e| e.to_string()),
+        false => craftstudiopaint_core::saving::rename_soon(&part, path).map_err(|e| e.to_string()),
     });
     if made.is_err() {
         let _ = std::fs::remove_file(&part);

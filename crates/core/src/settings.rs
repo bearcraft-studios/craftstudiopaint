@@ -57,7 +57,7 @@ pub fn load(dir: &Path) -> Option<Value> {
     if read.is_none() {
         // kept beside: the next save would write over what could still be mended by hand
         log::warn!("the settings in {} can't be read: kept as {DAMAGED_FILE}, starting on the defaults", dir.display());
-        let _ = std::fs::rename(&path, dir.join(DAMAGED_FILE));
+        let _ = crate::saving::rename_soon(&path, &dir.join(DAMAGED_FILE));
     }
     read
 }

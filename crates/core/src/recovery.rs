@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use craftstudiopaint_engine::document::{Document, LayerId};
 
-use crate::saving::write_whole;
+use crate::saving::{rename_soon, write_whole};
 use crate::ui::{FileKind, Seen};
 use crate::{clip, files};
 
@@ -122,7 +122,7 @@ impl Left {
                 // left where it is, and not tried again
                 None => {
                     log::warn!("recovery data that couldn't be read");
-                    let _ = std::fs::rename(&r, r.with_extension("unread"));
+                    let _ = rename_soon(&r, &r.with_extension("unread"));
                 }
             }
         }
@@ -265,8 +265,8 @@ impl Recovery {
         let Some(folder) = self.folder.clone().filter(|_| self.hold()) else { return };
         let data =
             folder.join(format!("{}_{doc}", self.run)).with_extension(found.data.extension().unwrap_or_default());
-        let moved = std::fs::rename(&found.data, data)
-            .and_then(|()| std::fs::rename(&found.record, record_path(&folder, &self.run, doc)));
+        let moved = rename_soon(&found.data, &data)
+            .and_then(|()| rename_soon(&found.record, &record_path(&folder, &self.run, doc)));
         match moved {
             Ok(()) => {
                 self.state.lock().kept.insert(doc, edits);

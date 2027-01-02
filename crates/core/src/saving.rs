@@ -47,12 +47,46 @@ pub fn write_whole_with(
         write(&mut f)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&beside, path)
+        rename_soon(&beside, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
     written
+}
+
+/// How long another program is waited for that has a file open, in ms, try after try: a third of a
+/// second in all (a virus checker, a backup or a folder kept in the cloud has one for a moment).
+const SOON: [u64; 3] = [20, 80, 230];
+
+/// Renames the file `from` to `to`, as `std::fs::rename` does, tried again for a third of a second
+/// while another program has one of them open: Windows then lets neither be moved nor replaced, and a
+/// save would fail for a file that is free a moment later.
+pub fn rename_soon(from: &Path, to: &Path) -> std::io::Result<()> {
+    for wait in SOON {
+        match std::fs::rename(from, to) {
+            Err(e) if held_open(&e) => pause(wait),
+            other => return other,
+        }
+    }
+    std::fs::rename(from, to)
+}
+
+/// Waits `ms` for another program to let go of a file (see `SOON`).
+fn pause(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+    #[cfg(test)]
+    tests::WAITED.with_borrow_mut(|waited| {
+        if let Some(waited) = waited {
+            waited();
+        }
+    });
+}
+
+/// Whether `e` is what the system says when another program has the file open.
+fn held_open(e: &std::io::Error) -> bool {
+    // ERROR_ACCESS_DENIED (said of a file to be replaced), ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// A save whose whole copy is still kept: one cut short in an earlier run.
@@ -283,6 +317,56 @@ pub fn kept_save_bytes(folder: String, id: u64) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    std::thread_local! {
+        /// Called on this thread each time it has waited for a file (see `SOON`).
+        pub(super) static WAITED: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// `path` held open as a program does that lets others only read it meanwhile, until this thread has
+    /// waited for one `waits` times; how many times it has.
+    #[cfg(windows)]
+    fn hold_until_waited(path: &Path, waits: usize) -> std::rc::Rc<std::cell::Cell<usize>> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut held = Some(std::fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap());
+        let waited = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = waited.clone();
+        WAITED.set(Some(Box::new(move || {
+            count.set(count.get() + 1);
+            if count.get() >= waits {
+                drop(held.take());
+            }
+        })));
+        waited
+    }
+
+    /// A file another program has open for a moment is still saved over; one it keeps open isn't, what
+    /// was there left as it was and nothing beside it; and what isn't there is told at once.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_has_for_a_moment_is_still_saved_over() {
+        let dir = temp("held");
+        let (path, moved) = (dir.join("page.craft"), dir.join("moved.craft"));
+        write_whole(&path, b"old").unwrap();
+        let waited = hold_until_waited(&path, 2);
+        write_whole(&path, b"new").unwrap();
+        assert_eq!((waited.get(), std::fs::read(&path).unwrap().as_slice()), (2, &b"new"[..]));
+        // never let go of
+        let waited = hold_until_waited(&path, usize::MAX);
+        assert!(write_whole(&path, b"newer").is_err());
+        assert_eq!((waited.get(), std::fs::read(&path).unwrap().as_slice()), (SOON.len(), &b"new"[..]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        WAITED.set(None);
+        // the file moved is the one held (recovery data taken over)
+        let waited = hold_until_waited(&path, 1);
+        rename_soon(&path, &moved).unwrap();
+        assert_eq!((waited.get(), path.exists(), std::fs::read(&moved).unwrap().as_slice()), (1, false, &b"new"[..]));
+        let waited = hold_until_waited(&moved, 1);
+        assert!(rename_soon(&dir.join("none"), &dir.join("there")).is_err());
+        assert_eq!(waited.get(), 0);
+        WAITED.set(None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_kept_save_goes_over_what_its_write_left_and_nothing_else() {
